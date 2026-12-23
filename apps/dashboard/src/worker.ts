@@ -44,7 +44,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -2061,27 +2061,52 @@ async function addDomainIn(
   await assertMayManageApps(host, node);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
-  if (!(await appByScopeId(dash, body.appScopeId))) {
-    throw new HTTPException(404, { message: 'app not found' });
+  const appRow = await appByScopeId(dash, body.appScopeId);
+  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  // The names the app's own hostname route takes, refused as it refuses them.
+  let hostname: string;
+  try {
+    hostname = customDomainName(body.hostname, {
+      appHostname: appRow.hostname,
+      platformBases: parsePlatformBaseDomains(c.env.PLATFORM_BASE_DOMAINS),
+    });
+  } catch (e) {
+    throw new HTTPException(409, { message: e instanceof Error ? e.message : 'could not bind hostname' });
   }
   // Not parsed here: the route's output does that, and declares the plane's status loosely, since
   // by now the bind has committed and must not be answered as a failure (#2401).
   return cp.bindHostname({
-    hostname: body.hostname.toLowerCase(),
+    hostname,
     scopeId: scopeId.parse(body.appScopeId),
     surface: body.surface,
     canonical: false,
   });
 }
 
-/** Remove a custom domain — releases the CF custom hostname and drops the binding. */
-async function removeDomainIn({ c, host, node }: TeamContext, hostname: string): Promise<{ deleted: string }> {
+/**
+ * Re-poll a custom domain's issuance. It writes the domain's status and can start a certificate, so
+ * it asks for the permission add and remove ask for; the status itself is read from the list.
+ */
+async function verifyDomainIn({ c, host, node }: TeamContext, hostname: string) {
+  await assertMayManageApps(host, node);
+  return controlPlaneFor(c.env, node.tenantId, node.principal).verifyHostname(hostname);
+}
+
+/**
+ * Remove a custom domain — releases the CF custom hostname and drops the binding. One of an app's
+ * goes through the app's own hostname route, which keeps the default hostname (409).
+ */
+async function removeDomainIn(ctx: TeamContext, hostname: string): Promise<{ deleted: string }> {
+  const { c, host, node } = ctx;
   await assertMayManageApps(host, node);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const name = hostname.toLowerCase();
   const own = await cp.listTenantHostnames().catch(() => []);
   const match = own.find((h) => h.hostname === name);
   if (!match) throw new HTTPException(404, { message: 'domain not found' });
+  const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  if (await appByScopeId(dash, match.scopeId)) return removeAppHostnameIn(ctx, match.scopeId, name);
+  // A preview's domain, or one a deleted app left behind: no app row to ask.
   await cp.unbindHostname(scopeId.parse(match.scopeId), name);
   return { deleted: name };
 }
@@ -7230,8 +7255,7 @@ const routeHandlers = {
     revokeAppConnectLinkIn(ctx, app, provider, linkId),
   'dashboard/list-domains': async (ctx, page) => listDomainsIn(ctx, listPageQuery.parse(page)),
   'dashboard/add-domain': async (ctx, body) => addDomainIn(ctx, body),
-  'dashboard/verify-domain': async ({ c, node }, { hostname }) =>
-    controlPlaneFor(c.env, node.tenantId, node.principal).verifyHostname(hostname),
+  'dashboard/verify-domain': async (ctx, { hostname }) => verifyDomainIn(ctx, hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),
   'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
   'dashboard/set-app-environment-setting': async (ctx, { scopeId: app, name, key, value }) => {

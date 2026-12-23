@@ -316,6 +316,7 @@ export function AppDetail({
           onSection={(s) => onTab(s === 'general' ? 'settings' : `settings/${s}`)}
           onDeleted={onDeleted}
           authServers={authServers}
+          canManageApp={canManageApp}
         />
       )}
     </Page>
@@ -3440,7 +3441,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 /** Sentinel option: reveal a free-text field for a surface the vertical didn't declare. */
 const OTHER_SURFACE = '__other__';
 
-function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow; authServers: AppRow[] }) {
+export function AppDomains({ teamId, app, authServers, canManageApp }: { teamId: string; app: AppRow; authServers: AppRow[]; canManageApp: boolean }) {
   const [view, setView] = useState<AppHostnamesView | null>(null);
   // The issuer the app signs in at when it is NOT one of the team's Auth Servers (#2904): the
   // platform registers a team Auth Server's callbacks itself, and cannot reach anyone else's.
@@ -3546,11 +3547,12 @@ function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow;
 
   // Re-poll a custom domain's issuance — a `failed` create is retried, a `verifying`
   // row re-checks DNS + cert state (same seam as the account-level Domains page).
+  // Someone who may not manage apps reads the list again instead; the route refuses them the re-poll.
   const checkAgain = async (hostname: string) => {
     if (DEV_MOCK) return;
     setChecking(hostname);
     try {
-      await teamApi(teamId).verifyDomain({ hostname });
+      if (canManageApp) await teamApi(teamId).verifyDomain({ hostname });
       setNonce((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
@@ -3602,7 +3604,7 @@ function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow;
                       onClick={busy ? undefined : () => void checkAgain(h.hostname)}
                       style={{ fontSize: 12, color: 'var(--text-brand)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1 }}
                     >
-                      {busy ? 'Checking…' : 'Check again'}
+                      {busy ? 'Checking…' : canManageApp ? 'Check again' : 'Refresh'}
                     </span>
                   )}
                 </span>
@@ -3787,13 +3789,13 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: () => void; authServers: AppRow[] }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: () => void; authServers: AppRow[]; canManageApp: boolean }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Tabs tabs={SETTINGS_SECTIONS} value={section} onChange={onSection} />
       {section === 'general' && <GeneralSettings teamId={teamId} app={app} onDeleted={onDeleted} authServers={authServers} />}
       {section === 'environment' && <EnvVars teamId={teamId} app={app} />}
-      {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} />}
+      {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} canManageApp={canManageApp} />}
       {section === 'integrations' && <AppIntegrations teamId={teamId} app={app} />}
       {section === 'members' && <AppMembers teamId={teamId} app={app} />}
       {section === 'permissions' && <><EmailSenderPermission key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><AppPermissions teamId={teamId} app={app} /></>}

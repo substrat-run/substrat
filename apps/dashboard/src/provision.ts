@@ -1616,6 +1616,37 @@ export async function resolveDefaultHostname(
 }
 
 /**
+ * A typed custom domain as it is bound, or a refusal: not a domain name, or a platform name.
+ * Every route that takes a typed domain for an app asks this one function.
+ */
+export function customDomainName(
+  typed: string,
+  input: { appHostname?: string | null; platformBases?: readonly string[] },
+): string {
+  const hostname = typed.trim().toLowerCase();
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(hostname)) {
+    throw new Error(`'${typed}' is not a valid domain name`);
+  }
+  // Platform names are minted from the app's own label, never typed in — a free-text
+  // path onto a platform zone would be a squatting vector for other tenants' labels.
+  // Three sources, UNIONED (#973): the platform default, the app's own zone, and the
+  // deployment's configured `PLATFORM_BASE_DOMAINS` when the caller passed it. The
+  // union is the point — the first two are refused unconditionally, so a deployment
+  // that names its own zones does not thereby release them, and adding the var can
+  // only widen the guard, never narrow it.
+  const platformBase = parseHostname(input.appHostname ?? '')?.rest;
+  const bases = [
+    DEFAULT_PLATFORM_BASE_DOMAIN,
+    ...(platformBase ? [platformBase] : []),
+    ...(input.platformBases ?? []),
+  ];
+  if (isPlatformHost(hostname, bases)) {
+    throw new Error(`'${hostname}' is a platform name — add it as a platform hostname for the surface instead`);
+  }
+  return hostname;
+}
+
+/**
  * Bind a hostname to one surface of an app (the Domains tab's add).
  *
  * Two forms, per the §4.2 lifecycle: a PLATFORM hostname is minted from the app's
@@ -1693,26 +1724,7 @@ export async function addAppHostname(
   };
 
   if (input.customDomain) {
-    const hostname = input.customDomain.trim().toLowerCase();
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(hostname)) {
-      throw new Error(`'${input.customDomain}' is not a valid domain name`);
-    }
-    // Platform names are minted from the app's own label, never typed in — a free-text
-    // path onto a platform zone would be a squatting vector for other tenants' labels.
-    // Three sources, UNIONED (#973): the platform default, the app's own zone, and the
-    // deployment's configured `PLATFORM_BASE_DOMAINS` when the caller passed it. The
-    // union is the point — the first two are refused unconditionally, so a deployment
-    // that names its own zones does not thereby release them, and adding the var can
-    // only widen the guard, never narrow it.
-    const platformBase = parseHostname(input.appHostname ?? '')?.rest;
-    const bases = [
-      DEFAULT_PLATFORM_BASE_DOMAIN,
-      ...(platformBase ? [platformBase] : []),
-      ...(input.platformBases ?? []),
-    ];
-    if (isPlatformHost(hostname, bases)) {
-      throw new Error(`'${hostname}' is a platform name — add it as a platform hostname for the surface instead`);
-    }
+    const hostname = customDomainName(input.customDomain, input);
     await scope.invoke('dashboard/bind-app-hostname', {
       appScopeId: input.appScopeId,
       detail: `${hostname} (surface '${surface}')`,
