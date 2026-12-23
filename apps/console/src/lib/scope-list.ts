@@ -112,10 +112,7 @@ export interface FilteredScopes {
   hidden: { total: number; by: { label: string; count: number }[] };
 }
 
-export function groupFindings(
-  scopes: readonly Scope[],
-  report: readonly StaleScope[],
-): { findings: Map<ScopeId, StaleScope[]>; unlisted: StaleScope[] } {
+export function groupFindings(scopes: readonly Scope[], report: readonly StaleScope[]) {
   const directory = new Map(scopes.map(s => [s.id, s.tenantId]));
   const findings = new Map<ScopeId, StaleScope[]>();
   const unlisted: StaleScope[] = [];
