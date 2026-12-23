@@ -6,10 +6,11 @@ import { DASHBOARD_CP_ACTOR } from './membership.js';
 /**
  * Deleting a team, after the owner's delete commits.
  *
- * `dashboard/delete-team` emits `team.delete-requested` in the transaction that checks the owner and
- * revokes the roster, so the request to end the tenant exists exactly when the delete does. The
- * executor below carries it to the control plane: the route drains it once the apps are offline, and
- * the team scope's sweeper repeats it until it lands, whichever side failed. Marking only the
+ * The route asks the control plane first, because only it knows whether the team still manages tenants,
+ * and changes nothing here when that is refused. `dashboard/delete-team` then emits
+ * `team.delete-requested` in the transaction that checks the owner and revokes the roster. The executor
+ * below repeats the ask, which is a no-op by then, and ends the logins and this directory's tenant: the
+ * route drains it once the apps are offline, and the team scope's sweeper repeats it until it lands. Marking only the
  * dashboard's own directory, as the route used to, left the platform's tenant `active` for good.
  *
  * A team deleted before this event existed has no such event, so nothing here ever touches it.

@@ -642,6 +642,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertReadOnlyQuery',
   // #4361: what a batch may not be, judged by a host before it opens anything.
   'assertReadsTogether',
+  // D-80: a tenant with managed tenants that are not deleted is not reaped; asked before the first wipe.
+  'assertReapLeavesNoneManaged',
   'assertRebindReviewCurrent',
   'assertRedrainWindow',
   'assertRowLimit',
@@ -1500,7 +1502,10 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseEntitlement',
   'refuseHeldEntity',
   'refuseTrashedTarget',
+  // D-80: no live tenant has a deleted manager; both adapters' directories refuse either way round.
+  'refuseUnderDeletedManager',
   'refuseUnlicensedOrphanSweep',
+  'refuseWhileManaging',
   'registerMembershipExecutor',
   'registerTrashTargets',
   'registeredContainerPasses',

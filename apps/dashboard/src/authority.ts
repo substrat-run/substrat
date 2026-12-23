@@ -2000,9 +2000,12 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call(`/tenants/${this.tenantId}`, { method: 'PATCH', body: JSON.stringify({ name }) });
   }
 
-  /** Move this tenant into `deleting`, one way: only Substrat's staff can take it back. Safe to repeat. */
+  /**
+   * Move this tenant into `deleting`, one way: only Substrat's staff can take it back. Safe to repeat: the
+   * plane answers a repeat 200. So not `idempotent`, which would take its 409 refusal for a delete that landed.
+   */
   deleteTenant(): Promise<unknown> {
-    return this.call(`/tenants/${this.tenantId}/delete`, { method: 'POST', idempotent: true });
+    return this.call(`/tenants/${this.tenantId}/delete`, { method: 'POST' });
   }
 
   // -- snapshots (preview-and-snapshots.md §3/§9) -----------------------------

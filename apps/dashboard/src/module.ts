@@ -1614,6 +1614,9 @@ const leaveSelfOp: OperationHandler<undefined, void> = async (ctx) => {
   ctx.sql.exec(`UPDATE dashboard_members SET status = 'revoked' WHERE principal = ? AND status IN ('active','joining')`, [ctx.principal]);
 };
 
+/** The refusal of a delete by anyone but the owner. */
+export const OWNER_DELETES_TEAM = 'permission denied: only the owner can delete the organization';
+
 /**
  * Delete the organization — the roster half. OWNER-ONLY: `manage-members` is the base
  * gate, and the roster (not a new permission key) is the owner check, mirroring how
@@ -1629,7 +1632,7 @@ const deleteTeamOp: OperationHandler<undefined, { members: Array<{ principal: st
     [ctx.principal],
   )[0];
   if (!me || me.role_key !== 'owner') {
-    throw substratError('permission_denied', 'permission denied: only the owner can delete the organization');
+    throw substratError('permission_denied', OWNER_DELETES_TEAM);
   }
   const active = ctx.sql.query<DashboardMemberRow>(`SELECT * FROM dashboard_members WHERE status IN ('active','joining')`);
   const invited = ctx.sql.query<{ invitation_id: string }>(

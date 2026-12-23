@@ -255,7 +255,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
+import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -4467,6 +4467,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (tenant.status !== 'deleting') {
       return refuse(c, 'conflict', `tenant ${tenantId} is ${tenant.status}, not deleting — only a deleting tenant may be reaped`);
     }
+    // Before anything is wiped: the tenants it manages sign in at its auth-servers.
+    await assertReapLeavesNoneManaged(c.var.admin, actor, tenantId);
     // #3261, D-72: a managed tenant's client and place at its manager's auth-servers go BEFORE
     // anything is wiped, so a failure leaves the tenant whole and the reap is simply retried.
     try {

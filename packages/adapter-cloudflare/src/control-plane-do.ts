@@ -350,7 +350,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
+import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -4534,7 +4534,7 @@ export class ControlPlaneDO extends DurableObject {
   ): Tenant | null | Promise<Tenant | null> {
     const claims = this.tenantClaims();
     if (claims) return this.createTenantClaimed(claims, id, slug, name, createdAt, provisionedByTenant, audit);
-    return this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+    return this.createTenantJudged(id, slug, name, createdAt, provisionedByTenant, audit);
   }
 
   /**
@@ -4586,7 +4586,7 @@ export class ControlPlaneDO extends DurableObject {
     let created: Tenant | null;
     try {
       // Judged again: other calls ran while the registry answered.
-      created = this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+      created = await this.createTenantJudged(id, slug, name, createdAt, provisionedByTenant, audit);
     } catch (err) {
       await this.settleLostTenantLease(claims, id, slug);
       throw err;
@@ -4628,15 +4628,30 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  private createTenantHere(
+  private createTenantJudged(
     id: string,
     slug: string,
     name: string,
     createdAt: string,
     provisionedByTenant: string | null = null,
     audit?: AdminEntryInput,
-  ): Tenant | null {
+  ): Tenant | null | Promise<Tenant | null> {
     if (this.readTenant(id)) return null; // idempotent — nothing created
+    return this.withRelatives(provisionedByTenant ? [provisionedByTenant] : [], ([manager]) => {
+      refuseUnderDeletedManager(manager, id, 'created');
+      return this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+    });
+  }
+
+  private createTenantHere(
+    id: string,
+    slug: string,
+    name: string,
+    createdAt: string,
+    provisionedByTenant: string | null,
+    audit?: AdminEntryInput,
+  ): Tenant | null {
+    if (this.readTenant(id)) return null; // asked again: `withRelatives` may have waited
     // Checked explicitly rather than left to `INSERT OR IGNORE` + the
     // `tenants_slug` UNIQUE index: OR IGNORE would swallow a collision from a
     // DIFFERENT id and report the create as idempotent, silently not creating the
@@ -4693,6 +4708,36 @@ export class ControlPlaneDO extends DurableObject {
     return row ? this.mapTenant(row) : undefined;
   }
 
+  /** The tenants `tenantId` provisioned, by id. A tenant's provisioner never changes, so this copy's ids are always right. */
+  private managedIds(tenantId: string): string[] {
+    return (this.sql.exec('SELECT tenant_id FROM tenants WHERE provisioned_by_tenant = ? ORDER BY tenant_id', tenantId).toArray() as { tenant_id: string }[])
+      .map((r) => r.tenant_id);
+  }
+
+  /**
+   * Judge and write one tenant on the rows of its relatives: its manager, or the tenants it manages. `fn`
+   * runs with nothing between those reads and its write. A relative whose own object may hold a status this
+   * copy does not (`scopesBehind`) is read there, inside one exclusive step.
+   */
+  private withRelatives<T>(ids: readonly string[], fn: (rows: (Tenant | undefined)[]) => T): T | Promise<T> {
+    if (!ids.some((id) => this.directoryCutover?.scopesBehind(id))) return fn(ids.map((id) => this.readTenant(id)));
+    return this.exclusive(async () => fn(await this.relativesJudged(ids)));
+  }
+
+  /** `withRelatives`' rows, for a caller already inside an exclusive step. */
+  private async relativesJudged(ids: readonly string[]): Promise<(Tenant | undefined)[]> {
+    const rows: (Tenant | undefined)[] = [];
+    for (const id of ids) rows.push(this.directoryCutover?.scopesBehind(id) ? await this.tenantJudged(id) : this.readTenant(id));
+    return rows;
+  }
+
+  /** The relatives a move to `status` is judged on: into `deleting` the tenants it manages, out of it its manager. */
+  private statusRelatives(tenantId: string, status: TenantStatus): string[] {
+    if (status === 'deleting') return this.managedIds(tenantId);
+    const manager = this.readTenant(tenantId)?.provisionedByTenant;
+    return manager ? [manager] : [];
+  }
+
   /** K-68 step 3f: one tenant's scopes as a judgment in a scope step reads them: its object's where they are its object's, else this copy's. */
   private async scopesJudged(tenantId: string, filter: { status?: string[] } = {}): Promise<ScopeRow[]> {
     if (!this.scopesCutOver(tenantId)) return listScopesIn(this.sql, { ...filter, tenantId });
@@ -4746,7 +4791,8 @@ export class ControlPlaneDO extends DurableObject {
         const fenced = held?.status === 'deleting' && status !== 'deleting' && this.scopesCutOver(tenantId)
           ? (await this.scopesJudged(tenantId)).find((s) => (s as ScopeRow & { stores_fenced_at?: string | null }).stores_fenced_at && s.status !== 'reaped') ?? null
           : undefined;
-        const before = this.judgeTenantStatus(tenantId, status, held, fenced);
+        const relatives = await this.relativesJudged(this.statusRelatives(tenantId, status));
+        const before = this.judgeTenantStatus(tenantId, status, relatives, held, fenced);
         const now = Date.now();
         await this.lifecycleFirst(tenantId, {
           kind: 'tenantStatus', status, deletingAt: deletingAt(now), row: this.tenantRowCutOver(tenantId),
@@ -4755,24 +4801,27 @@ export class ControlPlaneDO extends DurableObject {
         return armDeleting(before, now);
       });
     }
-    const before = this.judgeTenantStatus(tenantId, status);
-    const now = Date.now();
-    this.writeAndAudit(() => {
-      const moved = writeTenantStatusIn({ sql: this.sql }, tenantId, status, deletingAt(now));
-      bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${tenantId}`); // #1713, with the change it counts
-      return moved;
-    }, audit && { ...audit, before: { status: before } });
-    return armDeleting(before, now);
+    return this.withRelatives(this.statusRelatives(tenantId, status), (relatives) => {
+      const before = this.judgeTenantStatus(tenantId, status, relatives);
+      const now = Date.now();
+      this.writeAndAudit(() => {
+        const moved = writeTenantStatusIn({ sql: this.sql }, tenantId, status, deletingAt(now));
+        bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${tenantId}`); // #1713, with the change it counts
+        return moved;
+      }, audit && { ...audit, before: { status: before } });
+      return armDeleting(before, now);
+    });
   }
 
   /**
    * Whether the tenant may take `status` now: its status as it stands, or the refusal thrown. A cut-over
    * tenant's step hands in its row and its first fenced scope as its object holds them (`held`, `fenced`;
-   * K-68 step 3f); otherwise both are read from this copy.
+   * K-68 step 3f); otherwise both are read from this copy. `relatives` are `statusRelatives`' rows.
    */
   private judgeTenantStatus(
     tenantId: string,
     status: TenantStatus,
+    relatives: readonly (Tenant | undefined)[],
     held: Tenant | undefined = this.readTenant(tenantId),
     fenced?: { scope_id: string } | null,
   ): string {
@@ -4799,6 +4848,10 @@ export class ControlPlaneDO extends DurableObject {
       if (found) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(found.scope_id)}`);
     }
     if (before.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and cannot change status`);
+    if (status === 'deleting' && before.status !== 'deleting') {
+      refuseWhileManaging(relatives.filter((t) => t !== undefined), 'deleted');
+    }
+    if (status !== 'deleting' && before.status === 'deleting') refuseUnderDeletedManager(relatives[0], tenantId, 'un-deleted');
     return before.status;
   }
 
@@ -4868,6 +4921,9 @@ export class ControlPlaneDO extends DurableObject {
     if (deletingBy !== undefined && (before.deletingAt === null || before.deletingAt > deletingBy)) {
       throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
     }
+    // This copy's rows: under a deleting manager none is added or un-deleted, so one can only be behind on its
+    // own delete, and the reap it holds up is asked again.
+    refuseWhileManaging(this.managedIds(tenantId).flatMap((id) => this.readTenant(id) ?? []), 'reaped');
     return before;
   }
 

@@ -14099,6 +14099,54 @@ export function scopeHostContractSuite(
       expect(await host.admin.listTenants(staff, { provisionedByTenant: a })).toEqual([]);
     });
 
+    it('keeps a manager while a tenant it manages is not deleted, and adds or restores none under a deleted one (D-80)', async () => {
+      const manager = tenantId.parse(ulid());
+      const slugOf = (id: string) => `keep-${id.toLowerCase()}`;
+      const add = (id: TenantId, provisionedByTenant: TenantId | null) =>
+        host.admin.createTenant(staff, { id, slug: slugOf(id), name: `Shop ${id}`, provisionedByTenant });
+      const status = async (id: TenantId) => (await host.admin.getTenant(staff, id))?.status;
+      await add(manager, null);
+      const managed = Array.from({ length: 12 }, () => tenantId.parse(ulid())).sort();
+      for (const id of managed) await add(id, manager);
+      const [first, suspended] = managed as [TenantId, TenantId];
+      const refused = host.admin.setTenantStatus(staff, manager, 'deleting');
+      await expect(refused).rejects.toMatchObject({ code: 'conflict' });
+      await expect(refused).rejects.toThrow(`Shop ${first} (${slugOf(first)})`);
+      await expect(refused).rejects.toThrow(/manages 12 tenants.* and 2 more\. .*Delete each of them first/);
+      // Suspending is no delete: a suspended manager comes back, and a suspended tenant still counts.
+      await host.admin.setTenantStatus(staff, manager, 'suspended');
+      await host.admin.setTenantStatus(staff, suspended, 'suspended');
+      for (const id of managed) if (id !== suspended) await host.admin.setTenantStatus(staff, id, 'deleting');
+      await expect(host.admin.setTenantStatus(staff, manager, 'deleting')).rejects.toThrow(/manages a tenant that is not deleted/);
+      expect(await status(manager)).toBe('suspended');
+      await host.admin.setTenantStatus(staff, suspended, 'deleting');
+      await host.admin.setTenantStatus(staff, manager, 'deleting');
+
+      const late = tenantId.parse(ulid());
+      await expect(add(late, manager)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await status(late)).toBeUndefined();
+      await add(first, manager); // a repeated create of one that exists stays a no-op
+      await expect(host.admin.setTenantStatus(staff, first, 'active')).rejects.toThrow(/cannot be un-deleted: the tenant that manages it/);
+      expect(await status(first)).toBe('deleting');
+      await host.admin.setTenantStatus(staff, manager, 'active');
+      await host.admin.setTenantStatus(staff, first, 'active');
+      expect(await status(first)).toBe('active');
+    });
+
+    it('a tenant added while its manager is being deleted never ends up under a deleted one (D-80)', async () => {
+      const manager = tenantId.parse(ulid());
+      const late = tenantId.parse(ulid());
+      const slug = (id: string) => `race-${id.toLowerCase()}`;
+      await host.admin.createTenant(staff, { id: manager, slug: slug(manager), name: 'Manager' });
+      const settled = await Promise.allSettled([
+        host.admin.setTenantStatus(staff, manager, 'deleting'),
+        host.admin.createTenant(staff, { id: late, slug: slug(late), name: 'Late', provisionedByTenant: manager }),
+      ]);
+      expect(settled.filter((s) => s.status === 'fulfilled')).toHaveLength(1);
+      const deleted = (await host.admin.getTenant(staff, manager))?.status === 'deleting';
+      expect(await host.admin.getTenant(staff, late)).toEqual(deleted ? undefined : expect.objectContaining({ status: 'active' }));
+    });
+
     it("orders a fleet's payers by when the serving ceiling last checked them (D-88)", async () => {
       const [long, short, never, managed] = Array.from({ length: 4 }, () => tenantId.parse(ulid())) as [TenantId, TenantId, TenantId, TenantId];
       for (const [id, parent] of [[long, null], [short, null], [never, null], [managed, long]] as const) {

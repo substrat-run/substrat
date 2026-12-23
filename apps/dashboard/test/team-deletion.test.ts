@@ -163,18 +163,74 @@ describe('deleting a team ends its tenant on the platform', () => {
     expect(await plane.admin.listIdentityLinks(staff, other.tenant)).toHaveLength(1);
   });
 
-  it('keeps asking while the control plane is down, past any attempt limit, and lands once it answers', async () => {
+  /** A tenant the team provisioned: it signs in and is billed through the team. */
+  async function managedBy(manager: TenantId, name: string) {
+    const id = tenantId.parse(ulid());
+    await plane.admin.createTenant(staff, { id, slug: name.toLowerCase().replace(' ', '-'), name, provisionedByTenant: manager });
+    return id;
+  }
+
+  it('changes nothing while the team manages a tenant that is not deleted, and names it', async () => {
+    const t = await team('owner', 'Team A');
+    const shop = await managedBy(t.tenant, 'Corner Shop');
+    const res = await remove(t.tenant, 'Team A', 'owner');
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/Nothing was changed.*Corner Shop \(corner-shop\).*Delete each of them first.*Ask Substrat/);
+    for (const h of [host, plane]) {
+      expect(await statusOf(h, t.tenant)).toBe('active');
+      expect(await h.admin.listIdentityLinks(staff, t.tenant)).toHaveLength(1);
+    }
+    expect((await plane.admin.getScopeRecord(staff, t.tenant, t.appScope))?.status).toBe('active');
+    expect(await (await host.getScope(t.owner, t.tenant, t.dash)).invoke('dashboard/my-role', undefined)).toBe('owner');
+    // Once it is deleted, the same request goes through.
+    await plane.admin.setTenantStatus(staff, shop, 'deleting');
+    expect((await remove(t.tenant, 'Team A', 'owner')).status).toBe(200);
+    expect(await statusOf(plane, t.tenant)).toBe('deleting');
+  });
+
+  it('refuses a managed tenant added once the delete has begun, before an app goes offline', async () => {
+    const t = await team('owner', 'Team A');
+    const added: unknown[] = [];
+    before = async (method, path) => {
+      if (method === 'POST' && path.endsWith('/archive')) added.push(await managedBy(t.tenant, 'Late Shop').catch((e: Error) => e.message));
+    };
+    expect((await remove(t.tenant, 'Team A', 'owner')).status).toBe(200);
+    expect(added).toEqual([expect.stringMatching(/cannot be created: the tenant that manages it, .* is deleting/)]);
+  });
+
+  it('leaves the team its owner while the control plane is down, and the repeat finishes a delete whose answer was lost', async () => {
     const t = await team('owner', 'Team A');
     answers = () => false;
+    expect((await remove(t.tenant, 'Team A', 'owner')).status).toBe(503);
+    expect(await statusOf(plane, t.tenant)).toBe('active');
+    expect(await host.admin.listIdentityLinks(staff, t.tenant)).toHaveLength(1);
+    // The control plane decided, and the dashboard never heard.
+    await plane.admin.setTenantStatus(staff, t.tenant, 'deleting');
+    const { deletingAt } = (await plane.admin.getTenant(staff, t.tenant))!;
+    answers = () => true;
+    expect((await remove(t.tenant, 'Team A', 'owner')).status).toBe(200);
+    expect(await statusOf(host, t.tenant)).toBe('deleting');
+    expect((await plane.admin.getScopeRecord(staff, t.tenant, t.appScope))?.status).toBe('archived');
+    expect((await plane.admin.getTenant(staff, t.tenant))!.deletingAt).toBe(deletingAt);
+  });
+
+  it('keeps asking while the control plane is down after the delete began, past any attempt limit, and lands once it answers', async () => {
+    const t = await team('owner', 'Team A');
+    let decided = false;
+    answers = (method, path) => {
+      const up = !decided;
+      if (method === 'POST' && path.endsWith('/delete')) decided = true;
+      return up;
+    };
     expect((await remove(t.tenant, 'Team A', 'owner')).status).toBe(200);
     // The members are out at once; the sweeper holds the rest.
     expect(await host.admin.listIdentityLinks(staff, t.tenant)).toEqual([]);
     expect([...roster]).toEqual([[t.dash, t.tenant]]);
     for (let i = 0; i < 8; i += 1) expect(await host.drainDue(t.tenant, t.dash)).toMatchObject({ retrying: 1, deadLettered: 0 });
-    expect(await statusOf(plane, t.tenant)).toBe('active');
+    expect(await plane.admin.listIdentityLinks(staff, t.tenant)).toHaveLength(1);
     answers = () => true;
     expect(await host.drainDue(t.tenant, t.dash)).toMatchObject({ delivered: 1 });
-    expect(await statusOf(plane, t.tenant)).toBe('deleting');
+    expect(await plane.admin.listIdentityLinks(staff, t.tenant)).toEqual([]);
     expect(await statusOf(host, t.tenant)).toBe('deleting');
     expect(roster.size).toBe(0);
   });
