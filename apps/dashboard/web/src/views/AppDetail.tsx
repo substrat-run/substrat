@@ -749,7 +749,7 @@ function OwnerSeatCard({ teamId, scopeId, seat, onClaimed, canClaim }: { teamId:
  * remembered against it rather than asked for (and 501'd) on every render (#1345).
  */
 /** K-63: what the team must do so this app's calls to its people master are admitted (`seat.peopleChoice`). */
-function peopleChoiceText(choice: 'ambiguous' | 'not-installed' | 'bound-unavailable' | 'unbound', master: string): string {
+function peopleChoiceText(choice: string, master: string): string {
   switch (choice) {
     case 'ambiguous':
       return `Your team has several installs of ${master}. Choose which one this app takes its people from on the Peers panel below.`;
@@ -757,7 +757,8 @@ function peopleChoiceText(choice: 'ambiguous' | 'not-installed' | 'bound-unavail
       return `Your team has no install of ${master}. Install it, then choose it on the Peers panel below.`;
     case 'bound-unavailable':
       return `The install of ${master} this app took its people from is gone. Choose another on the Peers panel below.`;
-    case 'unbound':
+    default:
+      // `unbound`, and a value a newer control plane adds (#2401).
       return `Nothing records which install of ${master} this app takes its people from yet. Choose it on the Peers panel below.`;
   }
 }

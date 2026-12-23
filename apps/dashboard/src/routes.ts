@@ -1781,7 +1781,8 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/app-owner-seat': {
     summary: "The owner seat of one of this team's app scopes",
     input: z.object({ scopeId: z.string().min(1) }),
-    output: ownerSeat.extend({ state: z.string() }),
+    // #2401: `peopleChoice` is the plane's vocabulary (K-63), so a string here; the page reads unknown values as a choice owed.
+    output: ownerSeat.extend({ state: z.string(), peopleChoice: z.string().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/owner-seat' },
   },
   'dashboard/app-owner-claim': {

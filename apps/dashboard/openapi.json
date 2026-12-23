@@ -3105,13 +3105,7 @@
                       "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
                     },
                     "peopleChoice": {
-                      "type": "string",
-                      "enum": [
-                        "ambiguous",
-                        "not-installed",
-                        "bound-unavailable",
-                        "unbound"
-                      ]
+                      "type": "string"
                     }
                   },
                   "required": [
