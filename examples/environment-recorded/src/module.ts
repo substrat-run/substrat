@@ -94,6 +94,7 @@ const bound = operationsFor(fixtureOperations)({
         status: r.status,
         attempts: r.attempts,
         orderId: field((r.payload as { event?: { payload?: unknown } } | null)?.event?.payload, 'orderId'),
+        requestId: field((r.payload as { event?: { payload?: unknown } } | null)?.event?.payload, 'requestId'),
         lastError: r.lastError,
         requestedAt: r.requestedAt,
         settledAt: r.settledAt,

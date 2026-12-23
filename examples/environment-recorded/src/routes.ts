@@ -4,9 +4,9 @@
  *
  * `POST /api/fixture/connect` stores this scope's own WooCommerce connection with an invented key for
  * an invented store (`https://shop.invalid`), binds it to this scope, and keeps its id for the requests
- * the scope makes. Where the environment holds a recording for `woocommerce`, the platform stores the
- * key unchecked and no call is made with it; where it does not, the same call is refused the same way a
- * request is. Nothing here is a real account, and no value is typed in.
+ * the scope makes. Press it while the environment holds a recording for `woocommerce` (README step 6): the platform then
+ * stores the key unchecked and asks the store nothing. With none it would ask the store which account the key
+ * is for, and `shop.invalid` cannot answer. Nothing here is a real account, and no value is typed in.
  *
  * Both up-calls (`/internal/connections/upsert`, `/internal/connections/bind`) carry the platform
  * credential the deployment is handed, and answer the control plane's status and body as they came. This

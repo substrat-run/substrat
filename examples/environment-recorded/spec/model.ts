@@ -29,6 +29,8 @@ export const completeRequest = z.object({
   status: z.string(),
   attempts: z.number(),
   orderId: z.string().nullable(),
+  /** The id `fixture/complete-order` answered, so a page can tell its own request from an earlier one. */
+  requestId: z.string().nullable(),
   /** The refusal or the last transient failure, as the platform settled it. */
   lastError: z.string().nullable(),
   requestedAt: z.string(),

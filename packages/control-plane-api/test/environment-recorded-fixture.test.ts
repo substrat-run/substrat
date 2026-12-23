@@ -18,6 +18,7 @@ import {
 import {
   connectionId,
   connectorRecording,
+  type ConnectorRecording,
   moduleManifest,
   permissionKey,
   platformActorId,
@@ -40,7 +41,20 @@ import {
   woocommerceOrderCompleteRequested,
   woocommerceRequestedConnection,
 } from '@substrat-run/connector-woocommerce';
-import { connectorDispatchHandler, drainScopePlatformRequests, keyedBindings, keyedDispatch, type KeyedConnectorSpec, type VerticalClient } from '../src/index.js';
+import {
+  connectionBindingOptions,
+  connectorDispatchHandler,
+  drainScopePlatformRequests,
+  keyedBindings,
+  keyedDispatch,
+  relayConnectionBind,
+  relayConnectionUpsert,
+  type ConnectionBindingRelayOptions,
+  type KeyedConnectorSpec,
+  type VerticalClient,
+} from '../src/index.js';
+import type { ConnectionBinder } from '@substrat-run/kernel';
+import { heldVersion } from './held-manifest.js';
 
 /**
  * `examples/environment-recorded` (D-93 Q4): the proof a person runs on a deployed TEST, run here as far
@@ -77,13 +91,14 @@ describe("a recorded connection answers a connector call from its environment's 
   let landed: { scopeId: string; change: CommerceChange }[];
   /** The store the recording was made against, and the one a call would reach if anything were sent. */
   let store: WooCommerceMock;
+  let versionId: string;
   const envs = new Map<string, { scope: ScopeId; connection: ConnectionId }>();
 
   /** The store: one processing order, 10, as the recording's author's store held it. Invented data. */
   const shop = () => {
     const mock = new WooCommerceMock({ storeUrl: `https://${STORE}`, consumerKey: 'ck_invented', consumerSecret: 'cs_invented' });
     const when = '2026-11-02T10:00:00';
-    const address = { first_name: 'Ada', last_name: 'Example', company: '', address_1: 'Storgatan 1', address_2: '', city: 'Umeå', state: '', postcode: '903 26', country: 'SE' };
+    const address = { first_name: 'Ada', last_name: 'Example', company: '', address_1: 'Exempelvägen 0', address_2: '', city: 'Ingenstans', state: '', postcode: '000 00', country: 'SE' };
     mock.orders.push({
       id: 10, number: '10', status: 'processing', currency: 'SEK', prices_include_tax: true, discount_total: '0.00', shipping_total: '0.00',
       total: '10.00', total_tax: '2.00', customer_id: 7, customer_note: '', billing: { ...address, email: 'ada@example.invalid', phone: '' }, shipping: address,
@@ -140,25 +155,60 @@ describe("a recorded connection answers a connector call from its environment's 
     return pending.map((p) => settled.get(p.id));
   };
 
-  /** What `substrat preview create --tag <name> --ttl none` and `environment add <name>` leave, effects chosen. */
-  const environment = async (name: string) => {
+  const person = principalId.parse(ulid());
+  const wooBindings = keyedBindings('woocommerce');
+  type Target = Parameters<typeof wooBindings.bind>[2];
+  const binder: ConnectionBinder = {
+    list: (h, row) => wooBindings.list(h, row.id),
+    bind: (h, row, target) => wooBindings.bind(h, row, target as Target),
+    bindBeforeGrant: (h, row, target) => wooBindings.bind(h, row, { ...(target as Target), grantPreflighted: true }),
+    options: (raw, current) => {
+      const schema = connectionBindingOptions('woocommerce');
+      return schema.parse({ ...(current ? schema.strip().parse(current) : {}), ...(raw ?? {}) });
+    },
+    unbind: (h, row, s) => wooBindings.unbind(h, row.id, s),
+  };
+  const landings = (): ConnectionBindingRelayOptions['landings'] => ({
+    read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
+    binders: { woocommerce: binder },
+  });
+  /** The provider is never asked: a store the key is for is `shop.invalid`, which cannot answer. */
+  const asks = () => {
+    throw new Error('the provider was asked');
+  };
+
+  /**
+   * What `substrat preview create --tag <name> --ttl none` and `environment add <name>` leave, then the
+   * README's step 4 (effects), 5 (the recording, given to every environment) and the route's two calls:
+   * `/internal/connections/upsert` and `/internal/connections/bind`, through the same relays, with the
+   * provider's own check and account lookup set to throw so a call to the store would fail the case.
+   */
+  const environment = async (name: string, recording: ConnectorRecording) => {
     const scope = scopeId.parse(ulid());
     await host.provisionScope(actor, {
       tenantId: t, scopeId: scope, vertical: SLUG, kind: 'preview', slug: previewScopeSlug(SLUG, name), forkedFrom: install, forkedAt: new Date().toISOString(),
     });
     await host.admin.activateScope(actor, t, scope);
+    await host.admin.bindScopeVersion(actor, t, scope, versionId);
     await host.admin.defineEnvironment(actor, { tenantId: t, vertical: SLUG, name });
     await host.admin.setEnvironmentEffects(actor, { tenantId: t, vertical: SLUG, name }, 'recorded-connections');
-    // The scope's own connection, stored with the fixture's invented key, granted the landing key and bound on request.
-    const id = connectionId.parse(ulid());
-    await host.admin.createConnection(actor, {
-      id, tenantId: t, vertical: SLUG, provider: 'woocommerce', label: name, secret: store.secret, externalAccountRef: STORE, ownerScopeId: scope,
-    });
-    await host.admin.grantToConnection(actor, { connectionId: id, permission: RECORD, node: { tenantId: t, scopeId: scope }, grantedBy: actor });
-    await bindings.bind(host, { id, externalAccountRef: STORE, ownerScopeId: scope }, { tenantId: t, scopeId: scope, vertical: SLUG, operation: OPERATION, permission: RECORD });
-    envs.set(name, { scope, connection: id });
+    await host.admin.setEnvironmentConnectorRecording(actor, { tenantId: t, vertical: SLUG, name }, 'woocommerce', recording);
+    const made = await relayConnectionUpsert(
+      host,
+      actor,
+      { tenantId: t, scopeId: scope, provider: 'woocommerce', label: 'environment-recorded fixture', secret: store.secret, externalAccountRef: STORE, createdBy: person, owner: 'scope' },
+      {
+        probeCandidate: asks,
+        prepareCandidate: () => asks,
+        accountFromProbe: (p) => p === 'woocommerce',
+        scopeOwned: { proven: true, scopeOwnable: (p) => p === 'woocommerce', readLandings: landings().read },
+      },
+    );
+    await relayConnectionBind(host, actor, { tenantId: t, scopeId: scope, connectionId: made.connectionId, boundBy: person }, { proven: true, landings: landings() });
+    envs.set(name, { scope, connection: made.connectionId });
     return envs.get(name)!;
   };
+  const recordingOf = () => connectorRecording.parse(JSON.parse(readFileSync(recordingFile, 'utf8')));
 
   const into = (s: ScopeId) => landed.filter((l) => l.scopeId === s).map((l) => l.change);
 
@@ -188,6 +238,21 @@ describe("a recorded connection answers a connector call from its environment's 
     await host.admin.registerVertical(actor, { slug: SLUG, name: 'Environment recorded', source: 'builtin' });
     await host.provisionScope(actor, { tenantId: t, scopeId: install, vertical: SLUG });
     await host.admin.activateScope(actor, t, install);
+    // The version the fixture pushes declares the WooCommerce landing, on request (src/module.ts).
+    versionId = ulid();
+    await host.admin.publishVersion(actor, await heldVersion({
+      id: versionId, verticalSlug: SLUG, version: `1.0.${versionId.toLowerCase()}`, manifestDigest: `m-${versionId}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+      manifestJson: JSON.stringify({
+        registry: {
+          permissions: [{ key: RECORD, description: 'land a store record', declaredBy: ['@fixture/environment-recorded'] }],
+          roles: [],
+          entityGrants: [],
+          connections: [{ provider: 'woocommerce', operation: OPERATION, permission: RECORD, bind: 'on-request', declaredBy: ['@fixture/environment-recorded'] }],
+        },
+      }),
+    }));
+    await host.admin.admitVersion(actor, versionId);
+    await host.admin.bindScopeVersion(actor, t, install, versionId);
   });
 
   afterEach(async () => {
@@ -197,7 +262,8 @@ describe("a recorded connection answers a connector call from its environment's 
 
   it('the checked-in recording is what the store connector makes of a completion, scrubbed (the file a person sets is not hand-edited)', async () => {
     // Recorded as `substrat dev --connectors record` records: against the mock store, then scrubbed.
-    const a = await environment('answered');
+    // Connected under an empty recording, then recorded against the store as the connector's own writes go.
+    const a = await environment('answered', connectorRecording.parse({ version: 1, scrubbed: true, calls: [] }));
     await host.admin.setEnvironmentEffects(actor, { tenantId: t, vertical: SLUG, name: 'answered' }, 'own-connections');
     const keep: FetchLike = async (input, init) => {
       const answer = await store.fetch(input, init);
@@ -223,11 +289,13 @@ describe("a recorded connection answers a connector call from its environment's 
     expect(JSON.parse(readFileSync(recordingFile, 'utf8'))).toEqual(JSON.parse(JSON.stringify(fresh)));
   });
 
-  it('answers the request in the environment that holds the recording, and refuses it in the one that holds none, sending nothing in either', async () => {
-    const a = await environment('answered');
-    const b = await environment('refused');
-    // What `substrat environment connector-recording answered woocommerce recordings/woocommerce.json` stores.
-    await host.admin.setEnvironmentConnectorRecording(actor, { tenantId: t, vertical: SLUG, name: 'answered' }, 'woocommerce', connectorRecording.parse(JSON.parse(readFileSync(recordingFile, 'utf8'))));
+  it('answers the request in the environment that holds the recording, and refuses it in the one that holds none, sending nothing in either, after the steps the README gives', async () => {
+    // README steps 4 to 6: both environments are connected while they hold the recording (the relay asks the
+    // store nothing then), and the one that is to refuse has it taken away afterwards, leaving its connection.
+    const a = await environment('answered', recordingOf());
+    const b = await environment('refused', recordingOf());
+    expect(await host.admin.setEnvironmentConnectorRecording(actor, { tenantId: t, vertical: SLUG, name: 'refused' }, 'woocommerce', null)).toMatchObject({ changed: true, had: true });
+    expect((await host.admin.listConnections(actor, { tenantId: t, vertical: SLUG, ownerScopeId: b.scope })).map((c) => c.id)).toEqual([b.connection]);
     expect(await host.admin.connectionReach(actor, t, a.scope)).toBe('own');
     expect(store.requests).toEqual([]);
 

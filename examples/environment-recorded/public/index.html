@@ -70,13 +70,15 @@
       const a = await call('GET', '/api/requests');
       if (a.status !== 200 || !a.json) return ['out-requests', 'Not read (' + a.status + '): ' + said(a)];
       const lines = a.json.requests.map((r) =>
-        'order ' + r.orderId + ': ' + (r.status === 'done' ? 'ANSWERED from the recording' : r.status === 'failed' ? 'REFUSED: ' + r.lastError : r.status + (r.lastError ? ' (' + r.lastError + ')' : '')));
+        'order ' + r.orderId + (r.requestId === mine ? ' (the one you just asked for)' : '') + ': ' + (r.status === 'done' ? 'ANSWERED (done: the store is shop.invalid, so only the recording could answer)' : r.status === 'failed' ? 'REFUSED: ' + r.lastError : r.status + (r.lastError ? ' (' + r.lastError + ')' : '')));
       const landed = a.json.orders.map((o) => 'order ' + o.id + ' landed here, the store said "' + o.provider_status + '"');
       return ['out-requests', (lines.concat(landed).join('\n')) || 'No request yet.'];
     },
   };
+  let mine = null;
   async function complete(orderId) {
     const a = await call('POST', '/api/orders/complete', { orderId });
+    if (a.status === 200 && a.json) mine = a.json.requestId;
     return ['out-complete', a.status === 200 ? 'Asked for order ' + orderId + '. Read the requests in a moment.' : 'Not asked (' + a.status + '): ' + said(a)];
   }
   for (const b of document.querySelectorAll('button[data-call]')) {

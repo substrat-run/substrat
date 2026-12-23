@@ -46,24 +46,32 @@ Needs `ENVIRONMENT_RECORDED_CONNECTIONS=on` in the control plane (TEST sets it; 
 4. **Choose the same effects for both.**
    `substrat environment effects answered recorded-connections` and
    `substrat environment effects refused recorded-connections`.
-5. **Give one of them the recording.**
-   `substrat environment connector-recording answered woocommerce recordings/woocommerce.json`.
-   Give `refused` none.
-6. **Press, at each environment's preview address** (sign in there first: each preview has its own sign-in):
-   1. **Store connection**. Expect: *Stored and bound.* (in both: with a recording, or none, the key is stored
-      unchecked and no call is made with it).
-   2. **Complete order 10**, then **Read the requests** (press again if it still reads `pending`).
-   3. **Complete order 11**, then **Read the requests**.
+5. **Give both the recording**, for now:
+   `substrat environment connector-recording answered woocommerce recordings/woocommerce.json` and the same for
+   `refused`. An environment that holds a recording for the provider stores a connection's key unchecked and asks
+   the provider nothing; one that holds none asks the store which account the key belongs to (WooCommerce is
+   keyed on its store), and `shop.invalid` cannot answer, so that connect would be refused and stored nothing.
+6. **Connect, in a browser, at each environment's preview address** (sign in there first: each preview has its
+   own sign-in). Press **Store connection**. Expect *Stored and bound.* in both.
+7. **Take the recording off `refused`:**
+   `substrat environment connector-recording refused woocommerce --remove`. Its connection stays, and nothing
+   asks the store: the choice is still `recorded-connections`, so every call it makes is refused, as one with no
+   recording always is.
+8. **Press, in a browser, at each preview:** **Complete order 10**, then **Read the requests** (press again if
+   it still reads `pending`); then **Complete order 11** and **Read the requests**.
 
 ## What should show
 
 | Environment | Order 10 | Order 11 |
 |---|---|---|
 | `answered` (holds the recording) | `ANSWERED from the recording`, and `order 10 landed here, the store said "completed"` | `REFUSED: … has no recorded answer for …`: the recording has no order 11 |
-| `refused` (holds none) | `REFUSED: the environment 'refused' holds no recording for woocommerce, so a GET to shop.invalid is not sent anywhere. Give it a recording that has one (…)` | the same refusal |
+| `refused` (recording taken off in step 7) | `REFUSED: the environment 'refused' holds no recording for woocommerce, so a GET to shop.invalid is not sent anywhere. Give it a recording that has one (…)` | the same refusal |
 
-In neither environment was anything sent: the refusal names the method and host only, and `shop.invalid` has
-no address to answer. The platform's own **Test connection** is not used, since it would ask the provider.
+Nothing was sent in either environment, at any step. Connecting stored an unchecked key because each held a
+recording (step 5), and every later call was answered from the recording or refused by the platform: the refusal
+names the method and host only. A `done` request therefore means answered from the recording here, and only here:
+the store is `shop.invalid`, which cannot be reached, so nothing but a recording could have answered. The
+platform's **Test connection** is not used, since it would ask the provider.
 Production shows nothing new: the install is never given `recorded-connections`, and the connection and the landed
 orders above belong to the environments' scopes alone. Read the install's `GET /api/requests` to see it empty.
 
@@ -82,10 +90,11 @@ pushed only for this. Each environment's connection goes with its scope.
 
 ## What only a deployed run shows
 
-The local suite (`packages/control-plane-api/test/environment-recorded-fixture.test.ts`) runs the control plane's
-real routed dispatch and the connector's own code over a real SQLite host: two environments given
-`recorded-connections`, one with this recording and one with none, the same request answered in the first and
-refused in the second, and the mock store asserting it received nothing. It does **not** run what a push
-deploys: this app's module, routes and page, the sign-in, the control plane's HTTP doors the route calls
-(`/internal/connections/upsert` and `/bind`), the router, and the drain of the environment's own scope on
+The local suite (`packages/control-plane-api/test/environment-recorded-fixture.test.ts`) runs steps 4 to 8 in their
+order through the control plane's own connection relays (`relayConnectionUpsert`, `relayConnectionBind`, with the
+provider's check made to throw) and then the real routed dispatch and the connector's own code over a SQLite host:
+the same request answered in the first environment and refused in the second, and the mock store asserting it
+received nothing. It does **not** run what a push
+deploys: this app's module, routes and page, the sign-in, the HTTP doors the route calls
+(`/internal/connections/upsert` and `/bind`, whose logic the suite does run), the router, and the drain of the environment's own scope on
 TEST. Those are what the steps above show.
