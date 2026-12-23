@@ -13,6 +13,7 @@ import {
   type PermissionTupleRow,
   type ScopeTupleReader,
   type TenantDirectoryReader,
+  type DeclaredRoleSource,
   withoutTenantRoles,
 } from '@substrat-run/kernel';
 
@@ -52,6 +53,12 @@ export interface CheckerDeps {
    * unfiltered. Asked per read.
    */
   ownRoles?: () => boolean;
+  /**
+   * K-82, #1343 phase 2b: role definitions declared in the host's code, read in place of the stored
+   * ones by a check inside a scope while `active()` answers true (`declaredRoleSource`). A check at
+   * the tenant node reads the stored definitions.
+   */
+  declaredRoles?: DeclaredRoleSource;
 }
 
 const TUPLE_COLUMNS = 'subject, relation, object, expires_at, revoked_at';
@@ -151,14 +158,17 @@ export function createTupleChecker(deps: CheckerDeps): PermissionChecker {
     return db ? scopeReader(db) : undefined;
   };
   const atTenant = createTupleEvaluator({ ...tenant, scopeFor });
-  if (!deps.ownRoles) return atTenant;
-  const ownRoles = deps.ownRoles;
+  if (!deps.ownRoles && !deps.declaredRoles) return atTenant;
+  const ownRoles = deps.ownRoles ?? (() => false);
+  const declared = deps.declaredRoles;
   const reader: PermissionTupleReader = {
     ...tenant,
     tenantTuples: (tenantId, subject, relationPrefix) => {
       const rows = tenant.tenantTuples(tenantId, subject, relationPrefix);
       return ownRoles() ? withoutTenantRoles(rows) : rows;
     },
+    // #1343 2b: inside a scope, the host's declared definition, whatever the stored row says.
+    getRole: (tenantId, key) => (declared?.active() ? declared.role(key) : tenant.getRole(tenantId, key)),
     scopeFor,
   };
   // K-82: the filter is for a check inside a scope; at the tenant node its roles are its own.

@@ -1,4 +1,4 @@
-import type { EntityGrantShape } from '@substrat-run/contracts';
+import type { EntityGrantShape, RoleDefinition } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -151,6 +151,7 @@ import {
   applyScopeMembershipIn,
   scopeMembershipStateIn,
   withoutTenantRoles,
+  declaredRoleSource,
   scopeMembershipTakenIn,
   byCheckedNode,
   EXECUTOR_OWED_LIMIT,
@@ -2451,6 +2452,14 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * scope's admin log, and a take raises the person's removal fence to that event's id. A function
    * of the object's env, read at each write, so a switch in env can turn it on and off. Absent, or
    * answering false, nothing is recorded, exactly as before.
+   *
+   * K-82, #1343 phase 2b: `declaredRoles` makes a check inside this scope resolve a role against the
+   * definitions the code declares (`roles`) rather than the stored ones, while `when` answers true (a
+   * function of the object's env, read at each check; omitted, always). A check at the tenant node
+   * still reads the stored definition. Who holds a role is read where it was, so a removal takes
+   * effect as before, and a role door's bound at the scope reads the same definition. Judged at
+   * definition with `defineRole`'s reserved-key rule, against the modules `permissions` lists and the
+   * class registers. Absent: stored definitions, exactly as before.
    */
   options: {
     permissions?: DeclaredPermissions;
@@ -2458,6 +2467,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
     personProfiles?: ScopePersonProfiles<E>;
     facetMoveWake?: FacetMoveWakeOptions;
     ownRoles?: boolean | ((env: E) => boolean);
+    declaredRoles?: { roles: readonly RoleDefinition[]; when?: boolean | ((env: E) => boolean) };
   } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
@@ -2470,6 +2480,14 @@ export function defineScopeDO<E = ScopeDoEnv>(
       ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
       ...(options.facetMoveWake === undefined ? {} : { facetMoveWake: options.facetMoveWake }),
       ...(options.ownRoles === undefined ? {} : { ownRoles: ownRolesOf(options.ownRoles) }),
+      ...(options.declaredRoles === undefined
+        ? {}
+        : {
+            declaredRoles: {
+              roles: options.declaredRoles.roles,
+              when: ownRolesOf(options.declaredRoles.when ?? true),
+            },
+          }),
     },
     'object',
   );
@@ -2532,6 +2550,8 @@ function scopeClass(
     facetMoveWake?: FacetMoveWakeOptions;
     /** K-82: whether this scope's roles are its own, read from the object's env at each write. */
     ownRoles?: (env: ScopeDoEnv) => boolean;
+    /** #1343 2b: the declared role definitions a check inside the scope reads while `when` answers true. */
+    declaredRoles?: { roles: readonly RoleDefinition[]; when: (env: ScopeDoEnv) => boolean };
   },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
@@ -2539,6 +2559,10 @@ function scopeClass(
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
+  // #1343 2b: judged once, at the worker's first import, as `defineRole` judges a stored definition.
+  const declaredRoles = options.declaredRoles
+    ? declaredRoleSource(options.declaredRoles.roles, reservedByListedAndRegistered(options.permissions, modules), () => true)
+    : undefined;
   // #3488: the sender's delivery declarations by type, which every handoff reads. Two modules
   // declaring one type differently fail here, at the worker's first import.
   const senders = senderDeliveryOf(modules.map((m) => m.manifest));
@@ -15436,7 +15460,12 @@ function scopeClass(
           // A directory RPC answers a workerd RPC promise, which is not an `instanceof Promise`.
           return Array.isArray(rows) ? withoutTenantRoles(rows) : Promise.resolve(rows).then(withoutTenantRoles);
         },
-        getRole: (tenantId, key) => pick().getRole(tenantId, key),
+        // #1343 2b: inside the scope, the declared definition while its switch is on; never the
+        // stored row, so no stored definition widens or narrows a role here.
+        getRole: (tenantId, key) =>
+          tenantRoles !== 'keep' && declaredRoles && options.declaredRoles!.when(this.env)
+            ? Promise.resolve(declaredRoles.role(key))
+            : pick().getRole(tenantId, key),
         listEntitlements: (tenantId) => pick().listEntitlements(tenantId),
       };
     }
@@ -15806,3 +15835,13 @@ type UntabledTenantArg<T> = {
 
 /** Holds when both are `never`; either names the offender in its error. */
 type CallTenantArgsAre<Misplaced extends never, Untabled extends never> = [Misplaced, Untabled];
+
+/** #1343 2b: every key a listed or a registered module reserves, which declared roles are judged against. */
+function reservedByListedAndRegistered(
+  permissions: DeclaredPermissions | undefined,
+  modules: readonly { manifest: Parameters<typeof noteReservedKeys>[1] }[],
+): Set<string> {
+  const reserved = new Set<string>();
+  for (const m of [...(permissions?.modules ?? []), ...modules]) noteReservedKeys(reserved, m.manifest);
+  return reserved;
+}

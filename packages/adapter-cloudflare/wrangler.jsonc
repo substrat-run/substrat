@@ -59,6 +59,8 @@
       { "name": "SIGNALS_SCOPE", "class_name": "SignalsScopeDO" },
       // K-82: the contract-test scope with its roles declared its own (scope-membership suite).
       { "name": "OWN_ROLES_SCOPE", "class_name": "OwnRolesScopeDO" },
+      // #1343 2b: the same scope reading its role definitions from code behind a switch (declared-roles suite).
+      { "name": "DECLARED_ROLES_SCOPE", "class_name": "DeclaredRolesScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -395,6 +397,10 @@
     {
       "tag": "v52",
       "new_sqlite_classes": ["AppInstallIndexDO"]
+    },
+    {
+      "tag": "v53",
+      "new_sqlite_classes": ["DeclaredRolesScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

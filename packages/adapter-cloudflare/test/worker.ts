@@ -53,6 +53,7 @@ import {
   type RelayTestNetwork,
   STORE_PROOF_TEST_KEYS,
   READ_SIGNALS_SUITE_LIMITS,
+  DECLARED_ROLES_FIXTURE,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -340,6 +341,30 @@ const OwnRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string }>(contract
 export class OwnRolesScopeDO extends OwnRolesBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
     super(ctx, { ...env, OWN_ROLES: 'on' } as ScopeDoEnv);
+  }
+}
+
+/**
+ * #1343 2b: the own-roles scope class reading `DECLARED_ROLES_FIXTURE` while its switch is on. The
+ * switch is read from env on every check, as a deployed one is; here env answers from a flag the
+ * declared-roles suite sets in this isolate (`globalThis.__declaredRolesSwitch`: an entry exports only
+ * functions and classes), so one scope can be switched off and on again.
+ */
+const declaredRolesSwitch = ((globalThis as { __declaredRolesSwitch?: { on: boolean } }).__declaredRolesSwitch ??= { on: true });
+const DeclaredRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string; DECLARED_ROLES?: string }>(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  ownRoles: (env) => env.OWN_ROLES === 'on',
+  declaredRoles: { roles: DECLARED_ROLES_FIXTURE, when: (env) => env.DECLARED_ROLES === 'on' },
+});
+export class DeclaredRolesScopeDO extends DeclaredRolesBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+    super(ctx, {
+      ...env,
+      OWN_ROLES: 'on',
+      get DECLARED_ROLES() {
+        return declaredRolesSwitch.on ? 'on' : 'off';
+      },
+    } as ScopeDoEnv);
   }
 }
 

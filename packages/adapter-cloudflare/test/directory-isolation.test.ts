@@ -64,6 +64,8 @@ const SHARED_SCOPES = [
   'OWN_PARENT_SCOPE',
   // K-82: scopes whose roles are their own (scope-membership suite in contract-hosts.test.ts) — the worker's own directory.
   'OWN_ROLES_SCOPE',
+  // #1343 2b: the same, reading role definitions from code (declared-roles suite in contract-hosts.test.ts) — the worker's own directory.
+  'DECLARED_ROLES_SCOPE',
   // K-69: scopes whose ordinary schedules run from their own alarm (cadence-due.test.ts) — CP-less as well.
   'CADENCE_DUE_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.

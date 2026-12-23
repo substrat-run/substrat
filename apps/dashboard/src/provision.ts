@@ -78,6 +78,19 @@ export const ROLES: RoleDefinition[] = Object.entries(MEMBER_ROLES).map(([key, p
 }));
 
 /**
+ * K-82, #1343 phase 2b: the role definitions the dashboard scope reads from this code instead of the
+ * directory's stored rows, while `DASHBOARD_SCOPE_ROLE_DEFINITIONS` is `'on'` in the scope object's env
+ * (read at every check, so turning it off needs no redeploy of the objects). Only the definitions
+ * move: who holds a role is read where it was, so a removal takes effect exactly as before. A check
+ * at the tenant node, and every directory unit, keeps the stored rows, which `reconcileRoles` keeps
+ * equal to `ROLES`. Off, or absent: the stored rows, exactly as before.
+ */
+export const DECLARED_ROLES = {
+  roles: ROLES,
+  when: (env: { DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string }): boolean => env.DASHBOARD_SCOPE_ROLE_DEFINITIONS === 'on',
+};
+
+/**
  * The single typed source for this vertical's permission surface — what the permission
  * checkpoint and `substrat push` read (discovered via `package.json` `substrat.permissions`).
  * No entity-narrowed grants: dashboard authority is role-based (team roles at the tenant node).
