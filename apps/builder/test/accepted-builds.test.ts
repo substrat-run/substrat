@@ -567,7 +567,7 @@ describe('the agent runs accepted builds from its alarm', () => {
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {
-		expect(agent).toMatch(/if \(!release\.ok\) \{\s*void this\.#flushCheckRuns\(\);\s*return 'finished';\s*\}\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
+		expect(agent).toMatch(/if \(!release\.ok\) \{\s*\/\/[^\n]*\s*await dropRelease\(this\.ctx\.storage, build\.buildId\);\s*void this\.#flushCheckRuns\(\);\s*return 'finished';\s*\}\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
 		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*await log\.finish\('built'\);/);
 		// A given-up build drops what it kept.
 		expect(agent).toMatch(/async #abandonAccepted\(build: AcceptedBuild, reason: AbandonReason\): Promise<void> \{\s*await dropRelease\(this\.ctx\.storage, build\.buildId\);/);

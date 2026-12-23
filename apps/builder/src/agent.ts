@@ -231,6 +231,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
+					// A start lost while it kept its release leaves one, a scope builder's login in it (#4443).
+					await dropRelease(this.ctx.storage, build.buildId);
 					void this.#flushCheckRuns();
 					return 'finished';
 				}
