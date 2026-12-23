@@ -8,7 +8,7 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { platformCallRefusalFor, type DeploymentValues } from '../src/relay-caller.js';
+import { ownValuesHolderAt, platformCallRefusalFor, type DeploymentValues } from '../src/relay-caller.js';
 import { upCallLineOf } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -575,6 +575,11 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(reads).toEqual({ held: 2, scope: 2 });
       for (let i = 0; i < 5; i++) expect((await call(`not-held-${i}`, t0 + 5_001 + i))?.status).toBe(403);
       expect(reads).toEqual({ held: 2, scope: 2 });
+      // K-58 step 7: the control plane's signer withholds the shared value only from a script this set
+      // names by its reference, read from the same window, with no read of its own.
+      expect(await ownValuesHolderAt(values, 'fresh-script', t0 + 5_010)).toEqual(fresh);
+      expect(await ownValuesHolderAt(values, 'unheld-script', t0 + 5_011)).toBeUndefined();
+      expect(reads).toEqual({ held: 2, scope: 2 });
     });
 
     // After the case above, whose window it moves past again.
@@ -592,6 +597,8 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(await call('late-value', t0)).toBeUndefined();
       expect((await call('another-value', t0 + 1))?.status).toBe(403);
       expect(reads.record).toBe(2);
+      // Nor is it proof for the signer: a script the cut set does not name keeps the shared value.
+      expect(await ownValuesHolderAt(values, script.deploymentRef, t0 + 2)).toBeUndefined();
     });
   });
 });

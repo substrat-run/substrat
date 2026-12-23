@@ -18,7 +18,7 @@
  * here and its object is sent untouched. Whether the bytes that arrived are the ones sent is the
  * client's to check against the record the deployment answers with (`connectorUploadAttachment`).
  */
-import { ULID_PATTERN, type Scope } from '@substrat-run/contracts';
+import { PLATFORM_SECRET_HEADER, ULID_PATTERN, type Scope } from '@substrat-run/contracts';
 import { ulidTime } from '@substrat-run/kernel';
 import {
   wireSignerOf,
@@ -44,6 +44,13 @@ export interface PlatformWireSettings {
     readonly now?: () => number;
     readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
   };
+  /**
+   * K-58 step 7, the signer's `legacy` flag for this one deployment: asked once per call, and when it
+   * answers true the call goes on the envelope alone, without the shared platform credential. A call
+   * that cannot then be signed (the `sign` flag off, a streamed call to an unsigned route) is refused and
+   * never sent with neither. Absent, every call keeps the credential its caller gave it.
+   */
+  readonly withhold?: () => Promise<boolean>;
 }
 
 /**
@@ -337,8 +344,18 @@ const sleepUnlessAborted = (ms: number, signal: AbortSignal | undefined): Promis
 export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch, on?: ClientScope | null): typeof fetch {
   const signer = wireSignerOf(settings);
   const streamSigner = wireStreamSignerOf(settings);
-  if (!signer) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
+  const withheld = async (): Promise<boolean> => (settings.withhold ? settings.withhold() : false);
+  if (!signer) {
+    if (!settings.withhold) return send;
+    return (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (await withheld()) {
+        log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason: 'unsigned' }));
+        throw new PlatformWireVersionRefused('unsigned');
+      }
+      return send(input, init);
+    }) as typeof fetch;
+  }
   const { delaysMs: delays = FAULT_RESEND_DELAYS_MS, now = Date.now, sleep = sleepUnlessAborted } = settings.resend ?? {};
   const freshUntil = freshScriptUntil(aud);
   const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
@@ -350,9 +367,10 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   // K-66's `(platform, call)` row: no caller, the actor `platform`.
   const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, actor: 'platform' };
   /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
-  const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>) => {
+  const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>, withhold: boolean) => {
     if (!streamSigner) return refuse('unsigned');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (withhold) headers.delete(PLATFORM_SECRET_HEADER);
     const header = headers.get(to.call.header);
     const bound = streamedCallBinding(header);
     const result =
@@ -365,16 +383,21 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
     return send(input, { ...init, headers });
   };
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const withhold = await withheld();
     if (streamed(input, init)) {
       const to = streamCallOf(input, init);
-      if (to) return sendStream(input, init, to);
+      if (to) return sendStream(input, init, to, withhold);
+      // A listed route goes unsigned by design, so on the legacy credential alone: never to a deployment it is withheld from.
+      if (withhold) refuse('withheld-unsigned');
       if (listedStream(input, init)) count('skipped', 'stream');
       else refuse('stream-unlisted');
       return send(input, init);
     }
     const signedSend = async (resent: boolean) => {
       // Built from the caller's arguments each time: a body that is not a stream can be read again.
-      const result = await signer(new Request(input, init), claims, (request, body) => platformCallScope(request, body, on));
+      const unsigned = new Request(input, init);
+      if (withhold) unsigned.headers.delete(PLATFORM_SECRET_HEADER);
+      const result = await signer(unsigned, claims, (request, body) => platformCallScope(request, body, on));
       count(result.outcome, result.outcome === 'failed' ? result.reason : undefined, resent);
       if (result.outcome === 'failed') refuse(result.reason);
       return send(result.request);

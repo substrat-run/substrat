@@ -406,7 +406,11 @@ app its own value in their place. Unset or `off`, the router sends what it sent 
 cannot read withholds nothing. A route or call the router cannot sign (`WIRE_SIGN` off, no key) to an
 app it names is refused (503, `wire-sign-refused` on a call) and nothing is sent: never a request with
 neither credential. A binding outside the dispatch namespace has no entry and keeps its legacy headers.
-The control plane's own calls to a deployment are not covered yet, and still carry the shared platform value.
+The control plane's `WIRE_LEGACY_WITHHOLD` (same values, a control plane setting) does the same for every
+call it makes to a deployment, with one more guard: it withholds the shared platform value only from a
+script whose record holds a platform value of its own (the held digests the relay's check reads, at most
+once a minute per isolate). A script the set does not name, or a set cut at its page cap, keeps the
+shared value. With signing off, such a call is refused and not sent (`wire-sign-refused`, `unsigned`).
 
 - **Before naming an app**, `WIRE_CREDENTIAL_WITHDRAW` must have reached every script of it that the
   router can reach (its serving script, each version an install, a preview or an environment runs,
@@ -414,7 +418,8 @@ The control plane's own calls to a deployment are not covered yet, and still car
   report. A script still on the shared values, or given no lists, is handed a request with no legacy
   node and refuses it.
 - **Check it:** the app answers as before, and its `wire` lines read `signed-accepted` with
-  `legacy: absent` where they read `legacy: invalid` before.
+  `legacy: absent` where they read `legacy: invalid` before. Set it on the router and the control plane
+  separately: each reads its own.
 - **A public request to the app's internal paths** (which the router never signs) is answered 503 by
   the router while the app is named, rather than reaching the app.
 - **Revert:** set it back (or delete it). It is read on every request, so nothing is re-pushed.

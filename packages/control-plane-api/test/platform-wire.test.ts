@@ -601,6 +601,48 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     return { fetch, lines, handed };
   }
 
+  describe('K-58 step 7, withheld: a call goes on the envelope alone, never with neither', () => {
+    /** A script the withdrawal gave a platform value of its own, in `dual`. */
+    const own = () => ({ ...deploymentEnv('dual'), CALL_SECRET: 'own-platform-value' });
+    const sentThrough = (fetch: typeof globalThis.fetch) => {
+      const sent: Request[] = [];
+      const through = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        sent.push(request.clone());
+        return fetch(request);
+      }) as typeof globalThis.fetch;
+      return { through, sent };
+    };
+
+    it('withheld: no shared value leaves, the entry admits on the envelope and hands the app its own value', async () => {
+      const d = deployment(own(), () => ({ claim: () => true }));
+      const { through, sent } = sentThrough(d.fetch);
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, withhold: async () => true }, AUD, through);
+      await new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S);
+      expect(sent[0]!.headers.get('x-substrat-platform')).toBeNull();
+      expect(sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
+      expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', legacy: 'absent' })]);
+      expect(d.handed[0]!.headers.get('x-substrat-platform')).toBe('own-platform-value');
+    });
+
+    it('not withheld: the shared value still goes beside the envelope, as before', async () => {
+      const d = deployment(own(), () => ({ claim: () => true }));
+      const { through, sent } = sentThrough(d.fetch);
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, withhold: async () => false }, AUD, through);
+      await new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S);
+      expect(sent[0]!.headers.get('x-substrat-platform')).toBe(SECRET);
+    });
+
+    it('withheld with signing off: refused, and nothing is sent', async () => {
+      const send = recorder();
+      const lines: string[] = [];
+      const fetch = platformSignedFetch({ sign: 'off', key: active.privateKey, withhold: async () => true, log: (l) => lines.push(l) }, AUD, send.fetch);
+      await expect(new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S)).rejects.toThrow();
+      expect(send.sent).toEqual([]);
+      expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'unsigned' }]);
+    });
+  });
+
   it('signed-only: the streamed upload is admitted on its envelope alone, its nonce spent in the scope its metadata names', async () => {
     const claimed: string[] = [];
     const d = deployment(deploymentEnv('signed-only'), (_e, scope) => ({ claim: () => (claimed.push(scope), true) }));

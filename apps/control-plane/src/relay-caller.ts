@@ -139,6 +139,17 @@ function heldDigests(values: DeploymentValues, nowMs: number, missed = false): P
 }
 
 /**
+ * K-58 step 7: the script `deploymentRef` names, when the held set says it holds a platform value of its
+ * own, from the same per-isolate read the relay's check makes. `undefined` for any other script, and for
+ * one a set cut at its page cap did not reach: a caller that withholds the shared credential only from a
+ * script found here never withholds it from one that still verifies the shared one.
+ */
+export async function ownValuesHolderAt(values: DeploymentValues, deploymentRef: string, nowMs: number = Date.now()): Promise<DeploymentScript | undefined> {
+  for (const script of (await heldDigests(values, nowMs)).values()) if (script.deploymentRef === deploymentRef) return script;
+  return undefined;
+}
+
+/**
  * The relay's platform check with Q10's per-deployment values beside the shared credential.
  *
  * A version never rebuilt calls up with the shared credential under its old header. The owner's
