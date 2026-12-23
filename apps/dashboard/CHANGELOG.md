@@ -1,5 +1,15 @@
 # @substrat-run/dashboard
 
+## 0.57.10
+
+### Patch Changes
+
+- bdae967: An app that mounts its own sign-in can take back-channel logout: `receiveBackchannelLogout`, `sessionHasEnded` and the `EndedSessionsDO` store. A logout that could not be recorded is answered 503. The dashboard uses them, so a session ended at its issuer ends there too.
+- 67b6d53: A team that manages other tenants can no longer be deleted or reaped while any of them is not deleted; the refusal names them. No tenant can be created or un-deleted under a deleted manager.
+- 443afe8: A scope no longer keeps its own sweep reports for good. A report that has landed on the platform is deleted from the scope after seven days, a bounded batch at a time. Every other platform request is kept as before.
+- Updated dependencies [bdae967]
+  - @substrat-run/vertical-auth@0.52.0
+
 ## 0.57.9
 
 ### Patch Changes

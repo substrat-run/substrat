@@ -1,5 +1,13 @@
 # @substrat-run/vertical-host
 
+## 0.283.1
+
+### Patch Changes
+
+- 6e8969b: Routine dependency updates (`@babel/parser`, `@awesome.me/webawesome` 3.16, `ai` 7.1.15).
+- Updated dependencies [bdae967]
+  - @substrat-run/vertical-auth@0.52.0
+
 ## 0.283.0
 
 ### Patch Changes

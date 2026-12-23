@@ -1,5 +1,29 @@
 # @substrat-run/builder
 
+## 0.20.10
+
+### Patch Changes
+
+- 443afe8: A scope no longer keeps its own sweep reports for good. A report that has landed on the platform is deleted from the scope after seven days, a bounded batch at a time. Every other platform request is kept as before.
+- 6e8969b: Routine dependency updates (`@babel/parser`, `@awesome.me/webawesome` 3.16, `ai` 7.1.15).
+- b7d662f: The data-loss check before a push no longer stops at the first migration it cannot run on made-up rows. A JSON list column moved into rows with `json_each` is now checked; any other such migration is skipped and named, the ones after it are still checked, and the result stays INCOMPLETE.
+- Updated dependencies [67b6d53]
+- Updated dependencies [caceabf]
+- Updated dependencies [443afe8]
+- Updated dependencies [6e8969b]
+- Updated dependencies [b7d662f]
+- Updated dependencies [4c0fa16]
+  - @substrat-run/kernel@0.283.1
+  - @substrat-run/adapter-cloudflare@0.283.1
+  - @substrat-run/control-plane-api@0.283.1
+  - @substrat-run/cli@0.102.1
+  - @substrat-run/model-providers@0.6.60
+  - @substrat-run/contracts@0.274.2
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.59
+  - @substrat-run/builder-generator@0.12.95
+
 ## 0.20.9
 
 ### Patch Changes

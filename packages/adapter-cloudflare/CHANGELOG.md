@@ -1,5 +1,13 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.283.1
+
+### Patch Changes
+
+- 67b6d53: A team that manages other tenants can no longer be deleted or reaped while any of them is not deleted; the refusal names them. No tenant can be created or un-deleted under a deleted manager.
+- caceabf: The failure ledger is read by scope and operation through an index, so a lookup that finds nothing no longer reads every row. Existing directories build it on their next start. The scheduled pass looks up an expiring snapshot its deployment does not hold once a day instead of every fifteen minutes.
+- 443afe8: A scope no longer keeps its own sweep reports for good. A report that has landed on the platform is deleted from the scope after seven days, a bounded batch at a time. Every other platform request is kept as before.
+
 ## 0.283.0
 
 ### Patch Changes
