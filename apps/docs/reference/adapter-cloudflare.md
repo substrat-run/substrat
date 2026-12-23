@@ -118,6 +118,14 @@ pnpm add @substrat-run/adapter-cloudflare
   delivery broker. A generated entry opts in with `substrat.entry.scopes: "supervised"`. It is shown
   in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`
   switch is on (TEST), and production's refuses a push that declares either.
+- **An app's routes in an isolate of their own** — `loadRoutesFacet` loads an app's routes per
+  (release, tenant, app) with no network and two handles alone, each pinned to the tenant the router
+  asserted: `defineRoutesLiveDoor` for a live read and `defineRoutesDoor` for the rest of the door. The
+  app's door hooks run there too, through the `RoutesHooks` entrypoint (`defineRoutesHooks`), each
+  handed the scope the platform opened as an RPC target (`routesScopeTarget`). So does its sample
+  world's `build`, handed the world being seated (`routesWorldTarget`): an invoke as a persona seated
+  there, and a grant between two of them. A generated entry opts in with `substrat.entry.routesFacet`
+  beside supervised scopes; no environment ships it yet.
 - **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
