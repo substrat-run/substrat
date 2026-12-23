@@ -252,6 +252,7 @@ import {
   catalogScriptsOnDay,
   readCatalogScripts,
   listDispatchScripts,
+  listAllDispatchScripts,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
@@ -8520,6 +8521,9 @@ export default {
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
+        ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
+          ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
+          : {}),
         // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
