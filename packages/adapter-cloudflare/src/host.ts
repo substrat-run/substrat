@@ -14197,6 +14197,7 @@ export class CloudflareScopeHost implements ScopeHost {
           elapsed_ms: l.elapsedMs,
           unit: l.unit ?? null,
           quantity: l.quantity ?? null,
+          list_usd_per_1t_units: l.listUsdPer1TUnits ?? null,
         });
       },
       listModelUsage: async (actor, filter?: ModelUsageFilter): Promise<ModelUsageEntry[]> => {
@@ -17456,6 +17457,7 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
     elapsedMs: r.elapsed_ms,
     unit: r.unit ?? null,
     quantity: r.quantity ?? null,
+    listUsdPer1TUnits: r.list_usd_per_1t_units ?? null,
   });
 }
 

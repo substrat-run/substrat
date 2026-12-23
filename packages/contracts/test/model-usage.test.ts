@@ -96,6 +96,21 @@ describe('modelUsageLine', () => {
     }
   });
 
+  it('takes the rate a unit line was priced at, and only one that prices the line at its listUsd (#4724)', () => {
+    const rated = { ...line, inputTokens: 0, outputTokens: 0, unit: 'audio-byte', quantity: 320_000, listUsd: '0.00015', listUsdPer1TUnits: '468.75' };
+    expect(modelUsageLine.safeParse(rated).success).toBe(true);
+    // A short clip is $0 alone; its rate and quantity are what the sum is priced from.
+    expect(modelUsageLine.safeParse({ ...rated, quantity: 1_000, listUsd: '0' }).success).toBe(true);
+    for (const [why, bad] of [
+      ['a rate that prices the line higher', { ...rated, listUsdPer1TUnits: '4687.5' }],
+      ['a rate on an unpriced line', { ...rated, listUsd: null }],
+      ['a rate on a token line', { ...line, listUsdPer1TUnits: '468.75' }],
+      ['a negative rate', { ...rated, listUsd: '-0.00015', listUsdPer1TUnits: '-468.75' }],
+    ] as const) {
+      expect(modelUsageLine.safeParse(bad).success, why).toBe(false);
+    }
+  });
+
   it('still refuses negative counts and a malformed instant', () => {
     expect(modelUsageLine.safeParse({ ...line, inputTokens: -1 }).success).toBe(false);
     expect(modelUsageLine.safeParse({ ...line, at: 'yesterday' }).success).toBe(false);

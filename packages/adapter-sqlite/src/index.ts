@@ -2623,6 +2623,8 @@ interface ModelUsageRow {
   /** #3321: NULL on a token line. */
   unit: string | null;
   quantity: number | null;
+  /** #4724: NULL on a token line, an unpriced one, and a unit line recorded before it. */
+  list_usd_per_1t_units: string | null;
 }
 
 /** A ledger row → the wire entry, the attribution re-nested. Shared by both adapters' shape. */
@@ -2650,6 +2652,7 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
     elapsedMs: r.elapsed_ms,
     unit: r.unit ?? null,
     quantity: r.quantity ?? null,
+    listUsdPer1TUnits: r.list_usd_per_1t_units ?? null,
   });
 }
 
@@ -17791,8 +17794,8 @@ export class SqliteScopeHost implements ScopeHost {
             `INSERT OR IGNORE INTO _substrat_model_usage
                (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
                 reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-                unit, quantity)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                unit, quantity, list_usd_per_1t_units)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             ulid(),
@@ -17815,6 +17818,7 @@ export class SqliteScopeHost implements ScopeHost {
             l.elapsedMs,
             l.unit ?? null,
             l.quantity ?? null,
+            l.listUsdPer1TUnits ?? null,
           );
         const horizon = new Date(Date.now() - MODEL_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
         this.directory.prepare('DELETE FROM _substrat_model_usage WHERE at < ?').run(horizon);
@@ -18388,6 +18392,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #3321: a line counting something other than tokens; NULL on every token line.
     this.ensureColumn(this.directory, '_substrat_model_usage', 'unit', 'unit TEXT');
     this.ensureColumn(this.directory, '_substrat_model_usage', 'quantity', 'quantity INTEGER');
+    // #4724: the rate a unit line was priced at; NULL on every line recorded before it.
+    this.ensureColumn(this.directory, '_substrat_model_usage', 'list_usd_per_1t_units', 'list_usd_per_1t_units TEXT');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.ensureColumn(this.directory, 'store_driver_approvals', 'foundation', 'foundation INTEGER');
     // builder-plane.md Phase 1b: who owns a vertical (NULL = platform-owned).

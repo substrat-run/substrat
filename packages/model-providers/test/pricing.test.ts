@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { addDecimal } from '@substrat-run/contracts';
-import { listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor } from '../src/index.js';
+import { listCostOf, listCostOfSteps, listCostOfUnits, listRateOfUnits, normalizeModelSpec, rateFor } from '../src/index.js';
 
 describe('rateFor', () => {
 	it('longest-prefix matches dated snapshots to their base model', () => {
@@ -119,5 +119,8 @@ describe('listCostOfUnits (#3321)', () => {
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper-tiny-en', 'audio-byte', 960_000)).toBeNull();
 		expect(listCostOfUnits('cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'audio-byte', 960_000)).toBeNull();
 		expect(() => listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 1.5)).toThrow(RangeError);
+		// The rate a line carries, in USD per 10^12 bytes (#4724): 7.5 per 1M seconds at 16 000 B/s.
+		expect(listRateOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte')).toBe('468.75');
+		expect(listRateOfUnits('cloudflare:@cf/openai/whisper-tiny-en', 'audio-byte')).toBeNull();
 	});
 });

@@ -2657,7 +2657,7 @@ describe('directory cut-over, what happened to a tenant (K-68 step 3e)', () => {
   });
   const usage = (tenantId: string) => ({
     id: ulid(), request_id: `r-${tenantId}`, tenant_id: tenantId, scope_id: SCOPE, vertical: 'meridian', version: 'v-1', operation: 'ask', model: 'm', provider: 'p',
-    model_id: 'm-1', reported: 1, input_tokens: 10, output_tokens: 5, cached_input_tokens: 0, cache_write_tokens: 0, list_usd: null, at, elapsed_ms: 9, unit: null, quantity: null,
+    model_id: 'm-1', reported: 1, input_tokens: 10, output_tokens: 5, cached_input_tokens: 0, cache_write_tokens: 0, list_usd: null, at, elapsed_ms: 9, unit: null, quantity: null, list_usd_per_1t_units: null,
   });
   const idsIn = (stub: DurableObjectStub, table: string, where: string, ...params: string[]) =>
     runInDurableObject(stub, (_i, state) => state.storage.sql.exec(`SELECT * FROM ${table} WHERE ${where}`, ...params).toArray());

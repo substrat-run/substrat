@@ -12361,6 +12361,17 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "listUsdPer1TUnits": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^\\d+(\\.\\d{1,6})?$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
