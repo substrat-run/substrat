@@ -361,19 +361,24 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
 
   /**
    * Fill one owner again: its object was restored or rewound (D-78), so it lacks what was written since.
-   * One the run has not reached yet is filled when it is. A page out for it now is not acknowledged
-   * (`started_at`): it may have landed before the object changed. A row the directory removed since stays
-   * in the object, which no backfill can see; the comparison counts it as extra.
+   * The owner is recorded in the run as unfilled whether or not the run had reached it: a tenant created
+   * after the walk passed has no row of this run, since the dual-write alone carried it, and a restore of
+   * it needs the fill as much as any other's. A walk that reaches it later fills it once. A page out for
+   * it now is not acknowledged (`started_at`): it may have landed before the object changed. A row the
+   * directory removed since stays in the object, which no backfill can see; the comparison counts it as
+   * extra.
    */
   fillAgain(owner: string): void {
     const run = this.runRow();
     if (!run) return;
-    const reset = this.sql.exec(
-      `UPDATE ${FILL} SET ord = 0, after = NULL, rows = 0, pages = 0, parked = 0, failures = 0, error = NULL, retry_at = NULL, started_at = ?, filled_at = NULL
-        WHERE owner = ? AND run = ?`,
-      this.iso(), owner, run.run,
-    ).rowsWritten > 0;
-    if (reset && run.phase === 'done') this.sql.exec(`UPDATE ${RUN} SET phase = 'retry', finished_at = NULL WHERE id = 1`);
+    this.sql.exec(
+      `INSERT INTO ${FILL} (owner, run, ord, after, rows, pages, parked, failures, error, retry_at, started_at, filled_at)
+         VALUES (?, ?, 0, NULL, 0, 0, 0, 0, NULL, NULL, ?, NULL)
+         ON CONFLICT (owner) DO UPDATE SET run = excluded.run, ord = 0, after = NULL, rows = 0, pages = 0, parked = 0, failures = 0,
+           error = NULL, retry_at = NULL, started_at = excluded.started_at, filled_at = NULL`,
+      owner, run.run, this.iso(),
+    );
+    if (run.phase === 'done') this.sql.exec(`UPDATE ${RUN} SET phase = 'retry', finished_at = NULL WHERE id = 1`);
   }
 
   /** The tables of the run an owner of `kind` takes, in the run's order. */
