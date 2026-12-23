@@ -838,7 +838,7 @@ describe('fortnox connector — inbound sync', () => {
       expect(result.failed).toEqual([{
         scopeId: s,
         error: expect.stringMatching(/supplier invoice 13:.*Credit/s),
-        said: 'supplier invoice 13 has a value this connector cannot read in Credit',
+        said: 'supplier invoice 13 has a value this connector cannot read in Credit; it is set aside and tried again',
       }]);
     });
 
@@ -1380,19 +1380,150 @@ describe('fortnox connector — inbound sync', () => {
       expect((await binding()).invoiceSync?.pending).toBeUndefined();
     });
 
-    it('lands what it read before an unreadable invoice, then fails by its number without re-landing', async () => {
-      await bindInvoices();
-      for (const n of ['1', '2', '3']) invoice(n, '2026-06-10 09:00', n === '2' ? { Booked: 'yes' } : {});
+    describe('an invoice that cannot be read (#3103)', () => {
+      const numbers = () => invoicesLanded.map((p) => p.invoices.map((i) => i.givenNumber));
+      const reads = () => fortnox.calls.filter((c) => /\/supplierinvoices\/\d+$/.test(c)).map((c) => c.split('/').at(-1));
+      const pass = (minutes: number, extra: Record<string, unknown> = {}) => {
+        fortnox.calls.length = 0;
+        return sweepFortnoxLedger(host, connId, { ...at(NOW + minutes * 60_000), sleep: async () => undefined, ...extra });
+      };
+      const iso = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 
-      const first = await sweepFortnoxLedger(host, connId, at(NOW));
+      it('is set aside while the rest land, tried again without re-reading them, and lands once when it can be read', async () => {
+        await bindInvoices();
+        for (const n of ['1', '2', '3']) invoice(n, '2026-06-10 09:00', n === '2' ? { Booked: 'yes' } : {});
 
-      expect(first.failed).toEqual([{ scopeId: s, error: expect.stringContaining('supplier invoice 2:'), said: 'supplier invoice 2 has a value this connector cannot read in Booked' }]);
-      expect(invoicesLanded.map((p) => p.invoices.map((i) => i.givenNumber))).toEqual([['1']]);
-      expect((await binding()).invoiceSync?.pending?.through).toBe('1');
+        const first = await pass(0);
 
-      const second = await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
-      expect(second.failed).toEqual([expect.objectContaining({ scopeId: s, error: expect.stringContaining('supplier invoice 2:') })]);
-      expect(invoicesLanded).toHaveLength(1);
+        // Failed, though two landed: the row names the invoice and the field.
+        expect(first.failed).toEqual([{
+          scopeId: s,
+          error: expect.stringMatching(/supplier invoice 2:.*Booked/s),
+          said: 'supplier invoice 2 has a value this connector cannot read in Booked; it is set aside and tried again',
+        }]);
+        expect(first.invoices).toEqual([expect.objectContaining({ landed: 2, pending: false })]);
+        expect(numbers()).toEqual([['1', '3']]);
+        expect(await binding()).toMatchObject({
+          invoiceSync: { since: iso(0) },
+          unreadable: [{ givenNumber: '2', fields: 'Booked', firstFailedAt: iso(0), triedAt: iso(0), attempts: 1 }],
+        });
+
+        // Still unreadable: only it is read again, and the pass still says so.
+        const second = await pass(15);
+        expect([reads(), second.unchanged, second.failed.length]).toEqual([['2'], 0, 1]);
+        expect((await binding()).unreadable).toEqual([{ givenNumber: '2', fields: 'Booked', firstFailedAt: iso(0), triedAt: iso(15), attempts: 2 }]);
+        expect((await fortnoxConnectionActivity(host, connId)).entries[0]).toMatchObject({
+          status: 'synced — 1 set aside',
+          facts: expect.arrayContaining([{ label: 'Set aside: supplier invoice 2', value: `cannot be read in Booked, since ${iso(0)}; last tried ${iso(15)}` }]),
+        });
+
+        // Readable without having changed in Fortnox: only the retry can find it.
+        invoice('2', '2026-06-10 09:00');
+        expect((await pass(30)).failed).toEqual([]);
+        expect((await binding()).unreadable).toBeUndefined();
+        expect((await pass(45)).unchanged).toBe(1);
+        expect(numbers()).toEqual([['1', '3'], ['2']]);
+      });
+
+      it('lands once when its fix is also in the change list, and is forgotten when it is deleted', async () => {
+        await bindInvoices();
+        invoice('1', '2026-06-10 09:00', { Credit: 'yes' });
+        // A value the schema admits and the page's arithmetic does not.
+        invoice('2', '2026-06-10 09:00', { SupplierInvoiceRows: [{ Account: 4160, Debit: 'tusen' }] });
+        expect((await pass(0)).failed[0]!.said).toBe(
+          '2 supplier invoices have a value this connector cannot read; they are set aside and tried again: 1 (Credit), 2 (SupplierInvoiceRows)',
+        );
+
+        invoice('1', '2026-06-15 14:10');
+        fortnox.setSupplierInvoice({ invoice: { GivenNumber: '2' }, modified: '2026-06-10 09:00', gone: true });
+
+        expect((await pass(15)).failed).toEqual([]);
+        expect(reads()).toEqual(['1', '2']);
+        expect(numbers()).toEqual([['1']]);
+        expect((await binding()).unreadable).toBeUndefined();
+      });
+
+      it.each([
+        ['a rate limit', { status: 429 }],
+        ['a refused sign-in', { status: 401 }],
+        ['a server error', { status: 503 }],
+        ['a network error', { throws: true }],
+        ['an answer that is no invoice', { status: 200 }],
+      ] as const)('fails the pass at %s, setting nothing aside', async (_what, how) => {
+        await bindInvoices();
+        for (const n of ['1', '2', '3']) invoice(n, '2026-06-10 09:00');
+        const fetch: typeof fortnox.fetch = async (input, init) => {
+          if (!String(input).endsWith('/supplierinvoices/2')) return fortnox.fetch(input, init);
+          if ('throws' in how) throw new TypeError('fetch failed');
+          return { ok: how.status === 200, status: how.status, headers: { get: () => null }, text: async () => '{"message":"try later"}' } as unknown as Awaited<ReturnType<typeof fortnox.fetch>>;
+        };
+
+        const result = await pass(0, { fetch });
+
+        expect(result.failed).toEqual([expect.objectContaining({ error: expect.stringContaining('supplier invoice 2:') })]);
+        expect(await binding()).toMatchObject({ invoiceSync: { pending: { through: '1' } } });
+        expect((await binding()).unreadable).toBeUndefined();
+        await pass(15);
+        expect(numbers()).toEqual([['1'], ['2', '3']]);
+      });
+
+      it('keeps the invoice when its retry meets an outage, and tries the others first next time', async () => {
+        await bindInvoices();
+        for (const n of ['1', '2']) invoice(n, '2026-06-10 09:00', { Credit: 'yes' });
+        await pass(0);
+        invoice('3', '2026-06-15 14:10');
+        const down: typeof fortnox.fetch = async (input, init) => {
+          if (String(input).endsWith('/supplierinvoices/1')) throw new TypeError('fetch failed');
+          return fortnox.fetch(input, init);
+        };
+
+        const result = await pass(15, { fetch: down });
+
+        // One row for the binding, saying both; the change list landed before the retries.
+        expect(result.failed).toEqual([{ scopeId: s, error: expect.stringMatching(/supplier invoice 1: fetch failed.*set aside/s), said: expect.stringContaining('1 (Credit), 2 (Credit)') }]);
+        expect(numbers()).toEqual([['3']]);
+        expect((await binding()).unreadable).toEqual([
+          { givenNumber: '1', fields: 'Credit', firstFailedAt: iso(0), triedAt: iso(15), attempts: 1 },
+          { givenNumber: '2', fields: 'Credit', firstFailedAt: iso(0), triedAt: iso(0), attempts: 1 },
+        ]);
+        await pass(30, { fetch: down });
+        expect(reads()).toEqual(['3', '2']);
+
+        // Down for a changed invoice: the pass asks nothing more of Fortnox, the waiting ones included.
+        invoice('1', '2026-06-15 14:40', { Credit: 'yes' });
+        await pass(45, { fetch: down });
+        expect(reads()).toEqual([]);
+      });
+
+      it('reads at most ten again in one pass, the longest-waiting first, and keeps them through a re-bind', async () => {
+        await bindInvoices();
+        for (let n = 1; n <= 12; n += 1) invoice(String(n), '2026-06-10 09:00', { Credit: 'yes' });
+        await pass(0);
+        await bindInvoices(INVOICE_OPERATION, s, 1);
+
+        await pass(15);
+        expect(reads()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+        await pass(30);
+        expect(reads().slice(0, 2)).toEqual(['11', '12']);
+        expect((await binding()).unreadable).toHaveLength(12);
+      });
+
+      it('waits at the next one once 100 are set aside, and goes on when there is room', async () => {
+        await bindInvoices();
+        const held = Array.from({ length: 100 }, (_, i) => ({ givenNumber: String(i + 1), fields: 'Credit', firstFailedAt: iso(-60), triedAt: iso(-60), attempts: 1 }));
+        await host.admin.putConnectorState(connId, `fortnox:binding:${s}`, { ...(await binding()), unreadable: held });
+        for (let n = 1; n <= 10; n += 1) invoice(String(n), '2026-01-01 09:00');
+        invoice('200', '2026-06-10 09:00', { Credit: 'yes' });
+        invoice('201', '2026-06-10 09:00');
+
+        const full = await pass(0);
+
+        expect(full.failed[0]!.said).toContain('supplier invoice 200 has a value this connector cannot read in Credit, and 100 are set aside already');
+        expect((await binding()).invoiceSync).toBeUndefined();
+        await pass(15);
+        expect(numbers()).toEqual([['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'], ['201']]);
+        expect((await binding()).unreadable!.at(-1)).toMatchObject({ givenNumber: '200' });
+      });
     });
 
     it('reads a repeated autumn hour from its start, so a change in its second pass is not hidden', async () => {

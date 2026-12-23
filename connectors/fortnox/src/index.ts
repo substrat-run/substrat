@@ -292,6 +292,24 @@ export interface FortnoxBinding {
    * so a re-bind, which starts the cursor over, keeps what was asked.
    */
   files?: FortnoxInvoiceFileEntry[];
+  /**
+   * An invoice binding's invoices that could not be read, which the cursor has moved past (#3103).
+   * Nothing else would ask for them again, so each is tried again by number until it is read or gone.
+   * Beside the cursor, as `files` is, so a re-bind keeps them. At most {@link INVOICES_SET_ASIDE_MAX}.
+   */
+  unreadable?: FortnoxUnreadableInvoice[];
+}
+
+/** One supplier invoice whose answer this connector cannot read (#3103). */
+export interface FortnoxUnreadableInvoice {
+  givenNumber: string;
+  /** The fields it could not read, as the connector names them; empty when it cannot say. Never a value. */
+  fields: string;
+  firstFailedAt: string;
+  /** When it was last asked for, answered or not: the longest-waiting is tried first. */
+  triedAt: string;
+  /** How many passes read it and could not make sense of it. */
+  attempts: number;
 }
 
 /** What a ledger binding lands. See {@link FortnoxBinding.form}. */
@@ -561,6 +579,13 @@ const APPROVED_LOCKED = 2003576;
 const INVOICE_WRITE_ATTEMPTS = 8;
 /** Passes a queued file may fail before it is skipped, so a file that never reads cannot hold the budget. */
 const INVOICE_FILE_ATTEMPTS = 8;
+/**
+ * The most invoices one binding sets aside (#3103). Past it the walk waits at the next one it cannot
+ * read: a hundred alike is this connector's reading gone wrong, not a hundred bad invoices.
+ */
+const INVOICES_SET_ASIDE_MAX = 100;
+/** Set-aside invoices tried again in one pass, so they cost it at most this many reads. */
+const INVOICE_RETRIES_PER_PASS = 10;
 const invoiceHoldKey = (givenNumber: string): string => `fortnox:invoice-hold:${givenNumber}`;
 const invoiceWriteKey = (key: string): string => `fortnox:invoice-write:${key}`;
 
@@ -779,6 +804,7 @@ export async function bindFortnoxScope(
     // A re-bind starts the cursor over but keeps the files already asked for: an invoice outside a
     // narrowed first pass would otherwise never be asked about again.
     ...(current?.files?.length ? { files: current.files } : {}),
+    ...(current?.unreadable?.length ? { unreadable: current.unreadable } : {}),
     // A re-bind that changes what is written back keeps the invoice cursor and its queued files, so
     // turning writeback on does not re-land the company's history. A different operation or first
     // pass reads from the start again, since what was landed was landed for the old one.
@@ -1148,6 +1174,8 @@ export interface FortnoxInvoiceSyncResult {
   written: number;
   /** True when changed invoices, queued files or waiting writes are left for a later pass. */
   pending: boolean;
+  /** Every invoice still set aside after this pass (#3103), present when there is one: the pass is not a full success. */
+  unreadable?: FortnoxUnreadableInvoice[];
 }
 
 /**
@@ -1163,12 +1191,34 @@ export interface FortnoxInvoiceSyncResult {
  *
  * Files come after the cursor, because a file that cannot be read says nothing about the invoice:
  * the invoices keep landing, and the file stays queued and fails the scope's row by its number.
+ *
+ * An invoice that cannot be read is set aside and the rest land (#3103); the answer's `unreadable`
+ * lists every one still waiting, and a sweep fails the scope's row with them. Anything else that goes
+ * wrong is thrown, once the pass's parts have run.
  */
 export async function syncFortnoxSupplierInvoices(
   conn: FortnoxOpened,
   binding: FortnoxBinding,
   options: FortnoxPassOptions & { budget?: { details: number } },
 ): Promise<FortnoxInvoiceSyncResult> {
+  const { result, failure } = await supplierInvoicePass(conn, binding, options);
+  if (failure) throw failure;
+  return result;
+}
+
+/** One invoice pass: what it did, and the first thing that failed beside the invoices it set aside. */
+interface InvoicePass {
+  result: FortnoxInvoiceSyncResult;
+  failure: Error | null;
+  /** The set-aside invoices as the scope's row says them, or null when there are none. */
+  setAside: FortnoxSaidFailure | null;
+}
+
+async function supplierInvoicePass(
+  conn: FortnoxOpened,
+  binding: FortnoxBinding,
+  options: FortnoxPassOptions & { budget?: { details: number } },
+): Promise<InvoicePass> {
   if (binding.kind !== 'supplier-invoice') {
     throw new Error(`supplier-invoice sync cannot use Fortnox binding kind '${String(binding.kind ?? 'ledger')}'`);
   }
@@ -1188,11 +1238,13 @@ export async function syncFortnoxSupplierInvoices(
   let companyRead: ReturnType<FortnoxApi['companyInformation']> | undefined;
   const company = () => (companyRead ??= api.companyInformation());
   const files = new InvoiceFiles(conn, binding.scopeId, scopeRef, api, budget, expired, binding.files);
+  const setAside = new SetAsideInvoices(binding.unreadable, new Date(nowMs).toISOString());
   // False once the scope was unbound or bound again under this pass: the rest of it is not this pass's.
   let bound = true;
   const save = async (cursor: Pick<FortnoxBinding, 'invoiceSync'> = {}): Promise<boolean> => {
-    bound = await saveToBinding(conn.state, binding, () => ({ ...cursor, files: files.held().files }));
+    bound = await saveToBinding(conn.state, binding, () => ({ ...cursor, files: files.held().files, unreadable: setAside.held().unreadable }));
     files.moved = false;
+    setAside.moved = false;
     return bound;
   };
   // The queue goes first, so it never outgrows one pass's budget, and it is saved at once, so a
@@ -1207,21 +1259,26 @@ export async function syncFortnoxSupplierInvoices(
     held: pass.held,
     written: pass.written,
     pending: pass.pending,
+    // Of a binding that is gone, nothing is waiting any more.
+    ...(bound ? setAside.held() : {}),
   });
-  if (!bound) return done({ landed: 0, held: 0, written: 0, pending: false });
+  const gone = (landed: number): InvoicePass => ({ result: done({ landed, held: 0, written: 0, pending: false }), failure: null, setAside: null });
+  if (!bound) return gone(0);
 
   // A pass's parts are independent: a landing that throws says nothing about a decision waiting to be
   // written, and an idle pass is when most decisions are. The first failure is thrown at the end.
-  const landing = await landChangedInvoices(conn, binding, { api, company, files, budget, expired, nowMs, save })
+  const landing = await landChangedInvoices(conn, binding, { api, company, files, setAside, budget, expired, nowMs, save })
     .catch((err: unknown): InvoiceLanding => ({ landed: 0, more: true, failure: asError(err) }));
-  if (!bound) return done({ landed: landing.landed, held: 0, written: 0, pending: false });
+  if (!bound) return gone(landing.landed);
   const writes = binding.writeback
     ? await writeBackInvoices(conn, binding, binding.writeback, { api, company, budget, expired, nowMs })
         .catch((err: unknown): InvoiceWrites => ({ held: 0, written: 0, more: true, failure: asError(err) }))
     : { held: 0, written: 0, more: false, failure: null };
-  const failure = landing.failure ?? files.failed ?? writes.failure;
-  if (failure) throw failure;
-  return done({ landed: landing.landed, held: writes.held, written: writes.written, pending: landing.more || writes.more || files.queued > 0 });
+  return {
+    result: done({ landed: landing.landed, held: writes.held, written: writes.written, pending: landing.more || writes.more || files.queued > 0 }),
+    failure: landing.failure ?? files.failed ?? writes.failure,
+    setAside: setAside.failure(),
+  };
 }
 
 const asError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
@@ -1245,14 +1302,19 @@ class FortnoxSaidFailure extends Error {
 /** A field path our schema names: keys we declared and array indexes, never a key Fortnox chose. */
 const SCHEMA_SEGMENT = /^[A-Za-z@][A-Za-z0-9]{0,63}$/;
 
+/** The fields a refused parse names, the first three of them, or empty when it names none of ours. */
+function unreadFields(err: z.ZodError): string {
+  const fields = [...new Set(err.issues.map((i) => i.path.filter((p) => typeof p === 'number' || (typeof p === 'string' && SCHEMA_SEGMENT.test(p))).join('.')))]
+    .filter((f) => f !== '');
+  return fields.slice(0, 3).join(', ') + (fields.length > 3 ? ` and ${fields.length - 3} more` : '');
+}
+
+const unreadSaid = (givenNumber: string, fields: string): string =>
+  `supplier invoice ${givenNumber} has a value this connector cannot read${fields ? ` in ${fields}` : ''}`;
+
 /** What the tenant may read about a failed read of supplier invoice `givenNumber`, or null when it has nothing of ours to say. */
 function invoiceReadSaid(givenNumber: string, err: unknown): string | null {
-  if (err instanceof z.ZodError) {
-    const fields = [...new Set(err.issues.map((i) => i.path.filter((p) => typeof p === 'number' || (typeof p === 'string' && SCHEMA_SEGMENT.test(p))).join('.')))]
-      .filter((f) => f !== '');
-    const named = fields.slice(0, 3).join(', ') + (fields.length > 3 ? ` and ${fields.length - 3} more` : '');
-    return `supplier invoice ${givenNumber} has a value this connector cannot read${named ? ` in ${named}` : ''}`;
-  }
+  if (err instanceof z.ZodError) return unreadSaid(givenNumber, unreadFields(err));
   if (err instanceof FortnoxApiError) return `Fortnox answered ${err.status} for supplier invoice ${givenNumber}`;
   return null;
 }
@@ -1270,13 +1332,119 @@ function writeFailure(what: string, how: string, err: unknown): FortnoxSaidFailu
   return new FortnoxSaidFailure(`${what} ${how}: ${asError(err).message}`, `${what} ${how}${answered === null ? '' : `: ${answered}`}`);
 }
 
+/** A failed read of one invoice as the pass throws it: staff's text, and the tenant's line when there is one. */
+function invoiceReadFailure(givenNumber: string, err: unknown): Error {
+  const text = `supplier invoice ${givenNumber}: ${asError(err).message}`;
+  const said = invoiceReadSaid(givenNumber, err);
+  return said === null ? new Error(text) : new FortnoxSaidFailure(text, said);
+}
+
+/** What asking Fortnox for one invoice came to. */
+type InvoiceRead =
+  | { invoice: FortnoxSupplierInvoicePage['invoices'][number] }
+  /** Deleted between the list and the read: there is nothing to land. */
+  | { gone: true }
+  /** Fortnox answered with this invoice, and it holds a value this connector cannot read (#3103). */
+  | { unreadable: string; error: Error }
+  /** Says nothing about the invoice (an outage, a rate limit, a refused sign-in, an answer that is no invoice). */
+  | { failed: Error };
+
+async function readInvoice(api: FortnoxApi, givenNumber: string): Promise<InvoiceRead> {
+  let read: FortnoxSupplierInvoice;
+  try {
+    read = await api.supplierInvoice(givenNumber);
+  } catch (err) {
+    if (err instanceof FortnoxApiError && err.status === 404) return { gone: true };
+    // An answer without the invoice's own number is not an invoice, so it says nothing about this one.
+    if (err instanceof z.ZodError && !err.issues.some((i) => i.path[0] === 'GivenNumber')) {
+      return { unreadable: unreadFields(err), error: invoiceReadFailure(givenNumber, err) };
+    }
+    return { failed: invoiceReadFailure(givenNumber, err) };
+  }
+  try {
+    return { invoice: landedInvoice(read) };
+  } catch (err) {
+    // No request is made here, so whatever throws is the invoice's own. Only the rows' sums throw
+    // something other than a refused parse.
+    return { unreadable: err instanceof z.ZodError ? unreadFields(err) : 'SupplierInvoiceRows', error: invoiceReadFailure(givenNumber, err) };
+  }
+}
+
+/** The invoices a binding has set aside (#3103), carried from the pass before and changed by this one. */
+class SetAsideInvoices {
+  private rows: FortnoxUnreadableInvoice[];
+  /** Staff's text for the first one read this pass. */
+  private error: string | null = null;
+  /** True once the list differs from what the binding holds. */
+  moved = false;
+
+  constructor(
+    held: readonly FortnoxUnreadableInvoice[] = [],
+    private readonly at: string,
+  ) {
+    this.rows = [...held];
+  }
+
+  /** The binding's `unreadable` field: absent when nothing is set aside. */
+  held(): { unreadable?: FortnoxUnreadableInvoice[] } {
+    return this.rows.length > 0 ? { unreadable: this.rows } : {};
+  }
+
+  /** Set `givenNumber` aside, or note one more failed read of it. False when there is no room. */
+  add(givenNumber: string, fields: string, error: Error): boolean {
+    const before = this.rows.find((r) => r.givenNumber === givenNumber);
+    if (!before && this.rows.length >= INVOICES_SET_ASIDE_MAX) return false;
+    this.error ??= error.message;
+    const row = { givenNumber, fields, firstFailedAt: before?.firstFailedAt ?? this.at, triedAt: this.at, attempts: (before?.attempts ?? 0) + 1 };
+    this.rows = before ? this.rows.map((r) => (r === before ? row : r)) : [...this.rows, row];
+    this.moved = true;
+    return true;
+  }
+
+  /** It was read, or is gone from Fortnox. */
+  settle(givenNumber: string): void {
+    const left = this.rows.filter((r) => r.givenNumber !== givenNumber);
+    if (left.length < this.rows.length) this.moved = true;
+    this.rows = left;
+  }
+
+  /** Its retry met a failure that is not its own: it goes behind the others, so it cannot hold them back. */
+  postpone(givenNumber: string): void {
+    this.rows = this.rows.map((r) => (r.givenNumber === givenNumber ? { ...r, triedAt: this.at } : r));
+    this.moved = true;
+  }
+
+  /** The numbers to try again, the longest-waiting first, less those the change list reads itself. */
+  due(listed: readonly string[], limit: number): string[] {
+    const reading = new Set(listed);
+    return this.rows
+      .filter((r) => !reading.has(r.givenNumber))
+      .sort((a, b) => Date.parse(a.triedAt) - Date.parse(b.triedAt) || Number(a.givenNumber) - Number(b.givenNumber))
+      .slice(0, Math.min(limit, INVOICE_RETRIES_PER_PASS))
+      .map((r) => r.givenNumber);
+  }
+
+  /** Why the scope's row is not a success while any is set aside: each by number and field. */
+  failure(): FortnoxSaidFailure | null {
+    const [first] = this.rows;
+    if (!first) return null;
+    // The count leads, because a sweep row cuts a long line at its end.
+    const said =
+      this.rows.length === 1
+        ? `${unreadSaid(first.givenNumber, first.fields)}; it is set aside and tried again`
+        : `${this.rows.length} supplier invoices have a value this connector cannot read; they are set aside and tried again: ` +
+          this.rows.map((r) => (r.fields ? `${r.givenNumber} (${r.fields})` : r.givenNumber)).join(', ');
+    return new FortnoxSaidFailure(this.error === null ? said : `${said}. ${this.error}`, said);
+  }
+}
+
 interface InvoiceLanding {
   landed: number;
   more: boolean;
   failure: Error | null;
 }
 
-/** Land what changed since the cursor, then read the files the landing asked for. */
+/** Land what changed since the cursor and what was set aside before, then read the files the landing asked for. */
 async function landChangedInvoices(
   conn: FortnoxOpened,
   binding: FortnoxBinding,
@@ -1284,6 +1452,7 @@ async function landChangedInvoices(
     api: FortnoxApi;
     company: () => ReturnType<FortnoxApi['companyInformation']>;
     files: InvoiceFiles;
+    setAside: SetAsideInvoices;
     budget: { details: number };
     expired: () => boolean;
     nowMs: number;
@@ -1291,7 +1460,7 @@ async function landChangedInvoices(
     save: (cursor?: Pick<FortnoxBinding, 'invoiceSync'>) => Promise<boolean>;
   },
 ): Promise<InvoiceLanding> {
-  const { api, company: companyOf, files, budget, expired, nowMs, save } = pass;
+  const { api, company: companyOf, files, setAside, budget, expired, nowMs, save } = pass;
   const connectionId = conn.connection.id;
   if (budget.details <= 0 || expired()) return { landed: 0, more: true, failure: null };
 
@@ -1303,36 +1472,60 @@ async function landChangedInvoices(
     .filter((n) => Number(n) > through)
     .sort((a, b) => Number(a) - Number(b));
   const batch = changed.slice(0, budget.details);
-  if (batch.length === 0) return { landed: 0, more: changed.length > 0, failure: null };
   budget.details -= batch.length;
 
-  // Read in number order, stopping at the first read that fails. What was read before it still
-  // lands and the cursor moves past it, so a failure costs the pass the rest of its batch, never
-  // the progress already made. A 404 is an invoice deleted between the list and the read: there
-  // is nothing to land, so it is stepped over. Any other failure (a 429 past its retries, a 5xx,
-  // an invoice our schema cannot read) ends the pass naming the invoice, and the next pass
-  // starts from it. An invoice that can never be read therefore fails every pass by number
-  // instead of being dropped, because a skipped one would not reach the vertical until someone
-  // edited it in Fortnox.
+  // Read in number order. What was read lands and the cursor moves past it, so a failure costs the
+  // pass the rest of its batch, never the progress already made. An invoice that cannot be read is
+  // set aside (#3103): the cursor moves past it too, and the binding's own list, not the change list,
+  // is what asks for it again. Any other failure (a 429 past its retries, a 5xx, a refused sign-in)
+  // ends the reads naming the invoice, and the next pass starts from it.
   const invoices: FortnoxSupplierInvoicePage['invoices'] = [];
   let handled = 0;
   let failure: Error | null = null;
+  /** Fortnox did not answer for an invoice, so nothing more is asked of it here. */
+  let halted = false;
   for (const givenNumber of batch) {
-    try {
-      invoices.push(landedInvoice(await api.supplierInvoice(givenNumber)));
-    } catch (err) {
-      if (!(err instanceof FortnoxApiError && err.status === 404)) {
-        const text = `supplier invoice ${givenNumber}: ${err instanceof Error ? err.message : String(err)}`;
-        const said = invoiceReadSaid(givenNumber, err);
-        failure = said === null ? new Error(text) : new FortnoxSaidFailure(text, said);
+    const read = await readInvoice(api, givenNumber);
+    if ('failed' in read) {
+      failure = read.failed;
+      halted = true;
+      break;
+    }
+    if ('unreadable' in read) {
+      if (!setAside.add(givenNumber, read.unreadable, read.error)) {
+        const full = `and ${INVOICES_SET_ASIDE_MAX} are set aside already, so the ones after it wait`;
+        failure = new FortnoxSaidFailure(`${read.error.message}, ${full}`, `${unreadSaid(givenNumber, read.unreadable)}, ${full}`);
         break;
       }
+    } else {
+      setAside.settle(givenNumber);
+      if ('invoice' in read) invoices.push(read.invoice);
     }
     handled += 1;
     // Checked after a read, so every pass makes progress however slow the list was.
     if (expired()) break;
   }
-  if (handled === 0) return { landed: 0, more: true, failure };
+
+  // The set-aside ones last, with what the pass has left: they never hold back what changed. One the
+  // change list still names is left to it, so no invoice is in the page twice.
+  for (const givenNumber of halted ? [] : setAside.due(changed, budget.details)) {
+    if (expired()) break;
+    budget.details -= 1;
+    const read = await readInvoice(api, givenNumber);
+    if ('failed' in read) {
+      setAside.postpone(givenNumber);
+      failure ??= read.failed;
+      break;
+    }
+    if ('unreadable' in read) {
+      setAside.add(givenNumber, read.unreadable, read.error);
+      continue;
+    }
+    setAside.settle(givenNumber);
+    if ('invoice' in read) invoices.push(read.invoice);
+  }
+  const more = changed.length > handled;
+  if (handled === 0 && !setAside.moved) return { landed: 0, more, failure };
 
   if (invoices.length > 0) {
     const company = await companyOf();
@@ -1346,16 +1539,20 @@ async function landChangedInvoices(
     files.ask(await scope.invoke(binding.operation, payload));
   }
 
-  const more = changed.length > handled;
   const startedAt = cursor?.pending?.startedAt ?? new Date(nowMs).toISOString();
-  const saved = await save({
-    invoiceSync: {
-      since: more ? (since === null ? null : new Date(since).toISOString()) : startedAt,
-      syncedAt: new Date(nowMs).toISOString(),
-      landed: invoices.length,
-      ...(more ? { pending: { startedAt, through: batch[handled - 1]! } } : {}),
-    },
-  });
+  // A pass that only tried set-aside invoices read nothing from the change list, so its cursor stays.
+  const saved = await save(
+    handled === 0
+      ? {}
+      : {
+          invoiceSync: {
+            since: more ? (since === null ? null : new Date(since).toISOString()) : startedAt,
+            syncedAt: new Date(nowMs).toISOString(),
+            landed: invoices.length,
+            ...(more ? { pending: { startedAt, through: batch[handled - 1]! } } : {}),
+          },
+        },
+  );
   if (!saved) return { landed: invoices.length, more: false, failure: null };
   await files.drain();
   if (files.moved) await save();
@@ -1805,7 +2002,10 @@ export interface FortnoxSweepResult {
   /** Invoice bindings that landed invoices or files, wrote back, or left work for a later pass. */
   invoices: FortnoxInvoiceSyncResult[];
   unchanged: number;
-  /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3103). */
+  /**
+   * One per failed binding. An invoice binding with an invoice set aside is here on every pass, beside
+   * its entry in `invoices` when the rest landed. `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3103).
+   */
   failed: { scopeId: string; error: string; said?: string }[];
   /** Bindings another poll was polling (#2672): skipped this pass, never failed; the next pass polls them. */
   busy: string[];
@@ -1932,9 +2132,16 @@ export async function sweepFortnoxLedger(
       });
       const leased: FortnoxOpened = { ...opened, fetch: leaseRenewing(state, binding.scopeId, lease, opened.fetch, clock) };
       if (binding.kind === 'supplier-invoice') {
-        const r = await syncFortnoxSupplierInvoices(leased, binding, { ...pass, budget });
+        const { result: r, failure, setAside } = await supplierInvoicePass(leased, binding, { ...pass, budget });
+        // One failure for the binding, whatever it holds: a sweep row counts failures as bindings.
+        const why = [failure, setAside].filter((e) => e !== null);
+        if (why.length > 0) {
+          const said = why.flatMap((e) => (e instanceof FortnoxSaidFailure ? [e.said] : []));
+          result.failed.push({ scopeId: binding.scopeId, error: why.map((e) => e.message).join('; '), ...(said.length > 0 ? { said: said.join('; ') } : {}) });
+        }
+        if (failure) continue;
         if (r.landed > 0 || r.files > 0 || r.held > 0 || r.written > 0 || r.skipped || r.pending) result.invoices.push(r);
-        else result.unchanged += 1;
+        else if (!setAside) result.unchanged += 1;
         continue;
       }
       if (binding.form === 'sie') {
@@ -2207,6 +2414,9 @@ async function probeWith(
   }
 }
 
+/** How many set-aside invoices the activity names one by one; the rest are counted. */
+const ACTIVITY_SET_ASIDE_NAMED = 10;
+
 /**
  * What this connection has been doing, for a console — one entry per bound scope.
  *
@@ -2220,12 +2430,14 @@ export async function fortnoxConnectionActivity(state: Pick<FortnoxConnectionSta
     .filter(({ value }) => value !== null && typeof value === 'object')
     .map(({ key, value }) => {
       const b = value as FortnoxBinding;
+      const setAside = b.unreadable ?? [];
+      const synced = b.lastSync || b.invoiceSync || (b.yearSync && Object.keys(b.yearSync).length > 0);
       return {
         key,
         title: `${b.vertical} — ${b.scopeId}`,
         reference: b.lastSync ? String(b.lastSync.financialYearId) : null,
         // A file binding may have landed an older year while its current one is refused.
-        status: b.lastSync || b.invoiceSync || (b.yearSync && Object.keys(b.yearSync).length > 0) ? 'synced' : 'bound — not yet synced',
+        status: `${synced ? 'synced' : 'bound — not yet synced'}${setAside.length > 0 ? ` — ${setAside.length} set aside` : ''}`,
         at: instant.parse(b.lastSync?.syncedAt ?? b.invoiceSync?.syncedAt ?? b.boundAt),
         facts: [
           { label: 'Lands through', value: b.operation },
@@ -2242,6 +2454,11 @@ export async function fortnoxConnectionActivity(state: Pick<FortnoxConnectionSta
             : []),
           ...(b.yearSync ? [{ label: 'Financial years held', value: String(Object.keys(b.yearSync).length) }] : []),
           ...(b.files?.length ? [{ label: 'Invoice files waiting', value: String(b.files.length) }] : []),
+          ...setAside.slice(0, ACTIVITY_SET_ASIDE_NAMED).map((u) => ({
+            label: `Set aside: supplier invoice ${u.givenNumber}`,
+            value: `cannot be read${u.fields ? ` in ${u.fields}` : ''}, since ${u.firstFailedAt}; last tried ${u.triedAt}`,
+          })),
+          ...(setAside.length > ACTIVITY_SET_ASIDE_NAMED ? [{ label: 'Set aside, not named', value: `${setAside.length - ACTIVITY_SET_ASIDE_NAMED} more` }] : []),
         ],
       };
     });
