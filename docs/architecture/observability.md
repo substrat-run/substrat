@@ -975,6 +975,13 @@ Live tail is a cheap follow-on to 2 (the API has first-class endpoints for it).
    pre-build one.
 
 
+## MCP requests
+
+The invocation line of a request to an MCP endpoint carries `mcp`: the `protocolVersion` it named
+in its header, the JSON-RPC `method`, and the `errorCode` answered, if any (#4841). A refusal can
+then be told apart from a client probing for a version. The first two are the client's own words, so
+a value not shaped like a revision's date or a method name is written as `other`.
+
 ## Authentication diagnostics
 
 A request's invocation line may carry `authChecks`, an ordered list of checks with

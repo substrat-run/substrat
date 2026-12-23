@@ -100,6 +100,7 @@ import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
 import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
+import { MCP_LEGACY_VERSIONS, MCP_PROTOCOL_VERSIONS, mcpEraOf, mcpLineOf, modernReply } from './mcp-protocol.js';
 import { UNREAD, waitForRun, WAIT_POLL_MS } from './run-wait.js';
 import {
   keywordToolIndex,
@@ -127,7 +128,7 @@ interface McpInvocation {
    * request, after `resolveStub` (which is where a vertical hands the client over).
    */
   clientPolicy?: McpClientPolicy;
-  /** The endpoint's `instructions` for this request, resolved only when it carries `initialize`. */
+  /** The endpoint's `instructions` for this request, resolved only when it carries `initialize` or `server/discover`. */
   instructions?: string;
   /**
    * #3360: the person's other apps, on `/api/mcp` when the mount is given `apps` and the caller is
@@ -142,18 +143,7 @@ interface McpInvocation {
  */
 export type McpInstructions = string | ((c: Context) => string | undefined | Promise<string | undefined>);
 
-/**
- * The protocol revisions this server speaks, newest first.
- *
- * Negotiated rather than asserted: a client names the revision it wants, and a server
- * that does not speak it answers with its own latest instead of failing — the client
- * then decides whether to continue. Answering with the client's own string when we do
- * not implement it would be the lie that breaks them later.
- */
-export const MCP_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
-
-/** The header a client uses to pin a negotiated revision on later requests. */
-export const MCP_PROTOCOL_HEADER = 'MCP-Protocol-Version';
+export { MCP_PROTOCOL_HEADER, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
 
 /** The `http` + tool fragment this derivation reads, structurally (see `HttpDecl`). */
 interface McpDecl {
@@ -558,7 +548,7 @@ export interface MountMcpOptions {
    */
   readonly serverInfo?: { readonly name?: string; readonly version?: string };
   /**
-   * The `instructions` the handshake answers with (MCP 2025-06-18, `InitializeResult`): how the
+   * The `instructions` that `initialize` and `server/discover` answer with: how the
    * tools are meant to be used together, which a client such as Claude reads as guidance for the
    * whole session. Sent as given and never read by the platform; omitted when absent or empty.
    *
@@ -674,6 +664,20 @@ const wellKnownOf = (path: string) => `/.well-known/oauth-protected-resource${pa
 
 /** The code-mode endpoint's default path, beside the MCP endpoint: `/api/mcp` → `/api/mcp/code` (#3705). */
 export const codeEndpointPath = (mcpPath: string): string => `${mcpPath}/code`;
+
+/**
+ * `listChanged: false`: the tools are declarations fixed at deploy. Which of them a caller is
+ * SHOWN follows what they hold (#3360), and the endpoint is stateless, so a changed role shows
+ * on the client's next `tools/list`; there is no session to notify.
+ */
+const SERVER_CAPABILITIES = { tools: { listChanged: false } } as const;
+
+/**
+ * The revision `apps_search` and `apps_call` speak to the person's other apps. The endpoint is the
+ * client there, so its own caller's revision says nothing about it, and an app deployed before
+ * `2025-11-25` was served refuses a newer one.
+ */
+const APPS_LINE_VERSION = '2025-06-18';
 
 const rpcResult = (id: Id, result: unknown) => ({ jsonrpc: '2.0', id, result });
 const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
@@ -1266,15 +1270,12 @@ export function mountMcp(
       case 'initialize': {
         const asked = msg.params?.['protocolVersion'];
         const version =
-          typeof asked === 'string' && (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(asked)
+          typeof asked === 'string' && (MCP_LEGACY_VERSIONS as readonly string[]).includes(asked)
             ? asked
-            : MCP_PROTOCOL_VERSIONS[0];
+            : MCP_LEGACY_VERSIONS[0];
         return rpcResult(id, {
           protocolVersion: version,
-          // `listChanged: false`: the tools are declarations fixed at deploy. Which of them a
-          // caller is SHOWN follows what they hold (#3360), and the endpoint is stateless, so a
-          // changed role shows on the client's next `tools/list`; there is no session to notify.
-          capabilities: { tools: { listChanged: false } },
+          capabilities: SERVER_CAPABILITIES,
           serverInfo,
           ...(invocation.instructions ? { instructions: invocation.instructions } : {}),
         });
@@ -1453,32 +1454,9 @@ export function mountMcp(
       const messages = Array.isArray(body) ? (body as Req[]) : [body as Req];
       if (messages.length === 0) return c.json(rpcError(null, -32600, 'Invalid Request'), 400);
 
-      /**
-       * A client pins the revision it negotiated on every later request. One we do not
-       * speak is a 400 BEFORE anything is dispatched: the alternative is answering a call
-       * under a contract we never agreed to, whose framing we would then be guessing at.
-       * Absent is not an error — a client that never sends it is the pre-header behaviour
-       * the transport still allows.
-       *
-       * **Except on `initialize`, where nothing has been negotiated yet** (#1711). The
-       * header there is a proposal, and the body's `protocolVersion` is the negotiation
-       * that answers it — with our own latest when we do not speak theirs. Refusing it
-       * here stopped every client newer than this list at a 400 before the resolver, so it
-       * never saw the 401 challenge that starts sign-in. The skip holds only when EVERY
-       * message is `initialize`, which dispatches nothing: a batch carrying any other
-       * message is judged by its pin as before. `notifications/initialized` is not
-       * included — the client sends it after reading our answer, pinned to what we said.
-       */
-      const handshakeOnly = messages.every((m) => !!m && typeof m === 'object' && m.method === 'initialize');
-      const pinned = c.req.header(MCP_PROTOCOL_HEADER);
-      if (!handshakeOnly && pinned !== undefined && !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(pinned)) {
-        return c.json(
-          rpcError(null, -32600, `Unsupported ${MCP_PROTOCOL_HEADER}: ${pinned}`, {
-            supported: [...MCP_PROTOCOL_VERSIONS],
-          }),
-          400,
-        );
-      }
+      const header = (name: string) => c.req.header(name);
+      const asked = mcpLineOf(body, header);
+      if (record) record.mcp = asked;
 
       /**
        * A token minted for some other audience is refused BEFORE the resolver, so a
@@ -1531,6 +1509,13 @@ export function mountMcp(
         } finally {
           set(MCP_CHANNEL_KEY, undefined);
         }
+        // #4841: only now, with the caller known, is the revision judged; still before any dispatch.
+        const era = mcpEraOf(body, header);
+        if (era.era === 'refused') {
+          asked.errorCode = era.body.error.code;
+          return c.json(era.body, era.status);
+        }
+        const modern = era.era === 'modern';
         // #1746/#1237: what `invocationLog` handed down, read defensively — a host without it
         // simply records nothing.
         const get = (c as { get?: (k: string) => unknown }).get;
@@ -1547,8 +1532,9 @@ export function mountMcp(
           const policy = await clientPolicyOf(c, clientPolicy);
           if (policy !== undefined) invocation.clientPolicy = policy;
         }
-        // Only a handshake answers with them, so only a request carrying one resolves them.
-        if (instructions !== undefined && messages.some((m) => !!m && typeof m === 'object' && m.method === 'initialize')) {
+        // Only these two answer with them, so only a request carrying one resolves them.
+        const greets = (m: Req) => !!m && typeof m === 'object' && (m.method === 'initialize' || (modern && m.method === 'server/discover'));
+        if (instructions !== undefined && messages.some(greets)) {
           const text = typeof instructions === 'function' ? await instructions(c) : instructions;
           if (text) invocation.instructions = text;
         }
@@ -1564,7 +1550,7 @@ export function mountMcp(
             routes: () => (routes ??= Promise.resolve(apps.routes(c))),
             token: (resource) => apps.token(c, resource),
             fetch: apps.fetch ?? globalFetch,
-            protocolVersion: pinned ?? MCP_PROTOCOL_VERSIONS[0],
+            protocolVersion: APPS_LINE_VERSION,
           };
         }
         for (const msg of messages) {
@@ -1572,8 +1558,17 @@ export function mountMcp(
             replies.push(rpcError(null, -32600, 'Invalid Request'));
             continue;
           }
-          const reply = await handle(msg, stub, invocation, ceiling);
-          if (reply) replies.push(reply);
+          const reply =
+            modern && msg.method === 'server/discover'
+              ? rpcResult(msg.id ?? null, {
+                  supportedVersions: [...MCP_PROTOCOL_VERSIONS],
+                  capabilities: SERVER_CAPABILITIES,
+                  ...(invocation.instructions ? { instructions: invocation.instructions } : {}),
+                })
+              : await handle(msg, stub, invocation, ceiling);
+          if (!reply) continue;
+          if ('error' in reply) asked.errorCode = (reply as { error: { code: number } }).error.code;
+          replies.push(modern ? modernReply(reply, msg.method, serverInfo) : reply);
         }
       } catch (err) {
         // A 401 is the one failure that has somewhere to point, so it leaves here carrying

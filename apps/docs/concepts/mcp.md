@@ -573,7 +573,7 @@ mountOperations(app, myOperations, resolveStub, {
 ```
 
 The text is sent as given and the platform reads none of it. A function is resolved per
-request, after the caller is, and only for a request that carries the handshake, so a hosted
+request, after the caller is, and only for a request that carries the handshake or `server/discover`, so a hosted
 install can answer with its own text. The code-mode endpoint lists other tools, so it takes
 its own, `mcp.code.instructions`.
 
@@ -584,9 +584,21 @@ one `POST` per JSON-RPC message, answered as `application/json`. `GET` returns `
 this server opens no server-to-client stream, because every tool is a request/response
 call into a scope and there is nothing to push.
 
-Protocol revisions are negotiated, newest first: `2025-06-18`, `2025-03-26`, `2024-11-05`.
-A client asking for one we do not implement is answered with ours rather than an echo of
-theirs, and decides for itself whether to continue.
+It speaks these protocol revisions, newest first: `2026-07-28`, `2025-11-25`, `2025-06-18`,
+`2025-03-26`, `2024-11-05`. The two kinds of client are served side by side:
+
+- **`2026-07-28`** has no handshake. Each request names its version and the client's
+  capabilities in `params._meta`, mirrored into the `MCP-Protocol-Version`, `Mcp-Method` and
+  `Mcp-Name` headers. A request whose headers and body disagree is refused with `-32020`.
+  `server/discover` answers what the server is. Tool lists are marked `private` with a `ttlMs`
+  of `0`, because the list follows what the caller holds.
+- **The earlier ones** open with `initialize`. A client asking there for a revision we do not
+  implement is answered with our newest that has a handshake, and decides for itself whether
+  to continue.
+
+Sign-in comes before all of this: a request without an accepted bearer gets the `401` challenge
+whatever version it names. After it, an unknown version is refused with `400` and `-32022`,
+which lists the versions above, and no operation runs.
 
 ## Keeping answers small
 
