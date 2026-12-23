@@ -51,7 +51,6 @@ interface Probe {
 }
 interface SupervisedStub {
   probe(): Promise<Probe>;
-  hold(ms: number): Promise<number>;
   holdUntilReleased(): Promise<void>;
   release(): Promise<void>;
   claimTenant(tenant: string): Promise<void>;
@@ -191,16 +190,17 @@ describe('a scope served by its supervisor (Track B)', () => {
     const w = await watch(t, s);
     const before = await stub(s).probe();
     let held = 'running';
-    const holding = stub(s).hold(400).then(
+    const holding = stub(s).holdUntilReleased().then(
       () => (held = 'done'),
       () => (held = 'aborted'),
     );
     await until(() => supervisorSide(s), (side) => side.alarm !== null);
-    // This invoke pins the tenant, and its catch-up reaches the facet while `hold` is still inside.
+    // This invoke pins the tenant, and its catch-up reaches the facet while the held call is still inside.
     await invoke(t, s, 'facets/touch', { noteId: 'n1' });
     expect((await supervisorSide(s)).record.tenant).toBe(t);
     const frames = await until(async () => w.frames, (f) => f.length >= 1);
     expect(frames.map((f) => f.entityId)).toEqual(['n1']);
+    await stub(s).release();
     await holding;
     expect(held).toBe('done');
     // Nothing is inside now: the next call restarts the facet under the tenant's isolate.
