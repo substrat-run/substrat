@@ -240,7 +240,12 @@ One sweep pass, per bound scope:
    previous hash in place and the next sweep retries the whole plan rather than resuming into a
    half-written one.
 
-### Four things the API will bite you with
+### Five things the API will bite you with
+
+**A number may arrive as a string.** `co2_equivalent` is documented as a number and has been sent as
+a string. Every numeric field reads a number or a plain decimal string (`"12.34"`), and either one
+lands as the same decimal string. An empty string is "not set" and lands as `null`. Anything else,
+a decimal comma included, is refused with the field named, and that scope lands nothing until it reads.
 
 **The `Authorization` header is the bare token.** No `Bearer` prefix. Planima's own example is
 `-H "Authorization: NotARealToken+tm6rdPsx23u+4/HiguLIFQw="`, and a prefix fails identically to a
