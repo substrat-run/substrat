@@ -23,9 +23,11 @@
  * - REFUSED — the fence would refuse a migration. The push stops, with the fence's own message
  *   naming the declaration (`moves` / `discards`) to add. There is no flag past it: a `discards`
  *   entry with its reason is the reviewed way to lose data on purpose.
- * - INCOMPLETE — a migration could not be run on synthetic rows at all (its SQL needs real input,
- *   reads a spine table this CLI could not build, or did not finish in time). The replay stops
- *   there, so the migrations after it go unchecked, and the warning says how many.
+ * - INCOMPLETE — at least one migration could not be run on synthetic rows. One whose SQL needs
+ *   real input is skipped and named, and the ones after it are still checked. One that reads a
+ *   spine table this CLI could not build, or did not finish in time, stops the replay, so the
+ *   migrations after it go unchecked too, and the warning says how many. (A kernel from before
+ *   the replay could skip stops at both.)
  * - SKIPPED — nothing could be replayed: no `node:sqlite` (Node before 22.13), or a kernel with
  *   no replay this CLI knows how to call.
  * The last two do not refuse by default — promote is the hard gate, and the fence still refuses
@@ -64,9 +66,20 @@ export type DataLossCheck =
       readonly status: 'incomplete';
       readonly authored: number;
       readonly notReplayed: number;
+      /** The migration the replay stopped at, or, when it reached the end, the first of `skipped`. */
       readonly key: string;
       readonly message: string;
+      /**
+       * Migrations passed over; the ones after them were checked. Absent when a platform from
+       * before the field reports a hosted build's check.
+       */
+      readonly skipped?: readonly Unchecked[];
     };
+
+interface Unchecked {
+  readonly key: string;
+  readonly message: string;
+}
 
 interface KernelReplay {
   readonly MIGRATION_REPLAY_API?: unknown;
@@ -76,26 +89,27 @@ interface KernelReplay {
 interface ReplayOutcome {
   readonly authored: number;
   readonly passed: number;
-  readonly refused?: { readonly key: string; readonly message: string };
-  readonly failed?: { readonly key: string; readonly message: string };
+  readonly refused?: Unchecked;
+  readonly failed?: Unchecked;
+  readonly skipped?: readonly Unchecked[];
   readonly declared: readonly string[];
 }
 
 const isOutcome = (o: unknown): o is ReplayOutcome => {
   const r = o as ReplayOutcome | null;
-  const stop = (s: unknown) =>
-    s === undefined || (typeof (s as { key?: unknown }).key === 'string' && typeof (s as { message?: unknown }).message === 'string');
+  const named = (s: unknown) => typeof (s as Unchecked | null)?.key === 'string' && typeof (s as Unchecked | null)?.message === 'string';
+  const stop = (s: unknown) => s === undefined || named(s);
   return (
     typeof r === 'object' && r !== null &&
     typeof r.authored === 'number' && typeof r.passed === 'number' &&
     Array.isArray(r.declared) && r.declared.every((d) => typeof d === 'string') &&
-    stop(r.refused) && stop(r.failed)
+    stop(r.refused) && stop(r.failed) && (r.skipped === undefined || (Array.isArray(r.skipped) && r.skipped.every(named)))
   );
 };
 
 type ChildResult =
   | Extract<ChildMessage, { type: 'done' }>['result']
-  | { readonly kind: 'timeout'; readonly key: string | undefined; readonly passed: number };
+  | { readonly kind: 'timeout'; readonly key: string | undefined; readonly passed: number; readonly skipped: readonly Unchecked[] };
 
 type ReplayTimer = {
   start(callback: () => void, ms: number): NodeJS.Timeout;
@@ -132,6 +146,7 @@ export function replayInChild(
     let key: string | undefined;
     let authoredStarted = 0;
     let runningAuthored = false;
+    const skipped: Unchecked[] = [];
     let stdout = '';
     let stderr = '';
     let timer: NodeJS.Timeout | undefined;
@@ -153,7 +168,8 @@ export function replayInChild(
     };
     const arm = (): void => {
       clock.clear(timer);
-      timer = clock.start(() => settle({ kind: 'timeout', key, passed: authoredStarted - (runningAuthored ? 1 : 0) }), timeoutMs);
+      timer = clock.start(() => 
+        settle({ kind: 'timeout', key, passed: authoredStarted - (runningAuthored ? 1 : 0) - skipped.length, skipped }), timeoutMs);
     };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
@@ -173,6 +189,8 @@ export function replayInChild(
           runningAuthored = message.authored;
           if (message.authored) authoredStarted += 1;
           arm();
+        } else if (message.type === 'skipped') {
+          skipped.push({ key: message.key, message: message.message });
         } else if (message.type === 'done') {
           settle(message.result);
         }
@@ -226,6 +244,11 @@ export function dataLossCheckRequired(
   return false;
 }
 
+/** The migration an incomplete replay stopped at; undefined when it only skipped some and reached the end. */
+function stoppedAt(check: Extract<DataLossCheck, { status: 'incomplete' }>): Unchecked | undefined {
+  return check.skipped?.some((s) => s.key === check.key) ? undefined : { key: check.key, message: check.message };
+}
+
 /** The one summary line, the same in the check's own output and the push's last line. */
 export function formatDataLossCheck(check: DataLossCheck): string {
   switch (check.status) {
@@ -233,11 +256,16 @@ export function formatDataLossCheck(check: DataLossCheck): string {
       return `data-loss check: PASSED (${check.authored} authored migration(s) replayed against a populated scope)`;
     case 'skipped':
       return `data-loss check: SKIPPED (${check.why}) — the fence still refuses at promote`;
-    case 'incomplete':
+    case 'incomplete': {
+      const stopped = stoppedAt(check) !== undefined;
+      const skipped = check.skipped ?? [];
       return (
-        `data-loss check: INCOMPLETE (${check.notReplayed} of ${check.authored} authored migration(s) were not replayed ` +
-        `after ${check.key} failed) — the fence still refuses at promote`
+        `data-loss check: INCOMPLETE (${check.notReplayed} of ${check.authored} authored migration(s) were not replayed` +
+        (stopped ? ` after ${check.key} failed` : '') +
+        (skipped.length > 0 ? `${stopped ? ', with ' : ': '}${skipped.map((s) => s.key).join(', ')} skipped` : '') +
+        ') — the fence still refuses at promote'
       );
+    }
   }
 }
 
@@ -268,8 +296,9 @@ export async function checkMigrationDataLoss(
     return check;
   }
   if (check.status === 'incomplete') {
-    warn(`⚠ ${check.key} could not be replayed on synthetic data: ${check.message}`);
-    if (/no such table: _substrat_/i.test(check.message)) {
+    const unchecked = [...(check.skipped ?? []), stoppedAt(check) ?? []].flat();
+    for (const u of unchecked) warn(`⚠ ${u.key} could not be replayed on synthetic data: ${u.message}`);
+    if (unchecked.some((u) => /no such table: _substrat_/i.test(u.message))) {
       warn(
         '  it reads a platform table this CLI could not build: add @substrat-run/adapter-sqlite as a devDependency ' +
           'so the replay can create them.',
@@ -328,6 +357,7 @@ async function replay(
       status: 'incomplete',
       authored: authoredCount,
       notReplayed: authoredCount - result.passed,
+      skipped: result.skipped,
       key: result.key ?? 'the replay',
       message:
         `it did not finish within ${timeoutMs / 1000} s and was stopped — a statement with no end, such as a recursive CTE ` +
@@ -344,13 +374,16 @@ async function replay(
         `declare the loss on it (\`moves\` / \`discards\`, with its reason) for review — ${DOCS}.`,
     );
   }
-  if (outcome.failed) {
+  const skipped = outcome.skipped ?? [];
+  const unchecked = outcome.failed ?? skipped[0];
+  if (unchecked) {
     return {
       status: 'incomplete',
       authored: outcome.authored,
       notReplayed: outcome.authored - outcome.passed,
-      key: outcome.failed.key,
-      message: outcome.failed.message,
+      key: unchecked.key,
+      message: unchecked.message,
+      skipped,
     };
   }
   return { status: 'passed', authored: outcome.authored };
