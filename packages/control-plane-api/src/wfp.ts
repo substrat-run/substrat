@@ -17,6 +17,8 @@ import {
   scopePromptsProps,
   passPublicReadsProps,
   PLATFORM_DOMAINS_VAR,
+  PLATFORM_FACET_EGRESS_GATE,
+  PLATFORM_FACET_EGRESS_VAR,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASSES_BINDING,
   PLATFORM_WORKER_FIRST_PREFIXES,
@@ -48,7 +50,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { saysStartupTooSlow } from './startup-refusal.js';
 import { propsUnread } from './wire-settings.js';
-import { withPlatformEntry } from './platform-entry.js';
+import { PLATFORM_FACET_EGRESS_MODULE, withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
   AssetUpload,
@@ -219,7 +221,7 @@ export interface WfpUploaderOptions {
    * hosts carrier is absent or invalid gets none, so a facet pointed at the gate has no network rather
    * than one judged without its version's hosts. Undefined binds nothing. Not kept by an in-place serve
    * (only secrets are), so each upload follows the setting. Nothing calls it until a supervisor points
-   * a facet at it (`SUBSTRAT_FACET_EGRESS=gate`, set nowhere).
+   * a facet at it (`SUBSTRAT_FACET_EGRESS=gate`, which `facetEgressApps` selects).
    */
   egressGate?: { service: string };
   /**
@@ -273,6 +275,19 @@ export interface WfpUploaderOptions {
    * each upload and serve.
    */
   scopeFacetMoveApps?: ReadonlySet<string> | 'all';
+  /**
+   * §8 of the target architecture (D-91): the apps (exact registry IDs, or `all`) whose pushed scripts
+   * get `SUBSTRAT_FACET_EGRESS` bound `gate`, so the supervisor makes each scope facet's network the
+   * platform's exit to the egress gate, which writes the pinned tenant as the claim (`facetEgressApps`).
+   * A routes facet in the same release reads the same switch. Bound only on a release carrying a scope
+   * facet. For such a release of a named app, the upload is refused, with nothing uploaded, when the
+   * gate is not bound with the version's declared hosts or the release carries no facet exit: either
+   * would leave its facets with no network, or one no declaration narrows. Undefined, or an app not in
+   * it, binds nothing: a facet has no network. Plain text, so it follows the setting at each upload and
+   * serve; taking an app out takes effect when its facets reload on the next upload or serve, and a
+   * facet already loaded keeps the exit it was loaded with until then.
+   */
+  facetEgressApps?: ReadonlySet<string> | 'all';
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -510,6 +525,25 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const bindFacetMove = relayApp !== undefined && bundle.supplyScopeFacet === true &&
       bundle.bindings.some((b) => b.name === SCOPE_SUPERVISED_BINDING) &&
       (opts.scopeFacetMoveApps === 'all' || (opts.scopeFacetMoveApps?.has(relayApp) ?? false));
+    // D-91: only for an app the setting names, and only on a release whose scopes are facets. Refused
+    // rather than uploaded with its facets cut off, or reaching hosts no declaration narrows.
+    const bindFacetEgress = relayApp !== undefined && bundle.supplyScopeFacet === true &&
+      (opts.facetEgressApps === 'all' || (opts.facetEgressApps?.has(relayApp) ?? false));
+    if (bindFacetEgress) {
+      const refuse = (why: string) =>
+        new Error(
+          `WfP uploader refused: app '${relayApp}' is named in FACET_EGRESS_APPS, so its scope facets reach the network only through the egress gate, ` +
+            `and ${why}; nothing was uploaded. Fix that, or take the app out of FACET_EGRESS_APPS`,
+        );
+      if (!opts.egressGate) throw refuse('this control plane names no egress gate (EGRESS_GATE_SERVICE)');
+      if (!gateProps) throw refuse(`version '${bundle.versionId ?? '(none)'}' carries no valid declared outbound hosts for the gate's props`);
+      if (gateProps.hosts === null) {
+        throw refuse(`version '${bundle.versionId}' predates declared outbound hosts, and the gate would admit any host the platform does not deny: push a version that declares them`);
+      }
+      if (!bundle.modules.some((m) => m.name === PLATFORM_FACET_EGRESS_MODULE)) {
+        throw refuse("the release carries no facet exit (SubstratFacetEgress): the platform entry does not wrap this bundle");
+      }
+    }
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -599,6 +633,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),
       ...(bindReadSignals ? [{ type: 'plain_text', name: READ_SIGNALS_BINDING, text: READ_SIGNALS_ON }] : []),
       ...(bindFacetMove ? [{ type: 'plain_text', name: SCOPE_FACET_MOVE_VAR, text: 'on' }] : []),
+      ...(bindFacetEgress ? [{ type: 'plain_text', name: PLATFORM_FACET_EGRESS_VAR, text: PLATFORM_FACET_EGRESS_GATE }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

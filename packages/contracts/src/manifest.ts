@@ -530,6 +530,13 @@ export const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
  */
 export const PLATFORM_FACET_EGRESS_ENTRYPOINT = 'SubstratFacetEgress';
 /**
+ * The variable a script's supervisor reads to point its facets at the egress gate, and the value that
+ * does (adapter-cloudflare's `FACET_EGRESS_GATE`). The uploader writes it only on a release carrying a
+ * scope facet, of an app the control plane names, where the gate is bound with the version's declared hosts.
+ */
+export const PLATFORM_FACET_EGRESS_VAR = 'SUBSTRAT_FACET_EGRESS';
+export const PLATFORM_FACET_EGRESS_GATE = 'gate';
+/**
  * The plane uploads a bundle carrying {@link PLATFORM_ROUTES_FACET_MODULE}. Behind a switch of its own,
  * off everywhere: a plane that does not list it refuses such a bundle.
  */
