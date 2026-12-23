@@ -654,8 +654,10 @@ describe('platform source releases', () => {
     expect(named).toEqual([null, '01M6R10KTYPSD5MNDWBTFKEBK0']);
     // One for a scope (D-94) goes to a path a builder that would lose the scope does not have.
     sent.length = 0;
-    await answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, { ...pusher, builtForScope: 'scope-1' });
+    await answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, { ...pusher, builtForScope: 'scope-1', login: { issuer: 'https://login.acme.test', sub: 'owner-1', verifiedEmail: null } });
     expect(sent.map((s) => [s.url, s.scope, s.pushedBy])).toEqual([['https://builder/internal/scope-builds', 'scope-1', staff]]);
+    // Whom the app is asked about again goes in the body: a header's value can reach a log (#4443).
+    expect(sent[0]!.body).toMatchObject({ login: { sub: 'owner-1' } });
     await expect(answering(() => Response.json({ detail: 'an accepted build pins a revision' }, { status: 400 })).accept!(tenant, 'acme/demo', input, pusher)).rejects.toThrow(/pins a revision/);
     // A builder from before #2951 has no such route; one that answers 200 did not accept anything.
     await expect(answering(() => new Response(null, { status: 404 })).accept!(tenant, 'acme/demo', input, pusher)).rejects.toMatchObject({ status: 404 });

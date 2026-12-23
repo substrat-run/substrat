@@ -95,7 +95,7 @@ import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -228,7 +228,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			this.#tenant ||= build.tenant;
 			await this.#queueCheckRuns(build);
 			try {
-				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted });
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
 					void this.#flushCheckRuns();
@@ -626,7 +626,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }, staged?: () => void): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -778,6 +778,8 @@ export class BuilderAgent extends DurableObject<Env> {
 					form.set('requestedVersion', request.version);
 					form.delete('allowFork');
 					if (request.allowFork) form.set('allowFork', '1');
+					// Whom the app is asked about again before this is published (#4443); gone with the kept release.
+					if (accepted.login) form.set(BUILDER_LOGIN_FIELD, JSON.stringify(accepted.login));
 					// Its outcome is the control plane's answer, so the record stays `building` until then.
 					await log.begin('hand the release to the control plane');
 				} else {
@@ -1426,23 +1428,25 @@ export class BuilderAgent extends DurableObject<Env> {
 		// then run from the alarm through to an outcome on its record (accepted-builds.ts).
 		if (url.pathname === '/internal/builds' && req.method === 'POST') {
 			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
-			let build: { slug: string; request: SourceBuildRequest };
+			let build: { slug: string; request: SourceBuildRequest; login?: StudioBuilderLogin };
 			let streamed: AsyncIterable<string> | undefined;
 			if (req.headers.get('content-type') === SOURCE_STREAM_TYPE) {
 				// A snapshot of any size the contract allows, kept as it arrives and never parsed here.
 				try {
 					const source = await readStreamedSource(req.body);
-					build = { slug: source.slug, request: source.scalars };
+					build = { slug: source.slug, request: source.scalars, login: source.login };
 					streamed = source.snapshot;
 				} catch (error) {
 					if (error instanceof StreamedSourceRefused) return refuse(400, sourceBuildFailure(error));
 					return acceptInterrupted(500, buildId, error);
 				}
 			} else {
-				const { slug, request } = await req.json() as { slug: string; request: unknown };
+				const { slug, request, login: pushedAs } = await req.json() as { slug: string; request: unknown; login?: unknown };
 				const parsed = sourceBuildRequest.safeParse(request);
+				const login = studioBuilderLogin.optional().safeParse(pushedAs);
+				if (!login.success) return refuse(400, 'the build names its login in a shape this builder does not know');
 				if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
-				build = { slug, request: parsed.data };
+				build = { slug, request: parsed.data, login: login.data };
 			}
 			const { slug } = build;
 			try {

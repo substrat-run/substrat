@@ -1,3 +1,4 @@
+import type { StudioBuilderLogin } from './studio-builder.js';
 import { z } from 'zod';
 import { admissionStatus, versionOrigin } from './registry.js';
 import type { HostedChanges } from './changes.js';
@@ -476,6 +477,8 @@ export interface SourcePush {
   actor: string;
   /** The one scope the pusher may build for (D-94); absent for anybody else. */
   builtForScope?: string;
+  /** With `builtForScope`: the login the app is asked about again before the release is published (#4443). */
+  login?: StudioBuilderLogin;
   /** The id to accept the build under (D-66), so accepting it again starts nothing; absent, the builder picks one. */
   buildId?: string;
 }

@@ -209,7 +209,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     },
     accept(tenantId, slug, input, push) {
       return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
-        method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor, ...(push.buildId ? { [BUILD_ID_HEADER]: push.buildId } : {}) }, body: JSON.stringify({ slug, request: input }),
+        method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor, ...(push.buildId ? { [BUILD_ID_HEADER]: push.buildId } : {}) }, body: JSON.stringify({ slug, request: input, ...(push.login ? { login: push.login } : {}) }),
       }, push.builtForScope));
     },
     // The snapshot streams through between a line naming the build and the byte that says it came
@@ -218,7 +218,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     acceptStream(tenantId, slug, scalars, snapshot, push) {
       const framed = snapshot.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ slug, scalars })}\n`));
+          controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ slug, scalars, ...(push.login ? { login: push.login } : {}) })}\n`));
         },
         flush(controller) {
           controller.enqueue(new Uint8Array([SOURCE_STREAM_END]));

@@ -21,8 +21,10 @@
  *   caller retries the 409): it stays stored, the wait does not count as an attempt, and the next
  *   alarm queues it again, until `ACCEPTED_EXPIRY_MS` after it was accepted.
  * - A build pushed for one scope (D-94) may be started for `ACCEPTED_SCOPE_EXPIRY_MS` only, what a
- *   waited-for build may wait. Its pusher's right to build there was asked when the push arrived and
- *   is not asked again, so accepting the build must not make that answer good for longer.
+ *   waited-for build may wait. Its pusher's right to build there was asked when the push arrived, and
+ *   the control plane asks it again when the release is handed over, however often the build started
+ *   (#4443). For that the build keeps their login, a person's data: in its entry and its kept release,
+ *   both deleted when the build ends, and never on its record, in a log line or in an error.
  * - A build whose team's changes are paused (D-88: past its month's free allowance with no card on
  *   file) is not started. It is held as a queue wait is: it stays stored, the hold does not count as
  *   an attempt, and the alarm asks again every `ACCEPTED_HOLD_RECHECK_MS`, until the build's own
@@ -46,7 +48,7 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import { BUILD_ID_REUSE_MS, problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { BUILD_ID_REUSE_MS, problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
@@ -91,6 +93,8 @@ export interface AcceptedBuild {
 	slug: string;
 	/** The scope it was pushed for (D-94), named at the hand-over so its release is judged within that scope's bounds. */
 	builtForScope?: string;
+	/** With `builtForScope`: the login the app is asked about again before the release is published (#4443). */
+	login?: StudioBuilderLogin;
 	/** The audited actor whose push it is, named at the hand-over so the release is recorded as theirs. */
 	pushedBy?: string;
 	/**
@@ -121,7 +125,7 @@ export interface AcceptedBuild {
 }
 
 /** A build as it is sent to be accepted. */
-export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'pushedBy' | 'request'>;
+export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'login' | 'pushedBy' | 'request'>;
 
 /**
  * What a run of an accepted build came to. `finished`: it ended with an outcome on its record (a

@@ -1,4 +1,5 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
+import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
+import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, failingSync, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
@@ -1089,6 +1090,13 @@ export interface ControlPlaneApiOptions {
    * ignored and the release is recorded as the caller's.
    */
   serviceActor?: PlatformActorId;
+  /**
+   * Asks the app holding a scope whether a login may build for it, before a release built for that scope
+   * is published (D-94, #4443). Absent, no such release is published.
+   */
+  askStudioBuilder?: StudioBuilderDeps['ask'];
+  /** Between two asks for a waited-for build: `STILL_MAY_BUILD_RETRY_MS` unless a test needs less. */
+  stillMayBuildRetryMs?: number;
   /** The largest submitted snapshot a build is accepted for: `ACCEPTED_SOURCE_BYTES_MAX` unless a test needs a smaller one. */
   acceptedSourceBytesMax?: number;
   /** The largest request, as sent, read whole to judge whether its build can be accepted: `ACCEPTED_SOURCE_REQUEST_BYTES_MAX` unless a test needs a smaller one. */
@@ -17007,8 +17015,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const publishRelease = async (
     c: Context<{ Variables: Vars }>,
     form: FormData,
-    { bare, built, requestedVersion, builtForScope, fromPlatformBuild }: {
+    { bare, built, requestedVersion, builtForScope, login, fromPlatformBuild }: {
       bare: string; built?: BuiltSource; requestedVersion?: string; builtForScope?: ScopeId;
+      /** With `builtForScope`: whose build was handed over, to ask the app about again. */
+      login?: StudioBuilderLogin;
       /**
        * Owner decision 2026-12-21: the release is the platform's own build of `built.revision`: the
        * control plane waited on its builder for it, or the builder handed it over on the platform's
@@ -17350,6 +17360,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // from the archive script re-takes it. The pushed `digests.manifest` stays what the push said.
     const bundleDigest = await bundleDigestOf(modules);
 
+    // D-94, #4443: the last thing before anything is uploaded, for a waited-for build and a handed-over
+    // one alike. The builder hands a release over again when it gets no answer, so that one is asked
+    // about once here; a waited-for build has nobody to repeat it and is asked about again in place.
+    const bound = p.kind === 'builder' ? p.scope : builtForScope && { scopeId: builtForScope, ...login };
+    if (bound && ownerTenant) {
+      const { scopeId, issuer, sub, verifiedEmail } = bound;
+      if (issuer === undefined || sub === undefined || verifiedEmail === undefined) {
+        return refuse(c, 'forbidden', 'the build does not say who asked for it, so the app could not be asked whether they may still build here, and nothing was published; build it again');
+      }
+      if (!options.askStudioBuilder) return refuseStatus(c, 501, 'this control plane cannot ask an app who may build');
+      const ended = await stillMayBuild(
+        { admin: c.var.admin, actor: c.get('actor'), ask: options.askStudioBuilder },
+        ownerTenant,
+        { scopeId, issuer, sub, verifiedEmail },
+        { tries: p.kind === 'builder' ? STILL_MAY_BUILD_TRIES : 1, retryMs: options.stillMayBuildRetryMs ?? STILL_MAY_BUILD_RETRY_MS },
+      );
+      if (ended) return refuseStatus(c, ended.status, ended.detail);
+    }
+
     // Mint the version id first: the deploymentRef (the dispatch script name) is keyed
     // on it, so it is CF-valid and unique per version.
     const id = ulid();
@@ -17667,8 +17696,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
         // replaces no project of the tenant's, a never-released one included. An accepted build keeps the
         // scope, and its release is judged within that scope's bounds when the builder hands it over.
-        const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
-        const pushedBy = { actor: c.get('actor'), ...(builtForScope ? { builtForScope } : {}) };
+        const bound = p.kind === 'builder' ? p.scope : undefined;
+        const builtForScope = bound?.scopeId;
+        const pushedBy = { actor: c.get('actor'), ...(bound ? { builtForScope, login: { issuer: bound.issuer, sub: bound.sub, verifiedEmail: bound.verifiedEmail } } : {}) };
         const accepting = !acceptor || !acceptable ? undefined
           : streamed && acceptStreams
             ? streamed.accept((snapshot) => sourceBuilds.acceptStream!(acceptor, sourceSlug, streamed!.scalars, snapshot, pushedBy))
@@ -21733,6 +21763,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     form.delete('buildResult');
     const requested = form.get('requestedVersion');
     form.delete('requestedVersion');
+    // Whom the app is asked about again (#4443), in the body because a header can reach a log.
+    const loginPart = form.get(BUILDER_LOGIN_FIELD);
+    form.delete(BUILDER_LOGIN_FIELD);
+    let login: StudioBuilderLogin | undefined;
+    try { login = typeof loginPart === 'string' ? studioBuilderLogin.safeParse(JSON.parse(loginPart)).data : undefined; } catch { /* a build for a scope is refused without one */ }
     const rawManifest = form.get('manifest');
     let builtBy: unknown;
     let label: unknown;
@@ -21764,7 +21799,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const startup = startupHeapWarning(built.startupHeapMB);
       return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, ...(startup ? { warnings: [startup] } : {}), replayed: true }, 200);
     }
-    return publishRelease(c, form, { bare: slug, built, fromPlatformBuild: fromBuilder, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
+    return publishRelease(c, form, { bare: slug, built, fromPlatformBuild: fromBuilder, ...(builtForScope ? { builtForScope } : {}), ...(login ? { login } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
 
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------

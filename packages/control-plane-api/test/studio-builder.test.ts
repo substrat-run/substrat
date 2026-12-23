@@ -19,6 +19,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { mintScopeBuilderToken, verifyScopeBuilderToken } from '../src/scope-builder-token.js';
 import { studioBuilderAnswerFor, type StudioBuilderDeps } from '../src/studio-builder.js';
 
 /**
@@ -129,6 +130,16 @@ describe('studioBuilderAnswerFor — the app holding the scope answers who may b
     answer = { allowed: false };
     expect(await studioBuilderAnswerFor(deps(), t, login(home))).toEqual({ allowed: false });
     expect(await admissions()).toHaveLength(1);
+  });
+
+  it('puts the whole login in the push credential, a verified address or none, so the app can be asked the same again (#4443)', async () => {
+    for (const asked of [login(store), { ...login(store), verifiedEmail: null }]) {
+      const { pushToken } = await studioBuilderAnswerFor({ ...deps(), mintPushToken: (grant) => mintScopeBuilderToken('test', grant, 0, 1) }, t, asked) as { pushToken: string };
+      expect(await verifyScopeBuilderToken('test', pushToken, 0)).toMatchObject(asked);
+    }
+    // One minted before it carried the address says nothing about it, and is refused rather than read as none.
+    const before = await mintScopeBuilderToken('test', { tenantId: t, tenantSlug: 'corner-shop', scopeId: store, issuer: ISSUER, sub: 'person-1' } as never, 0, 1);
+    expect(await verifyScopeBuilderToken('test', before, 0)).toBeNull();
   });
 
   it('knows the issuer however the app was delivered it: a trailing slash and capitals are the same one', async () => {

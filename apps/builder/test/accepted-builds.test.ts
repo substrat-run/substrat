@@ -294,6 +294,25 @@ describe('a build accepted without a waiting client', () => {
 		log.mockRestore();
 	});
 
+	it.each([
+		['published or refused', async (): Promise<DeliveryOutcome> => 'finished', 1],
+		['given up, the app never having answered', async (): Promise<DeliveryOutcome> => ({ retry: 'the app could not say' }), 5],
+	])('keeps the login of a scope builder for every hand-over, and nothing of it once the build is %s (#4443)', async (_end, deliver, handOvers) => {
+		const login = { issuer: 'https://login.acme.test', sub: 'owner-1', verifiedEmail: 'owner@corner.test' };
+		const handed: unknown[] = [];
+		const { storage, runs, isolate } = setup({ deliver: async (build) => { handed.push(build.login); return deliver(); } });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', builtForScope: 's1', login, request });
+		await builds.tick();
+		runs.starts[0]!.end('built');
+		await settle();
+		for (let i = 0; i < 6; i++) { await builds.tick(); await settle(); }
+		expect(handed).toEqual(Array(handOvers).fill(login));
+		expect(stored(storage)).toBeUndefined();
+		const left = JSON.stringify([...storage.data]);
+		for (const named of Object.values(login)) expect(left).not.toContain(named);
+	});
+
 	it('ends undelivered once its hand-overs run out, however long ago it was accepted', async () => {
 		const { storage, runs, deliver, abandon, isolate, advance } = setup({ deliveries: 2, expiryMs: 10 });
 		deliver.mockResolvedValue({ retry: 'the control plane answered 502' });
@@ -537,6 +556,14 @@ describe('the agent runs accepted builds from its alarm', () => {
 	it('keeps whose push a build is, and its scope, and names both at the hand-over, where they are judged and recorded (D-94)', () => {
 		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*const fresh = await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
 		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
+	});
+
+	it('hands the login over in the kept release alone, whose copy ends with it, and never in a header (#4443)', () => {
+		expect(agent).toMatch(/if \(accepted\.login\) form\.set\(BUILDER_LOGIN_FIELD, JSON\.stringify\(accepted\.login\)\);/);
+		expect(agent).toMatch(/submitted: build\.submitted, login: build\.login \}/);
+		expect(agent).toMatch(/build = \{ slug: source\.slug, request: source\.scalars, login: source\.login \};/);
+		expect(agent).toMatch(/build = \{ slug, request: parsed\.data, login: login\.data \};/);
+		expect(agent.match(/BUILDER_LOGIN_FIELD/g)).toHaveLength(2);
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {
