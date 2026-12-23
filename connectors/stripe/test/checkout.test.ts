@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { scopeId } from '@substrat-run/contracts';
 import { ulid, type FetchLike } from '@substrat-run/kernel';
-import { connectionStateOf } from '@substrat-run/control-plane-api';
-import { STRIPE_API_VERSION, STRIPE_WEBHOOK_EVENTS, StripeApi, StripeCheckoutRefusal, prepareStripeCandidate, runStripeCall } from '../src/index.js';
+import { connectionStateOf, firstPartyConnectionDoor, firstPartyPassReturnDoor } from '@substrat-run/control-plane-api';
+import { STRIPE_API_VERSION, STRIPE_WEBHOOK_EVENTS, StripeApi, StripeCheckoutRefusal, prepareStripeCandidate, runStripeCall, stripeReturnCalls, stripeSweepPass, sweepStripe } from '../src/index.js';
 import { StripeMock } from '../src/mock.js';
 import { CALLBACK_BASE, world, type World } from './world.js';
 
@@ -566,6 +566,28 @@ describe('stripe connector — one account, one mode', () => {
     lost = false;
     expect(await w.sweep()).toMatchObject({ checked: 1, missing: 1 });
     expect(await w.sweep()).toMatchObject({ checked: 0, missing: 1 });
+  });
+
+  it('counts a reconcile answered with no result it can read as that checkout failing, and reads the rest of the batch', async () => {
+    const mock = new StripeMock();
+    w = await world(mock);
+    await w.bind();
+    const rows = [];
+    for (const reference of ['order-1', 'order-2', 'order-3', 'order-4']) {
+      rows.push(await w.checkout({ reference }));
+      w.clock.ms += 1000;
+    }
+    mock.pay(rows[3]!.checkoutId);
+    const pass = stripeSweepPass(w.options);
+    const real = firstPartyPassReturnDoor(firstPartyConnectionDoor(w.host, w.connId, 'stripe', { fetch: w.options.fetch, timeoutMs: 30_000 }), 'stripe', stripeReturnCalls(pass));
+    // The first three calls answer something that is no result; the fourth is the real call.
+    const answers: unknown[] = [undefined, null, 'landed'];
+    const door = { ...real, reconcile: async (target: { record: string; scopeId: string }) => (answers.length > 0 ? answers.shift() : real.reconcile(target)) };
+
+    const swept = await sweepStripe(door, pass);
+    expect(swept).toMatchObject({ checked: 4, landed: 1, missing: 0 });
+    expect(swept.failed.map((f) => f.said)).toEqual(['order-1', 'order-2', 'order-3'].map((r) => `a payment outcome for '${r}' did not land; it is tried again on the next pass`));
+    expect(w.landed.filter((c) => c.status === 'paid').map((c) => c.checkoutId)).toEqual([rows[3]!.checkoutId]);
   });
 
   it('runs each of two accounts connected to one app on its own key (#3211)', async () => {

@@ -818,6 +818,12 @@ export async function sweepStripe(
       result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: ${error}`, said: `a payment outcome for '${row.reference}' did not land; it is tried again on the next pass` });
       continue;
     }
+    // An answer that is no object is no result at all: this checkout's failure, never landed or missing,
+    // and the batch goes on, as a call that failed does.
+    if (typeof reconciled !== 'object' || reconciled === null) {
+      result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: the reconcile answered no result it can read`, said: `a payment outcome for '${row.reference}' did not land; it is tried again on the next pass` });
+      continue;
+    }
     if ('missing' in reconciled) {
       // Marked by the call, through the live ledger it was handed or as a write it answered, which the
       // platform applied before the answer reached here: a write it could not apply failed the call (the
