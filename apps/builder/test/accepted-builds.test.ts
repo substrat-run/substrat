@@ -418,6 +418,22 @@ describe('a build accepted without a waiting client', () => {
 			expect([...storage.data.keys()]).toEqual([`${ACCEPTED_ID_PREFIX}b1`, `${ACCEPTED_ID_PREFIX}b2`]);
 		});
 
+		it('never starts an ended build again when forgetting it fails part way', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const source = { ...kept(), drop: async () => { throw new Error('storage reset'); } };
+			const { storage, runs, isolate, advance } = setup({ source });
+			const builds = isolate();
+			await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
+			await builds.tick();
+			runs.starts[0]!.end('finished');
+			await settle();
+			expect(stored(storage)).toBeUndefined();
+			advance(ACCEPTED_RETRY_MS[0]);
+			await builds.tick();
+			expect(runs.starts).toHaveLength(1);
+			log.mockRestore();
+		});
+
 		it('stores nothing when the snapshot cannot be kept, and refuses one with nowhere to keep it', async () => {
 			const source = kept();
 			source.keep.mockImplementationOnce(async (buildId: string) => {

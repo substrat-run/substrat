@@ -413,9 +413,12 @@ export class AcceptedBuilds {
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		void (async () => {
 			let current = build;
+			/** Whether the run gave its answer: what throws after that is this queue's own storage, not a lost start. */
+			let answered = false;
 			try {
 				if (current.stage !== 'deliver') {
 					const outcome = await this.opts.run(current);
+					answered = true;
 					if (outcome === 'finished') return void (await this.#over(current));
 					// A queue wait is not a lost start: the next alarm queues the build again.
 					if (outcome === 'requeue') return void (await this.storage.put(key, { ...current, attempts: current.attempts - 1 }));
@@ -433,7 +436,8 @@ export class AcceptedBuilds {
 				// while it builds, after a wait, and as a hand-over once its release is kept.
 				console.error('source.build.accepted.run_threw', { buildId: build.buildId, attempt: current.attempts, stage: current.stage ?? 'build' }, error);
 				const wait = ACCEPTED_RETRY_MS[Math.min(current.attempts, ACCEPTED_RETRY_MS.length) - 1];
-				if (current.stage !== 'deliver' && current.attempts < this.#attempts && wait !== undefined) {
+				// Never once the run answered: its entry may be deleted by now, and storing it would build an ended build again.
+				if (!answered && current.stage !== 'deliver' && current.attempts < this.#attempts && wait !== undefined) {
 					// Not stored, it is started again without the wait.
 					try {
 						await this.storage.put(key, { ...current, retryAt: this.#now() + wait });
