@@ -1,6 +1,6 @@
 /**
  * `src/catalog-scripts.ts`: the scripts the platform's catalog holds live, cut per day. The day's count is
- * what the script fee is taken from, so a pruned archive script must leave it the day it is marked.
+ * what Cloudflare's is compared with, so a pruned archive script must leave it the day it is marked.
  */
 import { describe, expect, it } from 'vitest';
 import { platformActorId } from '@substrat-run/contracts';

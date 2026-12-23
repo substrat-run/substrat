@@ -6890,8 +6890,8 @@ export default {
         } catch (err) {
           console.error('cost-jump: not judged', err instanceof Error ? err.message : String(err));
         }
-        // The same once-a-day moment reconciles the dispatch namespace's scripts against the catalog
-        // the script fee is counted from. Needs a token and a namespace; without them it asks nothing
+        // The same once-a-day moment reconciles the dispatch namespace's scripts, which the
+        // script fee is priced on, against the catalog. Needs a token and a namespace; without them it asks nothing
         // and says so here. Contained: loud, never sunk.
         try {
           const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);

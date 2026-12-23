@@ -3,8 +3,8 @@ import type { HostAdmin } from '@substrat-run/kernel';
 
 /**
  * The daily reconciliation of the dispatch namespace's scripts (the owner's rule of 2026-12-21). The
- * script fee is counted from the platform's own catalog (`wfp_catalog_script_days`); Cloudflare's list
- * is what that count is held against. When the namespace holds scripts the catalog does not know of, or
+ * script fee is priced on Cloudflare's list; the platform's own catalog (`wfp_catalog_script_days`) is
+ * held against it, so a catalog that has lost track is found. When the namespace holds scripts the catalog does not know of, or
  * the catalog names scripts the namespace does not hold, by more than {@link scriptDriftThreshold}, the
  * difference is filed as a `cost.script-drift` ops-failure row, which the staff failure digest mails
  * (`failure-alerts.ts`) the way a cost jump (`cost-alerts.ts`) is.

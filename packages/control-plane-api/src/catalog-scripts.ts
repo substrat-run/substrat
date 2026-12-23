@@ -3,8 +3,12 @@ import type { HostAdmin } from '@substrat-run/kernel';
 
 /**
  * The scripts the platform's own catalog says are live in the Workers for Platforms dispatch
- * namespace, counted from the directory instead of read from Cloudflare's list (the owner's rule of
- * 2026-12-21: the script fee is counted here, and Cloudflare's list is what it is reconciled against).
+ * namespace, counted from the directory instead of read from Cloudflare's list. It is what
+ * Cloudflare's count is compared with, and never what the script fee is priced on.
+ *
+ * The catalog learns that an archive script is gone only from its version's mark
+ * (`bundlePrunedAt`), which only the archive-script retention sets. Scripts deleted straight at
+ * Cloudflare (the clean-up of 2026-12-21) stay live here, so this count can be far too high.
  *
  * What the catalog knows of:
  * - **A version's archive script** (`deploymentRef`, K-33): live from the version's creation until it
