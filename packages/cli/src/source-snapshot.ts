@@ -1,10 +1,22 @@
 import { execFileSync, execSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { excludedSourcePath, sourceSnapshot, SOURCE_BYTES_MAX, type SourceSnapshot } from '@substrat-run/contracts';
 
-/** Include workspace manifests and local packages when pushing a monorepo member. */
-export function collectSourceSnapshot(directory: string): SourceSnapshot {
+/** A tree carrying more than `SOURCE_BYTES_MAX` inline: refused before anything is uploaded. */
+export class SourceOverUploadLimit extends Error {
+  constructor() {
+    super(`source snapshot exceeds the upload limit of ${SOURCE_BYTES_MAX / 1_048_576} MiB, counted as base64`);
+  }
+}
+
+/**
+ * Include workspace manifests and local packages when pushing a monorepo member. With `held`, the
+ * contents the platform's builder holds (#4196), a file it holds is named by its SHA-256 instead of
+ * carried, and does not count towards the upload limit, which is on what a push sends.
+ */
+export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet<string>, 'has'>): SourceSnapshot {
   const dir = realpathSync.native(resolve(directory));
   let root = dir;
   let parent = dir;
@@ -83,9 +95,21 @@ export function collectSourceSnapshot(directory: string): SourceSnapshot {
     if (!stat.isFile()) continue;
     const real = realpathSync.native(absolute);
     if (!real.startsWith(`${root}${sep}`)) throw new Error(`source path escapes the project: ${path}`);
-    bytes += Math.ceil(stat.size / 3) * 4;
-    if (bytes > SOURCE_BYTES_MAX) throw new Error('source snapshot exceeds the upload limit');
-    files.push({ path, base64: readFileSync(real).toString('base64'), executable: process.platform === 'win32' ? gitExecutable.has(path) : Boolean(stat.mode & 0o111) });
+    const executable = process.platform === 'win32' ? gitExecutable.has(path) : Boolean(stat.mode & 0o111);
+    const encoded = Math.ceil(stat.size / 3) * 4;
+    // Judged by size before the read: a file over the limit alone is never one the builder holds.
+    if (encoded > SOURCE_BYTES_MAX || (!held && bytes + encoded > SOURCE_BYTES_MAX)) throw new SourceOverUploadLimit();
+    const content = readFileSync(real);
+    if (held) {
+      const sha256 = createHash('sha256').update(content).digest('hex');
+      if (held.has(sha256)) {
+        files.push({ path, sha256, executable });
+        continue;
+      }
+    }
+    bytes += encoded;
+    if (bytes > SOURCE_BYTES_MAX) throw new SourceOverUploadLimit();
+    files.push({ path, base64: content.toString('base64'), executable });
   }
   return sourceSnapshot.parse({ files, directory: relative(root, dir).split(sep).join('/') || '.' });
 }
