@@ -536,6 +536,9 @@ function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<
   return problem(c, coded(code, detail), carried);
 }
 
+/** The CLI release that asks for an accepted build by default (D-66), named when a waited-for deploy is refused. */
+const WAITED_DEPLOY_RETIRED_CLI = '0.89.0';
+
 /**
  * A refusal answered by status alone, as `about:blank`: one relayed from downstream (a
  * `ControlPlaneError`'s status), or one the closed taxonomy has no code for (501, 422, 502).
@@ -1084,6 +1087,16 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /**
+   * D-66: `'refuse'` retires the waited-for deploy. A client of `POST /verticals/:slug/deploy` that
+   * does not send `Prefer: respond-async` is answered 426 naming the CLI that asks by default, and
+   * nothing is built. A client that did ask and could not be accepted (no builder able to keep the
+   * source, no workspace, a snapshot over the accepted bound) is still built for, since it did what
+   * the platform asks. Absent, as today, the route builds while the caller waits. It is turned on
+   * once the `deploy-build` lines show no client that waits, and a studio whose `STUDIO_ASYNC_BUILD`
+   * is off is one.
+   */
+  waitedDeploys?: 'refuse';
   /**
    * The actor the platform's service token resolves to. The builder hands a built release over on it,
    * and only from this actor is the name of the one who pushed it taken (`PUSHED_BY_HEADER`): a person
@@ -17630,7 +17643,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
-      const logDeployBuild = (build: 'accepted' | 'waited', vertical: string, tenantId: string | null) =>
+      const logDeployBuild = (build: 'accepted' | 'waited' | 'refused', vertical: string, tenantId: string | null) =>
         console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
@@ -17719,6 +17732,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
+        // A refused push is its own outcome: the `waited` lines are what the retirement is counted on,
+        // and a push that was not built for did not wait.
+        if (options.waitedDeploys === 'refuse' && !asked) {
+          logDeployBuild('refused', sourceSlug, sourceTenant);
+          return refuseStatus(c, 426, `this push asked to wait on the platform's build, which is no longer served. Send \`Prefer: respond-async\` (a direct HTTP client), or use the CLI at ${WAITED_DEPLOY_RETIRED_CLI} or later (npm i -g @substrat-run/cli@latest) with SUBSTRAT_ASYNC_BUILD unset or not 0; in the studio, an administrator turns STUDIO_ASYNC_BUILD on`);
+        }
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))

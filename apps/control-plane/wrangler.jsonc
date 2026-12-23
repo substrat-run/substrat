@@ -232,6 +232,10 @@
 		// /tenants/:tenantId/billing/serving-hold/clear) or the month turns. Checked when a team's usage
 		// is written, at most once per 15 minutes per team. The same grant rule as BILLING_GATE applies
 		// before setting it: a platform-owned team without the entitlement would stop serving.
+		// Off until set (D-66): WAITED_DEPLOYS=refuse retires the waited-for deploy. A POST
+		// /verticals/:slug/deploy without `Prefer: respond-async` is answered 426 and builds nothing (a client
+		// that asked and could not be accepted is still built for). Turn it on only once the `deploy-build`
+		// lines show no `waited` client and STUDIO_ASYNC_BUILD is on. Only the value `refuse` does anything.
 		// Off until set (D-88, 2026-12-21): BILLING_ALLOWANCE_PAUSE=on pauses the background work of every
 		// tenant a payer with no `payment-method` entitlement pays for once the payer's month reaches its free
 		// allowance (5 USD): connector sweeps, this plane's scheduled runs and inbound mail delivery wait,
