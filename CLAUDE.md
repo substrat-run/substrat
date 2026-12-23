@@ -816,7 +816,10 @@ leaves allocated held to a budget. Cloudflare refuses a Worker whose startup tak
 gate on, so the heap stands in for it: building schemas is most of a startup, and the collector's
 share grows with what they allocate. Release 0.262's uploads of the dashboard and the (since removed)
 meridian demo were refused at 84 and 77 MB, and the control plane's TEST deploy after it at 96 MB; zod
-4.6 brought them to 36, 47 and 44 MB. A worker grown near the limit joins its `WORKERS` table),
+4.6 brought them to 36, 47 and 44 MB. A worker grown near the limit joins its `WORKERS` table. A row with
+`scriptBudgetMB` also holds the script's own text, which workerd keeps for the isolate's life and
+Node 24's heap does not count: the control plane's deploys minified, and one character above U+00FF
+doubles what it takes, so write `\uXXXX` in a regular expression there (#4442)),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only

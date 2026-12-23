@@ -133,7 +133,7 @@ export function cleanText(text: string): string {
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     // A heading is a label, not a sentence: dropped whole, or "Summary" runs into the first line.
     .replace(/^\s*#{1,6}\s+.*$/gm, ' ')
-    .replace(/^\s*([-*•]|\d+\.)\s+/gm, '')
+    .replace(/^\s*([-*\u2022]|\d+\.)\s+/gm, '')
     // Asterisks and backticks are never prose here, so they go wherever they are. An underscore is
     // emphasis only when it opens and closes at a word boundary: `upstream_unavailable` and
     // `deploy_upload` are the codes and operations these paragraphs name, and stay as written.
