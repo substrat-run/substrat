@@ -104,6 +104,7 @@ describe("the install form's choice of master (K-63)", () => {
       CONTROL_PLANE: {},
       SESSION_SECRET: 'test-session-secret',
       CP_SERVICE_TOKEN: SERVICE_TOKEN,
+      PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_HOSTNAME_DOMAIN: 'substrat.run',
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));

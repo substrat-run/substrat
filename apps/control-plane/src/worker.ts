@@ -2162,8 +2162,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CF_SAAS_SSL_METHOD?: string;
   /**
-   * The domain platform hostnames are minted under, when it is not the first of
-   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   * The domain platform hostnames are minted under (`platformHostnameDomain`). Required: without it
+   * no hostname is minted. The test environment sets `test.substrat.run`.
    */
   PLATFORM_HOSTNAME_DOMAIN?: string;
   PLATFORM_BASE_DOMAINS?: string;
@@ -6188,7 +6188,10 @@ async function drainOneScope(
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
-    hostnameDomain: platformHostnameDomain(env),
+    // Read only by a request that mints, so a bad setting fails that request and not the drain (#4245).
+    get hostnameDomain() {
+      return platformHostnameDomain(env);
+    },
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
@@ -8791,8 +8794,11 @@ export default {
         // platform mint under one of these base domains rides the wildcard.
         provisionHostname: provisionHostnameFor(env),
         platformBaseDomains: platformBaseDomains(env),
-        // A clean-room preview's hostname: only where PLATFORM_HOSTNAME_DOMAIN is set (TEST); unset, as before.
-        ...(env.PLATFORM_HOSTNAME_DOMAIN?.trim() ? { platformHostnameDomain: env.PLATFORM_HOSTNAME_DOMAIN.trim().toLowerCase() } : {}),
+        // What a preview or a person's install is named under. Read when one mints, and refused there
+        // when unset or wrong, never defaulted to a base domain (#4245).
+        get platformHostnameDomain() {
+          return platformHostnameDomain(env);
+        },
         // K-69 (#3540): a bind or a verify that leaves a custom domain owed a step makes it due on
         // the tenant's alarm, a minute on. Off, the scheduled pass takes the step.
         ...(tenantOwnsDueWork(env, 'hostname')

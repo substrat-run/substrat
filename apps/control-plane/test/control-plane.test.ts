@@ -307,6 +307,21 @@ describe('builder auth — live self-serve path', () => {
     expect(calls).toEqual([[t, userId], [t, userId]]);
   });
 
+  // #4245: the mint domain is read by the request that would name an app, and never defaulted.
+  it('refuses only the request that mints when PLATFORM_HOSTNAME_DOMAIN is unset', async () => {
+    const headers = { authorization: `Bearer ${await sessionFor(userId, email)}`, 'content-type': 'application/json' };
+    const unset = { ...env, PLATFORM_HOSTNAME_DOMAIN: '', TENANT_TOKEN_SECRET: 'test-tenant-secret', STUDIO_ACCESS: { allowed: async () => true } } as never;
+
+    const other = await worker.fetch(new Request('https://cp.test/api/auth/whoami', { headers }), unset);
+    expect(other.status).toBe(200);
+    const res = await worker.fetch(
+      new Request(`https://cp.test/api/tenants/${t}/installs/${ulid()}/update`, { method: 'POST', headers, body: '{}' }),
+      unset,
+    );
+    expect(res.status, await res.clone().text()).toBe(503);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining('PLATFORM_HOSTNAME_DOMAIN is not set') });
+  });
+
   it('forbids signed-in strangers on both install routes even without another workspace', async () => {
     const token = await sessionFor(ulid(), 'other@example.test');
     for (const suffix of ['', `/${ulid()}/update`]) {

@@ -24,6 +24,8 @@
  * list, and contracts is the shared vocabulary rather than a place data tables live.
  */
 
+import { substratError } from './errors.js';
+
 /**
  * The separator reserved for platform-derived labels.
  *
@@ -97,17 +99,31 @@ export function parsePlatformBaseDomains(value: string | undefined | null): stri
 }
 
 /**
- * The domain a platform hostname is minted under, `<label>.global.<this>`: `PLATFORM_HOSTNAME_DOMAIN`
- * when the deployment sets one, else the first of `PLATFORM_BASE_DOMAINS`. Production sets only the
- * latter, so it mints under `substrat.run`. The test environment keeps `substrat.run` as its zone (the
- * custom-domain refusal and the cname default read that) and mints under `test.substrat.run`, the
- * name its router answers (`*.global.test.substrat.run`). Undefined when neither is set.
+ * The domain a platform hostname is minted under, `<label>.global.<this>`: `PLATFORM_HOSTNAME_DOMAIN`,
+ * which every deployment that mints states. Production states `substrat.run`; the test environment
+ * states `test.substrat.run`, the name its router answers (`*.global.test.substrat.run`).
+ *
+ * There is no default (#4245). The first of `PLATFORM_BASE_DOMAINS` was one, and on the test
+ * environment that is production's domain (the zone the two share), so a missing setting minted names
+ * only production's router receives. Throws when unset, and when it is under none of the deployment's
+ * `PLATFORM_BASE_DOMAINS`, which would make the router's own names read as custom domains.
  */
 export function platformHostnameDomain(env: {
   PLATFORM_HOSTNAME_DOMAIN?: string | null;
   PLATFORM_BASE_DOMAINS?: string | null;
-}): string | undefined {
-  return env.PLATFORM_HOSTNAME_DOMAIN?.trim().toLowerCase() || parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS)[0];
+}): string {
+  const domain = env.PLATFORM_HOSTNAME_DOMAIN?.trim().toLowerCase();
+  if (!domain) {
+    throw substratError('unavailable', 'PLATFORM_HOSTNAME_DOMAIN is not set, so no platform hostname was minted');
+  }
+  const bases = parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS);
+  if (!isPlatformHost(domain, bases)) {
+    throw substratError(
+      'unavailable',
+      `PLATFORM_HOSTNAME_DOMAIN '${domain}' is under none of PLATFORM_BASE_DOMAINS (${bases.join(', ') || 'none set'}), so no platform hostname was minted`,
+    );
+  }
+  return domain;
 }
 
 /**
