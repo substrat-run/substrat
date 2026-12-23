@@ -336,14 +336,17 @@ which an owner or admin can read. The HTTP read behind Billing is in the
 they cannot undo it.
 
 - **At once**, every member loses access, open invitations are withdrawn, every app goes offline and its
-  addresses stop working. If the platform cannot be reached at that moment, the Dashboard keeps trying
-  until the delete has gone through.
+  addresses stop working. If the platform does not answer, the Dashboard says so and the organization
+  stays: try again to finish.
+- **An organization that manages other tenants cannot be deleted** while any of them is not deleted: their
+  people sign in through it, and it pays for them. The Dashboard names them and changes nothing. Ask Substrat
+  to delete them first. Handing them over to another organization is not possible yet.
 - **After that**, nobody can publish to the organization, from the CLI or from CI.
 - **The apps' data stays for now**, out of everyone's reach, until Substrat deletes it. There is no fixed
   date for that yet. The backups are deleted within 30 days after the data. To have an app's data deleted
   at once, [delete the app](#settings) before the team.
 - **Billing**: usage past the free allowance in the month of the delete may still be charged. Later months
-  are not, unless the organization pays for tenants it manages, which go on.
+  are not.
 
 ## Team-level pages: Observability and Audit
 

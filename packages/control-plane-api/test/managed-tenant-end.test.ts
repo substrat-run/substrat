@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { reapTenantThroughScopes, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeId, type SourceBuildService, type TenantId } from '@substrat-run/contracts';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
@@ -100,14 +100,14 @@ async function scope(t: TenantId, s: ScopeId, vertical: string) {
 }
 
 /** A business the manager provisioned (stamped as `provision-tenant` stamps it), or one nobody manages. */
-async function business(managed = true) {
+async function business(managed = true, by: TenantId = manager) {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await host.admin.createTenant(staff, {
     id: t,
     slug: `biz-${t.slice(-8).toLowerCase()}`,
     name: 'Corner Shop',
-    ...(managed ? { provisionedByTenant: manager } : {}),
+    ...(managed ? { provisionedByTenant: by } : {}),
   });
   await scope(t, s, 'managed-product');
   return { t, s };
@@ -256,6 +256,39 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
     issuerMode = 'ok';
     expect((await patchStatus(t, 'deleting')).status).toBe(200);
     expect(calls.map((c) => c.verb)).toEqual(['configure']);
+  });
+
+  it('a manager is not deleted, by staff or by its own request, while it manages a tenant that is not deleted', async () => {
+    const boss = await business(false);
+    const { t } = await business(true, boss.t);
+    for (const [path, init] of [
+      [`/tenants/${boss.t}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'deleting' }) }],
+      [`/tenants/${boss.t}/delete`, { method: 'POST' }],
+    ] as const) {
+      const res = await api().request(path, { ...init, headers: auth });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { detail: string }).detail).toContain(`Corner Shop (biz-${t.slice(-8).toLowerCase()})`);
+    }
+    expect((await host.admin.getTenant(staff, boss.t))?.status).toBe('active');
+  });
+
+  it('a manager deleted before that was refused is not reaped, by staff or by the sweep, and nothing of it is wiped', async () => {
+    const boss = await business(false);
+    const { t } = await business(true, boss.t);
+    // As a delete left it before managers were kept: no write makes this state any more.
+    (host as unknown as { directory: { prepare(sql: string): { run(...v: unknown[]): unknown } } }).directory
+      .prepare("UPDATE tenants SET status = 'deleting', deleting_at = '2026-01-01T00:00:00.000Z' WHERE tenant_id = ?").run(boss.t);
+    const res = await reapTenant(boss.t);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/cannot be reaped before them/);
+    const reaped: string[] = [];
+    await expect(reapTenantThroughScopes(host.admin, staff, boss.t, async (_t, s) => void reaped.push(s))).rejects.toThrow(/cannot be reaped before them/);
+    await expect(host.admin.reapTenant(staff, boss.t)).rejects.toThrow(/cannot be reaped before them/);
+    expect([reaped, calls]).toEqual([[], []]);
+    expect((await host.admin.getScopeRecord(staff, boss.t, boss.s))?.status).toBe('active');
+    // Its managed tenant deleted, the reap goes through.
+    await host.admin.setTenantStatus(staff, t, 'deleting');
+    expect((await reapTenant(boss.t)).status).toBe(200);
   });
 
   it("the tenant's reap removes its client, place and record, keyed by its scope, and the studio's client (D-94), before anything is wiped", async () => {

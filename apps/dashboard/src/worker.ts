@@ -40,7 +40,7 @@ import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } 
 import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
-import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
+import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
 import { MODULES, VERTICAL, permissions, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
@@ -6172,12 +6172,15 @@ function teamScope({ host, node }: TeamContext) {
 }
 
 /**
- * Delete the path's team — the Settings danger zone. The in-scope operation checks
- * ownership, revokes the roster and records the request to end the tenant; confirmation is
- * checked against this team's name. Apps are deprovisioned and the members' logins severed here;
- * the tenant's end on the platform is the executor's (`team-deletion.ts`). It is run here once the
- * apps are offline, and from ten minutes on by the sweeper for as long as it has not landed, so a
- * failure from here on delays the delete and never loses it.
+ * Delete the path's team — the Settings danger zone. Confirmation is checked against this team's
+ * name. The control plane decides first: it refuses while the team manages a tenant that is not
+ * deleted, and once it has moved the tenant into `deleting` none can be added, so nothing here is
+ * undone for a delete it would refuse. Then the in-scope operation checks ownership again, revokes
+ * the roster and records the request to end the tenant. Apps are deprovisioned and the members'
+ * logins severed here; the rest is the executor's (`team-deletion.ts`). It is run here once the apps
+ * are offline, and from ten minutes on by the sweeper for as long as it has not landed, so a failure
+ * after the roster is revoked delays the delete and never loses it. One before that leaves the team
+ * its owner, who can ask again: the control plane answers a repeat the same.
  */
 async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ deleted: true }> {
   const { c, host, node } = ctx;
@@ -6186,12 +6189,15 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
     throw new HTTPException(400, { message: 'type the organization name to confirm deletion' });
   }
   const dash = await teamScope(ctx);
+  // Asked before the control plane is: only the owner's delete may reach it. The operation below decides again.
+  if ((await dash.invoke<string | null>('dashboard/my-role', {})) !== 'owner') throw substratError('permission_denied', OWNER_DELETES_TEAM);
   // Before the delete commits: afterwards no member is left who could ask again.
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   if (!(await enrollTeamScope(c.env, node.tenantId, node.scopeId))) {
     throw new HTTPException(503, { message: 'the organization could not be deleted just now, and nothing was changed — try again in a moment' });
   }
-  // Owner check + roster revocation, in-scope, BEFORE any platform effect.
+  await endOnPlatform(cp);
+  // Owner check + roster revocation, in-scope, BEFORE any app is touched.
   const { members } = (await dash.invoke('dashboard/delete-team', {})) as {
     members: Array<{ principal: string; roleKey: string }>;
   };
@@ -6217,6 +6223,20 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
   deleteCookie(c, TEAM_COOKIE, { path: '/' });
   return { deleted: true };
+}
+
+/** Move the team's platform tenant into `deleting`, or say why the team stays as it is. */
+async function endOnPlatform(cp: TenantNarrowedControlPlane | undefined): Promise<void> {
+  try {
+    // A team that never reached the shared directory has nothing to end there.
+    if (await cp?.getTenant()) await cp?.deleteTenant();
+  } catch (e) {
+    if (e instanceof ControlPlaneError && e.status === 409) {
+      throw new HTTPException(409, { message: `Nothing was changed. ${e.message} Ask Substrat to delete them.` });
+    }
+    console.error('dashboard: team delete not confirmed by the control plane', { reason: e instanceof Error ? e.message : String(e) });
+    throw new HTTPException(503, { message: 'the delete could not be confirmed, so the organization is still here, though its apps may already be offline — try again in a moment to finish' });
+  }
 }
 
 /**

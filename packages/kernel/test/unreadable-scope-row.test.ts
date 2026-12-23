@@ -165,7 +165,9 @@ describe('runPlatformSweep over a directory with an unreadable row', () => {
       const cleared: string[] = [];
       const reapedScopes: string[] = [];
       Object.assign(host.admin, {
-        listTenants: async () => [{ id: T, status: 'deleting', deletingAt: '2000-01-01T00:00:00.000Z' }],
+        // It manages no other tenant.
+        listTenants: async (_a: unknown, filter?: { provisionedByTenant?: string }) =>
+          filter?.provisionedByTenant ? [] : [{ id: T, status: 'deleting', deletingAt: '2000-01-01T00:00:00.000Z' }],
         archiveScope: async () => {},
         reapTenant: async (_a: unknown, t: string) => void cleared.push(t),
       });

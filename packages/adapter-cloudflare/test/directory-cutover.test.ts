@@ -2200,6 +2200,44 @@ describe('directory cut-over, lifecycle rows (K-68 step 3e)', () => {
     expect(await directory.setTenantStatus(t, 'active')).toBe('suspended');
   });
 
+  it('a manager and the tenants it manages are judged on the status their own objects hold, where this copy is behind (D-80)', async () => {
+    const boss = ulid();
+    const { directory, world } = await verified((sql, w) => {
+      sql.exec(`INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, ?, 'Boss', 'active', ?)`, boss, `boss-${boss.toLowerCase()}`, NOW);
+      sql.exec('UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?', boss, w.t);
+    });
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    let version = on.sinceVersion;
+    /** The object counts a status whose copy never landed here. */
+    const statusOnlyInObject = async (status: 'active' | 'deleting') => {
+      await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+      version += 1;
+      await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+        version, tenantId: t,
+        op: { kind: 'lifecycle', op: { kind: 'tenantStatus', status, deletingAt: status === 'deleting' ? NOW : null, row: true, audit: null } },
+      });
+    };
+    const create = (id: string, by: string) => directory.reply('createTenant', [id, `m-${id.toLowerCase()}`, 'Shop', NOW, by, entry(id, 'createTenant')] as never);
+    const [late, shop] = [ulid(), ulid()];
+    await statusOnlyInObject('deleting');
+    expect((await tenantRowIn(directory, t))?.['status']).toBe('active');
+    expect(await create(late, t)).toMatchObject({ failure: { code: 'conflict' } });
+    expect(await tenantRowIn(directory, late)).toBeUndefined();
+    // Cut over, and level: the delete is refused for the tenant added since, and the refusal writes nothing.
+    await directory.setTenantStatus(t, 'active');
+    await create(shop, t);
+    expect(await directory.reply('setTenantStatus', [t, 'deleting', entry(t, 'setTenantStatus')] as never)).toMatchObject({ failure: { code: 'conflict' } });
+    expect((await directory.getTenant(t))?.status).toBe('active');
+    // The other way round: a managed tenant this copy still calls deleted, active in its own object.
+    await directory.setTenantStatus(shop, 'deleting');
+    await directory.setTenantStatus(t, 'deleting');
+    await statusOnlyInObject('active');
+    expect((await tenantRowIn(directory, t))?.['status']).toBe('deleting');
+    expect(await directory.reply('setTenantStatus', [boss, 'deleting', entry(boss, 'setTenantStatus')] as never)).toMatchObject({ failure: { code: 'conflict' } });
+    expect((await directory.getTenant(boss))?.status).toBe('active');
+  });
+
   it('a tenant flipped before its lifecycle rows moved keeps them in the directory, and its scopes’ transitions carry the count', async () => {
     const { directory, world } = await verified();
     const t = world.t;

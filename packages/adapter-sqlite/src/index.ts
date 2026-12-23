@@ -1282,6 +1282,8 @@ import {
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
   payerSql,
+  refuseUnderDeletedManager,
+  refuseWhileManaging,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -11497,6 +11499,9 @@ export class SqliteScopeHost implements ScopeHost {
         | undefined;
       return r ? mapTenant(r) : undefined;
     };
+    /** The tenants `id` provisioned, whatever their status. */
+    const readManaged = (id: TenantId): Tenant[] =>
+      (this.directory.prepare('SELECT * FROM tenants WHERE provisioned_by_tenant = ? ORDER BY tenant_id').all(id) as TenantRow[]).map(mapTenant);
 
     const readPool = (provider: string): IdentityPool | undefined => {
       const r = this.directory
@@ -15120,22 +15125,24 @@ export class SqliteScopeHost implements ScopeHost {
         }
         // D-88: a tenant provisioned under a held or paused team is held or paused with it: it takes
         // its payer's hold and pause.
-        this.directoryWriteAndAudit(() => this.directory
-          .prepare(
-            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until, background_paused_until)
-             VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}),
-                     (SELECT background_paused_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
-          )
-          .run(
-            parsed.id,
-            parsed.slug,
-            parsed.name,
-            new Date().toISOString(),
-            parsed.provisionedByTenant ?? null,
-            parsed.provisionedByTenant ?? null,
-            parsed.provisionedByTenant ?? null,
-          ).changes > 0,
-          () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
+        this.directoryWriteAndAudit(() => {
+          if (parsed.provisionedByTenant) refuseUnderDeletedManager(readTenant(parsed.provisionedByTenant), parsed.id, 'created');
+          return this.directory
+            .prepare(
+              `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until, background_paused_until)
+               VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}),
+                       (SELECT background_paused_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
+            )
+            .run(
+              parsed.id,
+              parsed.slug,
+              parsed.name,
+              new Date().toISOString(),
+              parsed.provisionedByTenant ?? null,
+              parsed.provisionedByTenant ?? null,
+              parsed.provisionedByTenant ?? null,
+            ).changes > 0;
+        }, () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
       },
       setTenantStatus: async (actor: PlatformActorId, tenantId: TenantId, status: TenantStatus) => {
         if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
@@ -15162,6 +15169,10 @@ export class SqliteScopeHost implements ScopeHost {
             if (fenced) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(fenced.scope_id)}`);
           }
           if (before.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and cannot change status`);
+          if (status === 'deleting' && before.status !== 'deleting') refuseWhileManaging(readManaged(tenantId), 'deleted');
+          if (status !== 'deleting' && before.status === 'deleting' && before.provisionedByTenant) {
+            refuseUnderDeletedManager(readTenant(before.provisionedByTenant), tenantId, 'un-deleted');
+          }
           return (status === 'deleting'
             ? this.directory
               .prepare('UPDATE tenants SET status = ?, deleting_at = ? WHERE tenant_id = ?')
@@ -16203,6 +16214,7 @@ export class SqliteScopeHost implements ScopeHost {
           if (opts?.deletingBy !== undefined && (before.deletingAt === null || before.deletingAt > opts.deletingBy)) {
             throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
           }
+          refuseWhileManaging(readManaged(tenantId), 'reaped');
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }

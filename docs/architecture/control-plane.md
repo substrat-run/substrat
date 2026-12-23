@@ -1389,12 +1389,19 @@ active ──delete──▶ deleting ──(grace window / staff "reap now")─
   makes the scopes fail closed, so archiving them on entry would only make the reversal harder.
 - **A team's owner starts it from the dashboard.** `POST /tenants/:t/delete` is the one lifecycle
   move a tenant's own credential reaches: its own tenant, into `deleting`, and never back. A repeat
-  keeps the first `deletingAt`. The dashboard asks through an event written in the owner-checked
-  transaction, and its executor (`apps/dashboard/src/team-deletion.ts`) repeats it until it lands, so
-  neither side failing half-way leaves the tenant `active`. The sweeper's repeats start ten minutes
+  keeps the first `deletingAt`. The dashboard checks the owner and asks first, so a refusal or an outage
+  leaves the team as it was; a delete whose answer was lost is finished by repeating it. After that an event
+  written in the owner-checked transaction, and its executor (`apps/dashboard/src/team-deletion.ts`), carry
+  the rest until it lands. The sweeper's repeats start ten minutes
   after the delete, so none lands while the request is still taking the apps offline. The dashboard also archives the team's apps
-  and unbinds their names first, so an un-delete by staff brings back the tenant and its data, and the
+  and unbinds their names, so an un-delete by staff brings back the tenant and its data, and the
   apps, names and logins have to be restored by hand.
+- **A tenant that manages others is not deleted before them.** Managed tenants (D-80, `provisionedByTenant`)
+  sign in at their manager's auth-servers and are billed through it, so while one of them is `active` or
+  `suspended` the manager enters neither `deleting` nor `reaped`: a 409 that names them. The other way round is
+  refused too: no tenant is created or un-deleted under a `deleting` or `reaped` manager. Both are judged where
+  the directory writes, so staff routes, the sweep and a tenant created during the delete meet the same answer.
+  Moving managed tenants to another manager is not built.
 - **A deleting tenant does nothing new.** The router serves none of its hostnames. Its logins are
   unlinked and are offered no workspace, and its push credentials are refused every write. The monthly
   overage charge skips a month that began after `deletingAt`, unless the tenant pays for managed tenants.

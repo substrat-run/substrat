@@ -2090,7 +2090,9 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
   ): ScopeHost {
     return {
       admin: {
-        listTenants: async () => tenants,
+        // No tenant here manages another.
+        listTenants: async (_a: unknown, filter?: { provisionedByTenant?: string }) =>
+          filter?.provisionedByTenant ? [] : tenants,
         listScopes: async (_a: unknown, filter?: { tenantId?: string }) =>
           filter?.tenantId ? (scopesByTenant[filter.tenantId] ?? []) : [],
         listConnections: async () => [],

@@ -179,7 +179,7 @@ describe("charging a closed month's overage (D-88)", () => {
     expect(await outcomeOf()).toMatchObject({ outcome: 'charged', amountUsd: '1.65' });
   });
 
-  it('charges nothing for a month that began after the team was deleted, unless it pays for managed tenants', async () => {
+  it('charges nothing for a month that began after the team was deleted, unless it has managed tenants to pay for', async () => {
     const ids = { before: tenantId.parse(ulid()), within: tenantId.parse(ulid()), manager: tenantId.parse(ulid()) };
     const child = tenantId.parse(ulid());
     for (const [slug, id] of Object.entries(ids)) await host.admin.createTenant(staff, { id, slug: `tenant-gone-${slug}`, name: slug });
@@ -195,7 +195,7 @@ describe("charging a closed month's overage (D-88)", () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime('2026-12-31T23:59:00.000Z');
-      for (const id of [ids.before, ids.manager]) await host.admin.setTenantStatus(staff, id, 'deleting');
+      for (const id of [ids.before, child, ids.manager]) await host.admin.setTenantStatus(staff, id, 'deleting');
       vi.setSystemTime(`${MONTH}-15T00:00:00.000Z`);
       await host.admin.setTenantStatus(staff, ids.within, 'deleting');
     } finally {
