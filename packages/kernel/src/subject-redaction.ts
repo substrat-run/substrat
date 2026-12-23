@@ -9,8 +9,8 @@
  * becomes a `connector:<provider>` platform intent whose payload is the WHOLE
  * `DomainEvent` — fat by design, because "the platform's handler needs everything the
  * in-process handler would have been handed" (`connectorDispatchPayload`). That copy
- * lands in `_substrat_platform_requests`, which nothing ever deletes: the retention is
- * deliberate, `listPlatformRequestHistory` exists precisely so a settled row stays
+ * lands in `_substrat_platform_requests`, where nothing ever deletes it (only the platform's own
+ * landed sweep reports go, `sweep-report-prune.ts`): the retention is deliberate, `listPlatformRequestHistory` exists precisely so a settled row stays
  * readable. So a name the redaction did not reach there survived in the live scope
  * database, and in every export, backup and PITR window taken from it afterwards.
  *
