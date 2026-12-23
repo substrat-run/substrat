@@ -593,8 +593,8 @@
 				// K-63, TEST only: staff may write the people-binding backfill (`POST /people-bindings/backfill`;
 				// dry runs read without it). Production leaves it unset (off).
 				"PEOPLE_BINDING_BACKFILL": "on", // differs
-				// K-63, TEST only, set after that backfill was written and read back (a dry run lists nothing left):
-				// an install's call to its people master is refused (`master-unbound`) unless the tenant bound that
+				// K-63, TEST only, set after the backfill ran for real and a dry run listed nothing left; TEST had no install
+				// with a people master, so it marked none. An install's call to its people master is refused (`master-unbound`) unless the tenant bound that
 				// master as one, on the router's path and on a queued call the drain places. Production leaves it unset.
 				// Way back: delete this line and deploy; calls to a master are placed as before.
 				"PEOPLE_MASTER_BINDING": "enforce", // differs
