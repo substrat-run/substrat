@@ -215,29 +215,6 @@ export const entityGrantRevoke = z.strictObject({
 export type EntityGrantRevoke = z.infer<typeof entityGrantRevoke>;
 
 /**
- * The same revoke as it crosses to the deployment that serves the scope (#4586): on the shared
- * control plane an app's scope is a placeholder, so the tuple is tombstoned where the app runs,
- * over `/internal/entity-grants/revoke`. The control plane made the K-3 check and writes the
- * admin rows; this names the platform actor for the scope's own record of who took it.
- */
-export const entityGrantRevokeRequest = z.strictObject({
-  tenantId,
-  scopeId,
-  principalId,
-  permission: permissionKey,
-  entity: entityRef,
-  actor: platformActorId,
-});
-export type EntityGrantRevokeRequest = z.infer<typeof entityGrantRevokeRequest>;
-
-/**
- * Its answer: whether a live grant was tombstoned. An answer, never a 404, because a 404 is how a
- * deployment built before the route says it does not have it.
- */
-export const entityGrantRevokeAnswer = z.strictObject({ changed: z.boolean() });
-export type EntityGrantRevokeAnswer = z.infer<typeof entityGrantRevokeAnswer>;
-
-/**
  * A capability granted to a MODULE's system principal rather than a person (#383) —
  * the scheduler analogue of `connectionGrant`.
  *

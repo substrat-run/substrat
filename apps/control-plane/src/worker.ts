@@ -195,7 +195,6 @@ import {
   type PeerSwitchDelegation,
   type ImportCursorDelegation,
   type CapabilityDelegation,
-  type EntityGrantDelegation,
   type SystemSwitchDelegation,
   type LifecycleDelegation,
   type LifecycleRetryItem,
@@ -3838,17 +3837,6 @@ function capabilityDelegationFor(env: Env): CapabilityDelegation | undefined {
 }
 
 /**
- * Staff's revoke of a per-entity grant, platform half (#4586): the same reach as the capability
- * revoke's, over `/internal/entity-grants/revoke`, found by the same ladder. Undefined without
- * DISPATCH/PLATFORM_SECRET, and then the host refuses a scope served elsewhere `unavailable`.
- */
-function entityGrantDelegationFor(env: Env): EntityGrantDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
-  const ladder = scopeDeploymentLadderFor(env);
-  return entityGrantDelegationOver(async (actor, scope) => (await scopeDeployment(ladder, actor, scope))?.client);
-}
-
-/**
  * K-70: the directory data sets captured wherever the directory lake's stream is bound. In code,
  * not an environment variable, because the binding already says which environment ships (only
  * prod's deploy binds the stream), and a variable here would be one more committed value to change
@@ -4041,31 +4029,6 @@ export function capabilityDelegationOver(
         );
       }
       return client.revokeCapability({ scopeId: a.scopeId, capabilityId: a.capabilityId, actor: a.actor });
-    },
-  };
-}
-
-/**
- * `entityGrantDelegationFor`'s body over the deployment ladder, testable without a dispatch namespace.
- * No deployment found means nothing was sent: a 501, which the host audits `refused` and answers
- * `unavailable`.
- */
-export function entityGrantDelegationOver(
-  clientFor: (
-    actor: PlatformActorId,
-    scope: ClientScope & Parameters<EntityGrantDelegation['revoke']>[0]['served'],
-  ) => Promise<Pick<VerticalClient, 'revokeEntityGrant'> | undefined>,
-): EntityGrantDelegation {
-  return {
-    revoke: async ({ served, ...a }) => {
-      const client = await clientFor(a.actor, { tenantId: a.tenantId, id: a.scopeId, ...served });
-      if (!client) {
-        throw new ControlPlaneError(
-          501,
-          `no deployment serving scope ${a.scopeId} (app '${served.vertical}') — the grant was not revoked`,
-        );
-      }
-      return client.revokeEntityGrant(a);
     },
   };
 }
@@ -4391,7 +4354,6 @@ function hostFor(env: Env): CloudflareScopeHost {
     importCursorDelegation: importCursorDelegationFor(env),
     // The operator's capability revoke (#1686): a leaked link is revoked where its row lives.
     capabilityDelegation: capabilityDelegationFor(env),
-    entityGrantDelegation: entityGrantDelegationFor(env),
     // #1691: one data point per connector call, beside the health line. Absent binding ⇒
     // the host's no-op default.
     ...(env.CONNECTOR_ANALYTICS

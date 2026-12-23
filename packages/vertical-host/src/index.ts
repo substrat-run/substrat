@@ -112,9 +112,6 @@ import {
   type CapabilityRecord,
   capabilityRevokeAnswer,
   capabilityRevokeRequest,
-  entityGrantRevokeAnswer,
-  entityGrantRevokeRequest,
-  type EntityGrantRevokeRequest,
   type DenialFilter,
   type DenialSummary,
   type PermissionDenial,
@@ -697,12 +694,6 @@ export interface VerticalScopeHost {
   listCapabilitiesLocal(scopeId: ScopeId, filter?: CapabilityFilter): Promise<CapabilityPage>;
   /** The far end of the operator's revoke (#1686): the record as it stood before, or null. */
   revokeCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null>;
-  /**
-   * The far end of staff's revoke of a per-entity grant (#4586): whether a live grant was tombstoned.
-   * Optional: a host without it answers the route 404, which the control plane reads as an app that
-   * needs a new push.
-   */
-  revokeEntityGrantLocal?(revoke: EntityGrantRevokeRequest): Promise<{ changed: boolean }>;
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
   /** #4183: one bounded page of the same read; what the control plane's drain asks for. */
   listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
@@ -2872,18 +2863,6 @@ export function mountPlatformSurface<Env extends object>(
     const body = capabilityRevokeRequest.parse(await c.req.json());
     const before = await deps.hostFor(c.env).revokeCapabilityLocal(body.scopeId, body.capabilityId, body.actor);
     return c.json(capabilityRevokeAnswer.parse({ before }));
-  });
-
-  // Staff's revoke of one per-entity grant (#4586), for a scope whose tuples are in THIS
-  // deployment: the shared control plane's copy of the scope is a placeholder. The control plane
-  // made the K-3 check before calling and writes the admin rows around it. A grant never made, or
-  // already revoked, is `{ changed: false }`, never a 404, which is how a deployment built before
-  // this route (or on a host without the verb) answers.
-  app.post('/internal/entity-grants/revoke', async (c) => {
-    const host = deps.hostFor(c.env);
-    if (!host.revokeEntityGrantLocal) return c.notFound();
-    const body = entityGrantRevokeRequest.parse(await c.req.json());
-    return c.json(entityGrantRevokeAnswer.parse(await host.revokeEntityGrantLocal(body)));
   });
 
   // Platform-intent drain surface (platform-intents.md): the control plane PULLS this
