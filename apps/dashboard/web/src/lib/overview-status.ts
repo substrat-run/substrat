@@ -52,6 +52,11 @@ export function failingText(f: NonNullable<ConnectionView['failing']>, now = Dat
   return f.reason ? `${since}. Last: ${f.reason}` : `${since}.`;
 }
 
+/** An expired credential says so even while its sync fails too: reconnecting is what fixes it. */
+export function syncOnly(c: ConnectionView): NonNullable<ConnectionView['failing']> | null {
+  return c.status === 'expired' || c.status === 'revoked' ? null : (c.failing ?? null);
+}
+
 /**
  * Connections that need someone: an error, a credential that expired, or a sync that keeps failing.
  * A revoked one was disconnected on purpose.
@@ -168,7 +173,7 @@ function lowerFirst(s: string): string {
 
 /** A connection in error ranks with the failing apps, an expired one with the stale. */
 function connRank(c: OverviewConnection): number {
-  return c.connection.status === 'error' || c.connection.failing ? VERDICTS.failing.rank : VERDICTS.stale.rank;
+  return c.connection.status === 'error' || syncOnly(c.connection) ? VERDICTS.failing.rank : VERDICTS.stale.rank;
 }
 
 /**
@@ -194,8 +199,11 @@ function supplierError(provider: string, c: ConnectionView): string {
 
 function connectionDetail(c: OverviewConnection): string {
   const conn = c.connection;
+  if (conn.status === 'expired') {
+    const expired = `${c.providerName}’s credential has expired, so ${usedBy(conn)} cannot reach it until it is reconnected.`;
+    return conn.failing ? `${expired} ${failingText(conn.failing)}` : expired;
+  }
   if (conn.failing) return failingText(conn.failing);
-  if (conn.status === 'expired') return `${c.providerName}’s credential has expired, so ${usedBy(conn)} cannot reach it until it is reconnected.`;
   const e = supplierError(c.providerName, conn);
   return `${e.charAt(0).toUpperCase()}${e.slice(1)}.`;
 }
@@ -235,7 +243,7 @@ export function attentionRows(input: { apps: FleetRow[]; integrations: AccountIn
     ? connectionsOf(input.integrations)
         .filter(troubled)
         .map((c) => {
-          const failing = !!c.connection.failing;
+          const failing = !!syncOnly(c.connection);
           const err = failing || c.connection.status === 'error';
           return {
             rank: connRank(c),
@@ -287,7 +295,7 @@ const CONN_STATE: Record<ConnectionView['status'], { state: string; tone: Integr
 
 /** A connection's state on the list: a sync that keeps failing outranks what its record says. */
 function stateOf(c: ConnectionView) {
-  return c.failing && c.status !== 'revoked' ? { state: 'Sync failing', tone: 'danger' as const, rank: 0 } : CONN_STATE[c.status];
+  return syncOnly(c) ? { state: 'Sync failing', tone: 'danger' as const, rank: 0 } : CONN_STATE[c.status];
 }
 
 export function integrationRows(providers: AccountIntegration[], now = Date.now()): IntegrationRow[] {
@@ -298,7 +306,7 @@ export function integrationRows(providers: AccountIntegration[], now = Date.now(
       const s = stateOf(worst);
       const apps = [...new Set(p.connections.flatMap((c) => (c.apps.length ? c.apps.map((a) => a.name) : [c.vertical])))];
       const of = p.connections.length > 1 ? `${p.connections.filter((c) => stateOf(c).state === s.state).length} of ${p.connections.length} connections · ` : '';
-      return { provider: p.provider, name: p.name, used: apps.join(' · '), state: s.state, tone: s.tone, text: of + (worst.failing ? failingText(worst.failing, now) : connectionText(p.name, worst, now)), rank: s.rank };
+      return { provider: p.provider, name: p.name, used: apps.join(' · '), state: s.state, tone: s.tone, text: of + (syncOnly(worst) ? failingText(worst.failing!, now) : connectionText(p.name, worst, now) + (worst.status === 'expired' && worst.failing ? `. ${failingText(worst.failing, now)}` : '')), rank: s.rank };
     })
     .sort((a, b) => a.rank - b.rank)
     .map(({ rank: _rank, ...row }) => row);

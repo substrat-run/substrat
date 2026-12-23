@@ -30,7 +30,7 @@ import {
 import { Page } from '../components/layout';
 import { card, HonestyBanner, MonoTag, PageTitle, Pill, type PillKind , SweepStrip } from '../components/ui';
 import { relativeTime, untilTime } from '../lib/format';
-import { failingText } from '../lib/overview-status';
+import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
@@ -61,7 +61,8 @@ function Monogram({ text, size = 36 }: { text: string; size?: number }) {
 /** One line of connection health — last success, or the last error when unhealthy. */
 function HealthLine({ conn }: { conn: ConnectionView }) {
   if (conn.failing) {
-    return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{failingText(conn.failing)}</div>;
+    const reconnect = conn.status === 'expired' ? 'Credential expired; reconnect it. ' : '';
+    return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{reconnect}{failingText(conn.failing)}</div>;
   }
   if (conn.status === 'error' && conn.lastError) {
     return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>Last error {conn.lastErrorAt ? relativeTime(conn.lastErrorAt) : ''}: {conn.lastError}</div>;
@@ -1499,7 +1500,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
               </div>
             );
           }
-          const s = p.connection?.failing
+          const s = p.connection && syncOnly(p.connection)
             ? { kind: 'danger' as PillKind, label: 'Sync failing' }
             : p.connection ? STATUS[p.connection.status] : { kind: 'neutral' as PillKind, label: 'Not connected' };
           return (

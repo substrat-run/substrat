@@ -146,6 +146,15 @@ describe('attentionRows (#1815)', () => {
     expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Sync failing', tone: 'danger' });
   });
 
+  it('keeps telling an expired credential to reconnect while its sync fails too', () => {
+    const stuck = provider('Scrive', 'expired');
+    stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    const [row] = attentionRows({ apps: [], integrations: [stuck] });
+    expect(row).toMatchObject({ badge: 'expired', status: 'warning', action: 'Reconnect →' });
+    expect(row!.text).toMatch(/until it is reconnected\. No successful sync on record/);
+    expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Expired', text: expect.stringMatching(/reconnect it\. No successful sync/) });
+  });
+
   it('is empty when nothing needs anyone', () => {
     expect(attentionRows({ apps: rows([app('a'), app('n', 'provisioning')], [health('a', 'ok')]), integrations: [provider('Scrive', 'active')] })).toEqual([]);
   });

@@ -29,13 +29,13 @@ const DISCOVERY_PAGES = 20;
 type Query = Parameters<HostAdmin['listSweepRuns']>[1];
 
 /** Newest first, until the record ends or the page cap is reached. */
-async function walk(admin: FailingSyncAdmin, actor: PlatformActorId, query: NonNullable<Query>, pages: number) {
+async function walk(admin: FailingSyncAdmin, actor: PlatformActorId, query: NonNullable<Query>, pages: number, limit = PAGE) {
   const rows: SweepRunEntry[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < pages; page++) {
-    const batch = await admin.listSweepRuns(actor, { ...query, limit: PAGE, ...(cursor ? { cursor } : {}) });
+    const batch = await admin.listSweepRuns(actor, { ...query, limit, ...(cursor ? { cursor } : {}) });
     rows.push(...batch);
-    if (batch.length < PAGE) return { rows, truncated: false };
+    if (batch.length < limit) return { rows, truncated: false };
     cursor = batch[batch.length - 1]!.id;
   }
   return { rows, truncated: true };
@@ -85,9 +85,15 @@ function failuresSince(ok: SweepRunEntry | undefined, outcomes: SweepRunEntry[],
 export async function readFailingSyncs(
   admin: FailingSyncAdmin,
   actor: PlatformActorId,
-  options: { tenantId?: TenantId; now?: number } = {},
+  options: {
+    tenantId?: TenantId;
+    now?: number;
+    /** How far the failed schedule runs of every tenant are read back. */
+    discovery?: { pages: number; pageSize: number };
+  } = {},
 ): Promise<FailingSyncReport> {
   const now = options.now ?? Date.now();
+  const discovery = options.discovery ?? { pages: DISCOVERY_PAGES, pageSize: PAGE };
   const overdueBefore = new Date(now - FAILING_SYNC_AFTER_HOURS * 3_600_000).toISOString();
   const windowStart = new Date(now - SWEEP_RUN_RETENTION_DAYS * 86_400_000).toISOString();
   let truncated = false;
@@ -153,7 +159,8 @@ export async function readFailingSyncs(
     admin,
     actor,
     { kind: 'schedule', outcome: 'failed', since: windowStart, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
-    DISCOVERY_PAGES,
+    discovery.pages,
+    discovery.pageSize,
   );
   truncated ||= scheduled.truncated;
   const byUnit = new Map<string, SweepRunEntry[]>();
@@ -163,8 +170,17 @@ export async function readFailingSyncs(
     if (!latest.tenantId || !latest.scopeId) continue;
     const of = { kind: 'schedule', unit, tenantId: latest.tenantId } as const;
     const [ok] = await admin.listSweepRuns(actor, { ...of, outcome: 'ok', limit: 1 });
-    const failures = ok ? rows.filter((r) => newerThan(r, ok)) : rows;
-    const first = failures[failures.length - 1];
+    const after = (read: SweepRunEntry[]) => (ok ? read.filter((r) => newerThan(r, ok)) : read);
+    let failures = after(rows);
+    let first = failures[failures.length - 1];
+    // A cut discovery holds only the newest failures of all schedules together, so its oldest row
+    // says nothing about when this one began: ask for this one's own.
+    if (scheduled.truncated) {
+      const own = { ...of, outcome: 'failed', since: ok?.at ?? windowStart } as const;
+      const newestOwn = await admin.listSweepRuns(actor, { ...own, limit: discovery.pageSize });
+      failures = after(newestOwn);
+      first = after(await admin.listSweepRuns(actor, { ...own, order: 'asc', limit: 1 }))[0] ?? failures[failures.length - 1];
+    }
     if (!first || first.at > overdueBefore) continue;
     // A skip is written on every pass that finds the schedule not due, so a day of silence means
     // nothing runs it any more: a version dropped it, or the pass no longer reaches its scope.

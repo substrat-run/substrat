@@ -191,6 +191,15 @@ describe('failing syncs', () => {
     expect(await cost()).toBe(before);
   });
 
+  it('still dates each schedule when the failures of all of them are more than one read holds', async () => {
+    await fires(live, 'm/outage', [[40, 'failed'], [0.02, 'failed'], [0.01, 'failed']]);
+    const report = await readFailingSyncs(host.admin, staff, { tenantId: acme, discovery: { pages: 1, pageSize: 2 } });
+    const found = report.entries.find((e) => e.unit === `${live}:m/outage`);
+    expect(report.truncated).toBe(true);
+    expect(Date.parse(found!.since)).toBeLessThan(Date.now() - 39 * 3_600_000);
+    await fires(live, 'm/outage', [[0, 'ok']]);
+  });
+
   it('clears by itself on the next success', async () => {
     await sweeps('failing', acme, [[0, 'ok']]);
     await fires(live, 'm/failing', [[0, 'ok']]);
