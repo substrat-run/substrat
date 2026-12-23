@@ -604,8 +604,11 @@ export async function deprovisionApp(
     const listed = await scope.invoke<Page<unknown>>('dashboard/list-apps', { appScopeId: input.appScopeId, limit: 1 });
     // Only the plane's refusal for a bound install stops here. Anything else fails as it did, once the
     // record is gone (step 2), so a retry's teardown, which is best-effort, still removes the row.
+    // The scope is read first, and a failed read fails the delete here: read as "no scope", the archive
+    // would be skipped and the delete would answer done over an app still serving.
     if (listed.entries.length > 0) {
-      early = await archiveConnected(input.controlPlane, input.appScopeId).then(
+      const cur = await readArchivable(input.controlPlane, input.appScopeId);
+      early = await archiveConnected(input.controlPlane, input.appScopeId, cur).then(
         () => ({}),
         (e: unknown) => {
           if (isInstallBound(e)) throw e;
@@ -659,7 +662,7 @@ export async function deprovisionApp(
   //    forever. Skip the transition when it no longer applies, but still release any
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
-    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId);
+    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId));
     else if ('failed' in early) throw early.failed;
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);
   } else {
@@ -680,11 +683,15 @@ export async function deprovisionApp(
  * exception: archiving it also turns its sign-in client off, and a repeat finishes what an attempt
  * could not. Before the hostname goes, since that client still sends people there.
  */
-async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId): Promise<void> {
-  const cur = await cp.scopeStatus(appScopeId);
+async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead): Promise<void> {
   const unfinished = cur?.status === 'archived' && (await cp.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
   if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId);
 }
+
+type ScopeRead = Awaited<ReturnType<TenantNarrowedControlPlane['scopeStatus']>>;
+
+/** The scope `archiveConnected` judges, read strictly: null only for a scope the directory does not hold (404). */
+const readArchivable = (cp: TenantNarrowedControlPlane, appScopeId: ScopeId): Promise<ScopeRead> => cp.scopeStatus(appScopeId, { strict: true });
 
 /** The plane's refusal to remove an app that another live install is bound to (app-contracts §6). */
 export const isInstallBound = (e: unknown): boolean =>

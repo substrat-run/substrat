@@ -521,6 +521,15 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect(calls.filter((c) => c.startsWith('PUT '))).toEqual([]);
     });
 
+    it('Delete whose scope read fails fails before the record goes, and leaves the app serving', async () => {
+      const { node, T, label, listed, names, cp } = await boundPair();
+      const hostnames = await names();
+      intercept = (method, path) =>
+        method === 'GET' && path.endsWith(`/scopes/${label}`) ? new Response(JSON.stringify({ error: 'down' }), { status: 503 }) : null;
+      await expect(deprovisionApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toMatchObject({ status: 503 });
+      expect([(await listed()).includes(label), await statusOf(T, label), await names()]).toEqual([true, 'active', hostnames]);
+    });
+
     it('Delete keeps the app listed when a bind lands between its check and the archive', async () => {
       const { node, T, shelf, label, listed, cp } = await boundPair(true);
       const tag = '@acme/label.tag@1';
