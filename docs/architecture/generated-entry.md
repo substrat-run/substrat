@@ -189,7 +189,10 @@ platform's version. The generated entry is the app's, at the version it pinned.
   in the script either, the entry also imports no provision module: `substrat entry` has the app's own
   kernel state its modules and permission surface as data (`appDeclarationsOf`), writes that value into
   the entry, and the entry builds `MODULES`, `ROLES`, `permissions`, `envSpec` and `SERVICE_ROLES` from
-  it (`declaredApp`), so its host registers every module and runs none of their code. Refused beside
+  it (`declaredApp`), so its host registers every module and runs none of their code. It holds the
+  operations and the API document as data too: the app's own vertical-host states what the mount reads
+  off them (`operationSurfaceOf`), and the entry mounts the routes, the MCP tools and the reference from
+  that (`readOperationSurface`), importing neither the model nor the document module. Refused beside
   `people`, whose `rolesFromMaster` is code. No app declares it, and the uploader ships it only behind a
   switch that is off everywhere.
 

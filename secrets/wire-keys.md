@@ -395,6 +395,30 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
 
 The router still sends the shared value to such a script until the legacy headers are removed (W10).
 
+## The router withholding the shared values from an app
+
+K-58 step 7, the signers' `legacy` flag (RFC wire-signing §3.3, §9), on the router, per app. The
+router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`, read as `WIRE_KEYS_ROLLOUT` is, the
+app named by its registry slug; a router setting) sends an app it names every route and every call on
+the envelope alone: no shared router value on a route, no shared platform value on a peer invocation,
+a broker relay, a connector call or a store-proof ask. The entry of a script that verifies hands the
+app its own value in their place. Unset or `off`, the router sends what it sent before. A value it
+cannot read withholds nothing. A route or call the router cannot sign (`WIRE_SIGN` off, no key) to an
+app it names is refused (503, `wire-sign-refused` on a call) and nothing is sent: never a request with
+neither credential. A binding outside the dispatch namespace has no entry and keeps its legacy headers.
+The control plane's own calls to a deployment are not covered yet, and still carry the shared platform value.
+
+- **Before naming an app**, `WIRE_CREDENTIAL_WITHDRAW` must have reached every script of it that the
+  router can reach (its serving script, each version an install, a preview or an environment runs,
+  each environment's script), and each must read `verifies` with values of its own in the readiness
+  report. A script still on the shared values, or given no lists, is handed a request with no legacy
+  node and refuses it.
+- **Check it:** the app answers as before, and its `wire` lines read `signed-accepted` with
+  `legacy: absent` where they read `legacy: invalid` before.
+- **A public request to the app's internal paths** (which the router never signs) is answered 503 by
+  the router while the app is named, rather than reaching the app.
+- **Revert:** set it back (or delete it). It is read on every request, so nothing is re-pushed.
+
 ## The drain prompts without the credential
 
 A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. With

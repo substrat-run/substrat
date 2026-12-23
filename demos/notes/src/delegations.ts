@@ -38,8 +38,10 @@ const grantsAt = (host: string, declared: typeof notesManifest.delegations, othe
 };
 
 /**
- * Notes' declared delegations, and the one its offer of the notepad implies (D-89 part C): the keys an
- * install bound here for `@notes/notepad@1` whose use is as the person may carry for that person.
+ * What a call made for a person may carry here: the delegation Notes' offer of the notepad implies (D-89
+ * part C), the keys an install bound here for `@notes/notepad@1` whose use is as the person may carry for
+ * that person. Notes declares no delegation of its own, so this is the whole of it; a declared one would
+ * be read with it.
  */
 export const NOTES_DELEGATIONS = [
   ...(notesManifest.delegations ?? []),

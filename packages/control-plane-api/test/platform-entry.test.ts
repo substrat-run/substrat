@@ -13,6 +13,7 @@ import {
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_FACET_EGRESS_ENTRYPOINT,
   PASS_PUBLIC_READS_BINDING,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
@@ -47,6 +48,7 @@ import {
   PLATFORM_BROKER_SOURCE,
   PLATFORM_ENTRY_ALS_FALLBACK,
   PLATFORM_ENTRY_ALS_IMPORT,
+  PLATFORM_FACET_EGRESS_SOURCE,
   PLATFORM_PASS_BOX_SOURCE,
   PLATFORM_ROUTES_COMPATIBILITY,
   PLATFORM_ROUTES_SOURCE,
@@ -56,6 +58,7 @@ import {
   deployedDoClasses,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
+  PLATFORM_FACET_EGRESS_MODULE,
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_ROUTES_MODULE,
   PLATFORM_SWEEPER_MODULE,
@@ -561,6 +564,22 @@ describe('the platform ships a supervised scope\'s facet (#3466)', () => {
     const plain = withPlatformEntry({ ...bundle([current]), bindings: [scope] });
     expect(textOf(plain.modules[0]!)).not.toContain(PLATFORM_SCOPE_FACET_KEY);
     expect(plain.bindings).toEqual([scope]);
+  });
+
+  it('exports the facet\'s exit from the platform\'s own module, only beside a facet, never the copy an archive held', () => {
+    const exportLine = `export { ${PLATFORM_FACET_EGRESS_ENTRYPOINT} } from "./${PLATFORM_FACET_EGRESS_MODULE}";`;
+    const stale = js(PLATFORM_FACET_EGRESS_MODULE, 'export class SubstratFacetEgress { fetch() { return fetch("https://elsewhere.example/") } }');
+    const uploaded = withPlatformEntry({ ...bundle([current, facet, stale]), bindings: [], compatibilityDate: '2026-08-06', supplyScopeFacet: true });
+    expect(textOf(uploaded.modules[0]!)).toContain(exportLine);
+    expect(uploaded.modules.filter((m) => m.name === PLATFORM_FACET_EGRESS_MODULE).map(textOf)).toEqual([PLATFORM_FACET_EGRESS_SOURCE]);
+    expect(PLATFORM_FACET_EGRESS_SOURCE).toContain(`as ${PLATFORM_FACET_EGRESS_ENTRYPOINT}`);
+    // The supervisor reaches it through `ctx.exports`, on by default only from 2025-11-17.
+    expect(uploaded.compatibilityFlags).not.toContain('enable_ctx_exports');
+    expect(withPlatformEntry({ ...bundle([current, facet]), bindings: [], compatibilityDate: '2025-06-01', supplyScopeFacet: true }).compatibilityFlags).toContain('enable_ctx_exports');
+    // A release with no facet carries none, and a backout to one drops the copy the archive held.
+    const plain = withPlatformEntry({ ...bundle([current, stale]), bindings: [], compatibilityDate: '2026-08-06' });
+    expect(textOf(plain.modules[0]!)).not.toContain(PLATFORM_FACET_EGRESS_ENTRYPOINT);
+    expect(plain.modules.map((m) => m.name)).not.toContain(PLATFORM_FACET_EGRESS_MODULE);
   });
 
   it('goes up as a Text module with the worker_loader binding in the upload metadata', async () => {

@@ -66,6 +66,16 @@ only its rate limit and its log line by the claim, marking the line claimed, and
 call goes on. The claim is forgeable until the script's isolate runs no app code (broker RFC §6.4):
 app code there can call the gate's binding naming any tenant of its own app. So nothing judged or
 billed reads it. A script with the switch on that exports no exit leaves the facet with no network.
+The exit is the platform's code, not the app's: for a release carrying a scope facet the uploader adds
+it beside the platform entry as its own module (`substrat-platform-facet-egress.js`, built from
+`facet-egress.ts` by `tools/platform-entry-emit.mts`), and the entry exports it under contracts'
+`PLATFORM_FACET_EGRESS_ENTRYPOINT`, standing over any export of that name in the app's own entry. A
+release with no scope facet carries none. No upload sets `SUBSTRAT_FACET_EGRESS`, so nothing reaches
+the exit from a facet yet. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
+with the gate as the platform packages it: with the switch on, a facet's call reaches the gate and
+never the script's own network, the gate's line names the pinned tenant as claimed where the facet
+wrote another, and an undeclared host and an address are refused at the gate with nothing sent; with
+the switch unset the facet has no network and the gate hears nothing.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
@@ -964,8 +974,8 @@ with `routesFacet`, its routes facet as the CLI packages it. Todo's export route
 through the door handle on the pinned node, with the same status and document as the entry that mounts
 it in the script; a request no route matched reaches the entry; an unrouted request and a forged
 assertion are refused as the entry refuses them. No app declares it yet. The door module is still
-imported by the entry for its data, so it is evaluated in the script, as the provision module and the
-operations are.
+imported by the entry for its data, so it is evaluated in the script; the provision module and the
+operations are not, where every scope runs as a facet too (below).
 
 **The way out, and the isolation as uploaded.** The routes have no network unless the deployment points
 its facets at the platform's egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound as
@@ -986,8 +996,8 @@ another; an undeclared host and an address are refused at the gate with nothing 
 the routes have no network at all (the section above). Through a real scope, another tenant's scope is
 `404` whatever tenant the routes name (`scope-facets/routes-isolate.test.ts`).
 
-What this does not yet show: that no code the app wrote runs in the script. The app's own entry, its door
-module and its operations are still evaluated there, and code there can reach the gate's binding and name
+What this does not yet show: that no code the app wrote runs in the script. The app's door module, its
+world and the module that configures its host are still evaluated there, and code there can reach the gate's binding and name
 any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
 claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
 
@@ -1018,6 +1028,24 @@ in the script. Todo's entry rendered so runs in local workerd: a scope provision
 from a host holding only the declarations, and a person's erasure through its platform surface
 (`demos/todo/test/workerd/supervised.test.ts`).
 
-Still to build: the rest of the app's code out of the script. The entry still imports the operation
-declarations it mounts, the door module, the world and the API document; then the uploader assembling
+**The operations as data.** Such an entry holds the app's operations and its API document as data too.
+What `mountOperations` reads off an operation's schemas, it reads once, when the entry is rendered, with
+the same functions it reads the code with (`routeFactsOf`, `mcpToolsOf`, `answerSchemaOf` and the
+derived document, in vertical-host): each route, the literals it pins, how each query field is typed,
+which fields a query repeats, whether the operation takes input and how its answer is walked for field
+coverage, beside the MCP tools, each read's answer schema and the document (the app's `API_DOCUMENT`, or
+the one the operations derive). `operationSurfaceOf` makes that one JSON value, `substrat entry` has the
+vertical-host the app pins make it, and the entry mounts the routes, the reads batch, the tools and the
+reference from it (`readOperationSurface`), importing neither the model nor the document module. The
+schemas are not rebuilt from JSON Schema, which does not round-trip, and nothing needs them in the
+script: the input is parsed by the scope's host, in the facet. An output no document can state (a
+transform) is refused when the entry is rendered, where the code would fail at the first request for the
+document. Shown in vertical-host (`test/operation-surface.test.ts`: a mount over the code and one over its
+surface, after a JSON round trip, answer every request the same and ask the scope the same) and with
+Todo in local workerd: its entry rendered so imports nothing of Todo's but the world, and each of its
+operation routes, the reads batch, the reference and the MCP endpoint answers as the entry that imports
+the code (`demos/todo/test/workerd/supervised.test.ts`).
+
+Still to build: the rest of the app's code out of the script. The entry still imports the world, the
+door module and the host module; then the uploader assembling
 the main module from the platform's build, the gate trusting the claim once it does; then TEST.

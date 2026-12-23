@@ -79,6 +79,7 @@ import type {
   MarkupRow,
   MarkupRowInput,
   CapabilityGrant,
+  EntityGrantRevoke,
   CreateTenantInput,
   Decision,
   Instant,
@@ -2314,6 +2315,33 @@ export interface HostAdmin {
       grantedBy: PrincipalId;
     },
   ): Promise<void>;
+  /**
+   * Take back one per-entity grant (#4586): the inverse of an entity-narrowed {@link grant}, and
+   * the write `ctx.revoke` makes, made by the platform from outside the scope. Tombstones the
+   * `granted:<key>` tuple on that entity (K-21, never DELETE), so the checker stops resolving it,
+   * the row stays as evidence, a later `grant` brings it back, and a declared shape's top-up
+   * never hands the key back to a holder of the shape's marker. The marker itself is left alone.
+   *
+   * Takes no other route to the key: a role, an org's grant, a scope-wide grant or an ancestor
+   * entity's grant that also gives it are untouched, so the person may still hold it.
+   *
+   * Idempotent: a revoke of a grant never made, or already revoked, changes nothing and answers
+   * `{ changed: false }`. Audited intent-then-outcome as `revokeEntityGrant`, `refused` for the
+   * no-op. Throws `not_found` for a scope that is not the tenant's (K-3), writing nothing. A key
+   * reserved to a system principal is admitted: the door takes access away and gives none.
+   *
+   * On the shared control plane an app's scope is served by the app's own deployment, so the
+   * revoke is made there, between this side's intent and outcome. Throws `unavailable` when it
+   * cannot be: no reach into that deployment (nothing logged), or an app built before the revoke
+   * existed (logged `refused`; the app needs a new push). An answer lost on the way back leaves
+   * the intent open for the settle to close `unknown`: it is never answered `changed: false`.
+   *
+   * A grant stored before the #1856 grammar check, on an entity ref the grammar now refuses (a
+   * kernel namespace as its type, in any case, or an id with whitespace), cannot be named here:
+   * the ref is refused `validation_failed`, and only `ctx.revoke`, which writes the ref as given,
+   * reaches that row.
+   */
+  revokeEntityGrant(actor: PlatformActorId, revoke: EntityGrantRevoke): Promise<{ changed: boolean }>;
   /**
    * Top every holder of each declared shape up to the shape as it is now (#2071): a key the
    * shape gained is granted to each person holding the shape's marker on an entity of that

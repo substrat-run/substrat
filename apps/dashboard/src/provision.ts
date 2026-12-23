@@ -591,11 +591,31 @@ export async function deprovisionApp(
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
   //    exactly as createApp does, before any platform effect. An app another install is bound to
-  //    is refused between the two: after the record is gone, nothing here could try again.
+  //    is refused between the two: after the record is gone, nothing here could try again. So is one
+  //    bound after that check: connected, an app the team still lists is archived before its record
+  //    goes, and the plane refuses that for a bound install with the record still there. Only a listed
+  //    one: `delete-app` is what refuses a scope the team never recorded, so that one is not archived.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  /** Connected: whether step 1 tried the archive, and what it failed with other than a bound refusal. */
+  let early: { failed?: unknown } | null = null;
   if (input.controlPlane) {
     await scope.invoke('dashboard/authorize-scope-change', {});
     await input.controlPlane.assertNothingBoundTo(input.appScopeId);
+    const listed = await scope.invoke<Page<unknown>>('dashboard/list-apps', { appScopeId: input.appScopeId, limit: 1 });
+    // Only the plane's refusal for a bound install stops here. Anything else fails as it did, once the
+    // record is gone (step 2), so a retry's teardown, which is best-effort, still removes the row.
+    // The scope is read first, and a failed read fails the delete here: read as "no scope", the archive
+    // would be skipped and the delete would answer done over an app still serving.
+    if (listed.entries.length > 0) {
+      const cur = await readArchivable(input.controlPlane, input.appScopeId);
+      early = await archiveConnected(input.controlPlane, input.appScopeId, cur).then(
+        () => ({}),
+        (e: unknown) => {
+          if (isInstallBound(e)) throw e;
+          return { failed: e };
+        },
+      );
+    }
   }
   await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
 
@@ -634,22 +654,16 @@ export async function deprovisionApp(
   }
 
   // 2. Take the app scope offline in the caller's own tenant (ambient, never a request arg).
-  //    Idempotent against a scope that has already LEFT the archivable states — a delete
-  //    retried after a partial failure, or a scope reaped out-of-band (e.g. a console reap):
-  //    only `provisioning|active|suspended` may be archived, so archiving an already
+  //    Connected, a listed app was archived in step 1; one whose record an earlier try removed is
+  //    archived here. Idempotent against a scope that has already LEFT the archivable states — a
+  //    delete retried after a partial failure, or a scope reaped out-of-band (e.g. a console reap): only
+  //    `provisioning|active|suspended` may be archived, so archiving an already
   //    `archived`/`reaped` scope would throw an illegal-transition and strand the app row
   //    forever. Skip the transition when it no longer applies, but still release any
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
-    const cur = await input.controlPlane.scopeStatus(input.appScopeId);
-    // A plugin the team's people installed from the studio (D-94) is the exception: archiving it also
-    // turns its sign-in client off, and a repeat finishes what an attempt could not. Before the
-    // hostname goes, since that client still sends people there.
-    const unfinished =
-      cur?.status === 'archived' && (await input.controlPlane.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
-    if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) {
-      await input.controlPlane.archiveScope(input.appScopeId);
-    }
+    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId));
+    else if ('failed' in early) throw early.failed;
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);
   } else {
     const staff = platformActorId.parse(ulid());
@@ -662,6 +676,22 @@ export async function deprovisionApp(
     }
   }
 }
+
+/**
+ * Archive an app's scope on the plane, unless it has already left the archivable states (step 2 of
+ * `deprovisionApp` says why). A plugin the team's people installed from the studio (D-94) is the
+ * exception: archiving it also turns its sign-in client off, and a repeat finishes what an attempt
+ * could not. Before the hostname goes, since that client still sends people there.
+ */
+async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead): Promise<void> {
+  const unfinished = cur?.status === 'archived' && (await cp.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
+  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId);
+}
+
+type ScopeRead = Awaited<ReturnType<TenantNarrowedControlPlane['scopeStatus']>>;
+
+/** The scope `archiveConnected` judges, read strictly: null only for a scope the directory does not hold (404). */
+const readArchivable = (cp: TenantNarrowedControlPlane, appScopeId: ScopeId): Promise<ScopeRead> => cp.scopeStatus(appScopeId, { strict: true });
 
 /** The plane's refusal to remove an app that another live install is bound to (app-contracts §6). */
 export const isInstallBound = (e: unknown): boolean =>
@@ -684,8 +714,11 @@ export async function deprovisionAll(
   for (let left = appScopeIds; left.length > 0; ) {
     const bound: string[] = [];
     for (const id of left) {
-      // Any other failure is recorded on the app's own trail; the team's delete proceeds.
-      await deprovision(id).catch((e: unknown) => void (isInstallBound(e) && bound.push(id)));
+      // Any other failure is logged, and the team's delete proceeds: the app keeps serving a team that is gone.
+      await deprovision(id).catch((e: unknown) => {
+        if (isInstallBound(e)) bound.push(id);
+        else console.error('dashboard: team delete could not remove an app', { appScopeId: id, reason: e instanceof Error ? e.message : String(e) });
+      });
     }
     if (bound.length === left.length) {
       if (released) {

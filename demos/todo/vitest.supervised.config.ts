@@ -24,7 +24,9 @@
  * an entry that imports no routes, whose routes run in the facet `bundleRoutesFacet` packages (bound
  * as `ROUTES_FACET`), loaded through the same loader, as a local run loads it. With every scope in its
  * facet too, that entry holds Todo's modules as their declarations (`appDeclarationsFor`, as `substrat
- * entry` makes them) and imports no provision module, so its script runs none of their code.
+ * entry` makes them) and imports no provision module, so its script runs none of their code; and it holds
+ * Todo's operations and document as data (`operationSurfaceFor`), importing neither the model nor the
+ * document module.
  *
  * Everything is written to `.workerd-uploaded/supervised/` (gitignored), the directory a vertical's
  * worker as the platform would upload it is written to (tools/workerd-as-uploaded.mjs). Built
@@ -35,7 +37,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
-import { appDeclarationsFor } from '@substrat-run/cli/dist/entry.js';
+import { appDeclarationsFor, operationSurfaceFor } from '@substrat-run/cli/dist/entry.js';
 import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
@@ -121,8 +123,19 @@ writeFileSync(join(out, 'both.generated.ts'), renderEntry({ ...configAt(out, fac
 // facet too, so it holds Todo's modules as the declarations `substrat entry` makes with Todo's kernel, and
 // imports no provision module: its host registers them and runs none of their code (scope-facets.md §9).
 const declarations = await appDeclarationsFor(here, permissions, { envSpec: facts.envSpec, serviceRoles: false });
-const routesEntry = renderEntry({ ...configAt(out, facts), supervisor: { app: slug, routesFacet: true }, declarations });
-if (routesEntry.includes(specifier(out, permissions))) throw new Error('vitest.supervised.config.ts: the routes-facet entry imports the provision module');
+// Its operations and document too, as the data `substrat entry` makes with Todo's vertical-host: no spec imported.
+const operationSurface = await operationSurfaceFor(here, [{ file: decl.model, bag: decl.operations }], decl.document);
+const routesEntry = renderEntry({
+  ...configAt(out, facts),
+  operations: [],
+  document: undefined,
+  supervisor: { app: slug, routesFacet: true },
+  declarations,
+  operationSurface,
+});
+for (const [what, file] of [['provision', permissions], ['model', decl.model], ['document', decl.document]] as const) {
+  if (file !== undefined && routesEntry.includes(specifier(out, file))) throw new Error(`vitest.supervised.config.ts: the routes-facet entry imports the ${what} module`);
+}
 writeFileSync(join(out, 'routes.generated.ts'), routesEntry);
 // The packaged facet, as a push would carry it; the probe below is bundled on top of it.
 writeFileSync(join(out, 'scope-facet.js'), await bundleScopeFacet(here));
