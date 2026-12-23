@@ -25,6 +25,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import {
+  SIGN_IN_UNAVAILABLE_DETAIL,
   principalId,
   scopeId,
   tenantId,
@@ -579,7 +580,7 @@ describe('Todo\'s routes in their facet (25d A)', () => {
     const path = `/api/lists/${ulid()}/export.md`;
     const res = await SELF.fetch(`https://routes.test${path}`, { headers: routed(at.t, at.s) });
     const body = (await res.json()) as { detail: string };
-    expect(body.detail).toMatch(/no identity provider configured/);
+    expect(body.detail).toBe(SIGN_IN_UNAVAILABLE_DETAIL);
     expect(body.detail).not.toMatch(/no scope was asserted/);
     // The same answer, status and document, as the entry that mounts the route in the script, each
     // naming the id of the request it answers.

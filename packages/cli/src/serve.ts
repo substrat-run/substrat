@@ -104,6 +104,7 @@ import {
   SEED_WORLD_PATH,
   SEND_EMAIL_KIND,
   SHARED_ISSUER_CONFIG_KEY,
+  SIGN_IN_UNAVAILABLE_DETAIL,
   outboxMailFileName,
   outboxMailOf,
   outboxMailSettlement,
@@ -166,8 +167,10 @@ export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
 
 /** The sign-in door a browser starts at (`oidcRpAuthProvider`), asked to tell which node answers. */
 const LOGIN_PATH = '/api/auth/login';
-/** How `@substrat-run/vertical-auth` refuses on an instance no sign-in was delivered to. */
-const UNCONFIGURED_SIGN_IN = /no sign-in configured|no identity provider configured/;
+/** How an instance no sign-in was delivered to refuses, by a project's pinned `@substrat-run/vertical-host`: since #3462, and before it. */
+const UNCONFIGURED_SIGN_IN = [SIGN_IN_UNAVAILABLE_DETAIL, 'no sign-in configured', 'no identity provider configured'];
+/** An issuer an app accepts. One it refuses is answered as an unconfigured one is, on the configured node too. */
+const ACCEPTED_ISSUER = /^(https:|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i;
 /**
  * How long the node check may wait for the sign-in door. It asks the issuer's discovery on the way, and
  * a diagnostic must not hold the public port shut behind an issuer that accepts and never answers.
@@ -580,7 +583,7 @@ export function localPlatform(deps: LocalPlatformDeps) {
    * node redirects to the issuer as this run's client. Any other client, or the 503 of an
    * instance with no sign-in, is another node. An entry without that door says nothing either way.
    */
-  const unroutedNodeDiffers = async (clientId: string): Promise<string | null> => {
+  const unroutedNodeDiffers = async (clientId: string, issuer: string): Promise<string | null> => {
     // One deadline over the answer and its body; on expiry the check says nothing and the run goes on.
     const signal = AbortSignal.timeout(deps.nodeCheckMs ?? NODE_CHECK_MS);
     let response: Response;
@@ -598,7 +601,7 @@ export function localPlatform(deps: LocalPlatformDeps) {
       // The client alone: an issuer's discovery may name its endpoint under another loopback alias.
       if (to.searchParams.get('client_id') === clientId) return null;
       met = `sends sign-in to ${to.origin} as client '${to.searchParams.get('client_id') ?? ''}'`;
-    } else if (response.status === 503 && UNCONFIGURED_SIGN_IN.test(text)) {
+    } else if (response.status === 503 && ACCEPTED_ISSUER.test(issuer) && UNCONFIGURED_SIGN_IN.some((said) => text.includes(said))) {
       // Only the refusal of an instance nobody configured: an issuer not up yet is another matter.
       met = 'answers 503, an instance with no sign-in configured';
     } else {
@@ -770,7 +773,7 @@ export function localPlatform(deps: LocalPlatformDeps) {
       // Always delivered, so a data directory a peered run left is not left holding the marker.
       const shared = { key: SHARED_ISSUER_CONFIG_KEY, value: input.sharedIssuer ? 'true' : '' };
       await call('POST', '/internal/configure', { ...LOCAL_NODE, entries: [{ key: AUTH_CONFIG_KEY, value: JSON.stringify(auth) }, shared] });
-      const other = await unroutedNodeDiffers(input.clientId);
+      const other = await unroutedNodeDiffers(input.clientId, input.issuer);
       if (other) log(other);
       return personas;
     },
