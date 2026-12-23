@@ -223,6 +223,10 @@ every app:
   ```
 
   The file is `{ "version": 1, "scrubbed": false, "calls": [{ "operation", "input", "result" }] }`.
+  You need not write it by hand: serve your app beside the other one locally with
+  `substrat serve --peer ../ledger --record-peers`, use it, and each call the other app answered is
+  written to `.data/peer-recordings/<your app>/ledger.json`, the last answer for each call. Calls made
+  for a person are not recorded, since a recording never answers one.
   A call is answered with the `result` of the entry whose operation and input match it exactly.
   A call the recording does not hold is refused, and nothing is ever sent to the other app's
   production. The scrub removes credential fields and e-mail addresses only, so read the file

@@ -13,6 +13,7 @@ import type {
   BrokerResumeTarget,
   BrokerSendNowTarget,
   AdminAction,
+  EntityGrantRevoke,
   AdminLogEntry,
   BuilderTurnDetail,
   SourceBuildRecord,
@@ -734,6 +735,16 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   /** #4576: take it back. Tombstoned (K-21) and idempotent, so a repeat is a no-op. Recorded in the admin log. */
   unassignRole = (t: TenantId, assignment: { principalId: PrincipalId; roleKey: string }): Promise<void> =>
     this.json('DELETE', `/tenants/${t}/role-assignments`, assignment);
+
+  /**
+   * #4586: take back one permission one person holds on one entity of a scope. Tombstoned (K-21) and
+   * idempotent: a repeat, or a grant never made, answers `changed: false`. Recorded in the admin log.
+   */
+  revokeEntityGrant = (
+    t: TenantId,
+    s: ScopeId,
+    revoke: Pick<EntityGrantRevoke, 'principalId' | 'permission' | 'entity'>,
+  ): Promise<{ changed: boolean }> => this.json('DELETE', `/tenants/${t}/scopes/${s}/entity-grants`, revoke);
 
   // The hostname map (§4.7). `resolveHostname` is absent on purpose — that is the
   // router's per-request path, not a staff action, and it is not on this surface.

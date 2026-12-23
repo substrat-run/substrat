@@ -1,5 +1,15 @@
 # @substrat-run/cli
 
+## 0.102.3
+
+### Patch Changes
+
+- ca16caf: `substrat push` holds the 48 MiB source limit to what it sends: files the platform's builder already holds no longer count, so an app in the platform's own workspace is not refused as the platform's packages grow.
+- 30c1683: `substrat serve` no longer keeps a browser on the previous build of a rebuilt file: static assets are answered with no `ETag` and `Cache-Control: no-store` (#4636).
+- Updated dependencies [a67af49]
+- Updated dependencies [27e0ee9]
+  - @substrat-run/contracts@0.276.0
+
 ## 0.102.2
 
 ### Patch Changes

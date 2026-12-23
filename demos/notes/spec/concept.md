@@ -47,18 +47,19 @@ access away, that member loses Notes within five minutes, and nothing has to be 
 - **Roles.** Todo answers `member` for someone with plugin access; Notes maps that to its own
   `writer` (read and write notes, on the notepad and on Todo's items). A member without access is
   known and holds nothing.
-- **Todo may act for a person here, with the notepad's keys and the item-note read.** Todo calls
-  Notes AS the person signed in to it (`delegations` in the manifest, the `peer` channel): the call
-  runs as that person, capped to `note:read`, `note:write` and `item-note:read`. Item notes have keys
+- **Todo may act for a person here, with the notepad's keys and the item-note read.** Notes offers
+  `@notes/notepad@1`, and Todo uses it AS the person signed in to it: the install a tenant binds here
+  for the contract calls as that person, capped to the keys the offer opens, `note:read`, `note:write`
+  and `item-note:read`, and as itself is admitted to none of them. Item notes have keys
   of their own (`item-note:read`, `item-note:write`) because their operations trust Notes' door to
   have asked Todo to vouch for the list or item first, and a call made for a person does not pass
   that door. For a read that is no loss: the vouch asks Todo, and a read Todo makes is filtered by
   Todo's own answer, the person's read of the list there, before anything reaches a screen. A write
-  is not delegated: it would record the person as author on whatever list id Todo named, with
+  is not offered: it would record the person as author on whatever list id Todo named, with
   nobody asked, so it stays at Notes' own door.
-- **Only while Todo is switched on here.** Todo is declared a peer of Notes, allowlisted for
-  nothing and seated with `todo-peer:admit` (reserved to it, checked by no operation). A call made
-  for a person passes Todo's peer admission, so the operator's peer switch for Todo stops it.
+- **Only while Todo's install is bound and switched on here.** Nothing in Notes names Todo: no `peers`
+  entry and no `delegations` entry. What admits it is its install's binding for the notepad, and the
+  operator's switch for that install, recorded under the name its binding carries, stops its calls.
 - **No name or address is copied.** The answer carries an id, a status and role keys. A note
   shows its author's id; showing a name is a later, separate read from Todo.
 
@@ -176,3 +177,9 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
   `delegations` entry already names, and writing an item note stays out, as before. The `peers` and
   `delegations` entries naming Todo stay until a later change takes them out. No operation, key or role
   changed.
+- 2026-12-23: Notes no longer names Todo (D-89): its `delegations` entry for `todo` and its `peers` entry
+  for `todo` are removed, and with them the key `todo-peer:admit`, which no operation checked and no role
+  held. The offer of `@notes/notepad@1` and the binding a Todo install makes for it stand for both: the
+  same three keys for a person, none for the app, and the operator's switch for the bound install. A Todo
+  install not bound here for the notepad is refused, as #4726 refused an unbound Notes at Todo. No
+  operation or role changed.

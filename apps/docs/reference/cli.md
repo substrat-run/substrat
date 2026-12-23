@@ -559,6 +559,7 @@ substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
 substrat serve --any-outbound     # let the app call a host it does not declare, in this run
 substrat serve --peer ../crm --peer-query-only   # a peer call made as the app reaches only queries
+substrat serve --peer ../crm --record-peers      # write each peer call crm answered to .data/peer-recordings
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -639,6 +640,13 @@ once the platform turns its switch on (D-90). It is off by default, as it is hos
 a person is never held this way. And an app answering a call made for a person by another app may
 ask that app who the person is, naming the scope the call came from, as a question about a person
 alone (D-96).
+
+With `--record-peers`, each peer call a served target answered, made as the calling app, is written to
+`.data/peer-recordings/<caller>/<target>.json`, the last answer for each operation and input. That is
+the file `substrat environment record <name> <target> <file>` scrubs and gives a named environment
+whose target app has no environment of its name (D-83). It holds the target's data, raw: read what
+the scrub wrote before you send it. A call made for a person is not recorded, nor is an app's
+question about a person (D-96), and a recording already marked scrubbed is never overwritten.
 
 **Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
 it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that

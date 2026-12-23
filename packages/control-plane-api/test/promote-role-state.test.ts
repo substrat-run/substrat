@@ -75,7 +75,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
       ensure(ref);
     },
     fetchVerticalModules: async () => [
-      { name: 'worker.js', content: new Uint8Array([1]), contentType: 'application/javascript+module' },
+      { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
     ],
     resolveVerticalRef: async (ref: string) => clientFor(ref),
     resolveVerticalVersion: async (slug: string, versionId: string) => clientFor(deploymentRefFor(slug, versionId)),

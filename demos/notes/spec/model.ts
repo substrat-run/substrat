@@ -50,18 +50,14 @@ export const notesEntities = defineEntities({
 });
 
 /**
- * `todo-peer:admit` is Todo's own seat here as a declared peer (`peers` in `src/manifest.ts`),
- * reserved to it and checked by no operation. A call Todo makes for a person passes Todo's peer
- * admission, and the operator's peer switch for Todo works by taking this seat away.
- *
  * Item notes have keys of their own. Their operations trust the door to have asked Todo first
- * (`src/app.ts`), and a call Todo makes AS a person (`delegations` in `src/manifest.ts`) reaches
- * an operation without passing that door. So Todo is delegated `item-note:read` alone: a read it
- * makes for a person is filtered by Todo's own answer to whether that person sees the list, which
- * is what the vouch would have asked it. `item-note:write` is not delegated, so the kernel's
- * ceiling refuses Todo any item-note write.
+ * (`src/app.ts`), and a call Todo makes AS a person, through its binding for the notepad contract
+ * below, reaches an operation without passing that door. So the offer opens `item-note:read` alone:
+ * a read Todo makes for a person is filtered by Todo's own answer to whether that person sees the
+ * list, which is what the vouch would have asked it. `item-note:write` is not offered, so the
+ * kernel's ceiling refuses Todo any item-note write.
  */
-export const NOTES_PERMISSIONS = ['note:read', 'note:write', 'item-note:read', 'item-note:write', 'todo-peer:admit'] as const;
+export const NOTES_PERMISSIONS = ['note:read', 'note:write', 'item-note:read', 'item-note:write'] as const;
 
 export const notesOperations = defineOperations(notesEntities, NOTES_PERMISSIONS)({
   'notes/add-note': {

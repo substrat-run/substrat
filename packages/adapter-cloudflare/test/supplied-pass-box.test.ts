@@ -300,6 +300,79 @@ describe("the pass box follows a public read's redirects itself, at most five (D
     expect(sent).toHaveLength(requests);
     expect(counted).toHaveLength(requests);
   });
+
+  it.each([
+    ['a body', new Request('https://feeds.example.com/rss', { method: 'POST', body: 'x' }), /GET or a HEAD/],
+    ['an address', new Request('http://169.254.169.254/latest/meta-data/'), /is an address/],
+    ['a private name', new Request('http://metadata.google.internal/computeMetadata/v1/'), /private name/],
+    ["the platform's own host", new Request('https://acme.substrat.run/api'), /platform's own/],
+    ['a Location that is no address', new Request('https://feeds.example.com/odd'), /not one/],
+  ])('refuses %s before anything is sent to it', async (what, request, detail) => {
+    const sent = internet(() => new Response(null, { status: 302, headers: { location: 'http://[bad' } }));
+    const refused = await exit().fetch(request);
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(detail);
+    expect(sent).toHaveLength(what === 'a Location that is no address' ? 1 : 0);
+  });
+
+  it('never caps a HEAD by the length it announces: no body follows it', async () => {
+    internet(() => new Response(null, { status: 200, headers: { 'content-length': '5000' } }));
+    const head = await exit().fetch(new Request('https://feeds.example.com/big.bin', { method: 'HEAD' }));
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-length')).toBe('5000');
+  });
+
+  describe('names the host alone when a read fails, never its address, which can be signed (#4880)', () => {
+    const logged: string[] = [];
+    const realLog = console.log;
+    beforeEach(() => {
+      logged.length = 0;
+      console.log = (line: string) => void logged.push(line);
+    });
+    afterAll(() => {
+      console.log = realLog;
+    });
+    const SIGNED = 'https://files.example.com/f?sig=SECRETSIG';
+
+    it('in the answer and the line, when the host cannot be reached', async () => {
+      globalThis.fetch = (async (input: URL) => {
+        throw new TypeError(`Fetch API cannot load: ${String(input)}`);
+      }) as unknown as typeof fetch;
+      const failed = await exit().fetch(new Request(SIGNED));
+      expect(failed.status).toBe(502);
+      const body = await failed.text();
+      expect(body).toMatch(/'files\.example\.com' could not be reached/);
+      expect(body).not.toMatch(/SECRETSIG/);
+      expect(logged.join('\n')).not.toMatch(/SECRETSIG/);
+      expect(logged.map((l) => JSON.parse(l).verdict)).toEqual(['failed']);
+    });
+
+    it('in the error and the line, when the body stops before its end, and the read is settled at what it carried', async () => {
+      internet(
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(new TextEncoder().encode('part'));
+              },
+              pull() {
+                throw new TypeError(`Network connection lost: ${SIGNED}`);
+              },
+            }),
+          ),
+      );
+      const read = await exit().fetch(new Request(SIGNED));
+      const error = await read.text().then(
+        () => null,
+        (err: unknown) => String(err),
+      );
+      expect(error).toMatch(/'files\.example\.com' stopped answering/);
+      expect(error).not.toMatch(/SECRETSIG/);
+      expect(logged.join('\n')).not.toMatch(/SECRETSIG/);
+      expect(logged.map((l) => JSON.parse(l)).at(-1)).toMatchObject({ verdict: 'failed', bytes: 4 });
+      expect(counted.at(-1)).toEqual({ runId: 'r7', host: 'files.example.com', bytes: 4, requests: 0 });
+    });
+  });
 });
 
 describe("the pass box counts a public read against its (tenant, app)'s daily budget (D-86, owner decision 2026-12-09)", () => {

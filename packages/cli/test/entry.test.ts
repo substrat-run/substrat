@@ -41,6 +41,18 @@ const pinKernel = (root: string, version: string, body: string) => {
   write(root, 'node_modules/@substrat-run/kernel/index.js', body);
 };
 
+/** A pinned vertical-host at `version`; `body` is its module source. */
+const pinHost = (root: string, version: string, body: string) => {
+  write(root, 'node_modules/@substrat-run/vertical-host/package.json',
+    JSON.stringify({ name: '@substrat-run/vertical-host', version, type: 'module', exports: { '.': './index.js' } }));
+  write(root, 'node_modules/@substrat-run/vertical-host/index.js', body);
+};
+
+/** A vertical-host whose `operationSurfaceOf` says what it was handed, and by which copy. */
+const SURFACING_HOST = `export function operationSurfaceOf(operations, options) {
+  return { kind: 'substrat.operation-surface', by: 'pinned host', operations: Object.keys(operations), options: options ?? null };
+}\n`;
+
 /** A kernel whose `appDeclarationsOf` says what it was handed, and by which copy. */
 const DECLARING_KERNEL = `export function appDeclarationsOf(permissions, data) {
   return { format: 1, by: 'pinned kernel', roles: permissions.roles.map((r) => r.key), data };
@@ -398,17 +410,48 @@ describe('substrat entry (#3525)', () => {
   });
 
   // As model-emit renders it: no routes module in the entry, the handles registered, and the declarations held.
-  const RENDER_FACETS = RENDER_CONFIG.replace("JSON.stringify(config) + '\\n'", "JSON.stringify({ ...config, routes: undefined }) + '\\nregisterRoutesDoor({}); declaredApp(\\n'");
+  const RENDER_FACETS = RENDER_CONFIG.replace(
+    "JSON.stringify(config) + '\\n'",
+    "JSON.stringify({ ...config, routes: undefined }) + '\\nregisterRoutesDoor({}); declaredApp(\\n' + (config.operationSurface ? 'readOperationSurface(\\n' : '')",
+  );
 
   it('passes the routes facet to the emitter beside supervised scopes and routes, with the declarations the app\'s kernel makes (25d A)', async () => {
     declareRoutes();
     declareScopes((s) => (s.entry.routesFacet = true));
     pinEmitter(root, '9.9.9', RENDER_FACETS);
     pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinHost(root, '8.8.8', SURFACING_HOST);
     await emitEntry(root);
     const config = JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!);
     expect(config.supervisor).toEqual({ app: 'desk', routesFacet: true });
     expect(config.declarations).toEqual({ format: 1, by: 'pinned kernel', roles: ['admin', 'member'], data: {} });
+    // And the operations as data, made by the app's vertical-host: the entry imports none of its spec.
+    expect(config.operationSurface).toEqual({ kind: 'substrat.operation-surface', by: 'pinned host', operations: ['desk/join'], options: null });
+    expect(config.operations).toEqual([]);
+  });
+
+  it('carries the app\'s document inside the operations as data, from every bag the declaration names (25d A)', async () => {
+    declareRoutes();
+    declareScopes((s) => {
+      s.entry.routesFacet = true;
+      s.entry.operations = ['deskOperations', 'moreOperations'];
+      s.entry.document = 'src/api.ts';
+    });
+    write(root, 'spec/model.ts', `export const deskOperations = { 'desk/join': { input: { shape: { displayName: 1 } } } };
+export const moreOperations = { 'desk/more': {} };\n`);
+    write(root, 'src/api.ts', `export const API_DOCUMENT = { openapi: '3.1.0', info: { title: 'Desk' } };\n`);
+    pinEmitter(root, '9.9.9', RENDER_FACETS);
+    pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinHost(root, '8.8.8', SURFACING_HOST);
+    await emitEntry(root);
+    const config = JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!);
+    expect(config.operationSurface).toEqual({
+      kind: 'substrat.operation-surface',
+      by: 'pinned host',
+      operations: ['desk/join', 'desk/more'],
+      options: { document: { openapi: '3.1.0', info: { title: 'Desk' } } },
+    });
+    expect(config).not.toHaveProperty('document');
   });
 
   it('holds no declarations where a scope class over the modules stays in the script (25d A)', async () => {
@@ -429,11 +472,28 @@ describe('substrat entry (#3525)', () => {
     ['the pinned kernel predates appDeclarationsOf', 'export const ulid = () => "";\n', RENDER_FACETS, /kernel 0\.9\.0 cannot state the app's modules as data[^]*exports appDeclarationsOf/],
     ['the pinned kernel refuses a module', 'export function appDeclarationsOf() { throw new Error("desk: its operations are not a value operationsFor made"); }\n', RENDER_FACETS, /kernel 0\.9\.0 cannot state src\/provision\.ts's modules as data: desk: its operations are not a value operationsFor made/],
     ['the pinned emitter would import the provision module instead', DECLARING_KERNEL, RENDER_FACETS.replace(' declaredApp(', ''), /9\.9\.9 does not render the app's declarations/],
+    ['the pinned emitter would import the app\'s operations instead', DECLARING_KERNEL, RENDER_FACETS.replace("'readOperationSurface(", "'("), /9\.9\.9 does not render the app's operations as data/],
   ])('routesFacet with every scope in its facet (25d A): cannot run when %s', async (_label, kernel, emitter, refusal) => {
     declareRoutes();
     declareScopes((s) => (s.entry.routesFacet = true));
     pinEmitter(root, '9.9.9', emitter);
     if (kernel !== undefined) pinKernel(root, '0.9.0', kernel);
+    pinHost(root, '8.8.8', SURFACING_HOST);
+    const run = emitEntry(root);
+    await expect(run).rejects.toBeInstanceOf(CannotRun);
+    await expect(run).rejects.toThrow(refusal);
+  });
+
+  it.each<[string, string | undefined, RegExp]>([
+    ['no vertical-host resolves from the app', undefined, /@substrat-run\/vertical-host cannot state the app's operations as data/],
+    ['the pinned vertical-host predates operationSurfaceOf', 'export const mountOperations = () => {};\n', /vertical-host 0\.9\.0 cannot state the app's operations as data[^]*exports operationSurfaceOf/],
+    ['the pinned vertical-host refuses the operations', 'export function operationSurfaceOf() { throw new Error("Transforms cannot be represented in JSON Schema"); }\n', /vertical-host 0\.9\.0 cannot state the app's operations as data: Transforms cannot be represented/],
+  ])('routesFacet with every scope in its facet (25d A): cannot run when %s', async (_label, host, refusal) => {
+    declareRoutes();
+    declareScopes((s) => (s.entry.routesFacet = true));
+    pinEmitter(root, '9.9.9', RENDER_FACETS);
+    pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    if (host !== undefined) pinHost(root, '0.9.0', host);
     const run = emitEntry(root);
     await expect(run).rejects.toBeInstanceOf(CannotRun);
     await expect(run).rejects.toThrow(refusal);
@@ -443,6 +503,7 @@ describe('substrat entry (#3525)', () => {
     declareRoutes();
     declareScopes((s) => (s.entry.routesFacet = true));
     pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinHost(root, '8.8.8', SURFACING_HOST);
     pinEmitter(root, '0.3.0', 'export function renderEntry() { return "import { mountRoutes } from \'./routes.js\'; defineScopeSupervisorDO({ app: \'desk\' });\\n"; }\n');
     await expect(emitEntry(root)).rejects.toThrow(/0\.3\.0 does not render substrat\.entry\.routesFacet/);
   });

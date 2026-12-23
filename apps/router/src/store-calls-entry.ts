@@ -33,6 +33,7 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
           routerCall({
             signer: wireSignerOf({ sign: env.WIRE_SIGN, key: env.WIRE_ROUTER_KEY }),
             unsigned,
+            withhold: env.WIRE_LEGACY_WITHHOLD,
             claims: { iss: 'router', kind: 'call', ...claims },
             identity: { row: 'platform' },
           }),

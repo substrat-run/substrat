@@ -613,6 +613,45 @@ describe('Todo\'s routes in their facet (25d A)', () => {
     expect(((await redacted.json()) as { events: number }).events).toBeGreaterThan(0);
   });
 
+  it('mounts Todo\'s operations, its reference and its tools from their data, answering each as the entry that imports their code', async () => {
+    // The routes-facet entry imports neither Todo's model nor its document module (the config refuses one that
+    // does): every route below is mounted from the operations as data. No issuer is configured, so each mounted
+    // route answers the door's refusal to sign anybody in, where a path no operation declares answers 404.
+    const at = await freshScope();
+    const json = { ...routed(at.t, at.s), 'content-type': 'application/json' };
+    const asked: [string, RequestInit?][] = [
+      ['/api/lists'],
+      ['/api/lists', { method: 'POST', headers: json, body: JSON.stringify({ name: 'Groceries' }) }],
+      [`/api/lists/${ulid()}`, { method: 'PATCH', headers: json, body: JSON.stringify({ name: 'Errands' }) }],
+      ['/api/lists/trash'],
+      [`/api/items/${ulid()}`],
+      ['/api/openapi.json'],
+      ['/api/asyncapi.json'],
+      ['/api/reads', { method: 'POST', headers: json, body: JSON.stringify({ v: 1, reads: [{ id: 'a', operation: 'todo/my-lists' }] }) }],
+      ['/api/mcp', { method: 'POST', headers: json, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }],
+    ];
+    const answer = async (app: string, path: string, init?: RequestInit) => {
+      const res = await SELF.fetch(`https://${app}${path}`, { headers: routed(at.t, at.s), ...init });
+      const text = await res.text();
+      let body: unknown = text;
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        body = parsed !== null && typeof parsed === 'object' && 'requestId' in parsed ? { ...parsed, requestId: '(each request its own)' } : parsed;
+      } catch {
+        // Not JSON: compared as text.
+      }
+      return { status: res.status, type: res.headers.get('content-type'), body };
+    };
+    for (const [path, init] of asked) {
+      const declared = await answer('routes.test', path, init);
+      expect(declared, `${init?.method ?? 'GET'} ${path}`).toEqual(await answer('todo.test', path, init));
+      expect(declared.status, `${init?.method ?? 'GET'} ${path} is mounted`).not.toBe(404);
+    }
+    const lists = await answer('routes.test', '/api/lists');
+    expect((lists.body as { detail?: string }).detail).toBe(SIGN_IN_UNAVAILABLE_DETAIL);
+    expect((await answer('routes.test', '/api/no-operation-here')).status).toBe(404);
+  });
+
   it('hands a request no route of Todo\'s matched on to the entry, and refuses an unrouted or forged one as the entry does', async () => {
     const at = await freshScope();
     const unmatched = await SELF.fetch('https://routes.test/api/no-such-route', { headers: routed(at.t, at.s) });

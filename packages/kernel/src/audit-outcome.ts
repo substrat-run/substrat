@@ -44,7 +44,7 @@ import { ulid } from './ulid.js';
  * The scope permission actions use `auditedScopePermissionWrite` in both adapters.
  */
 const SCOPE_PERMISSION_ACTIONS = [
-  'assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'mintCapability',
+  'assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'revokeEntityGrant', 'mintCapability',
 ] as const satisfies readonly AdminAction[];
 
 export const AUDITED_CHANGE_ACTIONS = [

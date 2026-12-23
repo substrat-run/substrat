@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -41,7 +41,7 @@ import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } 
 import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
-import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
+import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
 import { MODULES, VERTICAL, permissions, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
@@ -271,6 +271,14 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    * `POST /api/internal/scope-membership-convert` has seated every team's roles in its scope.
    */
   DASHBOARD_SCOPE_MEMBERSHIP?: string;
+  /**
+   * #1343 phase 2c: `on` makes the team's dashboard scope hold its GitHub connections. Each read
+   * first copies into the scope what the dashboard's own directory holds and the scope lacks, and
+   * opens the connection there, under the same `SECRET_BOX_KEY`; the install callback asks the
+   * right to connect again and still writes the directory's row first, as the rollback copy.
+   * Unset or anything else is today's behaviour exactly: the directory holds and opens it.
+   */
+  DASHBOARD_GITHUB_IN_SCOPE?: string;
   /**
    * The credential `POST /api/internal/scope-membership-convert` asks for (#1343 step 3), its own:
    * that route writes a role into every team's scope. `scope-membership-take`, the switch-off
@@ -7427,6 +7435,13 @@ app.get('/api/github/callback', async (c) => {
     throw new HTTPException(403, { message: 'state does not match your session' });
   }
 
+  // #1343 phase 2c: with the scope holding the connection, the right to connect is asked again
+  // where the connection is written, as the person the state names. A role taken away while they
+  // were on GitHub (removed, or no longer an admin) refuses here, and nothing is written.
+  const inScope = githubInScopeOn(c.env);
+  if (inScope) {
+    await (await host.getScope(node.principal, node.tenantId, node.scopeId)).invoke('dashboard/begin-connection', { provider: 'github' });
+  }
   const account = await installationAccount(cfg, installationId);
   // Reconnect the SAME account cleanly (a reinstall mints a new installationId) —
   // other connected accounts stay untouched: uniqueness is per account, and adding
@@ -7446,6 +7461,8 @@ app.get('/api/github/callback', async (c) => {
     secret: { installationId },
     createdBy: node.principal, // B: the authorizing principal, never STAFF.
   });
+  // The directory's row above is the rollback copy; the scope takes it, and the revokes, now.
+  if (inScope) await githubConnectionsHeld({ c, host, node });
   setCookie(c, TEAM_COOKIE, node.tenantId, teamCookieOpts(new URL(c.req.url).protocol));
   // Back to the create-app flow; the Git card re-fetches and shows the repos. The SPA
   // router reads the path, so the deep link resolves via the assets' single-page-application
@@ -7457,39 +7474,140 @@ app.get('/api/github/callback', async (c) => {
  * The tenant's live GitHub connections (one per account/namespace) and the one
  * `account` selects — omitted, the oldest connection is the default namespace.
  */
-async function githubConnectionFor(
-  host: ReturnType<typeof hostFor>,
-  tenantId: DashboardNode['tenantId'],
-  account?: string,
-) {
-  const conns = (
-    await host.admin.listConnections(STAFF, { tenantId, vertical: GIT_VERTICAL, provider: 'github' })
-  ).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+async function githubConnectionFor(ctx: TeamContext, account?: string) {
+  const held = await githubConnectionsHeld(ctx);
+  const conns = held.conns.slice().sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
   const selected =
     account === undefined ? conns[0] : conns.find((x) => x.externalAccountRef === account);
-  return { conns, selected: selected ?? null };
+  return { conns, selected: selected ?? null, installation: held.installation };
 }
 
 /** The selected connection's installationId for this tenant, or null (worker-local helper). */
-async function githubInstallationFor(
-  host: ReturnType<typeof hostFor>,
-  tenantId: DashboardNode['tenantId'],
-  account?: string,
-): Promise<string | null> {
-  const { conns, selected } = await githubConnectionFor(host, tenantId, account);
+async function githubInstallationFor(ctx: TeamContext, account?: string): Promise<string | null> {
+  const { conns, selected, installation } = await githubConnectionFor(ctx, account);
   if (!selected) return null;
   // A row without an account ref (the GitHub lookup failed at connect time) can only
   // be opened while it is the sole live connection — the selector cannot name it.
   if (selected.externalAccountRef === null && conns.length > 1) {
     throw new HTTPException(409, { message: 'this GitHub connection has no account recorded — reconnect it' });
   }
-  const open = await host.admin.openConnection(
-    tenantId,
-    GIT_VERTICAL,
-    'github',
-    selected.externalAccountRef ?? undefined,
-  );
-  return open?.secret.installationId ?? null;
+  return installation(selected);
+}
+
+/** #1343 phase 2c: whether the dashboard scope holds the team's GitHub connections (`DASHBOARD_GITHUB_IN_SCOPE`). */
+function githubInScopeOn(env: { DASHBOARD_GITHUB_IN_SCOPE?: string }): boolean {
+  return env.DASHBOARD_GITHUB_IN_SCOPE === 'on';
+}
+
+/** One live connection, as the selection above reads it, wherever it is held. */
+type GithubConnectionRef = { id: string; externalAccountRef: string | null; createdAt: string };
+
+/**
+ * The team's live GitHub connections and how to open one. Off: the dashboard's own directory, as
+ * before. On (#1343 phase 2c): the dashboard scope, which first takes in what the directory holds
+ * and it does not: a connection it lacks, opened from the directory and sealed again under the same
+ * dashboard key, and a revoke it has not seen. The directory stays the rollback copy (every write
+ * reaches it first, the install callback), and the scope only moves forward
+ * (`dashboard/adopt-github-connections`), so a copy read before a revoke never brings one back.
+ * Read once per request: the selection and the open share it.
+ */
+function githubConnectionsHeld(ctx: TeamContext): Promise<GithubConnectionsHeld> {
+  const memo = githubHeldByRequest.get(ctx.c);
+  if (memo && memo.tenantId === ctx.node.tenantId) return memo.held;
+  const held = readGithubConnectionsHeld(ctx);
+  githubHeldByRequest.set(ctx.c, { tenantId: ctx.node.tenantId, held });
+  return held;
+}
+
+type GithubConnectionsHeld = {
+  conns: GithubConnectionRef[];
+  installation(conn: GithubConnectionRef): Promise<string | null>;
+};
+
+const githubHeldByRequest = new WeakMap<object, { tenantId: string; held: Promise<GithubConnectionsHeld> }>();
+
+/** What the scope's copy seals: the installation, bound to the team and the connection it belongs to. */
+const githubSealedCopy = z.object({ tenantId: z.string(), connectionId: z.string(), secret: connectionSecret });
+
+/** The operations' row limit (`dashboard/github-connections`' ids, `dashboard/adopt-github-connections`' rows). */
+const GITHUB_ROWS_PER_CALL = 50;
+
+function chunks<T>(xs: readonly T[], size = GITHUB_ROWS_PER_CALL): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
+  return out;
+}
+
+async function readGithubConnectionsHeld(ctx: TeamContext): Promise<GithubConnectionsHeld> {
+  const { c, host, node } = ctx;
+  const filter = { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' } as const;
+  if (!githubInScopeOn(c.env)) {
+    return {
+      conns: await host.admin.listConnections(STAFF, filter),
+      installation: async (conn) =>
+        (await host.admin.openConnection(node.tenantId, GIT_VERTICAL, 'github', conn.externalAccountRef ?? undefined))?.secret.installationId ?? null,
+    };
+  }
+  const box = secretBoxFor(c.env);
+  if (!box) throw new SecretBoxUnconfiguredError('the dashboard scope holds GitHub connections (DASHBOARD_GITHUB_IN_SCOPE), and SECRET_BOX_KEY is not set');
+  const local = await host.admin.listConnections(STAFF, { ...filter, includeRevoked: true });
+  const revokedLocally = new Set<string>(local.filter((l) => l.revokedAt !== null).map((l) => l.id));
+  const dash = await teamScope(ctx);
+  type Answer = { connections: GithubConnectionRow[] };
+  // Every live row, and each of the directory's live ids whatever the scope holds it as, a page at a time.
+  const held = new Map<string, GithubConnectionRow>();
+  const liveIds = local.filter((l) => l.revokedAt === null).map((l) => l.id);
+  for (const ids of liveIds.length === 0 ? [[]] : chunks(liveIds)) {
+    for (const r of ((await dash.invoke('dashboard/github-connections', { ids })) as Answer).connections) held.set(r.id, r);
+  }
+  const adopt: GithubConnectionRow[] = [];
+  for (const l of local) {
+    const h = held.get(l.id);
+    if (l.revokedAt !== null) {
+      if (h && h.revokedAt === null) adopt.push({ ...h, keyId: '', ciphertext: '', revokedAt: l.revokedAt });
+      continue;
+    }
+    if (h) continue;
+    const open = await host.admin.openConnection(node.tenantId, GIT_VERTICAL, 'github', l.externalAccountRef ?? undefined);
+    if (!open || open.id !== l.id) {
+      // Not the row listed (a reconnect between the two reads, or an account the selector cannot
+      // name): the next read copies it, and nothing here guesses which installation was meant.
+      console.warn(JSON.stringify({ event: 'dashboard.github-connection.copy-skipped', tenantId: node.tenantId, connectionId: l.id }));
+      continue;
+    }
+    const sealed = await box.seal(JSON.stringify(githubSealedCopy.parse({ tenantId: node.tenantId, connectionId: l.id, secret: open.secret })));
+    adopt.push({
+      id: l.id,
+      account: l.externalAccountRef,
+      label: l.label,
+      scopes: l.scopes,
+      keyId: sealed.keyId,
+      ciphertext: sealed.ciphertext,
+      createdBy: l.createdBy,
+      createdAt: l.createdAt,
+      revokedAt: null,
+    });
+  }
+  for (const rows of chunks(adopt)) {
+    for (const r of ((await dash.invoke('dashboard/adopt-github-connections', { rows })) as Answer).connections) held.set(r.id, r);
+  }
+  // Live in the scope and not revoked in the directory: a revoke the copy has not carried yet
+  // (one that failed above) still withdraws the connection from this read.
+  const live = [...held.values()].filter((r) => r.revokedAt === null && !revokedLocally.has(r.id));
+  return {
+    conns: live.map((r) => ({ id: r.id, externalAccountRef: r.account, createdAt: r.createdAt })),
+    installation: async (conn) => {
+      const row = live.find((r) => r.id === conn.id);
+      if (!row) return null;
+      const copy = githubSealedCopy.safeParse(JSON.parse(await box.open({ keyId: row.keyId, ciphertext: row.ciphertext })));
+      if (!copy.success || copy.data.tenantId !== node.tenantId || copy.data.connectionId !== row.id) {
+        // Sealed for another team or connection: a copied row is opened only where it was sealed for.
+        console.warn(JSON.stringify({ event: 'dashboard.github-connection.foreign-seal', tenantId: node.tenantId, connectionId: row.id }));
+        return null;
+      }
+      return copy.data.secret.installationId ?? null;
+    },
+  };
 }
 
 /**
@@ -7499,23 +7617,24 @@ async function githubInstallationFor(
  * installation token is minted fresh from the stored installationId on each call,
  * so nothing durable is a bearer secret.
  */
-async function githubReposIn({ c, host, node }: TeamContext, account: string | undefined) {
+async function githubReposIn(ctx: TeamContext, account: string | undefined) {
+  const { c, node } = ctx;
   const cfg = githubConfig(c.env);
   if (!cfg) return { configured: false, connected: false, accounts: [], repos: [] };
-  const { conns, selected } = await githubConnectionFor(host, node.tenantId, account);
+  const { conns, selected } = await githubConnectionFor(ctx, account);
   const accounts = conns.map((x) => x.externalAccountRef).filter((x): x is string => x !== null);
   if (conns.length === 0) return { configured: true, connected: false, accounts: [], repos: [] };
   if (!selected) throw new HTTPException(404, { message: `GitHub account '${account}' is not connected` });
-  const installationId = await githubInstallationFor(host, node.tenantId, account);
+  const installationId = await githubInstallationFor(ctx, account);
   if (!installationId) return { configured: true, connected: false, accounts, repos: [] };
   const repos = await listInstallationRepos(cfg, installationId);
   return { configured: true, connected: true, account: selected.externalAccountRef, accounts, repos };
 }
 
 /** A repo's branches — the import step's branch picker. */
-async function githubBranchesIn({ c, host, node }: TeamContext, repo: string, account: string | undefined) {
-  const cfg = githubOrThrow(c.env);
-  const installationId = await githubInstallationFor(host, node.tenantId, account);
+async function githubBranchesIn(ctx: TeamContext, repo: string, account: string | undefined) {
+  const cfg = githubOrThrow(ctx.c.env);
+  const installationId = await githubInstallationFor(ctx, account);
   if (!installationId) throw new HTTPException(409, { message: 'GitHub is not connected' });
   return { branches: await listRepoBranches(cfg, installationId, repo) };
 }
@@ -7542,16 +7661,17 @@ function packageDirOrThrow(path: string | undefined): string | undefined {
  * `dashboard:manage-integrations` check), the same gate as connecting GitHub itself.
  */
 async function setupGithubCiIn(
-  { c, host, node }: TeamContext,
+  ctx: TeamContext,
   body: z.infer<(typeof dashboardRoutes)['dashboard/setup-github-ci']['input']>,
 ) {
+  const { c, host, node } = ctx;
   const cfg = githubOrThrow(c.env);
 
   // Permission check, in-scope (throws → 403 via onError if the caller may not manage integrations).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   await dash.invoke('dashboard/begin-connection', { provider: 'github' });
 
-  const installationId = await githubInstallationFor(host, node.tenantId, body.account);
+  const installationId = await githubInstallationFor(ctx, body.account);
   if (!installationId) throw new HTTPException(409, { message: 'GitHub is not connected' });
 
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
@@ -7915,11 +8035,11 @@ async function teamRepoLink({ c, node }: TeamContext, repo: string): Promise<Rep
  * the team's oldest connection (a repo granted to it under another name still reads; one that
  * is not answers GitHub's 404).
  */
-async function githubInstallationForRepo(host: ReturnType<typeof hostFor>, tenantId: DashboardNode['tenantId'], repo: string): Promise<string | null> {
+async function githubInstallationForRepo(ctx: TeamContext, repo: string): Promise<string | null> {
   const owner = repo.split('/')[0]!.toLowerCase();
-  const { conns } = await githubConnectionFor(host, tenantId);
+  const { conns } = await githubConnectionFor(ctx);
   const named = conns.find((x) => x.externalAccountRef?.toLowerCase() === owner)?.externalAccountRef ?? undefined;
-  return githubInstallationFor(host, tenantId, named);
+  return githubInstallationFor(ctx, named);
 }
 
 /** Where one-click setup commits the deploy workflow. */
@@ -8046,7 +8166,7 @@ async function repointGithubProjectIn(
     throw new HTTPException(409, { message: 'This repository was linked before its directory was kept. Update the deployment first.' });
   }
   const cfg = githubOrThrow(ctx.c.env);
-  const installationId = await githubInstallationForRepo(ctx.host, ctx.node.tenantId, link.repo);
+  const installationId = await githubInstallationForRepo(ctx, link.repo);
   if (!installationId) throw new HTTPException(409, { message: 'GitHub is not connected' });
   const directory = link.path ?? '.';
   if (!await hasPackageJson(cfg, installationId, link.repo, body.branch, link.path)) {
@@ -8063,7 +8183,7 @@ async function linkedPullRequest(ctx: TeamContext, repo: string, pr: number) {
   const cfg = githubOrThrow(ctx.c.env);
   const link = await teamRepoLink(ctx, repo);
   if (!link) throw new HTTPException(404, { message: `${repo} does not deploy to this team — set it up under Verticals → Deploy from GitHub` });
-  const installationId = await githubInstallationForRepo(ctx.host, ctx.node.tenantId, repo);
+  const installationId = await githubInstallationForRepo(ctx, repo);
   if (!installationId) throw new HTTPException(409, { message: 'GitHub is not connected' });
   const pull = await getPullRequest(cfg, installationId, link.repo, pr);
   if (!pull) throw new HTTPException(404, { message: `no pull request #${pr} in ${link.repo}` });
