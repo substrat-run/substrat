@@ -191,6 +191,10 @@ After a tenant connects, the platform's next connector pass grants that key to t
 each of the app's scopes and binds it there. Every sweep is then **one call per bound scope**, sent to the
 deployment that scope runs, and `ctx.land(input)` invokes `docs/land` there as the connection.
 
+An app that is archived, or otherwise not active, is left out: no call is made for it, and its binding,
+credential and cursor stay. It is swept again on the first pass after it is active. A connection with no
+active app is not polled at all, and says so once on its row.
+
 ## Routing events to it
 
 To act on something your app emits — a document a user asked to file with the provider — route the
