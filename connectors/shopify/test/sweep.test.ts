@@ -221,19 +221,21 @@ describe('shopify sweep', () => {
     expect((await w.binding()).lastSync?.reconciling).toBeUndefined();
   });
 
-  it('moves past a record that alone spends every pass, and its retry never holds the delete check (#4445)', async () => {
-    // Too many variants for the changed list, so its own read is what spends the pass.
-    const big = product(12, '2026-11-01T10:30:00Z', { hasOnlyDefaultVariant: false, variants: Array.from({ length: 11 }, (_, i) => variant(1200 + i)) });
-    const { mock, w } = await start({ products: [big, product(13, '2026-11-01T11:00:00Z'), product(14, '2026-11-01T12:00:00Z')] });
-    const spent = (): FetchLike => {
-      let out = false;
-      return async (input, init) => {
-        out ||= String(init?.body).includes('MoreVariants');
-        if (out) throw Object.assign(new Error("this connection's sweep read more than its 32 MiB of response bodies for one pass"), { name: 'SweepBudgetSpent' });
-        return mock.fetch(input, init);
-      };
+  /** Too many variants for the changed list, so its own read is what spends the pass. */
+  const big = () => product(12, '2026-11-01T10:30:00Z', { hasOnlyDefaultVariant: false, variants: Array.from({ length: 11 }, (_, i) => variant(1200 + i)) });
+  /** One pass's fetch whose limit that read spends: it and every later call is refused. */
+  const spent = (mock: ShopifyMock): FetchLike => {
+    let out = false;
+    return async (input, init) => {
+      out ||= String(init?.body).includes('MoreVariants');
+      if (out) throw Object.assign(new Error("this connection's sweep read more than its 32 MiB of response bodies for one pass"), { name: 'SweepBudgetSpent' });
+      return mock.fetch(input, init);
     };
-    const pass = () => w.sweep({ fetch: spent() });
+  };
+
+  it('moves past a record that alone spends every pass, and its retry never holds the delete check (#4445)', async () => {
+    const { mock, w } = await start({ products: [big(), product(13, '2026-11-01T11:00:00Z'), product(14, '2026-11-01T12:00:00Z')] });
+    const pass = () => w.sweep({ fetch: spent(mock) });
     const lastSync = async () => (await w.binding()).lastSync;
 
     for (let n = 1; n < SHOPIFY_ROW_ATTEMPTS; n += 1) {
@@ -254,6 +256,13 @@ describe('shopify sweep', () => {
     expect((await pass()).failed).toEqual([]);
     expect(w.landed.at(-1)).toMatchObject({ change: 'removed', productId: '13' });
     expect((await lastSync())?.skipped).toEqual([expect.objectContaining({ id: 12 })]);
+  });
+
+  it('does not count a spent limit against a record that was not the first tried', async () => {
+    const { mock, w } = await start({ products: [product(11, '2026-11-01T10:00:00Z'), big()] });
+    expect((await w.sweep({ fetch: spent(mock) })).failed).toHaveLength(1);
+    expect(ids(w.landed, 'product')).toEqual(['11']);
+    expect((await w.binding()).lastSync).not.toHaveProperty('stalled');
   });
 
   it('walks orders again from the start, once, when the app is given read_all_orders', async () => {
