@@ -26,6 +26,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * K-64: a child scope follows its parent onto another script (`childScopesFollow`). It is born on its
@@ -54,6 +55,7 @@ function deployments() {
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
       databaseSize: async () => 1024,
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         storeOf(ref).set(sid, tables);
         return { tables: tables.length };
