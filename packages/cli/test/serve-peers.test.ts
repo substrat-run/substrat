@@ -12,6 +12,7 @@ import {
   tenantId,
   undeclaredCallMessage,
 } from '@substrat-run/contracts';
+import type { AnsweredPeerCall } from '../src/peer-recorder.js';
 import { localPeerRouter, type LocalVertical } from '../src/serve-peers.js';
 
 /**
@@ -30,12 +31,18 @@ interface Sent {
   body: Record<string, unknown>;
 }
 
-function world(door: (sent: Sent) => Promise<Response> | Response, verticals: LocalVertical[] = [NOTES, TODO], holdToQueries?: boolean) {
+function world(
+  door: (sent: Sent) => Promise<Response> | Response,
+  verticals: LocalVertical[] = [NOTES, TODO],
+  holdToQueries?: boolean,
+  record?: (answered: AnsweredPeerCall) => void,
+) {
   const sent: Sent[] = [];
   const router = localPeerRouter(verticals, {
     node,
     log: () => {},
     ...(holdToQueries === undefined ? {} : { holdToQueries }),
+    ...(record === undefined ? {} : { record }),
     fetch: (async (input: string, init?: RequestInit) => {
       const one = { url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? '{}')) };
       sent.push(one);
@@ -108,6 +115,24 @@ describe('localPeerRouter', () => {
     const down = world(() => Promise.reject(new Error('ECONNREFUSED')));
     const gone = await down.call('notes', { vertical: 'todo', operation: 'todo/list' });
     expect(gone.status).toBe(503);
+  });
+
+  it('hands the recorder each call a target answered made as the app, never a refused one or one made for a person (D-83)', async () => {
+    const recorded: AnsweredPeerCall[] = [];
+    const { call } = world(
+      ({ body }) => (body.operation === 'todo/add-item' ? Response.json({ error: 'refused' }, { status: 403 }) : Response.json({ result: { items: [] } })),
+      [NOTES, TODO],
+      undefined,
+      (a) => recorded.push(a),
+    );
+    await call('notes', { vertical: 'todo', operation: 'todo/list', input: { listId: 'l1' } });
+    await call('notes', { vertical: 'todo', operation: 'todo/list' });
+    await call('notes', { vertical: 'todo', operation: 'todo/add-item', input: { title: 'x' } });
+    await call('notes', { vertical: 'todo', operation: 'todo/list', onBehalf: { token: 't' } });
+    expect(recorded).toEqual([
+      { caller: 'notes', target: 'todo', operation: 'todo/list', input: { listId: 'l1' }, result: { items: [] } },
+      { caller: 'notes', target: 'todo', operation: 'todo/list', result: { items: [] } },
+    ]);
   });
 
   it('holds a call made as the app to queries when the run says so, and never one made for a person (D-90)', async () => {

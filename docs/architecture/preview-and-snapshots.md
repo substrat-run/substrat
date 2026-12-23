@@ -419,7 +419,10 @@ peer_recordings` and audited without its content), the directory hands it to a r
 (`environmentPeerRecordingIn`, only beside `not-installed` for a named environment's caller), and the
 router answers a call whose operation and input match an entry exactly, dispatching nothing (an
 input's redacted values are kept as digests of the originals, so two inputs that differed never share
-an answer).
+an answer). A recording can be captured from a local run instead of written by hand: `substrat serve
+--peer <dir> --record-peers` writes each call a served target answered, made as the calling app, to
+`.data/peer-recordings/<caller>/<target>.json`, raw, which `environment record` scrubs before sending
+(`packages/cli/src/peer-recorder.ts`).
 Anything else, a call made for a person included, is refused as before. A person may instead pair an
 environment with an environment of **another** name of the target app (`substrat environment pair
 <name> <app> <env>`, kept per target app in `app_environments.peer_pairs`, audited): the same kernel rule
