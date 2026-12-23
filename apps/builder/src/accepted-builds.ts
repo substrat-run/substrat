@@ -26,8 +26,10 @@
  *   caller retries the 409): it stays stored, the wait does not count as an attempt, and the next
  *   alarm queues it again, until `ACCEPTED_EXPIRY_MS` after it was accepted.
  * - A build pushed for one scope (D-94) may be started for `ACCEPTED_SCOPE_EXPIRY_MS` only, what a
- *   waited-for build may wait. Its pusher's right to build there was asked when the push arrived and
- *   is not asked again, so accepting the build must not make that answer good for longer.
+ *   waited-for build may wait. Its pusher's right to build there was asked when the push arrived, and
+ *   the control plane asks it again when the release is handed over, however often the build started
+ *   (#4443). For that the build keeps their login, a person's data: in its entry and its kept release,
+ *   both deleted when the build ends, and never on its record, in a log line or in an error.
  * - A build whose team's changes are paused (D-88: past its month's free allowance with no card on
  *   file) is not started. It is held as a queue wait is: it stays stored, the hold does not count as
  *   an attempt, and the alarm asks again every `ACCEPTED_HOLD_RECHECK_MS`, until the build's own
@@ -51,7 +53,7 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import { BUILD_ID_REUSE_MS, problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { BUILD_ID_REUSE_MS, problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
@@ -89,8 +91,23 @@ export const ACCEPTED_SCOPE_EXPIRY_MS = BUILD_WAIT_MS;
  * studio holds a team's standing, so a card added in Billing starts the build within about that.
  */
 export const ACCEPTED_HOLD_RECHECK_MS = STANDING_TTL_MS;
+/** Storage key of the place a waited-for build keeps after its answer (`arrive`), by build. */
+export const KEPT_PLACE_PREFIX = 'kept-place:';
+/**
+ * How long such a place is kept when nobody says the build is over: longer than the control plane may
+ * ask the app before a publish (five asks of up to a minute, 30 s apart), and the publish after it.
+ */
+export const PLACE_KEPT_MS = 10 * 60_000;
 /** Hand-overs of a kept release, the first included, before the build ends without being published. */
 export const ACCEPTED_DELIVERIES = 5;
+
+/** The place in its vertical's order of a waited-for build that has built and is not over. */
+interface KeptPlace {
+	slug: string;
+	/** When the build arrived (epoch ms). */
+	at: number;
+	until: number;
+}
 
 export interface AcceptedBuild {
 	buildId: string;
@@ -102,6 +119,8 @@ export interface AcceptedBuild {
 	slug: string;
 	/** The scope it was pushed for (D-94), named at the hand-over so its release is judged within that scope's bounds. */
 	builtForScope?: string;
+	/** With `builtForScope`: the login the app is asked about again before the release is published (#4443). */
+	login?: StudioBuilderLogin;
 	/** The audited actor whose push it is, named at the hand-over so the release is recorded as theirs. */
 	pushedBy?: string;
 	/**
@@ -134,7 +153,7 @@ export interface AcceptedBuild {
 }
 
 /** A build as it is sent to be accepted. */
-export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'pushedBy' | 'request'>;
+export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'login' | 'pushedBy' | 'request'>;
 
 /**
  * What a run of an accepted build came to. `finished`: it ended with an outcome on its record (a
@@ -308,8 +327,11 @@ export class AcceptedBuilds {
 	 * accepted or arrived before it, and an accepted build that comes later is not started before it has
 	 * left. `inFront` answers when the build ahead of it came, or undefined once it is first; it leaves
 	 * as it joins the build queue, which keeps the order from there, or when it gives up.
+	 *
+	 * One whose control plane says when it is over (#4443) does not leave as it joins: it calls `keep`
+	 * once built, and its place is then stored, so a reset does not lose it, until `over`.
 	 */
-	arrive(slug: string): { inFront(): Promise<number | undefined>; leave(): void } {
+	arrive(slug: string): { inFront(): Promise<number | undefined>; leave(): void; keep(buildId: string): Promise<void> } {
 		const place = { at: this.#now() };
 		const places = this.#waiting.get(slug) ?? [];
 		this.#waiting.set(slug, [...places, place]);
@@ -317,8 +339,9 @@ export class AcceptedBuilds {
 			inFront: async () => {
 				const accepted = [...(await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values()].find((b) => b.slug === slug && b.acceptedAt <= place.at);
 				const first = this.#waiting.get(slug)?.[0];
-				return accepted?.acceptedAt ?? (first === place ? undefined : first?.at);
+				return accepted?.acceptedAt ?? (first === place ? undefined : first?.at) ?? await this.#keptPlace(slug, place.at);
 			},
+			keep: (buildId) => this.storage.put(`${KEPT_PLACE_PREFIX}${buildId}`, { slug, at: place.at, until: this.#now() + PLACE_KEPT_MS } satisfies KeptPlace),
 			leave: () => {
 				const now = this.#waiting.get(slug) ?? [];
 				if (!now.includes(place)) return;
@@ -329,6 +352,22 @@ export class AcceptedBuilds {
 				void this.#ring().catch((error) => console.error('source.build.accepted.ring_failed', { slug }, error));
 			},
 		};
+	}
+
+	/** Ends the place a waited-for build kept: its release is published, or never will be. */
+	async over(buildId: string): Promise<void> {
+		await this.storage.delete(`${KEPT_PLACE_PREFIX}${buildId}`);
+		await this.#ring();
+	}
+
+	/** When the build of `slug` that keeps a place up to `at` arrived, if any does. Places past their time go. */
+	async #keptPlace(slug: string, at: number): Promise<number | undefined> {
+		let found: number | undefined;
+		for (const [key, place] of await this.storage.list<KeptPlace>({ prefix: KEPT_PLACE_PREFIX })) {
+			if (place.until <= this.#now()) await this.storage.delete(key);
+			else if (place.slug === slug && place.at <= at) found ??= place.at;
+		}
+		return found;
 	}
 
 	/** The alarm: start what is stored and not running here, then come back while anything is left. */
@@ -370,7 +409,8 @@ export class AcceptedBuilds {
 			}
 			const behind = inFront.has(slug);
 			const heldInFront = inFront.get(slug);
-			const behindWaiting = this.#waiting.get(slug)?.some((place) => place.at < build.acceptedAt) ?? false;
+			const behindWaiting = this.#waiting.get(slug)?.some((place) => place.at < build.acceptedAt)
+				|| await this.#keptPlace(slug, build.acceptedAt) !== undefined;
 			if (behindWaiting || (behind && !heldInFront) || (build.retryAt ?? 0) > this.#now()) {
 				if (!behind) inFront.set(slug, undefined);
 				left++;
@@ -454,9 +494,12 @@ export class AcceptedBuilds {
 	async #giveUp(build: AcceptedBuild, reason: AbandonReason): Promise<void> {
 		try {
 			await this.opts.abandon(build, reason);
-		} finally {
-			await this.#forget(build);
+		} catch (error) {
+			// Its entry is what a later alarm finds it by, so it stays until what the build kept is deleted.
+			console.error('source.build.accepted.abandon_failed', { buildId: build.buildId, reason }, error);
+			return void (await this.storage.setAlarm(this.#now() + this.#heartbeatMs));
 		}
+		await this.#forget(build);
 	}
 
 	/** Forgets a build that has ended, and rings the alarm at once for one that waited behind it. */

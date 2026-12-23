@@ -298,6 +298,43 @@ describe('a build accepted without a waiting client', () => {
 		log.mockRestore();
 	});
 
+	it.each([
+		['published or refused', async (): Promise<DeliveryOutcome> => 'finished', 1],
+		['given up, the app never having answered', async (): Promise<DeliveryOutcome> => ({ retry: 'the app could not say' }), 5],
+	])('keeps the login of a scope builder for every hand-over, and nothing of it once the build is %s (#4443)', async (_end, deliver, handOvers) => {
+		const login = { issuer: 'https://login.acme.test', sub: 'owner-1', verifiedEmail: 'owner@corner.test' };
+		const handed: unknown[] = [];
+		const { storage, runs, isolate } = setup({ deliver: async (build) => { handed.push(build.login); return deliver(); } });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', builtForScope: 's1', login, request });
+		await builds.tick();
+		runs.starts[0]!.end('built');
+		await settle();
+		for (let i = 0; i < 6; i++) { await builds.tick(); await settle(); }
+		expect(handed).toEqual(Array(handOvers).fill(login));
+		expect(stored(storage)).toBeUndefined();
+		const left = JSON.stringify([...storage.data]);
+		for (const named of Object.values(login)) expect(left).not.toContain(named);
+	});
+
+	it('keeps a build it could not give up whole, and gives it up at a later alarm, so nothing it kept is left behind (#4443)', async () => {
+		const { storage, runs, abandon, isolate, advance } = setup({ attempts: 1 });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+		await builds.tick();
+		runs.starts[0]!.end(new Error('lost'));
+		await settle();
+		abandon.mockRejectedValueOnce(new Error('the kept release could not be deleted'));
+		advance(30);
+		await builds.tick();
+		expect(stored(storage)).toBeDefined();
+		expect(storage.alarms.at(-1)).toBe(1_060);
+		await builds.tick();
+		expect(abandon).toHaveBeenCalledTimes(2);
+		expect(stored(storage)).toBeUndefined();
+		expect(runs.starts).toHaveLength(1);
+	});
+
 	it('ends undelivered once its hand-overs run out, however long ago it was accepted', async () => {
 		const { storage, runs, deliver, abandon, isolate, advance } = setup({ deliveries: 2, expiryMs: 10 });
 		deliver.mockResolvedValue({ retry: 'the control plane answered 502' });
@@ -559,9 +596,17 @@ describe('the agent runs accepted builds from its alarm', () => {
 		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
 	});
 
+	it('hands the login over in the kept release alone, whose copy ends with it, and never in a header (#4443)', () => {
+		expect(agent).toMatch(/if \(accepted\.login\) form\.set\(BUILDER_LOGIN_FIELD, JSON\.stringify\(accepted\.login\)\);/);
+		expect(agent).toMatch(/submitted: build\.submitted, login: build\.login \}/);
+		expect(agent).toMatch(/build = \{ slug: source\.slug, request: source\.scalars, login: source\.login \};/);
+		expect(agent).toMatch(/build = \{ slug, request: parsed\.data, login: login\.data \};/);
+		expect(agent.match(/BUILDER_LOGIN_FIELD/g)).toHaveLength(2);
+	});
+
 	it('keeps a built release and leaves the record building until the control plane answers', () => {
 		expect(agent).toMatch(/if \(!release\.ok\) \{\s*void this\.#flushCheckRuns\(\);\s*return 'finished';\s*\}\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
-		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*await log\.finish\('built'\);/);
+		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*\/\/[^\n]*\s*if \(keepsPlace\) await place\?\.keep\(buildId\);\s*await log\.finish\('built'\);/);
 		// A given-up build drops what it kept.
 		expect(agent).toMatch(/async #abandonAccepted\(build: AcceptedBuild, reason: AbandonReason\): Promise<void> \{\s*await dropRelease\(this\.ctx\.storage, build\.buildId\);/);
 	});

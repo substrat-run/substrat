@@ -8633,6 +8633,7 @@ export default {
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         serviceActor: SERVICE_ACTOR,
+        askStudioBuilder: askStudioBuilder(env),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
         ...scopeFacetMoveUploadOptions(env),

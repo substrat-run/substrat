@@ -260,7 +260,9 @@ app.all('/internal/*', async (c) => {
 	const projectRepository = ['GET', 'PUT', 'POST'].includes(c.req.method) && path === '/internal/project-repository';
 	// D-94: the scope a workspace was for is reaped, so everything in it goes. Asked first whether anything runs there.
 	const reapedWorkspace = (c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/workspace';
-	if (path !== '/internal/build' && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// A waited-for build that keeps its place is published or ended (#4443).
+	const buildOver = c.req.method === 'POST' && path === '/internal/build-over';
+	if (path !== '/internal/build' && !buildOver && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
 	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);

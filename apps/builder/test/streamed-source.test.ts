@@ -32,7 +32,13 @@ describe('a streamed snapshot', () => {
 		expect(await read(body(head + snapshot + end, size))).toEqual({ slug: 'acme/demo', scalars, snapshot });
 	});
 
+	it('names the login a build for one scope was pushed by (#4443)', async () => {
+		const login = { issuer: 'https://login.acme.test', sub: 'owner-1', verifiedEmail: null };
+		expect(await read(body(`${JSON.stringify({ slug: 'acme/demo', scalars, login })}\n${snapshot}${end}`))).toEqual({ slug: 'acme/demo', scalars, login, snapshot });
+	});
+
 	it.each([
+		['names a login that is not one', `${JSON.stringify({ slug: 'acme/demo', scalars, login: { sub: 'owner-1' } })}\n${snapshot}${end}`, /does not name its build/],
 		['was cut short', head + snapshot.slice(0, -5), /ended before it was whole/],
 		['was cut short after a whole object', head + snapshot, /ended before it was whole/],
 		['goes on after its end', `${head}${snapshot}${end}{}`, /something after its end/],

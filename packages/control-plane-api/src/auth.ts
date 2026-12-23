@@ -208,6 +208,8 @@ export interface ScopeBuilderBound {
   scopeId: ScopeId;
   issuer: string;
   sub: string;
+  /** The address their issuer verified, or null: the app may know its people by it (#4443). */
+  verifiedEmail: string | null;
 }
 
 /**

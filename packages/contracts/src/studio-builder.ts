@@ -46,6 +46,17 @@ export const studioBuilderInput = z.object({
 });
 export type StudioBuilderInput = z.infer<typeof studioBuilderInput>;
 
+/**
+ * The login alone: whom the app is asked about, again just before a build of theirs is published
+ * (#4443). It is a person's data, so it is kept with an accepted build only until that build ends, and
+ * travels in a request's body or the push credential: a header's value can reach a log.
+ */
+export const studioBuilderLogin = studioBuilderInput.omit({ scopeId: true });
+export type StudioBuilderLogin = z.infer<typeof studioBuilderLogin>;
+
+/** The part of a handed-over release's form naming the login an accepted build was pushed by, as JSON. */
+export const BUILDER_LOGIN_FIELD = 'builderLogin';
+
 /** Whether that login may build for that scope. Anything but `true` lets nobody in. */
 export const studioBuilderOutput = z.object({ allowed: z.boolean() });
 export type StudioBuilderOutput = z.infer<typeof studioBuilderOutput>;
