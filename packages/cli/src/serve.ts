@@ -85,7 +85,7 @@
  * of a vertical (`provision-sibling`), and any intent but mail and `provision-child`.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo, Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -881,11 +881,34 @@ const headOf = (answer: IncomingMessage): string => {
   return `${lines.join('\r\n')}\r\n\r\n`;
 };
 
+/** A tag as wrangler's local assets write it: 32 hex digits. Only such a whole value can get their 304. */
+const ASSET_TAG = /^(W\/)?"[0-9a-f]{32}"$/;
+
+/** A request's headers without a tag an earlier run's asset answer left in the browser (#4636). */
+const withoutAssetTag = (headers: IncomingHttpHeaders): IncomingHttpHeaders => {
+  if (!ASSET_TAG.test(headers['if-none-match'] ?? '')) return headers;
+  const { 'if-none-match': _kept, ...rest } = headers;
+  return rest;
+};
+
+/**
+ * An asset's answer (the ones carrying `cf-cache-status`), offered for no revalidation (#4636). With a
+ * declared build command wrangler computes each asset's tag when the run starts and not after a
+ * rebuild, while the body is read from disk, so its 304 would keep the browser on the previous build.
+ * With no tag to compare there is nothing a rebuild can be missed by. Every other answer is the app's.
+ */
+const unrevalidated = (headers: IncomingHttpHeaders): IncomingHttpHeaders => {
+  if (headers['cf-cache-status'] === undefined) return headers;
+  const { etag: _stale, ...rest } = headers;
+  return { ...rest, 'cache-control': 'no-store' };
+};
+
 /**
  * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
  * response carrying the kick header answered by a drain. A WebSocket handshake is passed on too, and
  * then the two sockets are joined: the signal socket at `GET /api/reads` (#4361 row 6) and live reads.
+ * A static asset is answered with no tag to revalidate against (`unrevalidated`).
  */
 export function localRouter(upstreamPort: number, onKick: () => void): Server {
   const server = createServer((req, res) => {
@@ -896,10 +919,10 @@ export function localRouter(upstreamPort: number, onKick: () => void): Server {
       return;
     }
     const upstream = httpRequest(
-      { host: '127.0.0.1', port: upstreamPort, method: req.method, path, headers: req.headers },
+      { host: '127.0.0.1', port: upstreamPort, method: req.method, path, headers: withoutAssetTag(req.headers) },
       (answer) => {
         if (answer.headers[PLATFORM_REQUEST_HEADER]) onKick();
-        res.writeHead(answer.statusCode ?? 502, answer.headers);
+        res.writeHead(answer.statusCode ?? 502, unrevalidated(answer.headers));
         answer.pipe(res);
       },
     );
