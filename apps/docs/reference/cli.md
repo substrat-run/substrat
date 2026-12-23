@@ -645,7 +645,8 @@ With `--record-peers`, each peer call a served target answered, made as the call
 `.data/peer-recordings/<caller>/<target>.json`, the last answer for each operation and input. That is
 the file `substrat environment record <name> <target> <file>` scrubs and gives a named environment
 whose target app has no environment of its name (D-83). It holds the target's data, raw: read what
-the scrub wrote before you send it. A call made for a person is not recorded.
+the scrub wrote before you send it. A call made for a person is not recorded, nor is an app's
+question about a person (D-96), and a recording already marked scrubbed is never overwritten.
 
 **Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
 it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that

@@ -96,8 +96,8 @@ export interface LocalPeerRouterDeps {
    */
   holdToQueries?: boolean;
   /**
-   * D-83 (#3530): `--record-peers`, handed every call a target answered that was not made for a
-   * person, so the run leaves the recording an environment with no pair is answered from
+   * D-83 (#3530): `--record-peers`, handed every call a target answered that was neither made for a
+   * person nor a person question (D-96), so the run leaves the recording an environment with no pair is answered from
    * (`peer-recorder.ts`). Absent, nothing is recorded.
    */
   record?: (answered: AnsweredPeerCall) => void;
@@ -239,8 +239,9 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     const answer = peerCallResponse.safeParse(body);
     if (!answer.success) return relayed(502, 'unavailable', 'peer target returned an invalid operation response; redeploy the target');
     const result = answer.data.result ?? null;
-    // D-83: a call made for a person is never answered from a recording, so it is never recorded.
-    if (deps.record && call.onBehalf === undefined) {
+    // D-83: a call made for a person is never answered from a recording, so it is never recorded; nor is
+    // a person question (D-96), whose answer is what that person may read, though it carries no token.
+    if (deps.record && call.onBehalf === undefined && !asks) {
       deps.record({ caller: caller.slug, target: target.slug, operation: call.operation, ...(call.input === undefined ? {} : { input: call.input }), result });
     }
     return Response.json({ result });

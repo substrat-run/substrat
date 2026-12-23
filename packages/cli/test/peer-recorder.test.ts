@@ -50,6 +50,19 @@ describe('peerCallRecorder', () => {
     expect(await answerFromPeerRecording(given, 'todo/list', undefined)).toEqual({ recorded: true, result: [] });
   });
 
+  it('never overwrites a recording marked scrubbed, and says so once', () => {
+    const { dir, logs, record } = fresh();
+    const file = peerRecordingPath(dir, 'notes', 'todo');
+    mkdirSync(dirname(file), { recursive: true });
+    const given = JSON.stringify({ version: 1, scrubbed: true, calls: [{ operation: 'todo/list', result: [] }] });
+    writeFileSync(file, given);
+    record({ caller: 'notes', target: 'todo', operation: 'todo/get', result: 1 });
+    record({ caller: 'notes', target: 'todo', operation: 'todo/get', result: 2 });
+    expect(readFileSync(file, 'utf8')).toBe(given);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('scrubbed');
+  });
+
   it('adds to a raw recording an earlier run left, and stops at the cap, saying so once', () => {
     const { dir, logs, record } = fresh();
     const file = peerRecordingPath(dir, 'notes', 'todo');

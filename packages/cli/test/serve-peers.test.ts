@@ -146,6 +146,23 @@ describe('localPeerRouter', () => {
       .toEqual({ on: ['query', null], off: [null, null], unset: [null, null] });
   });
 
+  it('never records a person question (D-96): what the person may read stays out of the recording (D-83)', async () => {
+    const recorded: AnsweredPeerCall[] = [];
+    // Todo calls Notes for a person; Notes' door, while it serves that call, asks Todo about the person as itself.
+    const w = world(async (sent) => {
+      if (!sent.url.startsWith('http://notes.local')) return Response.json({ result: { name: 'Ann' } });
+      await w.call('notes', { vertical: 'todo', operation: 'identity.person@1/resolve', scopeId: node.scopeId }, { [TRACEPARENT_HEADER]: sent.headers.get(TRACEPARENT_HEADER)! });
+      return Response.json({ result: null });
+    }, [NOTES, { ...TODO, calls: ['notes'] }], undefined, (a) => recorded.push(a));
+    await w.call('todo', { vertical: 'notes', operation: 'notes/add', onBehalf: { token: 't' } });
+    expect(w.sent.find((x) => x.url.startsWith('http://todo.local'))?.body['asks']).toBe('person');
+    // The same call outside any call made for a person is no person question, and is recorded.
+    await w.call('notes', { vertical: 'todo', operation: 'identity.person@1/resolve', scopeId: node.scopeId });
+    expect(recorded).toEqual([
+      { caller: 'notes', target: 'todo', operation: 'identity.person@1/resolve', result: { name: 'Ann' } },
+    ]);
+  });
+
   it('an app serving a call made for a person asks the calling app about them, naming its scope, as a person question (D-96)', async () => {
     const asked: Array<unknown> = [];
     // Todo calls Notes for a person; Notes' door, while it serves that call, calls Todo back as itself.
