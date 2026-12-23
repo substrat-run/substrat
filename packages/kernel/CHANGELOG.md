@@ -1,5 +1,342 @@
 # @substrat-run/kernel
 
+## 0.284.0
+
+### Minor Changes
+
+- 2d94f66: A promotion-history row from a retired channel no longer stops the archive-script retention or the pruned-marks route. Both keep every version such a row names. `HostAdmin` gains `listStoredChannelHistory`, the history as stored.
+
+### Patch Changes
+
+- 278aeee: A connector sweep no longer reads a provider for an app that is archived or otherwise not active; it starts again by itself once the app is active.
+- df25a54: The platform-request pass names the scopes whose drain failed, and an expiring snapshot fork its deployment refuses no longer fails every pass (#4140).
+- 8a13764: The MCP endpoint speaks protocol revisions `2025-11-25` and `2026-07-28`, and asks a caller to sign in before it judges the version. The invocation line names the version, method and error code of an MCP request.
+- 2192b57: Every host a scheduled pass builds joins the pass's one access-log row (K-73); the drains used to write a row per read. A pass that dies leaves its record, which a later pass writes marked `unfinished`. A read made for a person always keeps its own row.
+- c8375c3: A preview acts as the app's service accounts: each push gives it the ones production recorded, and one the pushed version adds is made for the preview. Before, every route that acts as a service account answered 503 on a preview. The app's production version must run this release first.
+- bc1c317: Speech-to-text usage sums to the list price of all the audio sent (#4724). Each line now carries the rate it was priced at (`listUsdPer1TUnits`), and the usage summary prices the summed quantity once instead of adding rounded lines, so many short clips are no longer $0. Lines recorded before this keep their recorded price. An app picks it up when it upgrades `@substrat-run/vertical-host` and is pushed again.
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [c8375c3]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/contracts@0.275.0
+
+## 0.283.1
+
+### Patch Changes
+
+- 67b6d53: A team that manages other tenants can no longer be deleted or reaped while any of them is not deleted; the refusal names them. No tenant can be created or un-deleted under a deleted manager.
+- caceabf: The failure ledger is read by scope and operation through an index, so a lookup that finds nothing no longer reads every row. Existing directories build it on their next start. The scheduled pass looks up an expiring snapshot its deployment does not hold once a day instead of every fifteen minutes.
+- 443afe8: A scope no longer keeps its own sweep reports for good. A report that has landed on the platform is deleted from the scope after seven days, a bounded batch at a time. Every other platform request is kept as before.
+- b7d662f: The data-loss check before a push no longer stops at the first migration it cannot run on made-up rows. A JSON list column moved into rows with `json_each` is now checked; any other such migration is skipped and named, the ones after it are still checked, and the result stays INCOMPLETE.
+
+## 0.283.0
+
+## 0.282.0
+
+### Minor Changes
+
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+
+### Patch Changes
+
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+
+## 0.281.0
+
+### Patch Changes
+
+- 1b1c0b2: Reaping a tenant, or an app past its retention, releases its hostnames and custom domains. They stayed `active` in the directory.
+
+## 0.280.0
+
+### Patch Changes
+
+- c6125f0: The platform can deliver an issuer's back-channel logout to an app of the same tenant (`deliver-logout`). No issuer asks for it yet.
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+
+## 0.279.0
+
+## 0.278.0
+
+### Patch Changes
+
+- c580b71: Staff can stop the directory's dual-write, its backfill and its comparison at once, without waiting for the directory object to be rebuilt.
+- Updated dependencies [c580b71]
+  - @substrat-run/contracts@0.272.0
+
+## 0.277.0
+
+### Minor Changes
+
+- 79e4d4a: A tenant whose directory is cut over takes, lists and prunes its daily meter readings in its own object, the twentieth family (K-68). The pass takes the day in the directory over every other tenant and asks each cut-over tenant's object for its row. A later pass of the day asks again for a row still outstanding. The kernel adds `recordPassMeterDayRow`, `pruneTenantMeterDayRows` and `billingRollupHorizon`, and `recordMeterDayRows` and `pruneMeterDayRows` take the tenants another store handles. Off until `DIRECTORY_CUTOVER` is on.
+- ca03b79: The Workers for Platforms script fee is counted from the platform's own catalog, not from Cloudflare's list: each day's live archive, serving, environment and unfinished-copy scripts are attributed per tenant and app (`wfp_catalog_script_days`, `CloudflareUsageDay.catalogScripts`, `readCatalogScripts`), the staff platform-costs reading gains `scripts` (catalog and Cloudflare counts per day, the fee beyond the plan's 1,000), and the cost rollup runs without a Cloudflare token. Once a day the namespace's list (`listDispatchScripts`) is compared with the catalog, and a difference over 50 scripts or 5 % is filed as a `cost.script-drift` row the staff failure digest mails. Cloudflare's own list (`wfp_script_days`) is kept as the reconciliation and no longer priced.
+
+  **Changes a billed allocation:** an environment's serving script (`<stem>_e<ulid>`) and a major's (`<stem>_m<N>`) that is not the app's current serving script are now attributed to the stem's app. Their Worker CPU and Durable Object requests move from `unknown` (no tenant, billed to nobody) to the app's owner. It applies to days the rollup reads once this is deployed; days already read are not recomputed.
+
+### Patch Changes
+
+- Updated dependencies [ca03b79]
+  - @substrat-run/contracts@0.271.0
+
+## 0.276.0
+
+### Patch Changes
+
+- da1c432: A directory object's mirror apply no longer reads a table whole: a hostname's release finds its crossing by an index, and a row's update no longer assigns its own key, which made the registry check every tenant.
+- Updated dependencies [63567b2]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+
+## 0.275.0
+
+### Minor Changes
+
+- 4e16fa6: A retention for version archive scripts, switched off: with `ARCHIVE_SCRIPT_RETENTION=delete` the control plane's scheduled pass deletes a bounded number of archive scripts per pass that nothing runs or names (`archiveScriptDeleteRefusal`): never one production, an earlier major, a live scope, an environment or an unfinished copy uses, none younger than 14 days, and none of the last five versions a channel was promoted to. `report` logs what it would delete. The version is kept and marked `bundlePrunedAt` (`HostAdmin.markVersionBundlePruned`, a directory column on both hosts, audited as `pruneVersionBundle`; the directory refuses a bind onto a marked version, and `HostAdmin.clearVersionBundlePruned` takes a mark back when a hold read after it still needs the script, audited as `unpruneVersionBundle`), and a promote, backout, serve, bind or preview of it is refused with a 409 that asks for a push. A push whose registration fails now deletes the script it uploaded unless a version records it.
+- 3000ec6: The fleet's scope list can be read from the apps' install indexes, dated, behind `DIRECTORY_FLEET_LISTS=registry` (K-68 3f, B3).
+
+### Patch Changes
+
+- Updated dependencies [4e16fa6]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+
+## 0.274.0
+
+### Minor Changes
+
+- 489f482: With bundle admission enforced, a published version's admission rests on how it was made (owner decision 2026-12-21): a release the platform built from a source revision is admitted, listed app or not, and may serve a listed app's prod; any other release waits for staff to approve its exact bytes, whoever owns the app, and a version with no digest of its bytes is admitted by nobody. `publishedAdmission`, `versionAdmissionBasis` and `PLATFORM_BUILD_ADMISSION_NOTE` are new in contracts. With the switch off nothing changes.
+- e9c85d9: D-88's hard cap at the free allowance, switched off: with `BILLING_ALLOWANCE_PAUSE=on` (`billingAllowancePause`), a team with no card on file whose month reaches its allowance has its background work paused until a card is added, staff clear it or the month turns. `HostAdmin.setBackgroundPause` writes `tenants.background_paused_until` onto every tenant the payer pays for (a directory column on both hosts), and a tenant provisioned under a paused team is paused too. The control plane's connector sweeps, its scheduled runs and inbound mail delivery skip a paused tenant and leave the work due (`backgroundPauseReader`); mail is still accepted and kept. The owners are mailed once (`pause`), and the allowance read carries `backgroundPause`. Apps keep serving and nothing is deleted.
+- a663d11: D-88's hard cap reaches a hosted app's own scopes: the tenant's background pause rides the lifecycle delivered to each scope (`ScopeLifecycle.pausedUntil`, a change of the pause moving the tenant's revision so the heal sweep delivers it). While it lasts, a CP-less scope runs no background work (its retries, jobs and container passes, its schedules, its freshness checks and its sweeper's pass are held as a suspended scope's are, and left due) and refuses a caller's writes (`ctx.sql` writes and the effecting verbs, `forbidden` with reason `payment_required`) while answering its reads. The lapse is judged by the scope's own clock. Nothing is deleted, and a deployment from before the field runs as it did.
+- 0f2e02b: `GET /meters/cost-anomalies` (staff, `readCostAnomalies`): a Durable Object class's rows read and written per closed UTC day, and what each class, script and the whole day cost at list price, each against the day before and against a ceiling (`COST_ANOMALY_THRESHOLDS`: 3x the day before from a floor, or over a ceiling in rows or USD). The rollup gains a `dispatch_scripts` cost dimension, one platform row a day holding the dispatch namespace's script count (`CloudflareUsageDay.dispatchScripts`, read when the reader names `dispatchNamespace`), and the reading shows each day's share of Workers for Platforms' script fee beyond the 1 000 included scripts (`wfpScriptFeeOf`).
+
+  The control plane's scheduled pass judges each newly read closed day (`cost.jump`): a class, script or the whole day at 3x the day before or over its USD ceiling is filed once as an ops-failure row, which the staff failure digest mails to `STAFF_ALERT_EMAIL`. The console's Meters page shows the jumps and the dispatch namespace's scripts and script fee per day.
+
+- ebce816: The Cloudflare cost rollup attributes a tenant's own platform object (its directory, named `tenant:<id>`) to that tenant (`object`), and the objects that hold no scope in a script only one tenant's scopes run in (sweeper, delivery broker, config, identity) to that installation (`installation`), stored history included. Both show per tenant in the console's platform cost, split by how each cost was attributed, and neither is in any tenant's price, allowance or charge.
+- def1831: The staff cost-rollup read pages instead of clipping: `GET /meters/cloudflare-costs` answers a `nextCursor` when the window holds more rows than one page, and takes it back as `cursor`, so a window is read whole even when a single day exceeds a page. `readAllCloudflareCosts` on the staff client walks the pages. `CostDayFilter.after`, `costDayKeyOf` and `costDayKeyAfter` are new in the kernel.
+- 3919acb: K-70: the admin log is pruned only row by row, each row's sealed archive read back from the lake, opened and matched against the directory's own row first; the census proves the admin log the same way.
+- 0789a64: A tenant whose directory is cut over keeps K-82's rollback copy positions and its support grants first in its own object, the nineteenth family (K-68). The kernel's `giveSupportGrant` and `openSupportRead` take the app's owner from a store that does not hold the app's row (`appOwnerIn`, `AppOwnerOf`). Off until `DIRECTORY_CUTOVER` is on.
+- 36b724a: A tenant's meter can be read on its due-work object's first alarm of a UTC day (K-69), beside the pass's daily snapshot, and `GET /meters/days/compare` sums the two per day. Behind `METER_ON_WAKE`, on in TEST only.
+- 10a7313: An install whose use of a contract acts as the person holds the offer's keys only for a person, never as itself (D-89 part C). Its contract binding names the contracts its running version uses so (`person`). The offering install marks each one beside its bound marker (`bound-person:`) and seats none of their keys for the app. Neither scope host's door admits the app to those operations on its own call or a delivery, and the checker and the peer status read do not count the keys as the app's. A person's call through the install still reaches them. An app that takes its people from another app may now offer contracts too: its door takes its master's call through an offer, with the keys passed on as `bound`, and `devPeople` does the same locally.
+- 55f7ff5: Platform costs split the dispatch namespace's scripts per app and tenant: `wfp_script_days` is a new cost dimension (measured and attributed, never billed), and the staff reading carries an `unbilled` block with each tenant's scripts at list price. The namespace's script list is now read by cursor, which also corrects `dispatchScripts` (the page-number list it was counted from answered the same first page again, so the count stopped at 100).
+- 61d6764: K-68 step 3f (B3): the registry's tenant summary carries when a tenant entered `deleting`, and with `fleetListsFrom: 'registry'` (`DIRECTORY_FLEET_LISTS=registry` in the control plane, off by default) the staff team list `GET /tenants` reads that summary instead of the directory's copy, saying when its rows were true (`asOf`, `consistency: 'eventual'`).
+- 2c3aed4: The pass's storage-sample prune now leaves a sample table whole while its lake data set captures and the lake has not confirmed its old rows (`pruneDirectoryScopeStorageRows`). A directory restore from an older export loads only the samples still inside retention.
+- 1ae03c8: A tenant's alarm can prune its own storage samples past retention after its meter reading of the day, and only once the directory lake holds a copy (`pruneTenantScopeStorage`, three new lake data sets for the samples). Behind `STORAGE_PRUNE_ON_WAKE`, on in TEST only.
+
+### Patch Changes
+
+- ef46290: A person question (D-96) from an install no `peers` entry names is read under the name its binding recorded, as an ordinary peer call is (#4631), so an operator's switch-off under that name refuses it too.
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [36b724a]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [3a5d040]
+- Updated dependencies [62b9d50]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+
+## 0.273.0
+
+### Minor Changes
+
+- 0f90784: The control plane can answer a question from staff about the fleet (`POST /assistant/ask`, `GET /assistant/status`): a model the host injects reads a closed list of reads, field by field, as the person asking. Off unless the host offers one. Each question leaves an `assistantAsk` access-log row, without its words, before the model is asked. In `assistant-turn`, a refused or failed read no longer counts as a source. The label of a read shows `20+` for a page that more may follow.
+- 543d2f2: The address of a customer's own server is checked, counted and logged when a person saves it, and refused from the app's own server. A connector call carries it only where `CONNECTION_TYPED_HOSTS` is on.
+
+### Patch Changes
+
+- 7262273: The scope-level membership executor retries an accepted invite or a removal when the scope answers that its roles are not its own, instead of refusing it for good. The two disagree only while a switch between the levels rolls out.
+- 3426f20: `substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer reports migration figures from a control plane that runs no modules, where every scope read as migrated.
+- d73b88c: Doc comments: a host with a migration frontier of 0 still runs the sweep's migration phase, and reports no figures.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [5234ee7]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+
+## 0.272.0
+
+### Minor Changes
+
+- 345574d: The tenant-level membership executor can take a removed person's roles at the scope the removal was asked in too (`takeScopeSeats`), within the remover's bound, inline and on retry.
+
+### Patch Changes
+
+- 345574d: The outbox prune keeps each person's latest scope-role record (`membership.roles-changed`), so a removal still refuses a conditional seat after retention.
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+
+## 0.271.0
+
+### Minor Changes
+
+- ab1d8f4: K-70: the directory records where the admin log's whole archive began, its own backfill walks the admin rows before that sealed per owner (`backfill` with `archive: true`, the `backfillAdminArchive` admin action), and the admin log's prune is refused (`not-archived`) until that walk has ended.
+- 8ff7946: The directory lake can carry the admin log's whole archive (K-70). With the archive switched on, each admin row ships beside its projection with the whole row sealed under its owner's archive key. `shredAdminArchive` destroys one owner's key for good.
+- 25c9817: K-70: the admin log can be pruned to a window of its own, with no default: the sweep takes per-data-set windows and never prunes the admin log on the general one, the prune gate allows it only once named, archived whole, given a window and read `on`, and history reads and the census cut at that window. The sweep's prune also runs on a pass whose outbox is empty.
+- 8a22d8a: A contract binding names the contracts its caller's running version uses with personal data, and the offering install marks each one beside its bound marker (D-89, row 14 step 3-3).
+- 03e79cf: kernel: `HostAdmin.seatScopeRoleUnlessRemoved` and `scopeMembershipTakenIn`: a scope role is seated only while the person's latest membership record at the scope is not a take, judged in the seat's own unit (K-82).
+  adapter-sqlite: the conditional seat, in the scope's role unit.
+  adapter-cloudflare: the conditional seat, through the scope object's `writeRoleTupleUnlessRemoved`.
+  contract-tests: `scopeMembershipContractSuite` holds that the conditional seat refuses after a removal at the scope and seats after a later grant.
+- df0a1a8: kernel: `isTenantRoleTuple` names the tuple K-82's read rule leaves out at an own-roles scope (a person's role at the tenant node), so a conversion can select exactly what that rule stops counting.
+- 4e9ab92: An app's declarations, for an entry whose scopes and routes all run as facets (Track B, scope-facets.md §9): kernel's `appDeclarationsOf` states a provision module's modules, roles, grants, settings and service roles as data, `declaredApp` reads them back, and a module's declaration now carries the event payloads it states; `renderEntry` writes them into a `scopes: "supervised"` entry with `routesFacet`, which imports no provision module, and `substrat entry` makes them with the kernel the app pins.
+- 2d1e228: A module as data, for a host that registers it without its code (Track B, scope-facets.md §9): kernel's `moduleDeclarationOf` turns a registration into one JSON value, `moduleDeclaration` parses it back, and `declaredModuleRegistration` makes the registration a host takes from it, in which every piece of code refuses, naming the facet; `boundOperationFactsOf` and `declaredOperations` are its operations half. Contracts' `declaredOperationInputs` builds the inputs map such a registration carries. Nothing reads a declaration yet.
+- 3792ee8: A delegation may name a contract the app offers instead of an app (`{ contract, permissions, channels: ['peer'] }`, D-89): whichever install a tenant binds to the app for that contract may act for a person there with those keys, and no other. The door hands the keys on as `bound`, and both scope hosts count them only once they find the calling install bound for the contract (`delegationThroughBindings`); the dashboard delivers the grant to each bound install (`GET /tenants/:t/scopes/:s/contract-bindings-to`), and `PERMISSIONS.md` names the row by its contract.
+- 353e209: kernel: `registerMembershipExecutor`'s `copy` (level `'scope'` only) sends K-82's rollback copy after every recorded membership write, journaled as delivered only once it lands; `membershipCopiesOwed` is the switch-off read. `ScopeHost.executorOwed` lists the events an executor has not delivered, and `ExecutorScope.scopeMembershipOf` reads a person's scope roles with their position.
+  adapter-sqlite: `executorOwed` and `scopeMembershipOf`.
+  adapter-cloudflare: `executorOwed` and `scopeMembershipOf`, each one task of the scope's object.
+  contract-tests: `scopeMembershipContractSuite` holds the delivered copy: every write copied, a copy that has not landed owed until its retry lands.
+- d26478d: contracts: `membershipCopyInput` and the `copyScopeMembership` admin action (K-82).
+  kernel: `HostAdmin.copyScopeMembership`, K-82's rollback copy: a person's tenant-node roles set to what a scope whose roles are its own decided, applied only at a later position, with no bound and no fence. The `_substrat_membership_copies` table and its statements.
+  adapter-sqlite: the directory builds `_substrat_membership_copies` and takes the copy in one transaction.
+  adapter-cloudflare: the directory builds `_substrat_membership_copies` and takes the copy in one unit; a tenant cut over to its own object (K-68 step 3e) refuses it.
+  contract-tests: `scopeMembershipContractSuite` holds the copy: a stale or repeated copy changes nothing, a refusal records no position, and the copy raises no fence.
+- 9dd7fe1: K-70: an outside connector release keeps its own record (`outside_connector_releases`): its newest upload and its newest approval or revoke, caught up from each admin row in the unit that writes it, on every start and after a restore. A live approval, a provider's current release, the catalog's providers and a repeat upload are read from it (`HostAdmin.outsideConnectorReleases`), so none lapses with the admin log's window.
+- ebf6798: kernel: `withoutTenantRoles` drops a person's role tuples held at the tenant node, the read rule of a scope whose roles are its own (K-82).
+  adapter-sqlite: a host with `ownRoles` reads no tenant-node role when it checks a scope.
+  adapter-cloudflare: a scope whose roles are its own reads no tenant-node role from its directory.
+  contract-tests: `scopeMembershipContractSuite` holds that a tenant-node role confers nothing at an own-roles scope, while a tenant-level grant of one permission still does.
+- 1c80600: K-70: the reconcile parity reading judges each pass receipt's kind from the row before it kept in a record of its own (`pass_receipt_priors`, `HostAdmin.passReceiptPrior`), taken when the receipt is written from each scope's newest receipt or kill-switch row (`scope_reconcile_marks`), caught up in the unit that writes each row, on every start and after a restore, and kept as long as the admin log keeps the receipt. A receipt whose previous row the admin log's window has pruned is judged as before, not read as the install's first.
+- 126ac06: contracts: `membership.roles-changed` carries `causedBy`, the request a scope-level executor write answers.
+  kernel: `registerMembershipExecutor` takes `level: 'scope'` on a host that declares its scopes' roles their own (K-82): an add or a removal is effected in the scope it was asked in, with the fence, the bound and the role in one task, and a retry finds its own record. `orgs: 'join'` is refused at that level.
+  adapter-sqlite: an `ownRoles` host effects a scope-level executor's adds and removals in the scope.
+  adapter-cloudflare: an `ownRoles` scope class effects them in its own object; `CloudflareScopeHost` takes `ownRoles` to declare it.
+  contract-tests: `scopeMembershipContractSuite` holds the scope-level executor: fenced adds through every removal door, no skew, every role taken, a committed retry writing nothing new.
+- 4f2c4fe: contracts: `membership.roles-changed`, a kernel-authored event a scope whose roles are its own records on the person's `membership` entity (K-82).
+  kernel: `recordScopeMembership` writes that event, the scope admin rows and, on a take, the removal fence at the event's id; `changeScopeRole` and `revokeScopeRoles` take a hook that runs in their transaction.
+  adapter-sqlite: `ownRoles` declares a host's scopes' roles their own; every scope-role door then records the write in its own transaction. Off by default.
+  adapter-cloudflare: `defineScopeDO`'s `ownRoles` (a boolean, or a function of env) does the same for a scope class; the tuple RPCs carry who wrote a role and for which tenant. Off by default.
+  contract-tests: `scopeMembershipContractSuite`, every scope-role door's write recorded at an own-roles scope and nowhere else.
+- caa692f: Every scope now has the storage a scope-level membership executor needs (K-82): a removal fence keyed by the position of the removal's own scope event rather than a time, and an admin log kept beside the role. The kernel exports the tables and the functions that raise and read the fence and record a row; both adapters build them. Nothing writes to them yet.
+- 5d4144b: K-70: a store driver's first-rollout gate reads its own records — the newest finished-deploy attestation per driver and registration digest (`store_driver_attestations`, `HostAdmin.storeDriverAttestation`) and the row each rollout ended good on (`store_driver_good_rollouts`, `HostAdmin.storeDriverGoodRollout`) — caught up from each admin row in the unit that writes it, on every start and after a restore. The gate's verdict no longer depends on how much of the admin log is kept, and it reads no bounded scan of it.
+- c00fc0c: K-70: a scope's studio admission keeps its own record (`scope_studio_admissions`), caught up from each admission row in the unit that writes it, on every start and after a restore, and gone when the scope is reaped or its row deleted. A reap reads it (`HostAdmin.studioAdmission`) to know whether the scope's studio workspace goes with it, so a scope admitted before the admin log's window is reaped with its workspace.
+- 69cc2ac: Support grants (D-92 Q3): a tenant gives one app's developer team a time-bound read of its traces, stored in the directory on both adapters, with every give, revoke and read in the tenant's admin log.
+- fce5762: K-70: a scope's system and peer switch status read explains a module or peer that is off (who switched it off, why, when) from the switch's own record (`switchedOffByOf`), never from the admin log, so the explanation stays however much of the log is kept.
+- 6b3df3e: K-70: the down channel a fleet walk admitted has a record of its own (`_substrat_wire_down_channel`), written with the walk's admin row and caught up from the newest applied one on every start and restore, so the wire's signed-only admission no longer reads the admin log and survives its window. `HostAdmin.wireDownChannel` reads it.
+- aae44b9: K-70: the wire readiness report judges the last confirming fleet walk from the walk's own record (`wire_walk_passes`, `HostAdmin.wireWalkPasses`), which keeps every pass that is not a dry run since the newest one the judgement stops at, caught up in the unit that writes each walk row, on every start and after a restore. A confirmed walk stays confirmed however much of the admin log is kept, and a dry run no longer takes room the walk's passes need.
+- 3bcad30: A bound install whose use takes no personal data is answered without the fields an offered operation names personal, on its own call and on a person's call or read through it, at both scope hosts' doors (D-89, row 14 step 3-3). A caller the offering app names in `peers` is answered whole, and so is a person question.
+
+### Patch Changes
+
+- d5d73ac: An entitlement grant or revoke now reaches a tenant's existing installs: a revoked key was honoured until something else reconciled them (#4795).
+
+  `provisionReconcileTarget` and `reconcileProgressOf` take the tenant's list, and `HostAdmin` gains `fleetEntitlements`.
+
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+  - @substrat-run/contracts@0.265.0
+
+## 0.270.0
+
+### Minor Changes
+
+- c29549e: The delivery broker's shadow recorder is deleted, with its comparison: `ShadowRecorder`, `compareDeliveries`, `witnessQueries`, `comparisonSince`, the `shadow` delivery mode, `/internal/delivery-comparison` (`DELIVERY_COMPARISON_PATH`) and the control plane's `/delivery-broker/comparison` are gone. A scope hands an event to its broker only where its mode owes it the lake or the relay, so a live scope owing neither hands off its intents alone. A control plane from before that still says shadow is read as off. The recorder's tables stay, unread, and their rows are pruned.
+- 7250c66: A connection keeps the outside connector release it runs, by digest (`Connection.releaseDigest`), and staff move it between approved releases. A normal revoke is refused while a connection holds the release (#2614).
+- c0e7cef: An export read can name a wanted type as a member of a contract (`ExportReadInput.offered`, D-89). The producer then releases it to an app bound to the scope for that contract, without the export's `readPermission`, and stamps each event with `offered`. A switched-off or unbound app gets what it always got. Nothing asks for it yet. `PERMISSIONS.md` lists the event members each offer releases, with the read key each skips, and refuses an offered event the module does not export. The release classifier reports events received through an offer separately from the permission keys a bound install holds.
+- 5603d00: An app bound to another for a contract is told that app's events of a member it uses: the directory lists it as a subscriber with the member beside the list, and the relay hands that to the producer's export read (D-89).
+- fc055b6: An outside connector release is held around every call: a start lease written before the approval is read, a revoke that waits for earlier starts, a script entry that refuses a lapsed lease, and a delivery that keeps the release its first attempt ran until it settles.
+- 72945ae: D-90: a synchronous call one app makes into another as itself is written with the calling app (`peerCaller`) and whether the target declares the operation a query (`peerQuery`), and a staff read, `GET /observability/peer-calls`, names the deployed apps whose calls the query-only switch would refuse. A call placed from a queue, by the control plane or by the router for a named environment, is marked for the target's line (`PEER_CALL_PLACED_HEADER`, handed on beside a signed call's envelope) and counted apart.
+- 7f597c6: Process v1 holds on every host (K-77): a write a process's hold admitted fails the process at its next step, and a process that holds nothing has a deadline. The resume switch that held both back is removed: `PROCESS_RESUME_BINDING` and `PROCESS_RESUME_ON` are no longer exported, `SqliteScopeHostOptions.processResume` and the uploader's `processResume` option are gone, and a scope no longer reads `SUBSTRAT_PROCESS_RESUME`.
+- 5b6b6a7: Track B: the platform can register, read, withdraw and roll back a move of one existing scope into a facet on a deployed app, behind `SCOPE_FACET_MOVE_APPS` (unset everywhere); each staff move is written to the admin log.
+
+### Patch Changes
+
+- 05217cb: A bound install is read at the peer door under the name its binding recorded (#4631). An install bound while the target's `peers` named it by its bare slug used to arrive under its pinned `<tenant>/<slug>` once a version dropped that entry, so its bound markers, its seated keys and an operator's switch-off were missed until a reconcile rewrote them, and that reconcile also left the switch-off behind. The door, a delivery and a call made for a person through the app now read such an install under the name its live bound marker carries, and the reconcile keeps writing under it. A target's `peers` no longer needs a name-only entry to keep that naming.
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/contracts@0.264.0
+
+## 0.269.0
+
+### Minor Changes
+
+- 39fbd5d: `substrat install <slug>` installs an app the workspace owns at its prod version, and `substrat update <slug|scopeId>` moves an install to the current prod version, with no visit to the dashboard. Both require the signed-in person to have permission to manage apps in the selected workspace. A resumed binding reports an unknown owner-seat reservation. An install that needs a choice the workspace leaves open is refused, naming the flag that makes it; an update that would break another install's imports is refused with the listing, unless `--ack-export-break`. Running `substrat install` again finishes an install an earlier attempt left part way. Installs made this way appear in the dashboard's Apps list once they finish. The kernel exports the home-scope rule over scope rows already read (`homeScopeAmong`, `isHomeScopeCandidate`).
+- 06c68d8: A module can take an event through a use (D-89): `events.uses: [{ use: '@acme/items@1', event: 'item-added' }]`, with its handler at `imports['@acme/items@1']['item-added']`. An event its producer stamps as that member (`offered`) runs the handler as this app, from whichever install the tenant bound, with no `peers` entry; the kill switch still holds. `PERMISSIONS.md` lists each such event. Nothing stamps an event yet.
+- 50f486a: A person's call arriving through another app as a peer call may start a process (K-80, amending K-77): the run keeps that call's delegated keys and calling app, and every step runs under them again, so a step outside the keys, or one while the app is switched off, does not run.
+- 9cff2d3: A dependent's binding to its people master records that it is the master's (`peer_bindings.people`, K-63): the install's people step and a person's pick of the master on the peers panel write it, a moved binding keeps it, and `PeerBinding.people` reads it. A control plane switched to `PEOPLE_MASTER_BINDING=enforce` refuses an install's peer call to its people master without such a binding, in the directory and in the routing read model alike; off by default. Staff can record the bindings made before with `POST /people-bindings/backfill`, a dry run unless `PEOPLE_BINDING_BACKFILL=on` lets it write.
+- e36b63b: A queued call from another app may start a process in its target (K-81, proposed, amending K-77; D-90 step 3). The process runs each step as the calling app, with its start key checked again before every step, so a revoked grant stops it at the next one. A synchronous call, or a call asking who a person is, is refused. The door answers the run beside the result, and `POST /internal/vertical-run-status` reads it for that app alone. The control plane's drain keeps a call that started a process pending, follows the run each pass and settles the intent when the run ends.
+
+### Patch Changes
+
+- 99d1d55: A promote refused because its safety copy failed asks, in the promote dialog, whether to release it without a copy (K-79).
+- Updated dependencies [39fbd5d]
+- Updated dependencies [06c68d8]
+- Updated dependencies [175d316]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/contracts@0.263.0
+
+## 0.268.0
+
+### Minor Changes
+
+- 7004cec: Read the latest and served versions of a team's apps together in bounded, audited deployment pages.
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 59d7da9: Report each deployment's hosted, connected or missing project repository with a single metadata read per workspace page.
+
+### Patch Changes
+
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/contracts@0.262.0
+
 ## 0.267.0
 
 ### Patch Changes

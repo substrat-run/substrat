@@ -4,6 +4,7 @@ import { actor, domainEvent } from './events.js';
 import { impersonationStamp } from './impersonation.js';
 import { errorCode } from './errors.js';
 import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME } from './scope-types.js';
+import { processRunStatus } from './declared-wait.js';
 
 /**
  * Platform intents (docs/architecture/platform-intents.md) — how a sandbox-clean vertical asks the
@@ -355,6 +356,30 @@ export type PeerInvokePayload = z.infer<typeof peerInvokePayload>;
 /** The well-known intent kind string for `peerInvokePayload`. */
 export const PEER_INVOKE_KIND = 'peer-invoke';
 
+// The queued mark (`PEER_CALL_QUEUED_HEADER`, `PEER_CALL_QUEUED`, `PEER_CALL_QUEUED_QUERY`) is in
+// `invocation-record.ts`, beside the other peer-call marks, so the platform entry reads it without zod.
+
+/**
+ * What the target's peer door answers a queued call: the operation's result and, when the call started
+ * a process there, that run as the app that started it reads it. A run still `running` is the target
+ * answering **accepted**: the drain keeps the intent pending, follows the run
+ * (`/internal/vertical-run-status`), and settles it when the run ends.
+ */
+export const queuedPeerAnswer = z.object({ result: z.unknown(), process: processRunStatus.optional() });
+export type QueuedPeerAnswer = z.infer<typeof queuedPeerAnswer>;
+
+/**
+ * What the drain journals on a queued call whose target is still running the process it started: the
+ * operation's result, and the run with the instance it runs in, so every later pass follows that run
+ * where it is rather than resolving the target again. Read back off the pending row's `result`.
+ */
+export const peerProcessFollow = z.object({
+  invoked: z.string().min(1),
+  result: z.unknown(),
+  process: z.object({ runId: z.string().min(1), scopeId }),
+});
+export type PeerProcessFollow = z.infer<typeof peerProcessFollow>;
+
 /**
  * What a command answers (one-model RFC §5.11): **done** with its result, **accepted** with a
  * handle to follow it by, or **refused** with a taxonomy code. Declared from the start, so a
@@ -388,7 +413,9 @@ export type CommandAnswer = z.infer<typeof commandAnswer>;
  * The settle also writes `peer-call.done` or `peer-call.refused` into the scope (D-90), so a consumer
  * learns of the end without polling, and reads the answer here.
  *
- * The target itself cannot yet answer `accepted`: an operation answers when it has run.
+ * The target answers `accepted` too, when the call started a process there (K-77 step 3, a proposed
+ * amendment): the row stays pending while the run goes on, so the answer stays `accepted` with the
+ * same handle, and becomes `done` when the run ends done, or `refused` (`conflict`) when it fails.
  */
 export function peerInvokeAnswerOf(request: PlatformRequest): CommandAnswer {
   if (request.status === 'pending') return { outcome: 'accepted', handle: request.id };

@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { modelAttribution, scopeId, tenantId, type ModelUsageLine, type TenantId } from '@substrat-run/contracts';
+import { MARKUP_SEED, MARKUP_SEED_EFFECTIVE_FROM, markupPercentFor, modelAttribution, scopeId, tenantId, type ModelUsageLine, type TenantId } from '@substrat-run/contracts';
 import { normalizeModelSpec, parseModelSpec, providerRow, rateFor } from '@substrat-run/model-providers';
 import { createModelHost, type ModelHost, type ModelHostOptions, type ModelRun } from '@substrat-run/vertical-host/model';
 import { diffReview, REVIEW_MAX_DIFF_BYTES } from './review-diff.js';
@@ -45,16 +45,22 @@ export interface ReviewConfig {
    * tenant without an override has no customer review read by the model (review-spend.ts).
    */
   readonly dailySpendLimitUsd?: string | undefined;
-  /** `MODEL_MARGIN_PERCENT`, the margin the ledger bills at; the limit counts spend at that rate. */
+  /**
+   * `MODEL_MARGIN_PERCENT`: the rate for a day the markup schedule has no row for, as in the
+   * ledger. The limit otherwise counts spend at the schedule's rate (review-spend.ts).
+   */
   readonly marginPercent?: number | undefined;
 }
 
 /**
- * The ledger margin when the plane sets none: `control-plane-api`'s own default
- * (`DEFAULT_MODEL_MARGIN_PERCENT`, which its public entry does not export). Keep the two equal: the
- * spend limit counts at the rate the ledger bills at. 30%, the owner's rate for model tokens (#3316).
+ * The fallback rate when the plane sets no `MODEL_MARGIN_PERCENT`: the seed schedule's platform
+ * `model-calls` rate, which is what `control-plane-api` falls back to as well. Read from the seed,
+ * not written here, so there is no second copy of the number to drift. The schedule itself always
+ * holds the seed rows, so this rate prices nothing unless a schedule read returns no row at all.
  */
-export const REVIEW_DEFAULT_MARGIN_PERCENT = 30;
+export const REVIEW_FALLBACK_MARGIN_PERCENT: number = markupPercentFor(MARKUP_SEED, {
+  tenantId: null, dimension: 'model-calls', kind: 'live', day: MARKUP_SEED_EFFECTIVE_FROM,
+})!;
 
 export interface ReviewJobDeps {
   readonly bucket: R2Bucket;
@@ -66,8 +72,8 @@ export interface ReviewJobDeps {
   readonly modelHost: (guard?: ModelHostOptions['guard']) => ModelHost;
   /** The ledger write: `host.admin.recordModelUsage`, deduplicated on the review id. */
   readonly recordUsage: (input: { requestId: string; line: ModelUsageLine }) => Promise<unknown>;
-  /** The two reads the spend limit takes: the tenant's review lines and its entitlements. */
-  readonly spendReads: Pick<ReviewSpendDeps, 'listUsage' | 'listEntitlements'>;
+  /** The reads the spend limit takes: the tenant's review lines, its entitlements and the markup schedule. */
+  readonly spendReads: Pick<ReviewSpendDeps, 'listUsage' | 'listEntitlements' | 'listMarkup'>;
   readonly now?: () => Date;
   readonly log?: (event: string, detail: Record<string, unknown>) => void;
 }
@@ -119,7 +125,7 @@ export function spendDeps(reads: ReviewJobDeps['spendReads'], config: ReviewConf
     scope: REVIEW_SENTINEL_SCOPE,
     entitlementKey: SPEND_ENTITLEMENT,
     defaultLimitUsd: defaultLimitUsd(config.dailySpendLimitUsd),
-    marginPercent: config.marginPercent ?? REVIEW_DEFAULT_MARGIN_PERCENT,
+    marginPercent: config.marginPercent ?? REVIEW_FALLBACK_MARGIN_PERCENT,
   };
 }
 
@@ -349,12 +355,17 @@ export function reviewConfig(env: ReviewJobEnv): ReviewConfig {
   };
 }
 
-/** The spend limit's two reads, through the directory, audited under the limit's own reader. */
+/** The spend limit's reads, through the directory, audited under the limit's own reader. */
 export function spendReadsFor(env: Pick<ReviewJobEnv, 'SCOPE' | 'CONTROL_PLANE'>): ReviewJobDeps['spendReads'] {
   const admin = () => new CloudflareScopeHost({ scope: env.SCOPE as never, controlPlane: env.CONTROL_PLANE as never }).admin;
   return {
     listUsage: (filter) => admin().listModelUsage(REVIEW_SPEND_READER, filter),
     listEntitlements: (tenant) => admin().listEntitlements(REVIEW_SPEND_READER, tenant),
+    listMarkup: async (tenant) => {
+      const host = admin();
+      if (!host.listMarkup) throw new Error('this control plane keeps no markup schedule');
+      return host.listMarkup(REVIEW_SPEND_READER, { tenantId: tenant });
+    },
   };
 }
 

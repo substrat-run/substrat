@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { Hono, type Context } from 'hono';
@@ -37,6 +38,14 @@ async function browser(statusCode: number, content: unknown, events?: { status: 
 }
 
 describe('automatic API reference', () => {
+  it('keeps the renderer out of startup', () => {
+    // A static import puts its source on every vertical's heap for the worker's life (about a
+    // fifth of the startup budget), whether or not anyone opens the docs page.
+    const source = readFileSync(new URL('../src/api-docs.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/^import .*docs-renderer\.generated/m);
+    expect(source).toMatch(/await import\('\.\/docs-renderer\.generated\.js'\)/);
+  });
+
   it('serves the page and its real renderer before an app API catch-all', async () => {
     const app = appWithDocs();
     const page = await app.request('/api/docs');
@@ -46,7 +55,8 @@ describe('automatic API reference', () => {
     const renderer = await app.request('/api/docs/renderer.js');
     expect(renderer.status).toBe(200);
     expect(renderer.headers.get('content-type')).toContain('text/javascript');
-    expect((await renderer.text()).length).toBeGreaterThan(100_000);
+    // Unpacked from the gzip the generated module carries: byte for byte the pinned renderer.
+    expect(await renderer.text()).toBe(readFileSync(new URL('../node_modules/@scalar/api-reference/dist/browser/standalone.js', import.meta.url), 'utf8'));
     expect((await app.request('/api/missing')).status).toBe(404);
   });
 

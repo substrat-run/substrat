@@ -5,7 +5,7 @@ import { api, type AppDeployments, type AppRow } from '../src/lib/api';
 import { MOCK_APP_PERMISSIONS } from '../src/lib/mock';
 import { MOCK_APP_DEPLOYMENTS, MOCK_APP_MODEL_UPDATE, MOCK_APP_RELEASES, MOCK_PROD_HISTORY } from '../src/lib/mock-deployments';
 import { diffRegistries } from '../src/lib/registry-diff';
-import { instant, ledgerRows, migrationDiffItems, permissionDiffItems, registryLedgerRows, schemaDiffItems } from '../src/lib/release-ledger';
+import { instant, ledgerRows, migrationDiffItems, permissionDiffItems, promoteSchemaItems, registryLedgerRows, schemaDiffItems } from '../src/lib/release-ledger';
 import { liveCell, ReleaseComparisonCard, ReleasesCard, type Ledger } from '../src/views/ReleaseCards';
 
 // The team client the cards reach through `teamApi(teamId)` (#2170); the wire is `deployments-client.test.ts`.
@@ -182,6 +182,25 @@ describe('migrationDiffItems: declared discards on the row (#2322)', () => {
       'desk · runs on update · declares moves or discards not shown here',
       'desk · declarations edited after it shipped · deliberately discards data (1)',
     ]);
+  });
+});
+
+describe('promoteSchemaItems: the Schema column of a comparison with prod', () => {
+  const none = { baseline: 'version' as const, added: [], changed: [], total: 0, truncated: false };
+  const serving = { versionId: 'v1' };
+
+  it('lists a class beside an empty SQL diff, which the card would otherwise print as "No change."', () => {
+    const items = promoteSchemaItems({ serving, migrations: none, classes: { known: true, added: ['CounterDO'], removed: [], relisted: false } });
+    expect(items).toMatchObject([{ kind: 'added', name: 'class CounterDO' }]);
+  });
+
+  it('is empty only when both halves are known and unchanged', () => {
+    expect(promoteSchemaItems({ serving, migrations: none, classes: { known: true, added: [], removed: [], relisted: false } })).toEqual([]);
+    expect(promoteSchemaItems({ serving, migrations: null, classes: null })?.map((i) => i.note)).toEqual([
+      expect.stringContaining('not known'),
+      expect.stringContaining('not known'),
+    ]);
+    expect(promoteSchemaItems({ serving: null, migrations: null })).toBeNull();
   });
 });
 

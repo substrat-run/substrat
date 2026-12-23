@@ -229,11 +229,17 @@ And migrations do not run in a fleet-wide deploy step. Each scope migrates **on 
 the `migrateAndRecord` call from chapter 3 — inside its own serialization domain, the first
 time anyone touches it after the version moved. A thousand scopes do not migrate at once;
 each migrates when it is next used, and a scope that fails to migrate fails closed and
-serves nothing, which is what stops it from rendering as healthy.
+serves nothing.
 
-Stragglers are not left to chance: the platform sweep reconciles migrations as its first
-phase, walks scopes that are behind the frontier, and flags the ones that keep failing.
-Chapter 11 is that pass.
+There is no fleet-wide record of how far that has got. The platform sweep has a
+migration-reconciliation phase that wakes scopes behind the frontier and flags the ones that
+keep failing, but it reads the directory, which only a host that runs the app's modules
+writes: self-hosting and local development. A hosted app migrates in its own deployment, so
+the platform cannot say which of its scopes are behind or have failed, and nothing tells you
+when it is safe to ship a destructive follow-up. One scope can be asked: its console page and
+`substrat scope status` compare the app's own journal with the list the running version was
+pushed with, and name what is not recorded as applied. They do not say why. Chapter 11 is the
+sweep.
 
 ### A breaking change is a new major
 
@@ -360,7 +366,9 @@ forked. Now the export answers a few MiB at a time and the destination stages th
 commits them through the same load path a whole dump takes. A scope that keeps taking writes
 while it is copied used to be refused after three tries. Now the first page opens a capture on
 the source, a log of changed rows kept by triggers, and the copy catches up from it until a
-batch comes back final. That moment is the one the copy is true at. A capture is invisible
+batch comes back final. The copy is true at that batch's moment. A scope that writes
+faster than the copy can catch up has its changed rows set aside in one step. The copy finishes from
+those, and is true at the moment they were set aside. A capture is invisible
 from outside and expires by itself if the copy stops. A copy over the size limit is refused
 before its first page.
 

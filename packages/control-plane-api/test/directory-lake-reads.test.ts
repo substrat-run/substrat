@@ -5,11 +5,14 @@ import { describe, expect, it } from 'vitest';
 import type { AdminLogEntry, PlatformActorId } from '@substrat-run/contracts';
 import type { AuditLogFilter, HostAdmin } from '@substrat-run/kernel';
 import {
+  ADMIN_LOG_RECORD_READERS,
   compileDirectoryLakeQuery,
   parseDirectoryLakeReads,
+  parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   queryDirectoryLake,
   readAdminLogHistory,
+  readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReads,
 } from '../src/directory-lake-reads.js';
@@ -86,6 +89,40 @@ describe('the directory lake query (K-70)', () => {
   });
 });
 
+describe('the fleet’s connections from the lake (K-68 3f, B3)', () => {
+  const C = ['01JCXNN0000000000000000001', '01JCXNN0000000000000000002', '01JCXNN0000000000000000003'] as const;
+  const conn = (id: string, captured: string, over: Record<string, unknown> = {}, tenant = T1) => {
+    const row = { id, tenant_id: tenant, vertical: 'crm', provider: 'scrive', status: 'active', last_ok_at: null, last_error_at: null, expires_at: null, created_at: OLD, revoked_at: null, owner_scope_id: null, ...over };
+    return { seq: null, dataset: 'connections', row_key: id, tenant_id: T1, scope_id: null, at: captured, kind: 'upsert', actor: null, captured_at: captured, row: JSON.stringify(row) };
+  };
+
+  it('walks every tenant’s keys in pages to the end, the latest version of each, and refuses past its bound or a row naming another tenant', async () => {
+    const lake = lakeOf([], [
+      conn(C[0], OLD, { status: 'expired' }), conn(C[0], NEW),
+      conn(C[1], OLD, { revoked_at: OLD }),
+      conn(C[2], OLD), { ...conn(C[2], NEW), kind: 'delete', row: JSON.stringify({ id: C[2], tenant_id: T1, deleted: true }) },
+    ]);
+    const read = await readFleetConnectionsLake(lake.engine, { page: 1, pages: 5 });
+    expect(read).toEqual({ connections: [expect.objectContaining({ id: C[0], status: 'active' })], asOf: NEW });
+    expect(lake.queries[0]).not.toMatch(/tenant_id =/);
+    await expect(readFleetConnectionsLake(lake.engine, { page: 1, pages: 2 })).rejects.toThrow(/refused rather than cut/);
+    const other = lakeOf([], [conn(C[0], NEW, {}, '01JTENANT00000000000000002')]);
+    await expect(readFleetConnectionsLake(other.engine)).rejects.toThrow(/outside connection/);
+  });
+
+  it('asks for each connection’s latest version only, so a busy connection’s many versions neither cut the walk nor lengthen it', async () => {
+    // A busy connection sends a version each interval: far more than twice the page.
+    const many = Array.from({ length: 9 }, (_, i) => conn(C[1], `2026-11-1${i}T00:00:00.000Z`, { status: i === 8 ? 'expired' : 'active' }));
+    const lake = lakeOf([], [conn(C[0], NEW), ...many, conn(C[2], NEW)]);
+    const read = await readFleetConnectionsLake(lake.engine, { page: 1, pages: 3 });
+    expect(read.connections.map((c) => [c.id, c.status])).toEqual([[C[0], 'active'], [C[1], 'expired'], [C[2], 'active']]);
+    expect(lake.queries).toHaveLength(3);
+    // An engine that answered every version anyway: a step holding one key alone is refused, not taken as the end.
+    const versions = { query: async () => many.slice(0, 3) };
+    await expect(readFleetConnectionsLake(versions, { page: 1, pages: 3 })).rejects.toThrow(new RegExp(`connection ${C[1]} has more versions`));
+  });
+});
+
 describe('admin log history across the window (K-70)', () => {
   // The directory still holds everything (no prune yet); the lake holds the two old rows.
   const all = [entry('A1', OLD), entry('A2', OLD), entry('B1', NEW), entry('B2', NEW)];
@@ -107,6 +144,19 @@ describe('admin log history across the window (K-70)', () => {
     expect((await readAdminLogHistory(d, { order: 'desc', limit: 10 })).map((e) => e.id)).toEqual(['B2', 'B1', 'A2', 'A1']);
     expect((await readWholeAdminLog(d, { tenantId: T1 as never })).map((e) => e.id)).toEqual(['A1', 'A2', 'B1', 'B2']);
     expect(reported[0]).toEqual({ compare: 'admin_log', directory: 2, lake: 1, missing: ['A2'], first: 'A2' });
+  });
+
+  it('once its window is allowed, on reads the admin rows before that window from the lake, cut at its own length', async () => {
+    // Pruned to 60 days: the directory keeps B0 (46 days old, past the default 35) and the new rows.
+    const MID = '2026-10-10T00:00:00.000Z';
+    const kept = [entry('B0', MID), entry('B1', NEW), entry('B2', NEW)];
+    const { admin } = adminOf(kept);
+    const lake = lakeOf([entry('A1', OLD), entry('A2', OLD), ...kept]);
+    const windowed = { ...deps(admin, lake.engine, 'on'), windows: { admin_log: 60 } };
+    expect((await readAdminLogHistory(windowed, { limit: 10 })).map((e) => e.id)).toEqual(['A1', 'A2', 'B0', 'B1', 'B2']);
+    expect(lake.queries.every((q) => q.includes(`at < '${new Date(NOW - 60 * 86_400_000).toISOString()}'`))).toBe(true);
+    // Without its window, the admin log is read as compare: the rows the prune took are not there.
+    expect((await readAdminLogHistory(deps(admin, lake.engine, 'on'), { limit: 10 })).map((e) => e.id)).toEqual(['B0', 'B1', 'B2']);
   });
 
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {
@@ -131,7 +181,7 @@ describe('the reads switch (K-70)', () => {
 
 describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
-    const projection = 'its lake row is a projection, so the directory keeps the whole record (#3481)';
+    const projection = 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)';
     expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
       allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'],
       refused: [{ dataset: 'admin_log', reason: projection }],
@@ -151,5 +201,29 @@ describe('which data sets the prune may take (K-70)', () => {
       allowed: ['sweep_runs'],
       refused: [{ dataset: 'access_log', reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' }],
     });
+  });
+
+  it('refuses the admin log until it is named, archived whole, given a window and read on, and then allows it', () => {
+    const ready = { archive: true, windowDays: 90 };
+    const judge = (setting: Parameters<typeof prunableDirectoryDatasets>[1], adminLog: { archive: boolean; windowDays: number | null }, all = false) =>
+      prunableDirectoryDatasets(['admin_log'], setting, all, adminLog).refused[0]?.reason ?? 'allowed';
+    expect(judge('on', ready, true)).toBe('the admin log is pruned only when the switch names it, after its census; all does not');
+    expect(judge('on', { ...ready, archive: false })).toMatch(/whole archive is off/);
+    expect(judge('on', { ...ready, windowDays: null })).toBe('no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)');
+    expect(judge(parseDirectoryLakeReads('admin_log:compare'), ready)).toBe('DIRECTORY_LAKE_READS is compare for it, not on');
+    // Every switch set: no decision reads it as its own record any more (ADMIN_LOG_RECORD_READERS is
+    // empty), so it is allowed, and the kernel's archive check is what still stands before the prune.
+    expect(ADMIN_LOG_RECORD_READERS).toEqual([]);
+    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toBe('allowed');
+    expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['admin_log', 'sweep_runs']);
+  });
+
+  it('reads the admin window as off unless it is a whole number of days no shorter than the default window', () => {
+    for (const off of [undefined, '', ' off ']) expect(parseDirectoryLakeAdminWindow(off)).toBeNull();
+    expect(parseDirectoryLakeAdminWindow('35')).toBe(35);
+    expect(parseDirectoryLakeAdminWindow(' 400 ')).toBe(400);
+    for (const bad of ['34', '0', '-40', '40.5', '1e3', '3651', 'on', '90d']) {
+      expect(() => parseDirectoryLakeAdminWindow(bad), bad).toThrow(/admin window/);
+    }
   });
 });

@@ -18,15 +18,27 @@
  *
  * What a synthetic row cannot stand in for: foreign keys are off (a made-up value satisfies no
  * reference), and so are CHECK constraints, so a cascade's loss is the run-time fence's to catch.
- * And a migration whose own SQL cannot run on made-up values (a `json_extract` over text that is
- * not JSON) is not a loss: it is reported as {@link ReplayOutcome.failed}, apart from a refusal,
- * so a caller can tell "this would lose data" from "this could not be checked".
+ *
+ * **A migration that cannot run on made-up values** is not a loss, and is reported apart from a
+ * refusal, so a caller can tell "this would lose data" from "this could not be checked":
+ * - A JSON list column moved into rows (`INSERT INTO … SELECT … FROM t, json_each(t.list)`) meets
+ *   text that is not JSON. It is replayed again with every made-up text wrapped as a one-element
+ *   list, and judged on that. Only where each statement that reads JSON is a plain `INSERT` over a
+ *   whole list ({@link readsJsonListsOnly}): an INSERT only adds rows, so no loss can hide in what
+ *   the list was made up to hold. A `DELETE … WHERE json_extract(…)` would match nothing and pass.
+ *   A refusal there of a migration declaring `moves` is not believed, and it is skipped: made-up
+ *   elements cannot show whether a move is short.
+ * - Any other is SKIPPED: its schema change is made on emptied tables, so the migrations after it
+ *   are still judged, and it is named in {@link ReplayOutcome.skipped}. Never counted as passed.
+ * - One that cannot run on empty tables either (it reads a table that is not there) leaves no
+ *   schema to go on from, and stops the replay.
  */
 import { isSubstratError } from '@substrat-run/contracts';
 import { fencedTables } from './migration-fence.js';
 import { moduleMigrations } from './module-migrations.js';
 import type { ScopedSql, SqlMigration, SqlValue } from './scope-host.js';
 import { assertWithinSqlLimits } from './sql-limits.js';
+import { executableSqlStatements } from './sql-statements.js';
 import { runMigrationStatements } from './table-ownership.js';
 
 /**
@@ -50,6 +62,12 @@ export type ReplayModule = Parameters<typeof moduleMigrations>[0];
 /** The fence's own refusals, by the `reason` it throws them with: everything else is "could not check". */
 const FENCE_REASONS = new Set(['data_loss', 'migration_declaration', 'migration_temp', 'migration_attach']);
 
+/** A migration that could not be run on synthetic data, and what SQLite said. */
+export interface Unchecked {
+  readonly key: string;
+  readonly message: string;
+}
+
 export interface ReplayOutcome {
   /** Authored migrations across the modules — the ones the fence judges. */
   readonly authored: number;
@@ -57,8 +75,14 @@ export interface ReplayOutcome {
   readonly passed: number;
   /** The fence refused this migration: it would lose data a scope holds. The replay stopped here. */
   readonly refused?: { readonly key: string; readonly reason: string; readonly message: string };
-  /** This migration could not be run on synthetic data at all. The replay stopped here. */
-  readonly failed?: { readonly key: string; readonly message: string };
+  /**
+   * Set whenever an authored migration went unchecked, so a caller that knows no `skipped` still
+   * reads the replay as incomplete: the migration the replay stopped at, or, when it reached the
+   * end, the first of `skipped`.
+   */
+  readonly failed?: Unchecked;
+  /** Migrations that could not be judged and were passed over; the ones after them were judged. */
+  readonly skipped?: readonly Unchecked[];
   /** Every declared move and discard that passed, with its reason — what a reviewer reads beside the SQL. */
   readonly declared: readonly string[];
 }
@@ -106,13 +130,50 @@ function populate(db: ReplayDatabase, sql: ScopedSql, next: () => number): void 
   }
 }
 
+/** A made-up text value (`valueFor`), wherever a migration has copied it: never a literal of the vertical's own. */
+const MADE_UP = '*.*#[0-9]*';
+
+/**
+ * Wrap every made-up text as a one-element JSON list, or unwrap it. The same text becomes the same
+ * list in every table, so rows that matched still match and a UNIQUE column stays unique.
+ */
+function jsonLists(db: ReplayDatabase, sql: ScopedSql, to: 'list' | 'text'): void {
+  for (const name of fencedTables(sql)) {
+    for (const { name: column } of db.query<{ name: string }>('SELECT name FROM pragma_table_info(?)', [name])) {
+      const c = quote(column);
+      const [value, glob] = to === 'list' ? [`json_array(${c})`, MADE_UP] : [`json_extract(${c}, '$[0]')`, `[[]"${MADE_UP}"]`];
+      db.run(
+        `UPDATE ${quote(name)} SET ${c} = ${value} WHERE typeof(${c}) = 'text' AND ${c} GLOB ? AND ${to === 'list' ? 'NOT ' : ''}json_valid(${c})`,
+        [glob],
+      );
+    }
+  }
+}
+
+/**
+ * Does this migration read JSON only as whole lists, and only to INSERT what they hold? Read off
+ * the text, so every shape not recognised answers no, and the migration is skipped instead.
+ */
+function readsJsonListsOnly(migration: SqlMigration): boolean {
+  const reading = executableSqlStatements(migration.sql).filter((s) => /\bjsonb?(_\w+)?\s*\(|->/i.test(s));
+  return (
+    reading.length > 0 &&
+    reading.every(
+      (s) =>
+        /^\s*insert\s+into\b/i.test(s) &&
+        !/\bdo\s+update\b|->|\$/i.test(s) &&
+        (s.match(/\bjsonb?(_\w+)?\s*\(/gi) ?? []).every((call) => /^json_each\s*\($/i.test(call)),
+    )
+  );
+}
+
 /**
  * Replay `modules`, in order, against a populated scope in `db`. `spineDdl` builds the platform's
  * `_substrat_*` tables first, for an authored migration that reads them (adapter-sqlite's
  * `SCOPE_SPINE_DDL`); without it such a migration is {@link ReplayOutcome.failed}, not refused.
  *
- * Stops at the first refusal or failure: the migrations after it would replay against a schema
- * no scope ever had.
+ * Stops at the first refusal, and at a migration that cannot run even on empty tables: the
+ * migrations after it would replay against a schema no scope ever had.
  */
 export function replayMigrations(
   db: ReplayDatabase,
@@ -121,6 +182,8 @@ export function replayMigrations(
     readonly spineDdl?: string;
     /** Called before each migration runs — a caller bounding the replay's time reads progress here. */
     readonly onMigration?: (key: string, authored: boolean) => void;
+    /** Called as each migration is skipped, for a caller that may never see the outcome. */
+    readonly onSkipped?: (skipped: Unchecked) => void;
   } = {},
 ): ReplayOutcome {
   db.exec('PRAGMA foreign_keys = OFF');
@@ -137,35 +200,81 @@ export function replayMigrations(
   };
   const authored = modules.reduce((n, m) => n + (m.migrations?.length ?? 0), 0);
   const declared: string[] = [];
+  const skipped: Unchecked[] = [];
   let passed = 0;
   let n = 0;
+  const outcome = (end: Pick<ReplayOutcome, 'refused' | 'failed'> = {}): ReplayOutcome => ({
+    authored,
+    passed,
+    ...(skipped.length > 0 ? { failed: skipped[0]!, skipped } : {}),
+    ...end,
+    declared,
+  });
   for (const mod of modules) {
     const own = new Set((mod.migrations ?? []).map((m) => m.version));
     for (const migration of moduleMigrations(mod)) {
       const key = `${mod.manifest.id}@${migration.version}`;
       const isAuthored = own.has(migration.version);
       opts.onMigration?.(key, isAuthored);
-      db.exec('BEGIN');
-      try {
-        if (isAuthored) populate(db, sql, () => ++n);
-        runMigrationStatements(sql, migration, (st) => db.exec(st), { key, authored: isAuthored });
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        const message = err instanceof Error ? err.message : String(err);
-        const reason = isSubstratError(err) ? err.extensions.reason : undefined;
-        if (typeof reason === 'string' && FENCE_REASONS.has(reason)) {
-          return { authored, passed, refused: { key, reason, message }, declared };
+      /** Run the migration once, in a transaction of its own, on the rows `before` leaves. */
+      const attempt = (before: () => void, after?: () => void): Attempt => {
+        db.exec('BEGIN');
+        try {
+          before();
+          runMigrationStatements(sql, migration, (st) => db.exec(st), { key, authored: isAuthored });
+          after?.();
+          db.exec('COMMIT');
+          return {};
+        } catch (err) {
+          db.exec('ROLLBACK');
+          const message = err instanceof Error ? err.message : String(err);
+          const reason = isSubstratError(err) ? err.extensions.reason : undefined;
+          return typeof reason === 'string' && FENCE_REASONS.has(reason) ? { refused: { key, reason, message } } : { failed: { key, message } };
         }
-        return { authored, passed, failed: { key, message }, declared };
+      };
+      const fill = (): void => populate(db, sql, () => ++n);
+
+      let result = attempt(() => {
+        if (isAuthored) fill();
+      });
+      if (isAuthored && result.failed && /malformed JSON/i.test(result.failed.message) && readsJsonListsOnly(migration)) {
+        const onLists = attempt(
+          () => {
+            fill();
+            jsonLists(db, sql, 'list');
+          },
+          // Back to text, so a later migration is judged on the values every other one is.
+          () => jsonLists(db, sql, 'text'),
+        );
+        // A move is verified by counting what arrived, and a made-up element matches no row of
+        // another table: a join on it arrives short here and whole in a real scope. That refusal
+        // proves nothing, so the migration stays unchecked.
+        const declaresMoves = Object.keys(migration.moves ?? {}).length > 0;
+        if (!(onLists.refused && declaresMoves)) result = onLists;
+      }
+      if (result.refused) return outcome(result);
+      if (result.failed) {
+        if (!isAuthored) return outcome(result);
+        const onEmpty = attempt(() => {
+          for (const name of fencedTables(sql)) db.exec(`DELETE FROM ${quote(name)}`);
+        });
+        if (onEmpty.refused) return outcome(onEmpty);
+        // What stopped it on data is the message worth reading, not what stopped the retry.
+        if (onEmpty.failed) return outcome(result);
+        skipped.push(result.failed);
+        opts.onSkipped?.(result.failed);
+        continue;
       }
       if (!isAuthored) continue;
       passed += 1;
       declared.push(...declarationsOf(key, migration));
     }
   }
-  return { authored, passed, declared };
+  return outcome();
 }
+
+/** How one run of a migration ended: neither, when it ran and the fence passed it. */
+type Attempt = Pick<ReplayOutcome, 'refused' | 'failed'>;
 
 function declarationsOf(key: string, migration: SqlMigration): string[] {
   return [

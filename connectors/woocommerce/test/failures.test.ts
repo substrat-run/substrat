@@ -18,6 +18,7 @@ describe('woocommerce — how a failure on one record is judged (#3241)', () => 
     ['the store rate-limiting', new WooCommerceApiError('slow', 429), 'pass'],
     ["the store failing on the record's variations", new WooCommerceApiError('boom', 500), 'failing'],
     ['the app refusing the record (in process)', refusal(substratError('conflict', 'UNIQUE')), 'failing'],
+    ['the scope not active (in process)', refusal(substratError('conflict', 'scope not active', { reason: 'scope_not_active' })), 'pass'],
     ['the landing key gone (in process)', refusal(substratError('permission_denied', 'no')), 'pass'],
     ['an undeclared throw (in process)', new Error('oops'), 'failing'],
     ['the app refusing the record (hosted)', refusal(hop(400)), 'failing'],

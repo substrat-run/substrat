@@ -385,15 +385,21 @@ stored copies is an **operator-chosen window**
 ([#557](https://github.com/substrat-run/substrat/issues/557), the leg
 [#36](https://github.com/substrat-run/substrat/issues/36) left unmade):
 `SCOPE_BACKUP_RETENTION_DAYS` names how many days the sweep keeps a copy, and unset —
-the default — keeps every copy forever, the same opt-in posture as the reap windows.
-Dropping a copy is dropping the *only* recoverable form of a reaped scope's data, so the
-window is a deliberate choice, never a shipped TTL. (Erasure does not wait for it: #37
+the default — keeps a living app's copies for good, the same opt-in posture as the reap windows. (Erasure does not wait for it: #37
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
+`GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
+window allows removal on the next sweep. A null field means that window is unset. A null
+response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
 deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person
-took and no copy a reap left, whatever window is set or not set.
+took of a living app, whatever window is set or not set.
+**A deleted scope's copies are the other (K-84).** Every path that ends a scope (a scope or tenant reap, a fork's or
+preview's delete, the sweeps) files the same kind of end for each copy it has, 30 days on: the reap's own,
+a person's, and one cut off half-way. That comes after the wipe and before the directory row changes, so a refused
+delete ends nothing and a failed one is finished by asking again. A shorter operator window still wins.
+Nothing files an end for the copies of a scope deleted before this was built.
 Jurisdiction-pinned scopes are refused outright until a per-jurisdiction store exists
 (K-32), because the reap must not wipe what the platform may not legally copy.
 
@@ -687,7 +693,14 @@ The writes still recording their row as a separate step, after the mutation, are
   `recordOutsideConnectorRelease` (`uploadOutsideConnectorRelease`,
   `approveOutsideConnectorRelease`, `revokeOutsideConnectorRelease`, #2614) writes only the row,
   and the row is the whole record: the bytes it names are in an object store, and a release's live
-  approval is read back from the newest approval or revoke row naming its digest.
+  approval is read back from the newest approval or revoke row naming its digest. A normal revoke is
+  instead judged and written in one directory unit, refused while a live connection holds the release
+  or a delivery stamped with it is still owed (`revokeOutsideConnectorReleaseUnlessSelected`), and a
+  connection's move between releases (`selectOutsideConnectorRelease`) writes its digest and its row in
+  one unit. The provider's hold around a release (`beginOutsideConnectorStart`,
+  `endOutsideConnectorStart`, `settleOutsideConnectorDelivery`, `outsideConnectorStartsPending`) writes
+  no row: a start's lease and a delivery's stamp are fleet machinery, as the drain's own records are,
+  and each is deleted when its call returns or its delivery settles.
 - **Mutations outside the directory**, which no directory transaction reaches: the scope-node
   `assignRole`, `grant`, `grantToOrg` and `grantToSystem` (the tuple lives in the scope's
   store), `mintCapability`, and anything that lands in D1 or R2. These stay two writes.
@@ -746,6 +759,8 @@ Thin, over the above. In build order:
 5. Read-only history: the admin audit log; per-scope events via §5.4's admin-query RPC.
 6. Fleet view: per-app deployment versions, migration status, scopes-behind counts —
    the §5.4 "fleet questions never fan out" surface, answered from the directory index.
+   Migration status and scopes-behind are not there for a hosted app: nothing writes its
+   migrations to the directory (kernel-design §5.3).
 
 **The Data view and the SQL console refuse a scope the deployment does not hold
 ([#2563](https://github.com/substrat-run/substrat/issues/2563)).** Like the other introspection
@@ -802,8 +817,11 @@ tenant-facing surface (the dashboard's permissions view) display the declared su
 without a hardcoded copy. Deliberately *not* a mutable "current permissions" table (a
 second source of truth for a code-declared fact) and *not* a self-describe endpoint on
 running apps (a build-time fact should not be a runtime question). On an
-opaque-bundle push the registry is pusher-claimed exactly as the digest is
-(self-serve-deploy.md §3) — verified only under the controlled build.
+opaque-bundle push the registry is pusher-claimed (self-serve-deploy.md §3) — verified only
+under the controlled build. The digest is not: the control plane computes it from the registry it
+was sent and stores that one, so the digest a promote compares and the registry a review shows are
+of the same surface. A digest sent with another value is replaced, and the push answers a warning.
+A version published with no registry gets a digest no other version has, so its promote always asks.
 
 That leaves the console the **runtime half**, which the artifact structurally cannot cover:
 capability **grants** (per-principal, per-entity, minted with random ULIDs — only their
@@ -819,6 +837,57 @@ console adds is the surface for permission state that *only exists at runtime* �
 Plan §6 already lists the ops console as **build, internal first** — registry/tenant health,
 migration and reconciliation status, billing state, and consented, audited support
 impersonation. This is that line item.
+
+#### The assistant
+
+The console can answer a question about the fleet: a model reads this API through tools and
+answers from what it read (`POST /assistant/ask`, `packages/control-plane-api/src/assistant.ts`).
+It is the dashboard's Ask ([#2283](https://github.com/substrat-run/substrat/issues/2283)) with
+staff reach, and the reach is why its rules differ:
+
+- **It only reads, and its reads are opted in one at a time** (`ASSISTANT_READS`), where the
+  dashboard offers every declared GET. A dashboard read is bounded by the asker's team. A read here
+  is bounded by the roster alone, and this API serves credentials, exports, table rows and tenant
+  logs. A read the plane gains is not a tool until someone adds it.
+- **So is every field.** A read names the fields the model is shown, and only a string, a number, a
+  boolean or a list of strings can be named, so free-form JSON (an admin row's `before` and `after`)
+  does not compile. A field a record gains is not sent until it is named, and a test pins each list.
+- **A read runs as the person**, re-entering the API with their credential, so the route's guards
+  hold and its K-24 rows name them. A model's arguments only fill encoded segments and query values
+  of a path written in that file, so nothing a tenant's failure message talks a model into can
+  reach a route off the list.
+- **No word the model writes is stored.** K-24 keeps what a read was narrowed by, so a word copied out
+  of the question must never become a filter. An argument is an id, a number, a date or a word off a
+  closed list, or it is an app's slug, a provider or a cursor that an earlier read of the same
+  question returned as that. An error is logged by its kind, without its message.
+- **A list that may be missing something says so**, since a short or empty list is what makes a model
+  sure of something wrong. The answer itself says that more may follow, that it was cut, from when it
+  is whole (failures are kept 90 days, sweep runs 14), or that no read has shown the id it was narrowed
+  by to exist. What cannot be answered truthfully is not a read: a hosted app's migrations run in its
+  own deployment and are not in the directory, so the migration progress is left out. The person's
+  time zone goes with the question, and a time they name is read in it.
+- **It is a person's, not a token's**: the route takes a staff sign-in, as a store-driver release
+  does. Every question put to the model leaves an `assistantAsk` row (§4.6) first, and no row means
+  no model. A question over the daily limit reaches no model and leaves none. The row holds who
+  asked, the question's length, the number of turns and an id. It does not hold the question.
+- **A read that failed is said by the route, not by the model.** An answer with no read behind it, or
+  with a refused or failed one, carries a sentence the route wrote. When every read failed, the
+  model's text is not shown.
+
+One question makes at most 6 model calls that answer (one the provider failed is tried once more)
+and 12 reads of 12 KiB, and the model and its reads get at most 45 seconds. Its answer is at most
+1200 characters, without links. All staff together have 200 questions over a rolling 24 hours per
+environment (`AI_ASSISTANT_DAILY_LIMIT`), and a question that cannot be counted is refused. The
+cost is the platform's own, so it is on no tenant's ledger: each question put to the model writes
+one `assistant.usage` log line with the same id as its access row, its outcome, its reads, its
+tokens and its list price. A question that ran out of time has no token count.
+
+`AI_ASSISTANT` turns it on. It is on in TEST and off in production. Off, the route answers 501 and
+`GET /assistant/status` says so, which is what the console asks before it offers one. What the model
+is shown leaves the platform for Workers AI, which the privacy policy states
+(`apps/docs/privacy.md`, "AI in our operations console"). So a change to `ASSISTANT_READS`, or to
+where the assistant is on, is a change to that page. `AI_ASSISTANT_MODEL` may name another model
+Cloudflare runs itself (`cloudflare:@cf/…`), and nothing else.
 
 ### 4.6 The staff access log (K-24)
 
@@ -859,6 +928,19 @@ log is itself logged.
 pass (`method: summarizedReads`): the window, the count per method, and how many distinct
 tenants and scopes they named. They were about 95% of the log. Anyone else's read, in the same
 isolate or not, is still a row of its own.
+
+The pass builds more than one host: a scope's drain, the event drain's reach and the deployment
+resolvers each make their own. They share one summary (`AccessSummarySlot`, carried by the copy of
+the worker's env the pass runs on), so all of them land in the one row. A request, a kicked drain
+and a drain object run on the worker's own env, which carries none: their reads are a row each. So is
+a read made for a person (`on_behalf_of`), whoever makes it.
+
+The summary is in memory until its row is written, so a copy is kept in the object that holds the
+pass's claim: before the first read, then every 100 reads or 5 seconds. A pass that is killed leaves
+that copy, and a later pass writes its row, marked `unfinished: true`. Its counts are then the
+least the pass read, and `until` is when they were last kept. It is written once the pass can no
+longer be running (16 minutes after it began), so by the second pass after it at the latest. A
+process killed between writing the row and dropping the copy leaves two rows with the same `since`.
 
 `result_count` is what makes a row worth keeping. *"Called listScopes"* is navigation;
 *"enumerated 4,000 tenants"* is an incident, and only the count tells them apart.
@@ -1318,6 +1400,24 @@ active ──delete──▶ deleting ──(grace window / staff "reap now")─
   leaving it (an un-delete → `active`) clears it. **No data is reclaimed here** — the scopes are
   merely inert, and the tenant restores whole. Deliberately *not* eager: the tenant gate already
   makes the scopes fail closed, so archiving them on entry would only make the reversal harder.
+- **A team's owner starts it from the dashboard.** `POST /tenants/:t/delete` is the one lifecycle
+  move a tenant's own credential reaches: its own tenant, into `deleting`, and never back. A repeat
+  keeps the first `deletingAt`. The dashboard checks the owner and asks first, so a refusal or an outage
+  leaves the team as it was; a delete whose answer was lost is finished by repeating it. After that an event
+  written in the owner-checked transaction, and its executor (`apps/dashboard/src/team-deletion.ts`), carry
+  the rest until it lands. The sweeper's repeats start ten minutes
+  after the delete, so none lands while the request is still taking the apps offline. The dashboard also archives the team's apps
+  and unbinds their names, so an un-delete by staff brings back the tenant and its data, and the
+  apps, names and logins have to be restored by hand.
+- **A tenant that manages others is not deleted before them.** Managed tenants (D-80, `provisionedByTenant`)
+  sign in at their manager's auth-servers and are billed through it, so while one of them is `active` or
+  `suspended` the manager enters neither `deleting` nor `reaped`: a 409 that names them. The other way round is
+  refused too: no tenant is created or un-deleted under a `deleting` or `reaped` manager. Both are judged where
+  the directory writes, so staff routes, the sweep and a tenant created during the delete meet the same answer.
+  Moving managed tenants to another manager is not built.
+- **A deleting tenant does nothing new.** The router serves none of its hostnames. Its logins are
+  unlinked and are offered no workspace, and its push credentials are refused every write. The monthly
+  overage charge skips a month that began after `deletingAt`, unless the tenant pays for managed tenants.
 - **`reaped` is terminal.** Every scope is reaped (§4.4's storage wipe, per scope) and the
   tenant's PII/config directory rows — identities and identity pools, membership tuples, roles,
   entitlements, orgs — are cleared. The `tenants` row is **kept as a tombstone** (burned slug +

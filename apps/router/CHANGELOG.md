@@ -1,5 +1,263 @@
 # @substrat-run/router
 
+## 0.11.10
+
+### Patch Changes
+
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [df25a54]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [2192b57]
+- Updated dependencies [c8375c3]
+- Updated dependencies [ead517d]
+- Updated dependencies [2d94f66]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/contracts@0.275.0
+  - @substrat-run/adapter-cloudflare@0.284.0
+
+## 0.11.9
+
+### Patch Changes
+
+- Updated dependencies [65fe18a]
+  - @substrat-run/adapter-cloudflare@0.283.0
+
+## 0.11.8
+
+### Patch Changes
+
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/adapter-cloudflare@0.282.0
+
+## 0.11.7
+
+### Patch Changes
+
+- Updated dependencies [1b1c0b2]
+  - @substrat-run/adapter-cloudflare@0.281.0
+
+## 0.11.6
+
+### Patch Changes
+
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+  - @substrat-run/adapter-cloudflare@0.280.0
+
+## 0.11.5
+
+### Patch Changes
+
+- Updated dependencies [36d51d9]
+  - @substrat-run/adapter-cloudflare@0.279.0
+
+## 0.11.4
+
+### Patch Changes
+
+- Updated dependencies [435f2ce]
+- Updated dependencies [c580b71]
+  - @substrat-run/adapter-cloudflare@0.278.0
+  - @substrat-run/contracts@0.272.0
+
+## 0.11.3
+
+### Patch Changes
+
+- Updated dependencies [79e4d4a]
+- Updated dependencies [ca03b79]
+- Updated dependencies [8658819]
+  - @substrat-run/adapter-cloudflare@0.277.0
+  - @substrat-run/contracts@0.271.0
+
+## 0.11.2
+
+### Patch Changes
+
+- Updated dependencies [63567b2]
+- Updated dependencies [da1c432]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+  - @substrat-run/adapter-cloudflare@0.276.0
+
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [4e16fa6]
+- Updated dependencies [7c81c11]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+  - @substrat-run/adapter-cloudflare@0.275.0
+
+## 0.11.0
+
+### Minor Changes
+
+- 3035ad1: A dispatch to a first-party connector script can carry its attachments' bytes: `connectorCallFrame` writes the call and the bytes into one body and `readConnectorCallFrame` reads them back, refusing a document cut short. Nothing sends one yet.
+
+### Patch Changes
+
+- 8cac15a: The wire envelope has one version, `substrat-wire/2` (K-66, W9). The router and the control plane sign it whenever they sign, and the platform entry refuses a version 1 envelope as `malformed`. `WIRE_SIGN_VERSION` (both signers), `MCP_LINE_CALLER` (the router) and `WIRE_ENVELOPE_MIN` (the control plane) are no longer read; the MCP line's delivery always names its caller. An app whose entry predates version 2 is held at `dual` until it is pushed again. Removed from contracts' `wire-signing`: `WIRE_ENVELOPE_VERSIONS`, `WireEnvelopeVersion`, `WIRE_SIGNED_VERSION_DEFAULT`, `wireEnvelopeTag`, `wireEnvelopeMinOf`, `WIRE_ENVELOPE_MIN_VAR`, `v` on the claims and the signer's input, an expectation's `minVersion` and the refusal reason `version`; from control-plane-api: `platformWireVersionOf` and the signer's `version` setting. `version2-preflight` also holds on any envelope refused in the cutover window outside client noise, and on counts it cannot judge (absent, unread, sampled or cut short).
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [759f984]
+- Updated dependencies [9519812]
+- Updated dependencies [78e4587]
+- Updated dependencies [0abc9ce]
+- Updated dependencies [9da0245]
+- Updated dependencies [649ae2c]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [0789a64]
+- Updated dependencies [36b724a]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [61d6764]
+- Updated dependencies [3a5d040]
+- Updated dependencies [62b9d50]
+- Updated dependencies [2c3aed4]
+- Updated dependencies [1ae03c8]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+  - @substrat-run/adapter-cloudflare@0.274.0
+
+## 0.10.13
+
+### Patch Changes
+
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [5234ee7]
+- Updated dependencies [263da43]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/adapter-cloudflare@0.273.0
+
+## 0.10.12
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/adapter-cloudflare@0.272.0
+
+## 0.10.11
+
+### Patch Changes
+
+- Updated dependencies [cfb8a60]
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [03e79cf]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [26f948f]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [8be9e6c]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [fce5762]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+- Updated dependencies [3bcad30]
+  - @substrat-run/adapter-cloudflare@0.271.0
+  - @substrat-run/contracts@0.265.0
+
+## 0.10.10
+
+### Patch Changes
+
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [d6aa6cf]
+- Updated dependencies [3816de8]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [7f597c6]
+- Updated dependencies [119f85d]
+- Updated dependencies [4a254e8]
+- Updated dependencies [9a80216]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [ffc1fae]
+- Updated dependencies [72f95ec]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [cbe21a1]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/contracts@0.264.0
+  - @substrat-run/adapter-cloudflare@0.270.0
+
+## 0.10.9
+
+### Patch Changes
+
+- Updated dependencies [e7fa814]
+- Updated dependencies [39fbd5d]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/adapter-cloudflare@0.269.0
+  - @substrat-run/contracts@0.263.0
+
+## 0.10.8
+
+### Patch Changes
+
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/adapter-cloudflare@0.268.0
+  - @substrat-run/contracts@0.262.0
+
 ## 0.10.7
 
 ### Patch Changes

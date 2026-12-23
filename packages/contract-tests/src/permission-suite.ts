@@ -2261,6 +2261,20 @@ export function permissionContractSuite(
       expect(listed?.drainedAt).toBeNull();
     });
 
+    it('records a question to the console’s assistant, with no tenant and never its words', async () => {
+      const asker = platformActorId.parse(ulid());
+      const asked = { method: 'assistantAsk', tenantId: null, scopeId: null, resultCount: 0 } as const;
+      const params = { askId: ulid(), chars: 27, turns: 1 };
+      await host.admin.recordDelegatedRead(asker, { ...asked, params });
+      await expect(
+        host.admin.recordDelegatedRead(asker, { ...asked, params: { ...params, question: 'Which tenants failed today?' } as never }),
+      ).rejects.toThrow();
+      const rows = await host.admin.accessLog(staff, { actor: asker });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ actor: asker, ...asked });
+      expect(JSON.parse(rows[0]!.params!)).toEqual(params);
+    });
+
     it('records a DELEGATED read as the row the co-located branch would leave (#1357)', async () => {
       // A control plane that asked a vertical for a scope's data reports the read here,
       // and the row must be indistinguishable from one the co-located branch wrote:

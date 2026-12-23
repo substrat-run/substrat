@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withViewedBody } from './broker-dead-letters.js';
 import { environmentName } from './environments.js';
 import { instant, scopeId, tenantId } from './ids.js';
 
@@ -158,7 +159,7 @@ export function queueView(answer: unknown, content: boolean, environment?: strin
   const queue = brokerQueue.parse(withoutPageFields(answer));
   return {
     ...queue,
-    deliveries: content ? queue.deliveries : queue.deliveries.map(queuedWithoutContent),
+    deliveries: queue.deliveries.map((d) => (content ? withViewedBody(d) : queuedWithoutContent(d))),
     content,
     ...(environment ? { environment } : {}),
   };

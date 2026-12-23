@@ -44,6 +44,8 @@ export interface ReviewedVersion {
         discards?: Readonly<Record<string, string>>;
       }[]
     | null;
+  /** The Durable Object classes its manifest declares (`recordedStoreClasses`). Null = it recorded none. */
+  doClasses: readonly string[] | null;
 }
 
 /** A declaration record as sorted pairs, so key order never moves the digest. */
@@ -52,7 +54,8 @@ const pairs = (r: Readonly<Record<string, string>> | undefined): [string, string
 
 /**
  * Exactly what a review shows, and nothing else: each side's id, its two pushed digests (the
- * gate's own comparison) and its stored migrations with their declared moves and discards. A
+ * gate's own comparison), its stored migrations with their declared moves and discards, and the
+ * Durable Object classes it declares. A
  * version's admission, origin, label or deployment are left out, so changing them never turns a
  * current review stale.
  */
@@ -66,6 +69,7 @@ const sideOf = (v: ReviewedVersion | null) =>
         v.migrations === null
           ? null
           : v.migrations.map((m) => [m.moduleId, m.version, m.sql, pairs(m.moves), pairs(m.discards)]),
+        v.doClasses,
       ];
 
 /** Lowercase hex SHA-256 of a value's JSON. */
@@ -76,7 +80,7 @@ async function digestOf(value: unknown): Promise<string> {
 
 /** The digest of a review of `incoming` over `base` (null: nothing serves). Lowercase hex SHA-256. */
 export async function promoteReviewDigest(base: ReviewedVersion | null, incoming: ReviewedVersion): Promise<string> {
-  return digestOf(['promote-review/1', sideOf(base), sideOf(incoming)]);
+  return digestOf(['promote-review/2', sideOf(base), sideOf(incoming)]);
 }
 
 /**
@@ -90,7 +94,7 @@ export async function rebindReviewDigest(
   target: { vertical: string; version: ReviewedVersion },
 ): Promise<string> {
   return digestOf([
-    'rebind-review/1',
+    'rebind-review/2',
     base === null ? null : [base.vertical, sideOf(base.version)],
     [target.vertical, sideOf(target.version)],
   ]);
@@ -135,6 +139,18 @@ export function autoAdmittedProdRefusal(vertical: string, versionId: string): Er
   );
 }
 
+/**
+ * The refusal for moving a scope, a channel or the serving record onto a version whose archive script the
+ * archive-script retention marked (`bundle_pruned_at`): judged in the unit that moves it, so the retention's
+ * mark and the move serialize and nothing comes to name a script the retention is about to delete.
+ */
+export function bundlePrunedMoveRefusal(versionId: string, prunedAt: string): Error {
+  return substratError(
+    'conflict',
+    `refused: version ${versionId}'s archive script was deleted by the archive-script retention on ${prunedAt}; push the version again to serve it`,
+  );
+}
+
 /** The refusal for a promote that may move only an unlisted vertical's prod (`unlistedOnly`, #2565). */
 export function listedPromoteRefusal(): Error {
   return substratError('forbidden', 'promotion to prod is staff-only for a listed app');
@@ -153,7 +169,7 @@ export function promoteReviewRefusalOf(err: unknown): 'stale' | 'unbound' | null
  *
  * - A binding is always checked, whatever it acknowledges: the base it names must be the
  *   channel's, and the digest must be the one the stored rows give now.
- * - Without one, a permission or migration acknowledgement the gate is about to consume is
+ * - Without one, a copy waiver or a permission or migration acknowledgement the gate is about to consume is
  *   refused.
  *
  * The refusals carry neither the current base's digest nor anything to retry with: a client
@@ -172,6 +188,11 @@ export async function assertPromoteReviewCurrent(opts: {
 }): Promise<void> {
   const review: PromotionReviewBinding | undefined = opts.ack.review;
   if (review === undefined) {
+    if (opts.ack.withoutCopy) {
+      throw substratError('precondition_failed', 'Releasing without a safety copy requires a current review. Read the review again before waiving the copy.', {
+        reason: PROMOTE_REVIEW_REASONS.unbound,
+      });
+    }
     if ((opts.permissionsChange && opts.ack.permissionChange) || (opts.migrationsChange && opts.ack.migrationChange)) {
       throw substratError(
         'precondition_failed',

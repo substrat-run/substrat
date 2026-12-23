@@ -34,6 +34,11 @@ describe('localContractBindings', () => {
       ['todo', [{ callerScopeId: scope, vertical: 'notes', contracts: [PERSON, ACCESS] }]],
     ]);
     expect(notes).toEqual([]);
+    // D-89 (row 14 step 3-3): a use that takes personal data is named, as a hosted binding names it.
+    const taking = app('notes', { uses: { ...uses(PERSON, ACCESS), [ACCESS]: { ...uses(ACCESS)![ACCESS]!, personalData: true } }, plugin: true });
+    expect(localContractBindings([taking, app('todo', { offers: offers([PERSON, ACCESS]) })], scope).to.get('todo')).toEqual([
+      { callerScopeId: scope, vertical: 'notes', contracts: [PERSON, ACCESS], personal: [ACCESS] },
+    ]);
   });
 
   it("gives a plugin one host, the first served that fits every use, and an app each use's own", () => {
@@ -47,6 +52,18 @@ describe('localContractBindings', () => {
     const { to, notes } = boundTo([app('crm', { uses: uses(PERSON, ACCESS) }), person, both]);
     expect(to).toEqual({ crm: [], people: [`crm: ${PERSON}`], todo: [`crm: ${ACCESS}`] });
     expect(notes).toEqual([`crm: ${PERSON} could be bound to people or todo; bound to people, served first`]);
+  });
+
+  // D-89 Q2: a use a dependency entry names binds to that app alone, as a hosted install binds it.
+  it('binds a use its dependencies name to that app alone, and to no other app when that one is not served', () => {
+    const person = app('people', { offers: offers([PERSON]) });
+    const both = app('todo', { offers: offers([PERSON, ACCESS]) });
+    const crm = (named: string) => ({ ...app('crm', { uses: uses(PERSON, ACCESS) }), usedWith: { [PERSON]: named } });
+    expect(boundTo([crm('todo'), person, both])).toEqual({ to: { crm: [], people: [], todo: [`crm: ${PERSON} ${ACCESS}`] }, notes: [] });
+    expect(boundTo([crm('wiki'), person, both])).toEqual({
+      to: { crm: [], people: [], todo: [`crm: ${ACCESS}`] },
+      notes: [`crm: not bound for ${PERSON}: its dependency uses it with wiki, which is not served here or does not offer it`],
+    });
   });
 
   it.each([

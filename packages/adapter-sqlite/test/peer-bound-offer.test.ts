@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { errorCodeOf, platformActorId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
+import { errorCodeOf, platformActorId, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
 import { boundMarker, PERSON_CONTRACT_OFFER, seatScopeTuple, ulid } from '@substrat-run/kernel';
-import { peerMod } from '@substrat-run/contract-tests';
+import { heldVersion, PEER_CALLER, PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 import { assertLiveCaller } from '../src/vertical-broker.js';
 
@@ -187,6 +187,73 @@ describe("the directory's contract binding seats the target (pure adapter, app c
   });
 });
 
+// D-89 (row 14 step 3-3, option A): an offered answer's personal fields reach a bound app only where
+// its running use takes personal data, as the directory's binding delivers it to this install.
+describe("an offer's personal fields, to a bound app (pure adapter, D-89)", () => {
+  it('are withheld from a use that takes none, on its own call and a person\'s through it, read alone or together, and reach it once its use does', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-personal-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const CONTRACT = '@acme/board.notes@1';
+    const BOARD = 'acme/board';
+    const NOTES = 'acme/notes';
+    const read = peerMod.manifest.permissions[0]!.key;
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule({
+      ...peerMod,
+      manifest: {
+        ...peerMod.manifest,
+        peers: undefined,
+        offers: [{ contract: CONTRACT, operations: ['peer/off-list'], permissions: [read], personal: [{ operation: 'peer/off-list', fields: ['reached'] }] }],
+      },
+    });
+    const install = async (vertical: string) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+      await host.admin.activateScope(staff, t, s);
+      return s;
+    };
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'peer-personal', name: 'Peer personal' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      await host.admin.registerVertical(staff, { slug: NOTES, name: 'Notes', source: 'cli' });
+      const alice = principalId.parse(ulid());
+      await host.admin.defineRole(staff, t, { key: 'reader', permissions: [read], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+      const board = await install(BOARD);
+      const notes: VerticalCaller = { vertical: NOTES, scope: await install(NOTES) };
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, board, [CONTRACT]);
+      const asked = async () => {
+        const forAlice = await host.getScope(alice, t, board, { delegation: { actor: 'client-notes', scope: [read], via: notes } });
+        const [together] = await forAlice.readTogether!([{ id: 'r', operation: 'peer/off-list' }]);
+        return [
+          await (await host.getVerticalScope(notes, t, board)).invoke('peer/off-list'),
+          await forAlice.invoke('peer/off-list'),
+          together && 'result' in together ? together.result : together,
+        ];
+      };
+      expect(await asked()).toEqual([{}, {}, {}]);
+
+      // Its running version's use takes personal data, and the binding is delivered again.
+      const id = ulid();
+      await host.admin.publishVersion(staff, await heldVersion({
+        id, verticalSlug: NOTES, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+        manifestJson: JSON.stringify({
+          version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          registry: { permissions: [], roles: [], entityGrants: [], uses: [{ contract: CONTRACT, as: 'app', personalData: true }] },
+        }),
+      }));
+      await host.admin.admitVersion(staff, id);
+      await host.admin.bindScopeVersion(staff, t, notes.scope, id);
+      await host.provisionScope(staff, { tenantId: t, scopeId: board, vertical: BOARD });
+      expect(await asked()).toEqual([{ reached: true }, { reached: true }, { reached: true }]);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('a person question from the app serving a call of this install (pure adapter, D-96 #3436)', () => {
   it('is admitted unbound to the person offer alone, holding its keys for the call; asked plainly, or of another offer, it is refused', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-asks-'));
@@ -221,6 +288,119 @@ describe('a person question from the app serving a call of this install (pure ad
       expect(await outcome(other, asks, 'peer/list')).toBe('forbidden');
     } finally {
       await other.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // D-89 (row 14): a key delegated through a contract counts for a person's call only from an install bound for it.
+  it('counts a key delegated through a contract only for a call from an install bound for it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-delegated-bound-'));
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule(peerMod);
+    try {
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      const s = scopeId.parse(ulid());
+      const board = scopeId.parse(ulid());
+      const alice = principalId.parse(ulid());
+      const READ = peerMod.manifest.permissions.find((p) => p.key === 'peer:read')!.key;
+      await host.admin.createTenant(staff, { id: t, slug: 'peer-delegated', name: 'Peer delegated' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      await host.admin.defineRole(staff, t, { key: 'reader', permissions: [READ], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+      for (const [id, vertical] of [[s, 'board'], [board, PEER_CALLER]] as const) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+      }
+      // The board room is a declared peer, so its call is admitted whatever is bound: only the ceiling moves.
+      const asPerson = (via: VerticalCaller, idempotencyKey?: string) =>
+        host
+          .getScope(alice, t, s, { delegation: { actor: 'client-board', scope: [], via, bound: [{ contract: PEER_OFFERED_CONTRACT, keys: [READ] }] } })
+          .then((stub) => stub.invoke('peer/list', undefined, idempotencyKey ? { idempotencyKey } : {}))
+          .then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('permission_denied');
+      await host.admin.setPeerBinding(staff, t, board, 'board', s, [PEER_OFFERED_CONTRACT]);
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('admitted');
+      expect(await asPerson({ vertical: PEER_CALLER, scope: scopeId.parse(ulid()) })).toBe('permission_denied');
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board }, 'key-1')).toBe('admitted');
+      // Still the same install, no longer bound for the contract: a replay runs no check, so the answer
+      // recorded while the binding held is out of reach once it ends.
+      await host.admin.setPeerBinding(staff, t, board, 'board', s, []);
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board }, 'key-1')).toBe('permission_denied');
+      await host.admin.setPeerBinding(staff, t, board, 'board', null);
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('permission_denied');
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// #4631: an install bound while a `peers` entry folded its pinned name to the bare slug keeps that
+// name once a version drops the entry: its markers, its keys and its switch were all written under it.
+describe('a bound install named by its binding once no `peers` entry names it (pure adapter, #4631)', () => {
+  it('is admitted under the name its markers carry, its switch still holds, and a reconcile keeps the name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-bound-name-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const READ = peerMod.manifest.permissions.find((p) => p.key === 'peer:read')!.key;
+    // Neither spelling is in `peerMod`'s `peers`: the entry naming `notes` is the dropped one.
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule(peerMod);
+    const refusal = (p: Promise<unknown>) => p.then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      const install = async (vertical: string) => {
+        const id = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+        return id;
+      };
+      const s = await install('board');
+      const notes: VerticalCaller = { vertical: 'acme/notes', scope: await install('acme/notes') };
+      const lists = (caller: VerticalCaller) => refusal(host.getVerticalScope(caller, t, s).then((v) => v.invoke('peer/list')));
+      expect(await lists(notes)).toBe('forbidden');
+
+      // What the earlier version's binding wrote: the marker and the seated key under the bare slug.
+      const db = new Database(join(dir, `${t}__${s}.sqlite`));
+      const marker = boundMarker({ vertical: 'notes', contract: PEER_OFFERED_CONTRACT, callerScopeId: notes.scope });
+      for (const seat of [marker, { subject: marker.subject, relation: `granted:${READ}`, object: `scope:${s}` }]) {
+        const st = seatScopeTuple(seat.subject, seat.relation, seat.object, null);
+        db.prepare(st.sql).run(...st.params);
+      }
+      db.close();
+
+      expect(await lists(notes)).toBe('admitted');
+      expect(await refusal(host.getVerticalScope(notes, t, s).then((v) => v.invoke('peer/note', { body: 'x' })))).toBe('forbidden');
+      expect(await lists({ vertical: notes.vertical, scope: scopeId.parse(ulid()) })).toBe('forbidden');
+
+      // A person's call through the install counts the keys its binding delegates, read under the same name.
+      const alice = principalId.parse(ulid());
+      await host.admin.defineRole(staff, t, { key: 'reader', permissions: [READ], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+      const delegated = { actor: 'client-notes', scope: [], via: notes, bound: [{ contract: PEER_OFFERED_CONTRACT, keys: [READ] }] };
+      expect(await refusal(host.getScope(alice, t, s, { delegation: delegated }).then((stub) => stub.invoke('peer/list')))).toBe('admitted');
+
+      // An operator's switch-off is recorded under the same name, so it still applies.
+      const node = { tenantId: t, scopeId: s };
+      await host.admin.revokeFromPeer(staff, { vertical: 'notes', node, reason: 'incident' });
+      expect(await lists(notes)).toBe('forbidden');
+      await host.admin.restoreToPeer(staff, { vertical: 'notes', node, reason: 'resolved' });
+      expect(await lists(notes)).toBe('admitted');
+
+      // The directory's reconcile names the install by its registered spelling, and writes under the recorded name.
+      await host.admin.setPeerBinding(staff, t, notes.scope, 'board', s, [PEER_OFFERED_CONTRACT]);
+      const check = new Database(join(dir, `${t}__${s}.sqlite`), { readonly: true });
+      const live = check
+        .prepare(`SELECT subject FROM _substrat_tuples WHERE relation = ? AND revoked_at IS NULL`)
+        .all(marker.relation) as { subject: string }[];
+      check.close();
+      expect(live).toEqual([{ subject: 'vertical:notes' }]);
+      await host.admin.revokeFromPeer(staff, { vertical: 'notes', node, reason: 'incident' });
+      expect(await lists(notes)).toBe('forbidden');
+    } finally {
+      await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

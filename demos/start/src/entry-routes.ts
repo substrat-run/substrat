@@ -20,6 +20,7 @@ import type { Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { errorCodeOf, substratError, type EntityRef } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
+import { kickFlags } from '@substrat-run/vertical-host';
 import { createModelHost } from '@substrat-run/vertical-host/model';
 import type { EntryRoutes, Env } from './worker.generated.js';
 import { assistentTur, DygnstakNatt } from './assistent.js';
@@ -57,7 +58,8 @@ async function lasJson(c: C): Promise<Record<string, unknown>> {
 export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub, nodeFor, grantDeclaredShape }: EntryRoutes): void {
   /** A stub acting as one of the service accounts, or 503 before the scope's provision minted it. */
   const som = async (c: C, role: ServiceRole): Promise<ScopeStub> => {
-    const service = await door.service(c, role);
+    // The flags ask the platform to collect what the request queued (a model call's usage line) now.
+    const service = await door.service(c, role, kickFlags((name, value) => c.header(name, value)));
     if (!service) throw substratError('unavailable', `the ${role} account is not provisioned yet`);
     return service.scope;
   };

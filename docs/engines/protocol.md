@@ -228,7 +228,7 @@ stayed glue, on purpose.
 ### Pole 2 — manifest-declared (milestone C, shipped)
 
 A module's **manifest** declares an unconditional pre-condition on an operation; another
-module **contributes** the named predicate. Handlebar (`demos/handlebar`):
+module **contributes** the named predicate. Handlebar (`demos/handlebar`, since removed):
 
 ```ts
 // manifest (the vertical — the layer that owns "what is mandatory when")

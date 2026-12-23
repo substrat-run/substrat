@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUTO_ADMISSION_NOTE } from '@substrat-run/contracts';
+import { AUTO_ADMISSION_NOTE, PLATFORM_BUILD_ADMISSION_NOTE } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import {
   admissionLabel,
@@ -9,6 +9,7 @@ import {
   canReprovision,
   reprovisionedDetail,
   effectiveAdmission,
+  migrationSummary,
   type EffectiveStatus,
 } from '../src/lib/fleet';
 
@@ -137,6 +138,8 @@ describe('admission — admitted is not the same as vouched for', () => {
     expect(effectiveAdmission(version('admitted', AUTO_ADMISSION_NOTE))).toBe('auto-admitted');
     // A staff admit CLEARS the note — that cleared note is the whole record of the vouch.
     expect(effectiveAdmission(version('admitted', null))).toBe('admitted');
+    // Owner decision 2026-12-21: a platform build is admitted and listable, and still read by nobody.
+    expect(effectiveAdmission(version('admitted', PLATFORM_BUILD_ADMISSION_NOTE))).toBe('platform-built');
   });
 
   it('leaves pending and rejected alone, note or no note', () => {
@@ -153,6 +156,7 @@ describe('admission — admitted is not the same as vouched for', () => {
     // button whose only outcome is nothing or a 409 — the same defect fleet's
     // `availableActions` suite exists to prevent.
     expect(awaitingStaffVouch(version('admitted', AUTO_ADMISSION_NOTE))).toBe(true);
+    expect(awaitingStaffVouch(version('admitted', PLATFORM_BUILD_ADMISSION_NOTE))).toBe(true);
     expect(awaitingStaffVouch(version('admitted', null))).toBe(false);
     expect(awaitingStaffVouch(version('pending'))).toBe(false);
     expect(awaitingStaffVouch(version('rejected', 'no'))).toBe(false);
@@ -187,3 +191,34 @@ describe('reprovisionedDetail (#2263)', () => {
     expect(reprovisionedDetail('acme', { owner: 'p-1' })).toMatch(/entitlements, identity links and the app's own provision hook re-delivered/);
   });
 });
+
+describe('migrationSummary', () => {
+  const known = { known: true, versionId: '01V', version: '1.4.0', applied: 1, total: 3, missing: [{ moduleId: 'm', version: '2' }] } as const;
+
+  it('shows the measured count, and names what is missing', () => {
+    expect(migrationSummary('0', { ...known, missing: [...known.missing] })).toMatchObject({
+      row: { label: 'Migrations', value: '1 of 3 applied · 1.4.0' },
+      missing: [{ moduleId: 'm', version: '2' }],
+      unknown: null,
+    });
+    // A measured answer wins over the directory's count.
+    expect(migrationSummary('7', { ...known, missing: [] }).row).toEqual({ label: 'Migrations', value: '1 of 3 applied · 1.4.0' });
+  });
+
+  it('says unknown, with why, when nothing establishes a count', () => {
+    expect(migrationSummary('0', { known: false, reason: 'app-no-answer' })).toMatchObject({
+      row: { label: 'Migrations', value: 'Unknown' },
+      unknown: 'the app did not answer in time',
+    });
+    expect(migrationSummary('0', 'unanswered').unknown).toBe('the control plane did not answer');
+    expect(migrationSummary('0', 'loading')).toMatchObject({ row: { value: 'Asking the app…' }, unknown: null });
+    expect(migrationSummary('0', null)).toMatchObject({ row: null, unknown: null });
+  });
+
+  it('keeps a count the directory holds when there is no measured one', () => {
+    for (const reading of [null, 'loading', 'unanswered', { known: false, reason: 'no-deployment' } as const] as const) {
+      expect(migrationSummary('3', reading)).toMatchObject({ row: { label: 'Schema', value: '3' }, unknown: null });
+    }
+  });
+});
+

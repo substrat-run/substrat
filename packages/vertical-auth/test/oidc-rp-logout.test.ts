@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
-import { LOGOUT_HINT_COOKIE, LOGOUT_RETURN_COOKIE, SESSION_COOKIE, FLOW_COOKIE, mintSession } from '@substrat-run/oidc-rp';
+import { LOGOUT_HINT_COOKIE, LOGOUT_RETURN_COOKIE, SESSION_COOKIE, FLOW_COOKIE, SIGNED_OUT_COOKIE, mintSession } from '@substrat-run/oidc-rp';
 import { oidcRpAuthProvider, type OidcRpConfig } from '../src/oidc-rp-provider.js';
 import type { RefreshEntry, RefreshStore } from '../src/session-refresh.js';
+import type { EndedSessions } from '../src/ended-sessions.js';
 
 /**
  * RP-initiated logout through the hosted-vertical provider — the same question
@@ -27,6 +28,10 @@ let cfg: OidcRpConfig;
 let endSessionEndpoint: string | null;
 /** The refresh token this test's issuer hands back with the code, or null for none. */
 let refreshToken: string | null;
+/** The issuer's session the next sign-in is made from: its ID token's `sid`. */
+let issuerSid: string;
+/** The status this test's issuer answers its keys with. */
+let keysStatus: number;
 
 let privateKey: CryptoKey;
 let jwks: { keys: object[] };
@@ -49,6 +54,8 @@ beforeEach(() => {
   };
   endSessionEndpoint = `${ISSUER}/api/auth/oauth2/end-session`;
   refreshToken = null;
+  issuerSid = 's-1';
+  keysStatus = 200;
 
   vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -61,10 +68,10 @@ beforeEach(() => {
         ...(endSessionEndpoint ? { end_session_endpoint: endSessionEndpoint } : {}),
       });
     }
-    if (url === `${ISSUER}/jwks`) return Response.json(jwks);
+    if (url === `${ISSUER}/jwks`) return keysStatus === 200 ? Response.json(jwks) : new Response('', { status: keysStatus });
     if (url === `${ISSUER}/token`) {
       const nonce = new URLSearchParams(String(init?.body)).get('__nonce');
-      const idToken = await new SignJWT({ nonce, sub: 'u-1', email: 'a@example.test', sid: 's-1' })
+      const idToken = await new SignJWT({ nonce, sub: 'u-1', email: 'a@example.test', sid: issuerSid })
         .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
         .setIssuer(ISSUER)
         .setAudience(cfg.clientId)
@@ -102,8 +109,8 @@ const named = (res: Response, name: string): string[] => setCookies(res).filter(
  * the callback. The nonce rides to the stubbed token endpoint through a spare form field
  * so the signed ID token can echo back the one the library itself minted.
  */
-async function signIn(provider: ReturnType<typeof oidcRpAuthProvider>): Promise<Response> {
-  const login = await provider.handle(new Request(`${APP}/api/auth/login`));
+async function signIn(provider: ReturnType<typeof oidcRpAuthProvider>, held = ''): Promise<Response> {
+  const login = await provider.handle(new Request(`${APP}/api/auth/login`, { headers: { cookie: held } }));
   const flow = cookiesOf(login).get(FLOW_COOKIE)!;
   const authorize = new URL(login.headers.get('location')!);
   const nonce = authorize.searchParams.get('nonce')!;
@@ -119,9 +126,11 @@ async function signIn(provider: ReturnType<typeof oidcRpAuthProvider>): Promise<
 
   const back = await provider.handle(
     new Request(`${APP}/api/auth/callback?code=c-1&state=${authorize.searchParams.get('state')}`, {
-      headers: { cookie: `${FLOW_COOKIE}=${encodeURIComponent(flow)}` },
+      headers: { cookie: `${FLOW_COOKIE}=${encodeURIComponent(flow)}; ${held}` },
     }),
   );
+  // The nonce is this round's alone: the next sign-in of the same test brings its own.
+  vi.stubGlobal('fetch', original);
   expect(back.status).toBe(302);
   return back;
 }
@@ -369,6 +378,43 @@ describe('federated logout', () => {
   });
 });
 
+describe('the sign-in after a sign-out', () => {
+  const MARKED = `${SIGNED_OUT_COOKIE}=1`;
+  const promptOf = async (cookie: string, query = ''): Promise<string | null> => {
+    const res = await oidcRpAuthProvider(cfg).handle(new Request(`${APP}/api/auth/login${query}`, { headers: { cookie } }));
+    return new URL(res.headers.get('location')!).searchParams.get('prompt');
+  };
+
+  it('asks which account after either logout, and nothing of a first sign-in', async () => {
+    for (const query of ['', '?federated']) {
+      const out = await oidcRpAuthProvider(cfg).handle(new Request(`${APP}/api/auth/logout${query}`));
+      expect(named(out, SIGNED_OUT_COOKIE)).toEqual([`${SIGNED_OUT_COOKIE}=1; Path=/; Max-Age=600; SameSite=Lax; Secure`]);
+    }
+    expect(await promptOf(MARKED)).toBe('select_account');
+    expect(await promptOf(MARKED, '?prompt=login')).toBe('login');
+    expect(await promptOf('')).toBeNull();
+  });
+
+  it('is over once somebody has signed in, on every surface the session is shared with', async () => {
+    const DOMAIN = 'global.substrat.test';
+    cfg = { ...cfg, cookieDomain: DOMAIN };
+    const provider = oidcRpAuthProvider(cfg);
+    const out = await provider.handle(new Request(`${APP}/api/auth/logout`));
+    expect(named(out, SIGNED_OUT_COOKIE)).toEqual([expect.stringContaining(`Domain=${DOMAIN}`)]);
+    const cleared = named(await signIn(provider, MARKED), SIGNED_OUT_COOKIE);
+    expect(cleared).toEqual([expect.stringMatching(/Max-Age=0;.*Domain=global\.substrat\.test/)]);
+    expect(named(await signIn(provider), SIGNED_OUT_COOKIE)).toEqual([]);
+  });
+
+  it.each([
+    ['access_denied', 0],
+    ['account_selection_required', 1],
+  ])('after a callback with error=%s writes %i clears', async (error, clears) => {
+    const back = await oidcRpAuthProvider(cfg).handle(new Request(`${APP}/api/auth/callback?error=${error}`, { headers: { cookie: MARKED } }));
+    expect(named(back, SIGNED_OUT_COOKIE)).toHaveLength(clears);
+  });
+});
+
 /**
  * #3145: a seeded preview's issuer is the control plane's persona issuer, and the studio shows the
  * preview in a cross-site frame, where a Lax or Strict cookie is never sent. Every cookie the login
@@ -390,8 +436,9 @@ describe('a persona issuer (seeded preview)', () => {
       ...named(back, LOGOUT_HINT_COOKIE),
       ...named(out, SESSION_COOKIE),
       ...named(out, LOGOUT_HINT_COOKIE),
+      ...named(out, SIGNED_OUT_COOKIE),
     ];
-    expect(written).toHaveLength(6);
+    expect(written).toHaveLength(7);
     for (const header of written) expect(header).toMatch(/; SameSite=None; Secure; Partitioned$/);
   });
 });
@@ -474,5 +521,91 @@ describe('keeping a refresh token', () => {
     // And its logout touches nothing it does not have.
     const out = await oidcRpAuthProvider({ ...cfg, refreshStore: store }).handle(new Request(`${APP}/api/auth/logout`, { headers: { cookie: old } }));
     expect(out.status).toBe(302);
+  });
+});
+
+/** The issuer tells this app a session ended there (OIDC Back-Channel Logout 1.0). */
+describe('a logout the issuer posts', () => {
+  const PATH = `${APP}/api/auth/backchannel-logout`;
+  /** Ends exactly the sessions named by a recorded `sid`, or by a recorded `sub`. */
+  const recorder = () => {
+    const seen: Parameters<EndedSessions['record']>[0][] = [];
+    const endedSessions: EndedSessions = {
+      record: async (token) => void seen.push(token),
+      endedBy: async (s) => seen.filter((t) => (t.sid ? t.sid === s.issuerSid : t.sub === s.sub)).map((t) => t.issuer),
+    };
+    return { seen, endedSessions };
+  };
+  const logoutToken = (claims: Record<string, unknown>) => {
+    const iat = Math.floor(Date.now() / 1000);
+    return new SignJWT({ events: { 'http://schemas.openid.net/event/backchannel-logout': {} }, iat, exp: iat + 120, jti: 'j-1', ...claims })
+      .setProtectedHeader({ alg: 'RS256', kid: 'k1', typ: 'logout+jwt' })
+      .setIssuer(ISSUER)
+      .setAudience(cfg.clientId)
+      .sign(privateKey);
+  };
+  const post = (provider: ReturnType<typeof oidcRpAuthProvider>, ...tokens: string[]) =>
+    provider.handle(new Request(PATH, { method: 'POST', body: new URLSearchParams(tokens.map((t) => ['logout_token', t])) }));
+  const headersOf = (back: Response) => new Headers({ cookie: `${SESSION_COOKIE}=${encodeURIComponent(cookiesOf(back).get(SESSION_COOKIE)!)}` });
+  /** The same person, signed in from two sessions at the issuer. */
+  const twoDevices = async (provider: ReturnType<typeof oidcRpAuthProvider>) => {
+    const laptop = headersOf(await signIn(provider));
+    issuerSid = 's-2';
+    return { laptop, phone: headersOf(await signIn(provider)) };
+  };
+
+  it.each([
+    ['one session', { sub: 'u-1', sid: 's-1' }, [undefined, 'u-1']],
+    ['every session of the person', { sub: 'u-1' }, [undefined, undefined]],
+  ])('ends %s, and forgets the refresh token of a session it ended', async (_name, claims, after) => {
+    const rows = new Map<string, RefreshEntry>();
+    const refreshStore: RefreshStore = {
+      put: async (sid, entry) => void rows.set(sid, entry),
+      get: async (sid) => rows.get(sid) ?? null,
+      delete: async (sid) => void rows.delete(sid),
+    };
+    refreshToken = 'rt-secret';
+    const { endedSessions } = recorder();
+    const provider = oidcRpAuthProvider({ ...cfg, endedSessions, refreshStore });
+    const { laptop, phone } = await twoDevices(provider);
+    const subs = async () => [(await provider.resolve(laptop))?.sub, (await provider.resolve(phone))?.sub];
+    expect(await subs()).toEqual(['u-1', 'u-1']);
+
+    const res = await post(provider, await logoutToken(claims));
+    expect([res.status, res.headers.get('cache-control'), await res.text()]).toEqual([200, 'no-store', '']);
+    expect(await subs()).toEqual(after);
+    expect(rows.size).toBe(after.filter(Boolean).length);
+  });
+
+  it.each<[string, () => Promise<string[]>]>([
+    ['no token', async () => []],
+    ['two tokens', async () => [await logoutToken({ sub: 'u-1' }), await logoutToken({ sub: 'u-2' })]],
+    ['a token that is not one', async () => ['nonsense']],
+    ['a token naming nobody', async () => [await logoutToken({})]],
+  ])('refuses %s with a 400 and records nothing', async (_name, tokens) => {
+    const { seen, endedSessions } = recorder();
+    const res = await post(oidcRpAuthProvider({ ...cfg, endedSessions }), ...(await tokens()));
+    expect([res.status, res.headers.get('cache-control')]).toEqual([400, 'no-store']);
+    expect(await res.json()).toMatchObject({ status: 400, error: 'invalid_request' });
+    expect(seen).toEqual([]);
+  });
+
+  it('answers 503, not a refusal, while the issuer\'s keys cannot be read', async () => {
+    keysStatus = 500;
+    const { seen, endedSessions } = recorder();
+    expect((await post(oidcRpAuthProvider({ ...cfg, endedSessions }), await logoutToken({ sub: 'u-1' }))).status).toBe(503);
+    expect(seen).toEqual([]);
+  });
+
+  it('asks for it again when it could not be recorded', async () => {
+    const endedSessions: EndedSessions = { ...recorder().endedSessions, record: async () => { throw new Error('storage'); } };
+    const res = await post(oidcRpAuthProvider({ ...cfg, endedSessions }), await logoutToken({ sub: 'u-1' }));
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain('storage');
+  });
+
+  it('has no address on an app that records none, nor for a GET', async () => {
+    expect((await post(oidcRpAuthProvider(cfg), await logoutToken({ sub: 'u-1' }))).status).toBe(404);
+    expect((await oidcRpAuthProvider({ ...cfg, endedSessions: recorder().endedSessions }).handle(new Request(PATH))).status).toBe(404);
   });
 });

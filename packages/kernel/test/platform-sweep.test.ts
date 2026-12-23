@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { platformActorId, connectionId, importsOfManifestJson, scopeId, substratError, tenantId } from '@substrat-run/contracts';
+import { platformActorId, connectionId, importsOfManifestJson, instant, scopeId, substratError, tenantId } from '@substrat-run/contracts';
 import type { MigrationFailure, MigrationStraggler, Scope, Tenant } from '@substrat-run/contracts';
 import {
   installReconciled,
@@ -910,6 +910,22 @@ describe('runPlatformSweep', () => {
     expect(report.platformRequestTotals.done).toBe(1); // the other scope still drained
   });
 
+  it('a drain that throws ScopeNotHeld is standing: named apart from the errors, never a storage read (#4140)', async () => {
+    const scopes = [{ id: sid(), tenantId: T }, { id: sid(), tenantId: T }];
+    const report = await runPlatformSweep(fakeHost({ scopes }), {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      drainPlatformRequestsFn: async (_t, s) => {
+        if (s === scopes[0]!.id) throw new ScopeNotHeld('the scope is not held here');
+        return { drained: 1, done: 1, failed: 0, pending: 0, attempted: [] };
+      },
+    });
+    expect(report.platformRequestNotHeld).toEqual([{ tenantId: T, scopeId: scopes[0]!.id }]);
+    expect(report.errors).toEqual([]);
+    expect(report.platformRequestTotals).toMatchObject({ done: 1, unreachable: 0 });
+  });
+
   it('counts a scope whose drain reached no deployment as unreachable (#1840)', async () => {
     const scopes = [{ id: sid(), tenantId: T }, { id: sid(), tenantId: T }];
     const report = await runPlatformSweep(fakeHost({ scopes }), {
@@ -1327,6 +1343,29 @@ describe('runPlatformSweep — migration reconciliation (§5.3, #49)', () => {
     });
     expect(report.migrations?.summary).toBe('release 3: 3/4 migrated, 0 pending, 1 failed');
     expect(report.errors).toEqual([]);
+  });
+
+  // A frontier of 0 is the hosted control plane, or a host whose modules declare only derived
+  // migrations: the figures would call every scope migrated, and the retry is still owed.
+  it('a host with no frontier reports no figures, and still retries a recorded failure', async () => {
+    const attempted: string[] = [];
+    const failed = row({
+      schemaVersion: '0',
+      migrationFailure: { version: 'search/1', error: 'boom', attempts: 1, lastAttemptAt: instant.parse('2020-01-01T00:00:00.000Z') },
+    });
+    const host = migHost({
+      frontier: 0,
+      scopes: [row({ schemaVersion: '0' }), failed],
+      migrateScope: async (_t, s) => {
+        attempted.push(s);
+        return { status: 'noop' };
+      },
+    });
+
+    const report = await run(host);
+
+    expect(report.migrations).toBeNull();
+    expect(attempted).toEqual([failed.id]);
   });
 
   it('failure is per-scope: one refusing scope neither sinks the pass nor blocks the rest', async () => {
@@ -2067,7 +2106,9 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
   ): ScopeHost {
     return {
       admin: {
-        listTenants: async () => tenants,
+        // No tenant here manages another.
+        listTenants: async (_a: unknown, filter?: { provisionedByTenant?: string }) =>
+          filter?.provisionedByTenant ? [] : tenants,
         listScopes: async (_a: unknown, filter?: { tenantId?: string }) =>
           filter?.tenantId ? (scopesByTenant[filter.tenantId] ?? []) : [],
         listConnections: async () => [],
@@ -2366,11 +2407,11 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     ...over,
   });
 
-  function eventHost(scope: ReturnType<typeof sid>, read: () => Read) {
+  function eventHost(scope: ReturnType<typeof sid>, read: () => Read, record: object = {}) {
     const shipped: unknown[][] = [];
     const marked: string[][] = [];
     const admin = {
-      listScopes: async () => [{ id: scope, tenantId: T, status: 'active' }],
+      listScopes: async () => [{ id: scope, tenantId: T, status: 'active', ...record }],
       listConnections: async () => [],
       readUndrainedEvents: async () => read(),
       markEventsDrained: async (_a: unknown, _t: unknown, _s: unknown, ids: string[]) => {
@@ -2677,6 +2718,18 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     }
     expect(h.shipped).toEqual([]);
     expect(h.marked).toEqual([]);
+  });
+
+  it('marks a not-held fork that carries an expiry, and neither a kept fork nor an expiring preview (#4136)', async () => {
+    const scope = sid();
+    const expiresAt = '2027-01-01T00:00:00.000Z';
+    const marked = async (record: object) => {
+      const h = eventHost(scope, () => { throw new ScopeNotHeld('the scope is not held here'); }, record);
+      return (await sweep(h)).eventDrain!.notHeld;
+    };
+    expect(await marked({ forkedFrom: sid(), expiresAt })).toEqual([{ tenantId: T, scopeId: scope, expiringFork: true }]);
+    expect(await marked({ forkedFrom: sid(), expiresAt: null })).toEqual([{ tenantId: T, scopeId: scope }]);
+    expect(await marked({ forkedFrom: null, expiresAt })).toEqual([{ tenantId: T, scopeId: scope }]);
   });
 
   it('a held scope that fails for another reason is still an error (#2544)', async () => {

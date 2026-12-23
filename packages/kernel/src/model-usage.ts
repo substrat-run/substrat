@@ -7,6 +7,7 @@
  */
 import {
   addDecimal,
+  listUsdOfUnits,
   marginFactor,
   markupPercentFor,
   modelUsageSummary,
@@ -99,14 +100,46 @@ const subtractDecimal = (a: string, b: string): string => addDecimal(a, b.starts
 const EMPTY_TOTALS = { calls: 0, unpriced: 0, inputTokens: 0, outputTokens: 0, listUsd: '0', zeroRatedCalls: 0 };
 
 /**
+ * A sum of list prices (#4724). A line that carries its rate is summed as a QUANTITY at that rate
+ * and priced once, so however short each clip is, the sum is the price of everything sent; a line
+ * that carries none (a token line, or a unit line recorded before #4724) adds its recorded
+ * `listUsd`, unchanged. `row` keeps each summary row's quantity apart, so the totals round as the
+ * rows do.
+ */
+class ListSum {
+  private recorded = '0';
+  private readonly quantities = new Map<string, { rate: string; quantity: bigint }>();
+
+  add(row: string, e: ModelUsageEntry): void {
+    if (e.listUsd === null) return;
+    const rate = e.listUsdPer1TUnits ?? null;
+    if (rate === null || typeof e.quantity !== 'number') {
+      this.recorded = addDecimal(this.recorded, e.listUsd);
+      return;
+    }
+    const key = `${row} ${rate}`;
+    const held = this.quantities.get(key);
+    this.quantities.set(key, { rate, quantity: (held?.quantity ?? 0n) + BigInt(e.quantity) });
+  }
+
+  usd(): string {
+    let sum = this.recorded;
+    for (const { rate, quantity } of this.quantities.values()) sum = addDecimal(sum, listUsdOfUnits(quantity, rate));
+    return sum;
+  }
+}
+
+/**
  * List price kept apart per markup percent: the margin is multiplied once per percent, never per
  * line, so a window priced at one rate rounds exactly as a single `list × factor` does.
  */
-type ByPercent = Map<number, { list: string; free: string }>;
+type ByPercent = Map<number, { list: ListSum; free: ListSum }>;
 
-const addTo = (groups: ByPercent, percent: number, list: string, free: boolean): void => {
-  const g = groups.get(percent) ?? { list: '0', free: '0' };
-  groups.set(percent, { list: addDecimal(g.list, list), free: free ? addDecimal(g.free, list) : g.free });
+const addTo = (groups: ByPercent, percent: number, row: string, e: ModelUsageEntry, free: boolean): void => {
+  const g = groups.get(percent) ?? { list: new ListSum(), free: new ListSum() };
+  groups.set(percent, g);
+  g.list.add(row, e);
+  if (free) g.free.add(row, e);
 };
 
 /** `billedUsd` (the charged part) and `zeroRatedUsd` (what the free part would cost) of a group set. */
@@ -115,8 +148,9 @@ const priceGroups = (groups: ByPercent): { billedUsd: string; zeroRatedUsd: stri
   let zeroRatedUsd = '0';
   for (const [percent, g] of groups) {
     const factor = marginFactor(percent);
-    billedUsd = addDecimal(billedUsd, mulDecimal(subtractDecimal(g.list, g.free), factor));
-    zeroRatedUsd = addDecimal(zeroRatedUsd, mulDecimal(g.free, factor));
+    const free = g.free.usd();
+    billedUsd = addDecimal(billedUsd, mulDecimal(subtractDecimal(g.list.usd(), free), factor));
+    zeroRatedUsd = addDecimal(zeroRatedUsd, mulDecimal(free, factor));
   }
   return { billedUsd, zeroRatedUsd };
 };
@@ -137,6 +171,7 @@ export function foldModelUsage(
       })) ??
     window.marginPercent;
   const rows = new Map<string, ModelUsageSummaryRow>();
+  const rowLists = new Map<string, ListSum>();
   const rowGroups = new Map<string, ByPercent>();
   const totalGroups: ByPercent = new Map();
   for (const e of entries) {
@@ -159,12 +194,15 @@ export function foldModelUsage(
       zeroRatedUsd: '0',
     };
     const free = zeroRated.has(e.attribution.scope);
-    const groups = rowGroups.get(key) ?? new Map();
+    const list = rowLists.get(key) ?? new ListSum();
+    rowLists.set(key, list);
+    list.add(key, e);
+    const groups: ByPercent = rowGroups.get(key) ?? new Map();
     rowGroups.set(key, groups);
     if (e.listUsd !== null) {
       const percent = percentOf(e);
-      addTo(groups, percent, e.listUsd, free);
-      addTo(totalGroups, percent, e.listUsd, free);
+      addTo(groups, percent, key, e, free);
+      addTo(totalGroups, percent, key, e, free);
     }
     rows.set(key, {
       ...row,
@@ -174,12 +212,12 @@ export function foldModelUsage(
       outputTokens: row.outputTokens + e.outputTokens,
       cachedInputTokens: row.cachedInputTokens + e.cachedInputTokens,
       cacheWriteTokens: row.cacheWriteTokens + e.cacheWriteTokens,
-      listUsd: e.listUsd === null ? row.listUsd : addDecimal(row.listUsd, e.listUsd),
-      ...priceGroups(groups),
       zeroRatedCalls: row.zeroRatedCalls + (free ? 1 : 0),
     });
   }
-  const sorted = [...rows.values()].sort(
+  // Priced after the last line, so each row's quantity is rounded once.
+  const priced = [...rows].map(([key, row]) => ({ ...row, listUsd: rowLists.get(key)!.usd(), ...priceGroups(rowGroups.get(key)!) }));
+  const sorted = priced.sort(
     (a, b) =>
       a.tenantId.localeCompare(b.tenantId) ||
       a.vertical.localeCompare(b.vertical) ||

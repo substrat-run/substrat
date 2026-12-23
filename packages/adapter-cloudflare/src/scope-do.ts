@@ -46,6 +46,7 @@ import {
   type PermissionKey,
   type PrincipalId,
   type ProcessRunStatus,
+  type VerticalSlug,
   type ScopeId,
   type ScopeDumpTable,
   type ScopeDumpChange,
@@ -100,6 +101,7 @@ import {
   assertReadOnlyQuery,
   refuseEntitlement,
   platformRequestHistoryQuery,
+  pruneSweepReports,
   platformRequestOf,
   type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
@@ -132,7 +134,6 @@ import {
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
   PASS_RECORDS_ON,
-  PROCESS_RESUME_ON,
   type JobPassOpen,
   type JobPassPage,
   type JobPassRow,
@@ -147,7 +148,21 @@ import {
   grantEntityShapeOnceIn,
   grantEntityShapeUnheldIn,
   topUpEntityGrantShapes,
+  applyScopeMembershipIn,
+  scopeMembershipStateIn,
+  withoutTenantRoles,
+  scopeMembershipTakenIn,
+  byCheckedNode,
+  EXECUTOR_OWED_LIMIT,
+  type ExecutorOwed,
   applyScopeRoleChange,
+  recordScopeMembership,
+  scopeRoleTupleOf,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
+  type ScopeMembershipState,
+  type ScopeMembershipWrite,
+  type ScopeRoleWriter,
   changeScopeRole,
   revokeScopeRoles,
   scopeRoleHolders,
@@ -196,8 +211,10 @@ import {
   mapDenialSummaryBuckets,
   type DenialRow,
   type DenialWindowRow,
+  type ScopedSql,
   PermissionDenied,
   assertImpersonationAdmitted,
+  allowancePauseWriteRefusal,
   assertImpersonationWrites,
   assertModuleEnqueueableKind,
   impersonationStampOf,
@@ -444,6 +461,7 @@ import {
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
+import { argsWithSignedTables } from './signed-dump.js';
 import {
   FACET_MOVE_KEY,
   SCOPE_CLASS_KEY,
@@ -454,6 +472,8 @@ import {
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
+  FacetMovePaused,
+  FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveDueAt,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SCOPE_TRANSITION_FENCE_KEY,
@@ -462,6 +482,7 @@ import {
   type FacetMoveCheck,
   type FacetMoveRegistration,
   type FacetMoveSide,
+  type FacetMoveWakeOptions,
   type ScopeClass,
   type ScopeClassRecord,
   type ScopeWorkState,
@@ -473,8 +494,16 @@ import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter, type Sco
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import {
   actorOf,
+  admitImport,
   admitPeer,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
+  type ImportHandler,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
@@ -504,6 +533,7 @@ import {
   COPY_ORIGIN_DDL,
   ENTITY_STATE_MOVES_DDL,
   SWITCH_FENCES_DDL,
+  SCOPE_MEMBERSHIP_DDL,
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
   recordOwnershipSteps,
@@ -565,6 +595,10 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
+  peerCallerAt,
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -586,6 +620,8 @@ import {
   purgeDueAt,
   readPurgeLap,
   lifecycleRefusal,
+  pausedSql,
+  pausedUntilAt,
   purgeHeldBy,
   type PurgeGateFacts,
   assertPlatformRequestRoom,
@@ -618,6 +654,7 @@ import {
   withheldKeysFor,
   capCoverage,
   delegationCeilingOf,
+  delegationThroughBindings,
   callRolesOf,
   withCallRoles,
   delegationStampOf,
@@ -703,6 +740,8 @@ import type {
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
 import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
+import { uniqueIndexParts } from './unique-index-sql.js';
+import { cutRowsInsert } from './capture-cut-sql.js';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -720,7 +759,7 @@ import {
   type HandoffState,
 } from './delivery-handoff.js';
 import { registerPlatformDeliveryBroker } from './delivery-broker-platform.js';
-import { advanceMarks, brokerName, handoffQueries, messagesOf, senderDeliveryOf } from '@substrat-run/kernel';
+import { advanceMarks, brokerName, deliveryModeOf, eventsOwed, handoffQueries, messagesOf, NEWEST_EVENT_SQL, pastUnowedEvents, senderDeliveryOf } from '@substrat-run/kernel';
 import {
   DELIVERY_HANDOFF_ENV,
   intentStateOf,
@@ -728,10 +767,7 @@ import {
   eventLakeStateOf,
   eventLakeStateQuery,
   type EventLakeState,
-  witnessesOf,
-  witnessQueries,
   type DeliveryMode,
-  type DeliveryWitness,
   type HandOffOptions,
   type HandoffMarks,
   type IntentState,
@@ -807,7 +843,7 @@ export interface ScopeDoEnv {
    * commit hands off the events the scope emitted and the intents it raised; unbound, nothing is
    * handed off and delivery stays the control plane's drain. A5 (#3471): the upload binds the
    * platform's (`SubstratDeliveryBrokerDO`), and a scope hands off only while the control plane
-   * says its tenant is in shadow or live (`DELIVERY_MODE_KEY`), unless `SUBSTRAT_DELIVERY_HANDOFF`.
+   * says the scope is live (`DELIVERY_MODE_KEY`), unless `SUBSTRAT_DELIVERY_HANDOFF`.
    */
   SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
   /**
@@ -833,8 +869,8 @@ export interface ScopeDoEnv {
   /**
    * K-69 (#3540): `alarm`, with `SUBSTRAT_PURGE_DUE=event`, runs this scope's ordinary schedules from
    * its own alarm too: a fixed cadence is due at its last run plus the cadence, and the sweeper's pass
-   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The uploader binds it
-   * from the control plane's `VERTICAL_CADENCE_DUE` (`CADENCE_DUE_BINDING`).
+   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The hosted control
+   * plane's uploader binds it on every script it uploads or serves (`CADENCE_DUE_BINDING`).
    */
   SUBSTRAT_CADENCE_DUE?: string;
   /**
@@ -843,12 +879,6 @@ export interface ScopeDoEnv {
    * binds it from the control plane's `VERTICAL_PASS_RECORDS` (`PASS_RECORDS_BINDING`).
    */
   SUBSTRAT_PASS_RECORDS?: string;
-  /**
-   * Process v1 (`process.ts` rules 10 and 11): `on` checks a process's entity on resume and bounds a
-   * process that holds nothing by a deadline. Unset (the default), a process behaves as v0. The
-   * uploader binds it from the control plane's `VERTICAL_PROCESS_RESUME` (`PROCESS_RESUME_BINDING`).
-   */
-  SUBSTRAT_PROCESS_RESUME?: string;
   /**
    * B18 (K-74, owner decision 2026-12-08): `broker` lets this scope's pending-intent caps stop
    * refusing while its intents are its broker's: the broker bound and the scope told `live` for
@@ -1235,6 +1265,11 @@ const KERNEL_DDL = `
     requested_at TEXT NOT NULL,
     settled_at TEXT
   );
+  -- #4282: every read of the pending intents (the drain page, the caps, the alarm, the settle of a copy)
+  -- filters on status = 'pending', and settled rows stay. Partial, so it holds the pending rows alone
+  -- and a settled one pays nothing; an index ends in the rowid, which is the order and the cursor of the page.
+  -- IF NOT EXISTS in the spine DDL, so existing scopes get it on wake.
+  CREATE INDEX IF NOT EXISTS _substrat_platform_requests_pending ON _substrat_platform_requests (status) WHERE status = 'pending';
   -- K-35: refused permission checks. A denial rolls its operation back, so it is
   -- recorded here OUTSIDE that transaction, on the deny path -- the one event where an
   -- actor's intent and the permission model visibly disagree, witnessed by no other log.
@@ -1300,6 +1335,7 @@ const KERNEL_DDL = `
     pending TEXT NOT NULL
   );
   ${SWITCH_FENCES_DDL}
+  ${SCOPE_MEMBERSHIP_DDL}
   ${TABLE_OWNERS_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_tuples (
     subject TEXT NOT NULL,
@@ -1642,6 +1678,18 @@ const CAPTURE_TABLES_DDL = [
 const CAPTURE_IDLE_MS = SCOPE_COPY_LEASE_MS;
 /** How many logged rows one batch of changes serves at most, before its byte cap. */
 const CAPTURE_BATCH_ROWS = 2_000;
+/**
+ * The batch from which a copy still behind is cut (#2450). A set of rows larger than one batch that
+ * the app keeps rewriting is logged again as fast as it is served, so the log never runs empty. The
+ * batches before this one drain what the pages left behind, so the cut holds little more than what
+ * was written since the last batch. Below the 50 batches of a moving source a copier reads before it gives
+ * up; a cut's own batches all answer the cut's revision, so however many they are, none counts.
+ */
+const CAPTURE_CUT_BATCH = 10;
+/** A cut copy's log is kept under this name, which no trigger writes to: its rows stay as they were cut. */
+const cutLogOf = (copyId: string): string => `cut:${copyId}`;
+/** The rows of the `n`th dumped table, as copy `copyId`'s cut found them. */
+const cutRowsTable = (copyId: string, n: number | ''): string => `_substrat_capture_cut_${copyId}_${n}`;
 /** Rowids per `IN (…)`: a Durable Object's SQLite binds at most 100 parameters to a statement. */
 const CAPTURE_IN_CHUNK = 90;
 const CAPTURE_GONE = CAPTURE_REFUSALS.gone;
@@ -1654,7 +1702,40 @@ const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 const quoteText = (text: string): string => `'${text.replaceAll("'", "''")}'`;
 
 /** One unique index's key columns, each with the collation the index compares it under. */
-type UniqueKey = { column: string; collation: string }[];
+type UniqueKey = {
+  /** Each key term: a column, or (an index on an expression) the expression's own text. */
+  terms: ({ column: string; collation: string } | { expression: string; collation: string })[];
+  /** A partial index's WHERE. A row a `REPLACE` on this key deletes is in the index, so it meets it. */
+  where: string | null;
+  /** The match is not a seek on this index, so a held row meets the WHERE before an expression too. */
+  guarded?: true;
+};
+
+/**
+ * The rowids of the rows `table` holds that equal the incoming row on `key` (#2450), as a subquery.
+ * `incoming` answers a column of the incoming row: `NEW.<column>` in a trigger.
+ *
+ * An expression names its table's columns bare, so each side runs it in a FROM of its own: the held
+ * row's in the table, the incoming row's in a one-row table of the same name and columns. No name can
+ * then reach a table around it. The text is as the index has it, so SQLite seeks that index.
+ *
+ * A partial index never evaluates its expressions on a row its WHERE leaves out, and they may fail on
+ * one (`json_extract` on text that is no JSON). So the incoming row meets the WHERE first, in a CASE,
+ * which SQLite evaluates in order; a row left out matches nothing. A held row is found by a seek on the
+ * index, which holds no row left out. Where another plan is chosen (`uniqueKeysOf` asks), the held row
+ * takes the same CASE (`guarded`), at the cost of the seek.
+ */
+function heldRowsOn(table: string, columns: readonly string[], key: UniqueKey, incoming: (column: string) => string): string {
+  const row = `(SELECT ${columns.map((c) => `${incoming(c)} AS ${quoteIdent(c)}`).join(', ')}) AS ${table}`;
+  const inIndex = (expression: string) => (key.where === null ? `(${expression}\n)` : `CASE WHEN (${key.where}\n) THEN (${expression}\n) END`);
+  const match = key.terms.map((term) =>
+    'column' in term
+      ? `${quoteIdent(term.column)} = ${incoming(term.column)} COLLATE ${quoteIdent(term.collation)}`
+      : // A newline before each bracket: the text may end in a line comment.
+        `${key.guarded ? `(${inIndex(term.expression)})` : `(${term.expression}\n)`} = (SELECT ${inIndex(term.expression)} FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
+  );
+  return `SELECT rowid AS rid FROM ${table} WHERE ${[...(key.where === null ? [] : [`(${key.where}\n)`]), ...match].join(' AND ')}`;
+}
 
 /**
  * The triggers that log `name`'s writes for every open capture (#2450). A write logs the rowid it
@@ -1665,14 +1746,14 @@ type UniqueKey = { column: string; collation: string }[];
  * A row a `REPLACE` resolution deletes (`INSERT OR REPLACE`, `REPLACE INTO`, `UPDATE OR REPLACE`
  * onto another key) fires no delete trigger while recursive triggers are off, so for each of
  * `uniqueKeys` a BEFORE trigger also logs every row equal to the incoming one on that key: the row
- * the resolution is about to delete. Logging a row that then survives is harmless (a batch reads
- * every row as it is), so a partial index is matched without its WHERE.
+ * the resolution is about to delete (`heldRowsOn`). Logging a row that then survives is harmless: a
+ * batch reads every row as it is.
  *
  * A delete and a plain insert rather than `INSERT OR REPLACE`: inside a trigger, the outer
  * statement's conflict handling wins, so an upsert's update (the write revision's own bump is one)
  * would turn the replace into an abort, and fail the write it logs.
  */
-function captureTriggers(name: string, byRowid: boolean, uniqueKeys: readonly UniqueKey[]): { name: string; sql: string }[] {
+function captureTriggers(name: string, byRowid: boolean, columns: readonly string[], uniqueKeys: readonly UniqueKey[]): { name: string; sql: string }[] {
   const tbl = quoteText(name);
   const table = quoteIdent(name);
   // Keyed on the log's primary key, copy first, so neither statement scans the log.
@@ -1681,10 +1762,10 @@ function captureTriggers(name: string, byRowid: boolean, uniqueKeys: readonly Un
   const log = (rid: string) =>
     clear(rid) + `INSERT INTO _substrat_capture_changes (copy_id, tbl, rid, batch) SELECT copy_id, ${tbl}, ${rid}, NULL FROM _substrat_capture;`;
   const logHeld = (key: UniqueKey) => {
-    const match = key.map(({ column, collation }) => `t.${quoteIdent(column)} = NEW.${quoteIdent(column)} COLLATE ${quoteIdent(collation)}`).join(' AND ');
+    const held = heldRowsOn(table, columns, key, (column) => `NEW.${quoteIdent(column)}`);
     return (
-      clear(`SELECT t.rowid FROM ${table} t WHERE ${match}`) +
-      `INSERT INTO _substrat_capture_changes (copy_id, tbl, rid, batch) SELECT c.copy_id, ${tbl}, t.rowid, NULL FROM _substrat_capture c, ${table} t WHERE ${match};`
+      clear(held) +
+      `INSERT INTO _substrat_capture_changes (copy_id, tbl, rid, batch) SELECT c.copy_id, ${tbl}, h.rid, NULL FROM _substrat_capture c, (${held}) h;`
     );
   };
   // Spelled as `sqlite_master` keeps it (no IF NOT EXISTS, one space after CREATE TRIGGER), so a
@@ -2031,6 +2112,14 @@ class WriteRevision {
     }
   }
 
+  /**
+   * The scope's lifecycle as this transaction sees it (D-88), read past the recorder and the notes:
+   * the platform's own judgement of an invocation, never a table the module's read depends on.
+   */
+  lifecycleNow(): ReturnType<typeof readLifecycle> {
+    return readLifecycle(switchSqlOver(this.raw));
+  }
+
   /** The durable write revision as this transaction sees it. Never leaves the scope. */
   revisionNow(): number {
     const row = this.raw.exec('SELECT value FROM _substrat_meta WHERE key = ?', WRITE_REVISION_KEY).toArray()[0] as { value?: string } | undefined;
@@ -2351,8 +2440,25 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * person, handed the object's env: for an app that takes its people from another, the tenant's
    * identity directory in the same script, which the generated entry names. Absent, every read
    * answers null.
+   *
+   * Track B (row 27 step 4): `facetMoveWake` is how much of a registered move one wake copies
+   * before it pauses at the next page boundary (`budgetMs`, default `FACET_MOVE_WAKE_BUDGET_MS`),
+   * and the page size (`maxBytes`, the exporter's default). Only a test gives either.
+   *
+   * K-82: `ownRoles` declares this scope's roles its own, so it effects membership in its own
+   * store. At such a scope every door that gives or takes a person's scope role records, in its own
+   * task, a `membership.roles-changed` event on the person's `membership` entity and a row in the
+   * scope's admin log, and a take raises the person's removal fence to that event's id. A function
+   * of the object's env, read at each write, so a switch in env can turn it on and off. Absent, or
+   * answering false, nothing is recorded, exactly as before.
    */
-  options: { permissions?: DeclaredPermissions; rpc?: 'listed'; personProfiles?: ScopePersonProfiles<E> } = {},
+  options: {
+    permissions?: DeclaredPermissions;
+    rpc?: 'listed';
+    personProfiles?: ScopePersonProfiles<E>;
+    facetMoveWake?: FacetMoveWakeOptions;
+    ownRoles?: boolean | ((env: E) => boolean);
+  } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
   const read = options.personProfiles;
@@ -2362,10 +2468,31 @@ export function defineScopeDO<E = ScopeDoEnv>(
     {
       ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
       ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
+      ...(options.facetMoveWake === undefined ? {} : { facetMoveWake: options.facetMoveWake }),
+      ...(options.ownRoles === undefined ? {} : { ownRoles: ownRolesOf(options.ownRoles) }),
     },
     'object',
   );
   return options.rpc === 'listed' ? listedScopeObject(Scope) : Scope;
+}
+
+/**
+ * K-82: the writer a tuple RPC records when its caller named none: the RPC as the door, and an actor
+ * saying nobody was named, rather than a guess.
+ */
+function unattributedWriter(door: string): ScopeRoleWriter {
+  return { door, actor: 'unattributed' };
+}
+
+/**
+ * K-82: who writes a person's scope role through a tuple RPC, and the tenant they write it for. The
+ * tenant is the door's, since a scope provisioned through the directory holds no receipt naming it.
+ */
+export type TupleRoleWriter = ScopeRoleWriter & { tenantId?: string };
+
+/** K-82: `defineScopeDO`'s `ownRoles`, as the class reads it: a function of the object's env. */
+function ownRolesOf<E>(declared: boolean | ((env: E) => boolean)): (env: ScopeDoEnv) => boolean {
+  return typeof declared === 'function' ? (env) => declared(env as unknown as E) === true : () => declared;
 }
 
 /**
@@ -2399,9 +2526,16 @@ function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
   // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
-  options: { permissions?: DeclaredPermissions; personProfiles?: ScopePersonProfiles },
+  options: {
+    permissions?: DeclaredPermissions;
+    personProfiles?: ScopePersonProfiles;
+    facetMoveWake?: FacetMoveWakeOptions;
+    /** K-82: whether this scope's roles are its own, read from the object's env at each write. */
+    ownRoles?: (env: ScopeDoEnv) => boolean;
+  },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
+  const facetMoveWake = { budgetMs: FACET_MOVE_WAKE_BUDGET_MS, ...options.facetMoveWake };
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
@@ -2551,7 +2685,7 @@ function scopeClass(
      * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
      * (a live `bound:<contract>` marker naming its install) is admitted to its operations.
      */
-    private readonly offerSources: { offers?: readonly OfferSpec[] }[] = [];
+    private readonly offerSources: { moduleId: string; offers: readonly OfferSpec[] }[] = [];
     private offerUnion: OfferDeclarations | undefined;
     private get offers(): OfferDeclarations {
       return (this.offerUnion ??= collectOffers(this.offerSources));
@@ -2824,16 +2958,22 @@ function scopeClass(
       )[0]?.id;
       if (highestIntent) this.mintIntentId.seedFrom(highestIntent);
 
-      const controlPlane = this.controlPlaneReader();
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
-      this.checker = this.checkerOver(controlPlane);
+      this.checker = this.checkerOver();
     }
 
-    /** The checker over one reader: the object's own, or a recorded read's, whose reader marks the directory (#4361 row 6). */
-    private checkerOver(controlPlane: ControlPlaneReader): PermissionChecker {
+    /**
+     * The checker over the object's own reader, or a recorded read's, whose reader marks the directory
+     * (#4361 row 6). K-82: two evaluators, picked by the node a check asks at. Inside the scope a
+     * person's tenant-node role confers nothing when the scope's roles are its own; at the tenant
+     * node that role is the node's own, so it answers there.
+     */
+    private checkerOver(outside?: (what: string) => void): PermissionChecker {
+      const over = (tenantRoles: 'own-roles' | 'keep') =>
+        createDoTupleChecker({ scopeSql: this.sql, controlPlane: this.controlPlaneReader(outside, tenantRoles) });
       return boundToPeerDeclarations(
-        createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
+        byCheckedNode(over('own-roles'), over('keep')),
         () => this.peers,
         // App contracts step 5: a bound install holds the keys its live markers open here.
         (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
@@ -2888,7 +3028,7 @@ function scopeClass(
       // #2068: refused before anything is recorded, as on the pure host.
       const erasure = moduleErasurePlan(registration);
       if (manifest.peers?.length) this.peerSources.push({ peers: manifest.peers });
-      if (manifest.offers?.length) this.offerSources.push({ offers: manifest.offers });
+      if (manifest.offers?.length) this.offerSources.push({ moduleId: manifest.id, offers: manifest.offers });
       // #827: the FTS indexes `searchables` declares, appended after the module's
       // own migrations so the content table exists when the trigger references it.
       // Same derivation as the pure adapter — both call the kernel, neither owns
@@ -3260,14 +3400,21 @@ function scopeClass(
         more: false,
       };
       if (plan.types.length === 0) return quiet;
-      const missing = held
-          ? (plan.keys as PermissionKey[])
-          : (await this.peerCoverage(tenantId, scopeId, input.consumer, plan.keys as PermissionKey[]))
-              .filter((c) => !c.held)
-              .map((c) => c.permission);
-      if (missing.length > 0) return { ...quiet, paused: { missing } };
+      if (held) return { ...quiet, paused: { missing: plan.keys as PermissionKey[] } };
       const due = exportDue(this.crossVertical.exports(), input);
-      return await this.queue.enqueue(() => {
+      // Decide the binding, switch and key coverage in the same turn that reads the batch.
+      return this.queue.enqueue(async () => {
+        const released = input.offered?.length
+          ? bindingReleases(
+              this.crossVertical.exports(),
+              scopeTypePlan.declared ? collectOffers(this.offerSources.filter((m) => this.runs(m.moduleId))) : this.offers,
+              input.offered,
+              boundContractsOfApp(this.switchSql(), input.consumer),
+            )
+          : new Map<string, { contract: string; event: string }>();
+        const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
+        const coverage = await this.checker.covers({ kind: 'vertical', id: input.consumer, scope: scopeId }, keys, { tenantId, scopeId });
+        if (!coverage.covered) return { ...quiet, paused: { missing: coverage.missing } };
         const q = exportReadQuery(plan.types, input.after, input.limit);
         const rows = this.sql.exec(q.sql, ...q.params).toArray() as unknown as ExportRow[];
         const batch = planExportBatch({
@@ -3287,7 +3434,7 @@ function scopeClass(
                     | { number: number | null }
                     | undefined,
         });
-        return { ...batch, unexported: plan.unexported, paused: null };
+        return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
       });
     }
 
@@ -3536,6 +3683,44 @@ function scopeClass(
       );
     }
 
+    /** K-82: whether this scope's roles are its own (`defineScopeDO`'s `ownRoles`), read now. */
+    private ownsRoles(): boolean {
+      return options.ownRoles?.(this.env) === true;
+    }
+
+    /**
+     * K-82: run `write` as one unit when this scope's roles are its own, so the role, its event, its
+     * admin row and the fence commit together or not at all; as it always ran otherwise.
+     */
+    private inRoleUnit<T>(write: () => T): T {
+      return this.ownsRoles() ? this.revision.transactionSync(write) : write();
+    }
+
+    /**
+     * K-82: at a scope whose roles are its own, the record a write of one person's scope roles
+     * leaves, in the caller's task (`recordScopeMembership`): the event, the admin rows and, on a
+     * take, the fence. Nothing at any other scope. `tenantId` is the door's, or else the receipt's;
+     * a scope naming neither refuses, since an event names its tenant.
+     */
+    private recordMembershipHere(tenantId: string | null, scopeId: string, write: ScopeMembershipWrite): void {
+      if (!this.ownsRoles()) return;
+      const tenant = tenantId ?? this.provisionedFor();
+      if (!tenant) {
+        throw substratError('conflict', `scope ${scopeId} declares its roles its own and names no tenant: provision it before writing a role in it`);
+      }
+      recordScopeMembership(
+        this.switchSql(),
+        {
+          tenantId: tenant as TenantId,
+          scopeId: scopeId as ScopeId,
+          now: new Date().toISOString(),
+          mintEventId: (ms) => this.mintEventId(ms),
+          version: this.env.SUBSTRAT_VERSION_ID ?? null,
+        },
+        write,
+      );
+    }
+
     /** #1738: the tenant this scope's `provisioned_for` receipt names, or null; read without migrating. */
     private provisionedFor(): string | null {
       return this.hasTable('_substrat_meta') ? this.metaValue(PROVISIONED_FOR_KEY) : null;
@@ -3605,12 +3790,17 @@ function scopeClass(
         const result: ImportResult = emptyImportResult({ after: edge?.after ?? null });
         // #1706's door, for a delivery (`operation: null`), inside the queued body: the producer
         // is a declared peer with its switch on, or nothing runs and the edge pauses.
-        let peerSubject: CheckSubject;
-        try {
-          peerSubject = admitPeer(this.switchSql(), this.peers, { vertical: source.vertical, scope: source.scopeId }, null, this.offers);
-        } catch (err) {
-          return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
-        }
+        // D-89 (row 14 step 2): or its only handlers here are a use's, which run as this app.
+        const admission = admitImport(
+          this.switchSql(),
+          this.peers,
+          { vertical: source.vertical, scope: source.scopeId },
+          this.offers,
+          this.crossVertical.wants(source.vertical, batch),
+          edge === null,
+        );
+        if ('paused' in admission) return { ...result, paused: { reason: admission.paused } };
+        const peerSubject = admission.peer;
         const current =
           ((this.sql.exec(IMPORT_CURSOR_OF_SQL, source.scopeId).toArray()[0] as { cursor: string } | undefined)
             ?.cursor ?? null);
@@ -3637,7 +3827,7 @@ function scopeClass(
         // #1901: one line per (event, importing module), as for the scope's own consumers.
         // The handler runs as the producer's peer, so that is who the line says it ran as.
         const lines = asyncLinePass();
-        const unitOf = (moduleId: string, eventId: string, eventType: string) => ({
+        const unitOf = (moduleId: string, eventId: string, eventType: string, principalKind: CheckSubject['kind'] = peerSubject?.kind ?? 'system') => ({
           kind: 'consumer' as const,
           tenantId,
           scopeId,
@@ -3647,7 +3837,7 @@ function scopeClass(
           eventId,
           attempt: 1,
           startedAt: Date.now(),
-          principalKind: peerSubject.kind,
+          principalKind,
           versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
         });
 
@@ -3657,7 +3847,9 @@ function scopeClass(
           for (const { moduleId, handler } of this.crossVertical.withheldFor(source.vertical, w.type)) {
             const note = withheldNote(w.reason, source.vertical);
             const unit = unitOf(moduleId, w.id, w.type);
-            if (!handler) {
+            // A use-only batch is admitted with no peer (D-89), and then no `from` import of the
+            // source runs here, so neither does a withheld handler: it is the import's.
+            if (!handler || !peerSubject) {
               deadLetter(w.id, moduleId, at, note);
               lines.write({ ...unit, outcome: 'dead-lettered' });
               continue;
@@ -3681,11 +3873,53 @@ function scopeClass(
           result.withheld += 1;
         }
 
+        // One handler, in its own transaction; a failure is its dead letter (v0), outside the
+        // rolled-back transaction.
+        const runHandler = async (
+          moduleId: string,
+          e: PushedImport['events'][number],
+          handler: ImportHandler,
+          asPeer: CheckSubject | null,
+          journalKey = moduleId,
+        ): Promise<void> => {
+          const { hops: _hops, ...fact } = e;
+          const event: ImportedEvent = structuredClone({ ...fact, source });
+          const unit = unitOf(moduleId, e.id, e.type, asPeer?.kind ?? 'system');
+          try {
+            await this.revision.transaction(async () => {
+              // A `from` import runs as the producer's principal: real checks against the grants
+              // this vertical's `peers` gave it; its emits carry `{ vertical, scope }` and what they
+              // passed. A use's runs as this app, as an in-scope consumer does (D-89 Q3). What it
+              // emits was emitted BECAUSE of the producer's event (#1237).
+              const delivery = { causedBy: e.id, invocationId: unit.invocationId };
+              const ctx = asPeer
+                ? this.importContext(tenantId, scopeId, asPeer, delivery)
+                : this.consumerContext(tenantId, scopeId, moduleId, delivery);
+              const stamps = watchUpdatedStamps(doSpineSql(this.sql), this.updatedStampPlans);
+              await handler(ctx, event);
+              stamps?.assertHeld(ctx, `${moduleId} consuming ${e.type}`);
+              this.sql.exec(
+                `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
+                 VALUES (?, ?, ?, NULL)`,
+                e.id,
+                journalKey,
+                new Date().toISOString(),
+              );
+            });
+            result.delivered += 1;
+            lines.write({ ...unit, outcome: 'delivered' });
+          } catch (err) {
+            deadLetter(e.id, journalKey, new Date().toISOString(), String(err));
+            result.deadLettered += 1;
+            lines.write({ ...unit, outcome: 'dead-lettered', error: err });
+          }
+        };
+
         for (const e of batch.events) {
           this.sql.exec(IMPORT_RECORD_SQL, e.id, source.scopeId, source.vertical, e.type, e.schemaVersion,
             e.occurredAt, e.entity.entityType, e.entity.entityId, e.hops, null, at);
           let ran = false;
-          for (const imp of this.crossVertical.handlersFor(source.vertical, e.type)) {
+          for (const imp of peerSubject ? this.crossVertical.handlersFor(source.vertical, e.type) : []) {
             if (journaled(e.id, imp.moduleId)) continue;
             ran = true;
             if (imp.schemaVersion !== e.schemaVersion) {
@@ -3694,34 +3928,13 @@ function scopeClass(
               result.deadLettered += 1;
               continue;
             }
-            const { hops: _hops, ...fact } = e;
-            const event: ImportedEvent = structuredClone({ ...fact, source });
-            const unit = unitOf(imp.moduleId, e.id, e.type);
-            try {
-              await this.revision.transaction(async () => {
-                // As the producer's principal: real checks against the grants this vertical's
-                // `peers` gave it; its emits carry `{ vertical, scope }` and what they passed.
-                // What it emits was emitted BECAUSE of the producer's event (#1237).
-                const ctx = this.importContext(tenantId, scopeId, peerSubject, { causedBy: e.id, invocationId: unit.invocationId });
-                const stamps = watchUpdatedStamps(doSpineSql(this.sql), this.updatedStampPlans);
-                await imp.handler(ctx, event);
-                stamps?.assertHeld(ctx, `${imp.moduleId} consuming ${e.type}`);
-                this.sql.exec(
-                  `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
-                   VALUES (?, ?, ?, NULL)`,
-                  e.id,
-                  imp.moduleId,
-                  new Date().toISOString(),
-                );
-              });
-              result.delivered += 1;
-              lines.write({ ...unit, outcome: 'delivered' });
-            } catch (err) {
-              // Dead-letter (v0), outside the rolled-back transaction.
-              deadLetter(e.id, imp.moduleId, new Date().toISOString(), String(err));
-              result.deadLettered += 1;
-              lines.write({ ...unit, outcome: 'dead-lettered', error: err });
-            }
+            await runHandler(imp.moduleId, e, imp.handler, peerSubject);
+          }
+          // D-89: the member of a used contract the producer stamped this event as.
+          for (const use of e.offered ? this.crossVertical.useHandlersFor(e.offered.contract, e.offered.event) : []) {
+            if (journaled(e.id, use.journalKey)) continue;
+            ran = true;
+            await runHandler(use.moduleId, e, use.handler, null, use.journalKey);
           }
           if (!ran) result.duplicates += 1;
         }
@@ -4103,16 +4316,55 @@ function scopeClass(
       relation: string,
       object: string,
       expiresAt: string | null,
+      /** K-82: who wrote it, for the record a scope role leaves at a scope whose roles are its own. */
+      writer?: TupleRoleWriter,
     ): Promise<DoReply<null>> {
-      return replyOf(() => this.queue.enqueue(() => {
+      return replyOf(() => this.queue.enqueue(() => this.inRoleUnit(() => {
         writeExplicitTupleIn(this.switchSql(), subject, relation, object, { kind: 'replace', expiresAt });
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (role) {
+          this.recordMembershipHere(writer?.tenantId ?? null, role.scopeId, {
+            ...(writer ?? unattributedWriter('writeTuple')),
+            principal: role.principal,
+            granted: [role.roleKey],
+            revoked: [],
+            take: false,
+          });
+        }
         return null;
-      }));
+      })));
+    }
+
+    /**
+     * K-82: `writeTuple` of one person's scope role, made only when their latest membership record
+     * here is not a take (`scopeMembershipTakenIn`), judged in the same unit as the write. Answers
+     * that record's id, having written nothing, when it is (`HostAdmin.seatScopeRoleUnlessRemoved`).
+     */
+    async writeRoleTupleUnlessRemoved(
+      subject: string, relation: string, object: string, writer: TupleRoleWriter,
+    ): Promise<DoReply<string | null>> {
+      return replyOf(() => this.queue.enqueue(() => this.inRoleUnit(() => {
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (!role) throw substratError('validation_failed', 'writeRoleTupleUnlessRemoved writes one person\'s role at this scope');
+        const taken = scopeMembershipTakenIn(this.switchSql(), principalId.parse(role.principal));
+        if (taken) return taken;
+        writeExplicitTupleIn(this.switchSql(), subject, relation, object, { kind: 'replace', expiresAt: null });
+        this.recordMembershipHere(writer.tenantId ?? null, role.scopeId, {
+          ...writer,
+          principal: role.principal,
+          granted: [role.roleKey],
+          revoked: [],
+          take: false,
+        });
+        return null;
+      })));
     }
 
     /** An older ScopeDO refuses this new RPC before the audited coordinator changes a tuple. */
-    async writeTupleAndAuditIntent(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>> {
-      return this.writeTuple(subject, relation, object, expiresAt);
+    async writeTupleAndAuditIntent(
+      subject: string, relation: string, object: string, expiresAt: string | null, writer?: TupleRoleWriter,
+    ): Promise<DoReply<null>> {
+      return this.writeTuple(subject, relation, object, expiresAt, writer);
     }
 
     /**
@@ -4383,8 +4635,15 @@ function scopeClass(
 
     /** Tombstone a scope tuple (K-21) — the row stays, the walk skips it. Returns
      *  whether anything changed so a repeat revoke is a silent no-op. */
-    async revokeTuple(subject: string, relation: string, object: string, at: string): Promise<boolean> {
-      return this.queue.enqueue(() => {
+    async revokeTuple(
+      subject: string,
+      relation: string,
+      object: string,
+      at: string,
+      /** K-82: who took it, for the record a scope role leaves at a scope whose roles are its own. */
+      writer?: TupleRoleWriter,
+    ): Promise<boolean> {
+      return this.queue.enqueue(() => this.inRoleUnit(() => {
         const before = this.sql
           .exec(
             `SELECT 1 FROM _substrat_tuples
@@ -4394,21 +4653,34 @@ function scopeClass(
             object,
           )
           .toArray();
-        if (before.length === 0) return false;
-        this.sql.exec(
-          `UPDATE _substrat_tuples SET revoked_at = ?
-           WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
-          at,
-          subject,
-          relation,
-          object,
-        );
-        return true;
-      });
+        const changed = before.length > 0;
+        if (changed) {
+          this.sql.exec(
+            `UPDATE _substrat_tuples SET revoked_at = ?
+             WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+            at,
+            subject,
+            relation,
+            object,
+          );
+        }
+        // K-82: a take is recorded, and raises the fence, whether or not anything was held.
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (role) {
+          this.recordMembershipHere(writer?.tenantId ?? null, role.scopeId, {
+            ...(writer ?? unattributedWriter('revokeTuple')),
+            principal: role.principal,
+            granted: [],
+            revoked: changed ? [role.roleKey] : [],
+            take: true,
+          });
+        }
+        return changed;
+      }));
     }
 
-    async revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string): Promise<boolean> {
-      return this.revokeTuple(subject, relation, object, at);
+    async revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
     }
 
     /** The scope-local entitlement gate (#304): what `invoke` and `readTogether` ask before an operation runs. */
@@ -4554,8 +4826,10 @@ function scopeClass(
     ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; rows: Map<string, number>; at: Instant }> {
       if (delegated?.via !== undefined) {
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
-        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers, { forPerson: true });
       }
+      // D-89 (row 14): as on invoke, the keys delegated through a binding count only for a bound install.
+      const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), this.peers, delegated));
       const at = watch?.clock ?? instant.parse(new Date().toISOString());
       const records = new Map<string, ReadRecord>();
       /** The read being recorded now, handed to every context its pages build. */
@@ -4573,7 +4847,7 @@ function scopeClass(
         const ctx = this.operationContext(
           principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
           operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
-          delegationCeilingOf(delegated), delegated, undefined, undefined, current,
+          readCeiling, delegated, undefined, undefined, current,
         );
         ctx.pageContinuation = () => cursors;
         // `at`, not `ctx.now()`: an ordinary trash check reads no time. Only a purge held to its
@@ -4599,7 +4873,11 @@ function scopeClass(
         }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
-        return result;
+        // D-89 (row 14 step 3-3): a person's read through a bound app whose use takes no personal data.
+        const withheld = delegated?.via !== undefined
+          ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, delegated.via, operation, { via: true })
+          : null;
+        return withheld ? withoutPersonal(result, withheld) : result;
       };
       const rows = new Map<string, number>();
       let rowsNow: () => number = () => 0;
@@ -5228,7 +5506,7 @@ function scopeClass(
     }> {
       // #3161: the RPC is a boundary of its own, so the ceiling is parsed here too, before anything.
       const delegated = parseScopeDelegation(delegation);
-      const ceiling = delegationCeilingOf(delegated);
+      let ceiling = delegationCeilingOf(delegated);
       await this.ensureMigrations();
       const handler = this.operations.get(operation);
       // `not_found`, not a bare throw (#113): every vertical hand-matched this message
@@ -5337,10 +5615,27 @@ function scopeClass(
         }
         // #3161: a person's call arriving through a peer passes that peer's door too, on the same
         // terms: the pin, then declared and switched on. No allowlist: the ceiling governs.
+        // D-89 (row 14): the delegation as resolved through the bindings is also the call's idempotency
+        // keyspace: a replay runs no check, so a recording made while a binding held must be out of
+        // reach once it has ended.
+        let keyedDelegation = delegated;
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
-          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers, { forPerson: true });
+          // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
+          // here for their contract, read now, in this call's serialized turn.
+          if (delegated.bound) {
+            keyedDelegation = delegationThroughBindings(this.switchSql(), this.peers, delegated);
+            ceiling = delegationCeilingOf(keyedDelegation);
+          }
         }
+        // D-89 (row 14 step 3-3): the personal fields a bound app whose use takes none is answered without.
+        const withheldPersonal =
+          verticalCaller !== undefined
+            ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, verticalCaller, operation, { via: false })
+            : delegated?.via !== undefined
+              ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, delegated.via, operation, { via: true })
+              : null;
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.
         const minted: string[] = [];
@@ -5374,8 +5669,11 @@ function scopeClass(
         // D-90: the process runs this call starts, when the caller asked (`onProcessStarted`): the
         // callback's presence is the request, and the runs travel back in the envelope. A keyed
         // call collects them too, to record them with its result for its replay.
-        this.jobsStarted = invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
+        this.jobsStarted = invokeOptions?.queued || invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
         const jobsStarted = this.jobsStarted;
+        // D-90, the kernel's `process.ts` rule 12: a queued peer call, on which the calling app may
+        // start a process. An older coordinator never sends it, so the start is refused as before.
+        this.queued = invokeOptions?.queued === true;
         let result: unknown;
         let committedVersion: string | null = null;
         // #116: set when this invocation was answered from a recording rather
@@ -5446,12 +5744,13 @@ function scopeClass(
             // it. Keyed by SUBJECT, so a caller only ever reaches its own
             // responses; `idempotency.ts` states what that does not promise.
             if (idempotencyKey !== undefined && fingerprint !== undefined) {
-              const lookup = idempotencyLookupQuery(idempotencySubjectRef, idempotencyKey, delegated);
+              const lookup = idempotencyLookupQuery(idempotencySubjectRef, idempotencyKey, keyedDelegation);
               const prior = this.sql.exec(lookup.sql, ...lookup.params).toArray()[0] as
                 | IdempotencyRow
                 | undefined;
               if (prior) {
                 const replay = replayFor(idempotencyKey, fingerprint, prior);
+                assertProcessReplay(doSpineSql(this.sql), replay.jobsStarted, delegated);
                 result = replay.result;
                 // Only a guarded operation may report a tag (#129).
                 if (guardedRef) committedVersion = replay.entityVersion;
@@ -5473,7 +5772,7 @@ function scopeClass(
               );
             }
             // Process v1 (rule 10): the pure adapter's in-transaction re-read of the change mark.
-            if (processPass && this.processResume()) assertProcessUnchanged(doSpineSql(this.sql), processPass, ctx.now(), target, parsed);
+            if (processPass) assertProcessUnchanged(doSpineSql(this.sql), processPass, ctx.now(), target, parsed);
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the
             // permission check lives inside the handler and must answer first — a
@@ -5504,12 +5803,18 @@ function scopeClass(
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
             // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
-            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers, this.processResume());
+            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+            // Before it is recorded, so a replay to the same caller is the same answer.
+            if (withheldPersonal !== null) result = withoutPersonal(result, withheldPersonal);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            // The queued reply can follow only one run. Check before commit, after savepoint rollbacks.
+            if (this.queued && jobsStarted?.some((run) => run.runId !== jobsStarted[0]?.runId)) {
+              throw substratError('conflict', 'a queued peer call can start only one process', { reason: 'multiple_queued_processes' });
+            }
             if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(doSpineSql(this.sql), answers) - unchanged);
             if (guardedRef && invokeOptions?.ifMatch !== undefined) {
               assertIfMatch(guardedRef, invokeOptions.ifMatch, seen ?? null);
@@ -5531,7 +5836,7 @@ function scopeClass(
                 redactSecrets(result, minted),
                 committedVersion,
                 at,
-                delegated,
+                keyedDelegation,
                 jobsStarted ?? [],
               );
               this.sql.exec(record.sql, ...record.params);
@@ -5661,6 +5966,7 @@ function scopeClass(
           this.traceId = null;
           this.logTally = null;
           this.jobsStarted = null;
+          this.queued = false;
         }
       });
     }
@@ -6080,16 +6386,10 @@ function scopeClass(
         ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
         ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
-        ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
         wake: scopePromptOf(env) !== null,
       };
-    }
-
-    /** Process v1: whether this scope checks a process's entity on resume and bounds a holdless one (`SUBSTRAT_PROCESS_RESUME`). */
-    private processResume(): boolean {
-      return this.platformSwitches().processResume === PROCESS_RESUME_ON;
     }
 
     /**
@@ -6695,7 +6995,7 @@ function scopeClass(
       return { newestIntent: newest?.id ?? null, undrainedEvents: undrained.length > 0 };
     }
 
-    /** K-69: at the alarm, also whether any intent is still pending — the drain's own listing scans the same rows. */
+    /** K-69: at the alarm, also whether any intent is still pending, by `_substrat_platform_requests_pending`. */
     private wakeWork(): WakeWork {
       const pending = this.sql
         .exec(`SELECT 1 AS one FROM _substrat_platform_requests WHERE status = 'pending' LIMIT 1`)
@@ -6738,7 +7038,8 @@ function scopeClass(
         let answeredRelay = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
-          answered = answer?.broker;
+          // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
+          answered = deliveryModeOf(answer?.broker);
           answeredEnvironment = answer?.brokerEnvironment;
           answeredLake = answer?.brokerLake === true;
           answeredRelay = answer?.brokerRelay === true;
@@ -6800,30 +7101,6 @@ function scopeClass(
     }
 
     /**
-     * A live switch starts holding young intents before this scope's alarm learns the new mode.
-     * Check before recording a new intent in shadow: on acceptance its subscriptions are final.
-     * This request reads the mode only. A timeout leaves the ordinary wake and drain backstops.
-     */
-    private async refreshShadowHandoff(tenantId: TenantId, scopeId: ScopeId, environment?: string): Promise<boolean> {
-      const kick = this.wakeKick();
-      if (!kick) return false;
-      const answer = await kick(
-        { tenantId, scopeId, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true },
-        2_000,
-      ).catch(() => null);
-      if (answer?.broker !== 'live' || answer.brokerEnvironment !== environment) return false;
-
-      // A regular wake can update the mode while this lookup is in flight.
-      const state = await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY);
-      if (!state || state.environment !== environment) return false;
-      if (state.mode === 'shadow') {
-        await this.ctx.storage.put(DELIVERY_MODE_KEY, { ...state, mode: 'live' });
-        this.noteDeliveryMode({ ...state, mode: 'live' });
-      }
-      return true;
-    }
-
-    /**
      * K-74: hand off what the scope's commits left, past its marks, and keep the marks the broker
      * acknowledged. The marks live in storage KV (`DELIVERY_HANDOFF_KEY`), never SQL, as the wake's
      * state does: a cache of what the broker holds, which it answers for when they are lost. Never
@@ -6841,9 +7118,11 @@ function scopeClass(
       commit?: { invocationId: string | null; traceId: string | null },
     ): Promise<void> {
       if (!this.platformSwitches().broker) return;
-      // A5 (#3471): only while the tenant is in shadow or live, and under that mode.
-      const options = await this.handoffOptions(tenantId, scopeId);
+      // A5 (#3471): only while the scope is live, and under that mode.
+      const options = await this.handoffOptions();
       if (options === null) return;
+      // K-74: events owed no receiver are not handed off; the mark moves past them (`pastUnowedEvents`).
+      const events = eventsOwed(options);
       // #3639: to the broker of the scope's environment, which every state this writes keeps.
       const environment = await this.handoffEnvironment();
       const broker = this.deliveryBroker(tenantId, environment)!;
@@ -6855,23 +7134,19 @@ function scopeClass(
       let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
       try {
         marks ??= await broker.marks(tenantId, scopeId);
+        if (!events) {
+          const newest = this.sql.exec(NEWEST_EVENT_SQL).toArray()[0] as { id: string } | undefined;
+          marks = pastUnowedEvents(marks, newest?.id);
+        }
         let retry: HandoffState | null = null;
         let drained = false;
-        let checkedLive = false;
         // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
         for (let round = 0; round < HANDOFF_ROUNDS; round++) {
           inFlight = null;
-          const sent = handoffQueries(marks).flatMap((q) =>
+          const sent = handoffQueries(marks, undefined, events).flatMap((q) =>
             messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids, commit, senders),
           );
           if (sent.length === 0) {
-            // A5: a window's start the broker has not acknowledged goes on its own.
-            if (options.start) {
-              inFlight = { sent, startedAt: Date.now() };
-              await broker.handOff([], options);
-              inFlight = null;
-              await this.startAcknowledged(options);
-            }
             drained = true;
             break;
           }
@@ -6880,16 +7155,8 @@ function scopeClass(
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
           }
-          if (options.mode === 'shadow' && !checkedLive && sent.some((message) => message.kind === 'intent')) {
-            checkedLive = true;
-            if (await this.refreshShadowHandoff(tenantId, scopeId, environment)) options.mode = 'live';
-          }
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent, options);
-          if (options.start) {
-            await this.startAcknowledged(options);
-            delete options.start;
-          }
           const next = advanceMarks(marks, sent, answer);
           this.reportHandoffRound(tenantId, scopeId, inFlight, handoffOutcome(sent, answer), environment);
           inFlight = null;
@@ -6916,29 +7183,21 @@ function scopeClass(
     }
 
     /**
-     * A5: what a handoff names, or null when this scope hands off nothing (its tenant is off).
-     * `SUBSTRAT_DELIVERY_HANDOFF=always` hands off naming no mode, owing every receiver (A1–A4).
+     * A5: what a handoff names, or null when this scope hands off nothing (it is off, or holds a
+     * shadow state from before K-74, read as off). `SUBSTRAT_DELIVERY_HANDOFF=always` hands off naming
+     * no mode, owing every receiver (A1–A4).
      */
-    private async handoffOptions(tenantId?: TenantId, scopeId?: ScopeId): Promise<HandOffOptions | null> {
+    private async handoffOptions(): Promise<HandOffOptions | null> {
       if (this.platformSwitches().deliveryHandoff === 'always') return {};
       const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      if (!state) return null;
+      if (state?.mode !== 'live') return null;
       return {
-        mode: state.mode,
+        mode: 'live',
         // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
-        ...(state.mode === 'live' && state.lake ? { lake: true } : {}),
+        ...(state.lake ? { lake: true } : {}),
         // K-74: the relay is owed each event too, where the broker has one.
-        ...(state.mode === 'live' && state.relay ? { relay: true } : {}),
-        ...(state.startPending && tenantId && scopeId ? { start: { tenantId, scopeId, after: state.start } } : {}),
+        ...(state.relay ? { relay: true } : {}),
       };
-    }
-
-    /** A5: the broker took the window's start; stop sending it, unless the mode went on again meanwhile. */
-    private async startAcknowledged(options: HandOffOptions): Promise<void> {
-      const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      if (!state?.startPending || !options.start || !sameMarks(state.start, options.start.after)) return;
-      const { startPending: _sent, ...rest } = state;
-      await this.ctx.storage.put(DELIVERY_MODE_KEY, rest);
     }
 
     /** A5: what this scope holds now, past which a handoff seeded here starts. */
@@ -6954,7 +7213,7 @@ function scopeClass(
 
     /**
      * A5 (#3471): the delivery mode the control plane holds for this scope's tenant, as its wake's
-     * answer carried it. Going on from off seeds the handoff at what the scope holds now: the drain
+     * answer carried it. Going live from off seeds the handoff at what the scope holds now: the drain
      * delivers everything committed before, and the broker sees only what follows. Off stops the
      * handoff; what the broker already holds stays with it, owed the receivers it was owed.
      * Answers whether this made the scope live, from which on the drain holds its intents for the broker.
@@ -6987,21 +7246,7 @@ function scopeClass(
       if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
       this.noteDeliveryMode(next);
-      // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
-      if (seeded) await this.handOffCommitted(tenantId, scopeId);
       return next.mode === 'live' && prior?.mode !== 'live';
-    }
-
-    /**
-     * A5: the drain's witness for the shadow comparison — this scope's own messages past `after`,
-     * committed before `before` (and, #3684, at or after `since`), with when the drain delivered
-     * each (`witnessQueries`). Reads only.
-     */
-    async deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
-      await this.ensureMigrations();
-      return witnessQueries(after, before, Math.min(Math.max(1, limit), 1_000), since).flatMap((q) =>
-        witnessesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[]),
-      );
     }
 
     /** A5: an intent's state, for the broker's live receiver. One primary-key read. */
@@ -8849,6 +9094,8 @@ function scopeClass(
       caller: PrincipalId,
       assignee: PrincipalId,
       roleKey: string,
+      /** K-82: who writes, with the calling view's attribution; absent, the door and the caller alone. */
+      writer?: ScopeRoleWriter,
     ): Promise<Coverage | null | { refused: string }> {
       await this.ensureMigrations();
       return this.queue.enqueue(async () => {
@@ -8856,7 +9103,12 @@ function scopeClass(
         if (refused) return { refused };
         const bound = await this.assignmentBound({ kind: 'principal', id: caller }, tenantId, scopeId, roleKey);
         if (bound?.covered) {
-          applyScopeRoleChange(this.switchSql(), scopeId, assignee, { revoke: [], grant: roleKey }, new Date().toISOString());
+          this.inRoleUnit(() => {
+            applyScopeRoleChange(this.switchSql(), scopeId, assignee, { revoke: [], grant: roleKey }, new Date().toISOString());
+            this.recordMembershipHere(tenantId, scopeId, {
+              ...(writer ?? { door: 'assignScopeRoleBounded', actor: caller }), principal: assignee, granted: [roleKey], revoked: [], take: false,
+            });
+          });
         }
         return bound;
       });
@@ -8874,6 +9126,8 @@ function scopeClass(
      */
     async changeScopeRoleBoundedFor(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+      /** K-82: as `assignScopeRoleBoundedFor`'s. */
+      writer?: ScopeRoleWriter,
     ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
       await this.ensureMigrations();
       return this.queue.enqueue(async () => {
@@ -8883,6 +9137,10 @@ function scopeClass(
         return changeScopeRole(
           this.switchSql(), scopeId, principal, from, to, new Date().toISOString(), this.roleBound(caller, tenantId, scopeId),
           (run) => this.revision.transactionSync(run),
+          // K-82: the role it takes raises the fence, in the same transaction as the move.
+          (change) => this.recordMembershipHere(tenantId, scopeId, {
+            ...(writer ?? { door: 'changeScopeRoleBounded', actor: caller }), principal, granted: change.granted, revoked: change.revoked, take: change.revoked.length > 0,
+          }),
         );
       });
     }
@@ -9022,14 +9280,58 @@ function scopeClass(
     /** The kernel's `revokeScopeRoles` in one serialized scope task (#1150). */
     async revokeScopeRolesBoundedFor(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+      /** K-82: as `assignScopeRoleBoundedFor`'s. */
+      writer?: ScopeRoleWriter,
     ): Promise<{ coverage: Coverage; revoked: string[] }> {
       await this.ensureMigrations();
       return this.queue.enqueue(() =>
         revokeScopeRoles(
           this.switchSql(), scopeId, principal, new Date().toISOString(), this.roleBound(caller, tenantId, scopeId),
           (run) => this.revision.transactionSync(run),
+          // K-82: recorded, and the fence raised, even when the person held nothing here.
+          (change) => this.recordMembershipHere(tenantId, scopeId, {
+            ...(writer ?? { door: 'revokeScopeRolesBounded', actor: caller }), principal, granted: [], revoked: change.revoked, take: true,
+          }),
         ),
       );
+    }
+
+    /**
+     * K-82: a scope-level membership executor's add or removal, as ONE task of this scope
+     * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. A scope whose roles
+     * are not its own answers `notOwn` and writes nothing, whatever the coordinator believed.
+     */
+    async applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async (): Promise<ScopeMembershipResult> => {
+        if (!this.ownsRoles()) return { applied: false, notOwn: true };
+        return applyScopeMembershipIn(
+          {
+            sql: this.switchSql(),
+            stamp: {
+              tenantId,
+              scopeId,
+              now: new Date().toISOString(),
+              mintEventId: (ms) => this.mintEventId(ms),
+              version: this.env.SUBSTRAT_VERSION_ID ?? null,
+            },
+            bound: this.roleBound(principalId.parse(change.boundedBy), tenantId, scopeId),
+            // The person's door's own refusal: a reserved key, or a role of another scope type.
+            refusal: (roleKey) => this.reservedRoleRefusalFor(tenantId, roleKey, 'person'),
+            atomically: (run) => this.revision.transactionSync(run),
+          },
+          change,
+        );
+      });
+    }
+
+    /**
+     * K-82's rollback copy reads a person's scope roles here and their position together, in one task
+     * of this scope (`scopeMembershipStateIn`), so the copy names the state as of its position.
+     */
+    async scopeMembershipStateFor(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<ScopeMembershipState> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () => scopeMembershipStateIn(this.switchSql(), scopeId, new Date().toISOString(), principalId.parse(principal)));
     }
 
     /** The caller's bound per role at the scope; `null` for a role the tenant does not define. */
@@ -9320,43 +9622,37 @@ function scopeClass(
     /**
      * Process v0 (`process.ts`): why a process run's next step may not run, or null — its starter,
      * the hold's expiry, and the job's start key checked for the starter by this scope's checker, in
-     * its queue. The coordinator asks before every step (`runJobPass`'s `stepRefusal`). Process v1,
-     * under `SUBSTRAT_PROCESS_RESUME`: also a change the hold admitted and a holdless run's deadline,
+     * its queue. The coordinator asks before every step (`runJobPass`'s `stepRefusal`). Process v1:
+     * also a change the hold admitted and a holdless run's deadline,
      * off its terms, read in the queue so a change an operation in flight may still roll back is
      * never read.
      */
     async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
       await this.ensureMigrations();
-      const resume = this.processResume();
-      const read = () =>
-        this.sql
-          .exec('SELECT job, module_id, started_by, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
-          .toArray()[0] as
-          | { job: string; module_id: string; started_by: string | null; hold_until: string | null; hold_terms: string | null }
-          | undefined;
-      const run = resume ? await this.queue.enqueue(read) : read();
-      if (!run) return PROCESS_NO_STARTER_NOTE;
-      const declared = this.declaredJobs.get(run.job);
-      const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
-      return processStepRefusal(
-        run,
-        new Date().toISOString(),
-        async (principal) =>
-          startKey !== undefined &&
-          (await this.queue.enqueue(() =>
-            this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
-          )).allowed,
-        resume,
-      );
-    }
-
-    /**
-     * Process v1: whether this scope runs under `SUBSTRAT_PROCESS_RESUME`. The coordinator asks when a
-     * run parks with a recorded deadline and no hold (`processDueBy`), so a deadline written while the
-     * switch was on is not what a parked run waits for once it is off.
-     */
-    async processResumeHere(): Promise<boolean> {
-      return this.processResume();
+      return this.queue.enqueue(async () => {
+        const run = this.sql
+          .exec('SELECT job, module_id, started_by, started_under, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
+          .toArray()[0] as Pick<JobRunRow, 'job' | 'module_id' | 'started_by' | 'started_under' | 'hold_until' | 'hold_terms'> | undefined;
+        if (!run) return PROCESS_NO_STARTER_NOTE;
+        const declared = this.declaredJobs.get(run.job);
+        const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
+        const note = await processStepRefusal(
+          run,
+          new Date().toISOString(),
+          async (starter) => startKey !== undefined &&
+            (await this.checker.check(starter, startKey, { tenantId, scopeId })).allowed,
+        );
+        if (note !== null || run.started_under == null) return note;
+        // A callback may act before its first invoke, or never invoke the scope at all.
+        try {
+          const via = startedUnderOf(run.started_under)?.via;
+          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers, { forPerson: true });
+          return null;
+        } catch (error) {
+          if (errorCodeOf(error) !== 'forbidden') throw error;
+          return 'the calling app that started this process is no longer admitted';
+        }
+      });
     }
 
     /**
@@ -9367,6 +9663,27 @@ function scopeClass(
     async processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
       await this.ensureMigrations();
       const subject = { kind: 'principal' as const, id: principal };
+      return this.queue.enqueue(() =>
+        processRunStatusFor(
+          {
+            sql: doSpineSql(this.sql),
+            jobs: this.declaredJobs,
+            subject,
+            check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+          },
+          runId,
+        ),
+      );
+    }
+
+    /**
+     * `ScopeStub.runStatus` on a peer stub (the kernel's `process.ts` rule 12): the run another app
+     * started here by a queued call, read by that app from the instance that started it, in the queue
+     * as the person's read is. A method of its own, so an object running older code refuses it.
+     */
+    async appProcessRunStatus(vertical: string, callerScope: ScopeId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+      await this.ensureMigrations();
+      const subject: CheckSubject = { kind: 'vertical', id: vertical as VerticalSlug, scope: callerScope };
       return this.queue.enqueue(() =>
         processRunStatusFor(
           {
@@ -10515,8 +10832,8 @@ function scopeClass(
     /**
      * #3704: the ask has no commit's handoff to carry it to the delivery broker, for the same reason
      * it has no commit's kick. A scope that commits nothing after the wake would leave it past the
-     * broker's marks until its next commit, and in shadow the comparison counted it as delivered by
-     * the drain alone. So it is handed off here, as a commit's messages are.
+     * broker's marks until its next commit, so a live broker never heard of it. So it is handed off
+     * here, as a commit's messages are.
      *
      * The ids are the ones the handoff state was kept under when the tenant's mode went on, as the
      * alarm's retry reads them (`retryHandoff`), not the receipt guess above: a scope with no handoff
@@ -11405,6 +11722,7 @@ function scopeClass(
       if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
+      const now = instant.parse(new Date().toISOString());
       const id = platformRequestId.parse(this.mintIntentId());
       this.sql.exec(
         `INSERT INTO _substrat_platform_requests
@@ -11414,13 +11732,40 @@ function scopeClass(
         SWEEP_RUNS_KIND,
         payload,
         requestedBy,
-        instant.parse(new Date().toISOString()),
+        now,
       );
+      // #4282: the reports that landed long ago go as new ones come, one bounded batch each time. The
+      // scope that files them is the one that holds them. Never in the way of the report just filed.
+      try {
+        this.revision.transactionSync(() => pruneSweepReports(this.switchSql(), now));
+      } catch (err) {
+        console.error('substrat: pruning settled sweep reports failed; the next report tries again', err);
+      }
       // K-74: no commit follows this write, so nothing else arms the scope's wake or hands the intent
       // off. A scope whose only traffic is its sweeper's report then never asked the control plane,
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
       await this.wakeForPlatformIntent('sweep-runs');
       return id;
+    }
+
+    /**
+     * K-82's switch-off read: the events of `eventType` emitted here that `deliveryId` has not
+     * delivered, oldest first, at most `limit`: no journal row yet, retrying, or terminal with an error.
+     */
+    executorOwed(deliveryId: string, eventType: string, limit: number): ExecutorOwed[] {
+      const rows = this.sql
+        .exec(
+          `SELECT o.id, d.attempts, d.error, d.next_attempt_at FROM _substrat_outbox o
+           LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+           WHERE o.type = ? AND ${emittedHere('o.')}
+             AND (d.event_id IS NULL OR d.error IS NOT NULL OR d.next_attempt_at IS NOT NULL)
+           ORDER BY o.id LIMIT ?`,
+          deliveryId,
+          eventType,
+          Math.max(1, Math.min(limit, EXECUTOR_OWED_LIMIT)),
+        )
+        .toArray() as unknown as { id: string; attempts: number | null; error: string | null; next_attempt_at: string | null }[];
+      return rows.map((r) => ({ eventId: r.id, attempts: r.attempts ?? 0, error: r.error, nextAttemptAt: r.next_attempt_at }));
     }
 
     /** Executor deliveries that exhausted their attempts. */
@@ -11822,8 +12167,8 @@ function scopeClass(
       // Every trigger is worked out before anything is written, so a table a capture cannot follow
       // refuses it with nothing left behind.
       const triggers = defs.flatMap(({ name, sql }) => {
-        const { byRowid } = this.tableShape(name, sql);
-        return captureTriggers(name, byRowid, byRowid ? this.uniqueKeysOf(name) : []);
+        const { columns, byRowid } = this.tableShape(name, sql);
+        return captureTriggers(name, byRowid, columns, byRowid ? this.uniqueKeysOf(name, columns) : []);
       });
       const schema = this.captureSchema(defs);
       this.revision.untracked(() => {
@@ -11844,7 +12189,7 @@ function scopeClass(
         }
         const current = inPlace.size === triggers.length && triggers.every((t) => inPlace.get(t.name) === t.sql);
         if (!current) {
-          this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id <> ?`, copyId);
+          this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id NOT IN (?, ?)`, copyId, cutLogOf(copyId));
           this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id <> ?`, copyId);
           for (const name of inPlace.keys()) this.sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
           for (const t of triggers) this.sql.exec(t.sql);
@@ -11856,31 +12201,63 @@ function scopeClass(
              ON CONFLICT (copy_id) DO UPDATE SET touched_at = excluded.touched_at, schema = excluded.schema, triggers = excluded.triggers`,
           copyId, Date.now(), schema, triggers.length,
         );
+        this.dropOrphanedCuts();
       });
       this.readCaptureClock();
     }
 
-    /** Forget the capture `copyId` and its log (#2450), leaving the tables and triggers. Untracked, in the caller's run. */
+    /**
+     * Forget the capture `copyId` and its log (#2450), leaving the tables and triggers. Untracked, in the
+     * caller's run, which may hold a cursor open: what a cut kept is left to `dropOrphanedCuts`.
+     */
     private forgetCapture(copyId: string): void {
-      this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ?`, copyId);
+      this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id IN (?, ?)`, copyId, cutLogOf(copyId));
       this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id = ?`, copyId);
     }
 
     /**
      * The unique keys of dumped rowid table `name` (#2450), for the triggers that log a row a
-     * `REPLACE` deletes. A unique index on an expression has no columns to match the incoming row
-     * on, so a capture of its table is refused: that copy is taken at a quiet moment instead.
+     * `REPLACE` deletes. An index on an expression is keyed by the expression's own text, read off the
+     * index's statement. One that text cannot be read from, or whose match SQLite does not accept,
+     * refuses the capture, and the copy is taken at a quiet moment instead: a trigger holding it would
+     * fail the app's own writes.
      */
-    private uniqueKeysOf(name: string): UniqueKey[] {
-      const indexes = this.sql.exec(`SELECT name FROM pragma_index_list(?) WHERE "unique" = 1`, name).toArray() as { name: string }[];
-      return indexes.map(({ name: index }) => {
-        const key = this.sql
+    private uniqueKeysOf(name: string, columns: readonly string[]): UniqueKey[] {
+      const indexes = this.sql
+        .exec(
+          `SELECT l.name, m.sql FROM pragma_index_list(?) l LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name
+            WHERE l."unique" = 1`,
+          name,
+        )
+        .toArray() as { name: string; sql: string | null }[];
+      return indexes.map(({ name: index, sql }) => {
+        const cells = this.sql
           .exec(`SELECT cid, name, coll FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno`, index)
           .toArray() as { cid: number; name: string | null; coll: string }[];
-        if (key.some((c) => Number(c.cid) < 0 || c.name === null)) {
-          throw substratError('precondition_failed', `${CAPTURE_EXPRESSION_INDEX}: ${name} (${index})`);
+        // A key or primary key declared in the table has no statement, and only columns.
+        const parts = sql === null ? null : uniqueIndexParts(sql);
+        const refused = () => substratError('precondition_failed', `${CAPTURE_EXPRESSION_INDEX}: ${name} (${index})`);
+        const key: UniqueKey = {
+          terms: cells.map((c, i) => {
+            if (Number(c.cid) >= 0 && c.name !== null) return { column: c.name, collation: c.coll };
+            if (parts?.terms.length !== cells.length) throw refused();
+            return { expression: parts.terms[i]!, collation: c.coll };
+          }),
+          where: parts?.where ?? null,
+        };
+        if (sql === null) return key;
+        try {
+          const plan = this.revision.untracked(() =>
+            this.sql.exec(`EXPLAIN QUERY PLAN ${heldRowsOn(quoteIdent(name), columns, key, () => 'NULL')}`).toArray() as { detail: string }[],
+          );
+          const seeks = plan.some((step) => step.detail.startsWith('SEARCH') && step.detail.includes(` INDEX ${index} (`));
+          if (key.where !== null && !seeks && key.terms.some((t) => 'expression' in t)) return { ...key, guarded: true };
+        } catch {
+          // The WHERE only narrows the match, so a key of plain columns is still followed without it.
+          if (key.terms.every((t) => 'column' in t)) return { ...key, where: null };
+          throw refused();
         }
-        return key.map((c) => ({ column: c.name!, collation: c.coll }));
+        return key;
       });
     }
 
@@ -11944,6 +12321,10 @@ function scopeClass(
      * The batch that leaves nothing in the log is `final`: read in the same turn as the log ran
      * empty, so nothing was written between it and the moment its `revision` names, and the capture
      * ends with it (its triggers too, when it was the last).
+     *
+     * A copy still behind at batch `CAPTURE_CUT_BATCH` is cut there (`cutCapture`): that batch and the
+     * ones after it serve the rows as the cut kept them, and `revision` names the cut. So a copy ends
+     * whatever the app writes meanwhile.
      */
     exportDumpChanges(
       copyId: string,
@@ -11978,10 +12359,21 @@ function scopeClass(
       const filters = sample ? this.samplingOf(defs, sample).filters : undefined;
       const sqlOf = new Map(defs.map((d) => [d.name, d.sql]));
       return this.revision.untracked(() => {
-        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, copyId, seq);
-        this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, copyId, seq);
+        let cut = this.cutOf(copyId);
+        const log = () => (cut ? cutLogOf(copyId) : copyId);
+        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, log(), seq);
+        this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, log(), seq);
+        if (!cut && seq >= CAPTURE_CUT_BATCH) {
+          this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
+          cut = this.cutOf(copyId);
+        }
+        /** Where a table's logged rows are read: the table, or what the cut kept of it (already filtered). */
+        const readFrom = (name: string): { from: string; where: string; bindings: unknown[] } =>
+          cut
+            ? { from: quoteIdent(cutRowsTable(copyId, defs.findIndex((d) => d.name === name))), where: '1', bindings: [] }
+            : { from: quoteIdent(name), ...sampledRowFilter(name, filters) };
         const logged = this.sql
-          .exec(`SELECT tbl, rid FROM _substrat_capture_changes WHERE copy_id = ? ORDER BY tbl, rid LIMIT ?`, copyId, CAPTURE_BATCH_ROWS)
+          .exec(`SELECT tbl, rid FROM _substrat_capture_changes WHERE copy_id = ? ORDER BY tbl, rid LIMIT ?`, log(), CAPTURE_BATCH_ROWS)
           .toArray() as unknown as { tbl: string; rid: number }[];
         const byTable = new Map<string, number[]>();
         for (const { tbl, rid } of logged) {
@@ -11995,10 +12387,10 @@ function scopeClass(
           if (bytes >= maxBytes) break;
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
-          const { where, bindings } = sampledRowFilter(name, filters);
+          const { from, where, bindings } = readFrom(name);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT * FROM ${quoteIdent(name)} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = Array.from(this.sql.exec(`SELECT * FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -12009,7 +12401,7 @@ function scopeClass(
               const found = new Map<number, unknown[]>();
               for (const cells of this.sql
                 .exec(
-                  `SELECT rowid, * FROM ${quoteIdent(name)} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
+                  `SELECT rowid, * FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
                   ...bindings, ...chunk,
                 )
                 .raw()) {
@@ -12035,14 +12427,14 @@ function scopeClass(
             const chunk = served.slice(i, i + CAPTURE_IN_CHUNK);
             this.sql.exec(
               `UPDATE _substrat_capture_changes SET batch = ? WHERE copy_id = ? AND tbl = ? AND rid IN (${chunk.map(() => '?').join(', ')})`,
-              seq, copyId, name, ...chunk,
+              seq, log(), name, ...chunk,
             );
           }
         }
-        const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, copyId).toArray();
+        const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
         if (final) this.endCapture(copyId);
-        return { tables, final, revision: this.metaValue(WRITE_REVISION_KEY) };
+        return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY) };
       });
     }
 
@@ -12057,7 +12449,8 @@ function scopeClass(
     private endCapture(copyId: string): boolean {
       const ended = this.revision.untracked(() => {
         if (!this.hasTable('_substrat_capture')) return false;
-        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ?`, copyId);
+        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id IN (?, ?)`, copyId, cutLogOf(copyId));
+        this.dropCut(copyId);
         const gone = this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id = ? RETURNING copy_id`, copyId).toArray().length > 0;
         this.dropCaptureIfIdle();
         return gone;
@@ -12066,15 +12459,73 @@ function scopeClass(
       return ended;
     }
 
-    /** With no capture left open, drop the log, the capture table and every capture trigger. */
+    /**
+     * With no capture left open, drop the log, the capture table and every capture trigger. With one
+     * open, drop only the rows a cut kept for a capture that has ended (`forgetCapture`).
+     */
     private dropCaptureIfIdle(): void {
+      this.dropOrphanedCuts();
       if (this.sql.exec(`SELECT 1 FROM _substrat_capture LIMIT 1`).toArray().length > 0) return;
       const triggers = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '${CAPTURE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
       for (const { name } of triggers) this.sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
+      this.dropCut();
       this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture_changes`);
       this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture`);
+    }
+
+    /** Drop what a cut kept for every copy whose capture is gone. Untracked, in the caller's run. */
+    private dropOrphanedCuts(): void {
+      if (!this.hasTable('_substrat_capture_cut')) return;
+      const orphans = this.sql
+        .exec(`SELECT copy_id FROM _substrat_capture_cut WHERE copy_id NOT IN (SELECT copy_id FROM _substrat_capture)`)
+        .toArray() as { copy_id: string }[];
+      for (const { copy_id } of orphans) this.dropCut(copy_id);
+    }
+
+    /** Drop the rows a cut kept, `copyId`'s or (with none) every copy's. Untracked, in the caller's run. */
+    private dropCut(copyId?: string): void {
+      if (!this.hasTable('_substrat_capture_cut')) return;
+      const kept = this.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_capture_cut_*'`).toArray() as {
+        name: string;
+      }[];
+      for (const { name } of kept) {
+        if (copyId === undefined || name.startsWith(cutRowsTable(copyId, ''))) this.sql.exec(`DROP TABLE IF EXISTS ${quoteIdent(name)}`);
+      }
+      if (copyId === undefined) this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture_cut`);
+      else this.sql.exec(`DELETE FROM _substrat_capture_cut WHERE copy_id = ?`, copyId);
+    }
+
+    /**
+     * Cut the copy `copyId` here (#2450): keep every row still logged for it as it is now, in one turn,
+     * so the copy is true at this moment whatever is written after it. The rows are copied inside the
+     * store, never into memory; the batches that follow serve them from there while the app goes on.
+     * A row that is gone is logged with nothing kept, and so is served as deleted.
+     */
+    private cutCapture(copyId: string, defs: readonly { name: string; sql: string }[], filters: ReadonlyMap<string, string> | undefined): void {
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS _substrat_capture_cut (copy_id TEXT PRIMARY KEY, revision TEXT)`);
+      const logged = new Set(
+        (this.sql.exec(`SELECT DISTINCT tbl FROM _substrat_capture_changes WHERE copy_id = ?`, copyId).toArray() as { tbl: string }[]).map((r) => r.tbl),
+      );
+      for (const [n, { name, sql }] of defs.entries()) {
+        if (!logged.has(name)) continue;
+        const { columns, byRowid } = this.tableShape(name, sql);
+        const { where, bindings } = sampledRowFilter(name, filters);
+        const cells = columns.map((_, i) => `c${i}`).join(', ');
+        const kept = quoteIdent(cutRowsTable(copyId, n));
+        // Untyped columns, as a stage's: no affinity, so a cell is kept exactly as it is.
+        this.sql.exec(`CREATE TABLE IF NOT EXISTS ${kept} (${cells})`);
+        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
+      }
+      this.sql.exec(`UPDATE _substrat_capture_changes SET copy_id = ?, batch = NULL WHERE copy_id = ?`, cutLogOf(copyId), copyId);
+      this.sql.exec(`INSERT INTO _substrat_capture_cut (copy_id, revision) VALUES (?, ?)`, copyId, this.metaValue(WRITE_REVISION_KEY));
+    }
+
+    /** The write revision copy `copyId` was cut at, or undefined when it was not. */
+    private cutOf(copyId: string): { revision: string | null } | undefined {
+      if (!this.hasTable('_substrat_capture_cut')) return undefined;
+      return this.sql.exec(`SELECT revision FROM _substrat_capture_cut WHERE copy_id = ?`, copyId).toArray()[0] as { revision: string | null } | undefined;
     }
 
     /** Read when the oldest open capture goes idle (`captureIdleAt`). */
@@ -12220,6 +12671,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
+        // K-77 as amended 2026-12-11: the delegation a process runs under. NULL = started directly, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN started_under TEXT',
         // D-90: the runs a keyed call started, replayed with it. NULL = none recorded.
         'ALTER TABLE _substrat_idempotency ADD COLUMN jobs_started TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
@@ -13301,12 +13754,14 @@ function scopeClass(
      * Which class serves this scope, in an app that runs both (`scope-facet-move.ts`): the record in
      * this object's key-value storage, which no load drops. With none, a tombstone a move to the
      * supervisor wrote answers for it (the moment between the wipe and the record's write), and
-     * anything else is this object.
+     * anything else is this object. A reaped store (`destroyStorage`) is this object's and has no meta
+     * table, so a delete retried on it, signed, reaches the delete again rather than a missing table.
      */
     async scopeClassHere(): Promise<ScopeClass> {
       this.assertObjectForm('scopeClassHere');
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class === 'supervised') return 'supervised';
+      if (await this.isReaped()) return 'object';
       const away = this.metaValue(CARRIED_AWAY_KEY);
       return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised') ? 'supervised' : 'object';
     }
@@ -13318,12 +13773,26 @@ function scopeClass(
      */
     async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
       this.assertObjectForm('serveCall');
-      if (!SCOPE_RPC.has(method) || method === 'serveCall') throw new Error(`scope: no method '${String(method)}' to serve`);
+      if (!SCOPE_RPC.has(method) || method === 'serveCall' || method === 'serveSigned') throw new Error(`scope: no method '${String(method)}' to serve`);
       if ((await this.scopeClassHere()) === 'supervised') {
         const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
         return { moved: true, ...(under !== undefined ? { under } : {}) };
       }
       return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
+    }
+
+    /**
+     * #3466, Track B row 25: `serveCall` as a supervisor's `serveSigned` is called, with the control
+     * plane's proof of the door call beside it. The object form checks no proof (the supervisor holds
+     * the control plane's calls to one; an object is not Track B's), so it serves the call as
+     * `serveCall` does.
+     */
+    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+      this.assertObjectForm('serveSigned');
+      // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
+      // only where this object serves the call, so a moved scope's answer costs no parse.
+      if ((await this.scopeClassHere()) === 'supervised') return this.serveCall(method, args);
+      return this.serveCall(method, argsWithSignedTables(method, args, proof));
     }
 
     /**
@@ -13559,6 +14028,31 @@ function scopeClass(
       return { registered: registration };
     }
 
+    /**
+     * Withdraw a move registered on this scope and not yet run, so its wake copies nothing: how a wave
+     * is paused or stopped, scope by scope. Refused while a move or a rollback holds the scope's
+     * transition claim, since that run may still seal and route it; asked again after, it finds the
+     * scope moved or the registration gone. Idempotent: nothing registered is `withdrawn: false`.
+     */
+    async withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+      this.assertObjectForm('withdrawFacetMove');
+      const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (claim && claim.until > Date.now()) return { refused: 'in-flight' };
+      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (held) await this.ctx.storage.delete(FACET_MOVE_KEY);
+      // A paused copy holds a capture here, which logs every write, and a stage on the facet, which
+      // would refuse another copy's until it aged out: both end with the move.
+      if (held?.copy) {
+        await this.endDumpCapture(held.copy.copyId);
+        const target = this.env.SCOPE_SUPERVISED;
+        if (target) {
+          const facet = target.get(target.idFromName(held.scopeId)) as unknown as FacetMoveSide;
+          await facet.discardStagedDump(held.copy.stageId).catch(() => undefined);
+        }
+      }
+      return { withdrawn: held !== undefined, class: await this.scopeClassHere() };
+    }
+
     /** Where this scope's move stands: the class serving it, and a move registered and not yet done. */
     async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
       this.assertObjectForm('facetMoveState');
@@ -13604,6 +14098,8 @@ function scopeClass(
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
         return false;
       }
+      // One wake copies for its budget, then pauses at a page boundary; the next continues (step 4).
+      const copyUntil = Date.now() + facetMoveWake.budgetMs;
       try {
         await copyAndSeal({
           scopeId: scope,
@@ -13613,6 +14109,9 @@ function scopeClass(
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
           fence: claimed.fence,
+          keepCopying: () => Date.now() < copyUntil,
+          ...(registration.copy ? { resume: registration.copy } : {}),
+          ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           beforeAttempt: async () => {
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
@@ -13625,9 +14124,18 @@ function scopeClass(
         if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
         return true;
       } catch (err) {
+        if (err instanceof FacetMovePaused) {
+          // Not a failure: the copy goes on at the next wake, armed now, from where this one stopped.
+          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: err.progress } satisfies FacetMoveRegistration);
+          await this.armAlarmBy(Date.now());
+          return false;
+        }
+        // A failed attempt ended its capture and discarded its stage, a continuation that failed before
+        // it copied included (`copyAndSeal` releases the ones it was handed): the next try starts again.
+        const { copy: _dropped, ...rest } = registration;
         const attempts = registration.attempts + 1;
         await this.ctx.storage.put(FACET_MOVE_KEY, {
-          ...registration,
+          ...rest,
           attempts,
           lastError: err instanceof Error ? err.message : String(err),
           lastTriedAt: new Date().toISOString(),
@@ -13905,6 +14413,8 @@ function scopeClass(
     private logTally: { logLines: number } | null = null;
     /** D-90: where the `invoke` now running notes the process runs it starts, or null. Set and cleared beside `logTally`. */
     private jobsStarted: { job: string; runId: string }[] | null = null;
+    /** D-90, rule 12: whether the `invoke` now running is a queued peer call. Set and cleared beside `jobsStarted`. */
+    private queued = false;
 
     private async dispatch(
       tenantId: TenantId,
@@ -14221,6 +14731,14 @@ function scopeClass(
        * every `requested_at` in one operation are the same value.
        */
       const at = instantOverride ?? instant.parse(new Date().toISOString());
+      // D-88 (owner, 2026-12-21): while the scope's delivered pause lasts, a caller's writes are refused
+      // and its reads answered. The platform's own passes (a consumer's override, a system door) are
+      // held at the host's background doors instead, and a provision or reconcile still runs.
+      const pausedUntil = systemActor || systemDoor ? null : pausedUntilAt(this.revision.lifecycleNow(), new Date(at));
+      const assertWrites = (verb: string): void => {
+        assertImpersonationWrites(impersonation, verb);
+        if (pausedUntil !== null) throw allowancePauseWriteRefusal(verb, pausedUntil);
+      };
       // The permission subject and the derived event actor for a NON-override caller
       // (#383/#97): a scheduled module, a connection, or a person. `systemActor` (the
       // override, used only by consumer dispatch) stays a separate bypass path below.
@@ -14236,7 +14754,7 @@ function scopeClass(
       // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
       const carried = delegation?.roles;
       // #4361 row 6: a recorded read's checker reads the directory through a reader that marks it.
-      const ownChecker = recorder ? this.checkerOver(this.controlPlaneReader(outside)) : this.checker;
+      const ownChecker = recorder ? this.checkerOver(outside) : this.checker;
       const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal' && !systemActor
         ? withCallRoles(ownChecker, { principal, scopeId }, () =>
             callRolesOf(carried, (key) => this.controlPlaneReader(outside).getRole(tenantId, key)))
@@ -14323,6 +14841,8 @@ function scopeClass(
       // reserved-type refusal applied to module code only. Never handed to module code as-is.
       const writeEvent = (event: DomainEventInput, author: 'module' | 'kernel'): void => {
         assertImpersonationWrites(impersonation, 'ctx.emit');
+        // A kernel event rides a verb that asked `assertWrites` itself (an archive, a grant).
+        if (author === 'module' && pausedUntil !== null) throw allowancePauseWriteRefusal('ctx.emit', pausedUntil);
         const parsed = domainEventInput.parse(event);
         // #1864: a kernel-authored type is the kernel's to write — module code cannot forge one.
         if (author === 'module') assertModuleEmittableType(parsed.type);
@@ -14331,7 +14851,7 @@ function scopeClass(
         assertNoSecret('ctx.emit', parsed, minted);
         // Process v0: a write announcing itself on an entity a process holds is refused, unless it
         // is that process's own step or an operation the holding run admits.
-        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass, operation, this.processResume());
+        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass, operation);
         const full = domainEvent.parse({
           ...parsed,
           // #956: from the operation's instant, not a second reading of the clock.
@@ -14413,7 +14933,8 @@ function scopeClass(
           () => ctxRef.log.info('legacy filtered-list cursor accepted', { list }),
           impersonation?.mode !== 'read-only' && !this.isCopy(),
         ),
-        sql: guardSecrets(
+        // D-88: read-only while paused (`pausedSql`), outermost so no write reaches the guards below.
+        sql: ((moduleSql: ScopedSql) => (pausedUntil === null ? moduleSql : pausedSql(moduleSql, pausedUntil)))(guardSecrets(
           doScopedSql(
             sql,
             statefulTablesOf(statePlans),
@@ -14424,7 +14945,7 @@ function scopeClass(
               : undefined,
           ),
           minted,
-        ),
+        )),
         now: recorder
           ? () => {
               recorder.record.clock = true;
@@ -14454,7 +14975,7 @@ function scopeClass(
         },
         emit: (event: DomainEventInput) => writeEvent(event, 'module'),
         requestPlatform: (request: PlatformRequestInput): PlatformRequestId => {
-          assertImpersonationWrites(impersonation, 'ctx.requestPlatform');
+          assertWrites('ctx.requestPlatform');
           const input = platformRequestInput.parse(request);
           // #1672: the COMPLETE parsed request — its `kind` is persisted as surely as its payload.
           assertNoSecret('ctx.requestPlatform', input, minted);
@@ -14596,7 +15117,7 @@ function scopeClass(
          * than elevates.
          */
         grant: async (principal: PrincipalId, permission: PermissionKey, entity: EntityRef) => {
-          assertImpersonationWrites(impersonation, 'ctx.grant');
+          assertWrites('ctx.grant');
           entityObjectRef(entity, 'ctx.grant'); // #1856: a tuple the walk can read back
           // #2430: whoever the caller is — a system actor passes guardrail 2 by construction.
           const reserved = reservedGrantRefusal([permission], this.reservedKeys);
@@ -14617,7 +15138,7 @@ function scopeClass(
          * stay removable.
          */
         revoke: async (principal: PrincipalId, permission: PermissionKey, entity: EntityRef) => {
-          assertImpersonationWrites(impersonation, 'ctx.revoke');
+          assertWrites('ctx.revoke');
           const held = await runCheck(permission, entity);
           if (!held.allowed) {
             throw new PermissionDenied(
@@ -14653,7 +15174,7 @@ function scopeClass(
               // The mint's own instant, so the proof's minute starts when it is minted.
               now: instant.parse(new Date().toISOString()),
               check: runCheck,
-              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              assertWrites,
               minted,
               keyOf: (b, o) => storeOperationKeyOf(options.permissions?.stores, b, o),
             },
@@ -14677,7 +15198,7 @@ function scopeClass(
             : {}),
           emit: (event) => writeEvent(event, 'kernel'),
           isOperation: (name) => this.operations.has(name),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           minted,
         }),
         // Upload links: mint / revoke / list, written once in the kernel — the same four things
@@ -14692,16 +15213,25 @@ function scopeClass(
           targetOf: (operation) => this.operationTarget.get(operation),
           now: at,
           mintId: ulid,
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
-          ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
+          ...(impersonation
+            ? { onBehalf: 'impersonation' as const }
+            : delegation || ceiling
+              ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
+              : {}),
+          // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+          ...(checker !== this.checker
+            ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
+            : {}),
           minted,
           ...(answers ? { answers } : {}),
-          processResume: this.processResume(),
           // §6 row 30: the call's trace, recorded on a run it starts.
           traceId: this.traceId,
           // D-90: noted for the call's `onProcessStarted`, when it asked.
           onProcessStarted: (started) => this.jobsStarted?.push(started),
+          // D-90, rule 12: a queued peer call may start a process as the calling app.
+          queued: this.queued,
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),
@@ -14709,7 +15239,7 @@ function scopeClass(
           now: at,
           check: runCheck,
           emit: (event) => writeEvent(event, 'kernel'),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           minted,
           targetOf: (entityType) => {
             const gate = this.attachmentTargets.get(entityType);
@@ -14724,7 +15254,7 @@ function scopeClass(
           relations,
           now: at,
           emit: (event) => writeEvent(event, 'kernel'),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           isUnreachableParent: (entity) => isUnreachableParent(doSpineSql(sql), statePlans, entity),
         }),
         // #119: archive and trash — the pure adapter's wiring, over the raw spine seam.
@@ -14734,7 +15264,7 @@ function scopeClass(
           now: at,
           check: runCheck,
           emit: (event) => writeEvent(event, 'kernel'),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
         }),
         ...createTrashedReads({
           query: (q, params) =>
@@ -14861,6 +15391,12 @@ function scopeClass(
     private controlPlaneReader(
       /** #4361 row 6: told just before a value is read from the directory, and may stop the read there. */
       outside?: (what: string) => void,
+      /**
+       * K-82: `'own-roles'` (the default) drops a person's tenant-node roles when this scope's roles
+       * are its own, for a check inside the scope; `'keep'` reads them as they are, for a check at
+       * the tenant node, where they are that node's own.
+       */
+      tenantRoles: 'own-roles' | 'keep' = 'own-roles',
     ): ControlPlaneReader {
       const pick = (): ControlPlaneReader => {
         const call = this.permissionSource() === 'local' ? null : this.directoryCall();
@@ -14893,7 +15429,13 @@ function scopeClass(
         };
       };
       return {
-        tenantTuples: (tenantId, subject, relationPrefix) => pick().tenantTuples(tenantId, subject, relationPrefix),
+        // K-82: at a scope whose roles are its own, a person's tenant-node role confers nothing.
+        tenantTuples: (tenantId, subject, relationPrefix) => {
+          const rows = pick().tenantTuples(tenantId, subject, relationPrefix);
+          if (tenantRoles === 'keep' || !this.ownsRoles()) return rows;
+          // A directory RPC answers a workerd RPC promise, which is not an `instanceof Promise`.
+          return Array.isArray(rows) ? withoutTenantRoles(rows) : Promise.resolve(rows).then(withoutTenantRoles);
+        },
         getRole: (tenantId, key) => pick().getRole(tenantId, key),
         listEntitlements: (tenantId) => pick().listEntitlements(tenantId),
       };

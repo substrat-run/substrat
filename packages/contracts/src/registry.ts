@@ -172,6 +172,13 @@ export const vertical = z.object({
    */
   lifecycle: lifecycleHold.optional(),
   /**
+   * D-84: the newest push's model declared `plugin: true` (app-contracts §4). A hint, refreshed on
+   * every re-push like the rest of the install_spec bag: the install catalog asks the install
+   * preflight only of a row carrying it, and the preflight, which reads the version an install would
+   * bind, decides. Absent on a row registered before it was carried.
+   */
+  plugin: z.boolean().optional(),
+  /**
    * Holds the EMAIL-SENDER capability (#303) — this vertical's scopes may POST to the control
    * plane's `/internal/email/send` relay and have transactional mail sent on their behalf. A
    * directory-backed owner-managed grant, not deployment config: flipped by `setVerticalEmailSender`,
@@ -300,7 +307,7 @@ export function effectiveTraceSampling(asked: number, platformDefault: number | 
 }
 
 export const registerVerticalInput = vertical
-  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true, builtForScope: true })
+  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, plugin: true, surfaces: true, listed: true, builtForScope: true })
   .extend({
   /**
    * #1923: a slug that would deploy under one of the platform's own script names is refused
@@ -342,6 +349,43 @@ export type AdmissionStatus = z.infer<typeof admissionStatus>;
  */
 // outward-words-allow: a value stored in vertical_versions.admission_note and compared by equality
 export const AUTO_ADMISSION_NOTE = 'auto-admitted: private vertical';
+
+/**
+ * Owner decision 2026-12-21 (#3612, plugin-listing Q3): a release the platform itself built from a
+ * source revision is admitted on publish, listed or not, and is noted so. Unlike
+ * {@link AUTO_ADMISSION_NOTE} it does not hold a listed app's prod back: the platform built those
+ * bytes from the revision the version names, and every later upload is held to them. A staff
+ * `admitVersion` still upgrades it to a manual vouch.
+ */
+// outward-words-allow: a value stored in vertical_versions.admission_note and compared by equality
+export const PLATFORM_BUILD_ADMISSION_NOTE = 'auto-admitted: built by the platform';
+
+/**
+ * Owner decision 2026-12-21: what a published version's admission rests on, set by the control
+ * plane alone (never parsed from a request). `platform-build`: the release came from the platform's
+ * own build of a source revision, so it is admitted. `upload`: anything else, whose bytes wait for a
+ * staff approval of exactly those bytes, whoever owns the app. Absent: the rule before the decision,
+ * where a private app's version admits itself (D-36) and a listed app's waits.
+ */
+export const versionAdmissionBasis = z.enum(['platform-build', 'upload']);
+export type VersionAdmissionBasis = z.infer<typeof versionAdmissionBasis>;
+
+/** The admission a version lands with, judged on its basis and the owning app as the insert reads it. */
+export function publishedAdmission(
+  basis: VersionAdmissionBasis | undefined,
+  owning: { readonly ownerTenant: string | null; readonly listed: boolean },
+): { admission: 'admitted' | 'pending'; note: string | null } {
+  if (basis === 'platform-build') return { admission: 'admitted', note: PLATFORM_BUILD_ADMISSION_NOTE };
+  if (basis === 'upload') return { admission: 'pending', note: null };
+  return owning.ownerTenant !== null && !owning.listed
+    ? { admission: 'admitted', note: AUTO_ADMISSION_NOTE }
+    : { admission: 'pending', note: null };
+}
+
+/** Whether a staff `admitVersion` upgrades this admitted version's note to a manual vouch. */
+export function isAutoAdmissionNote(note: string | null | undefined): boolean {
+  return note === AUTO_ADMISSION_NOTE || note === PLATFORM_BUILD_ADMISSION_NOTE;
+}
 
 /**
  * #3612: what an admission adds to its admin-log line about the bytes it vouched for: the version
@@ -472,6 +516,13 @@ export const verticalVersion = z.object({
    * or absent = no retirement is set.
    */
   retiresAt: instant.nullish(),
+  /**
+   * When the version's own archive script (`deploymentRef`) was deleted by the archive-script
+   * retention, and with it the only copy of the bundle a serve reads. Set once, never cleared: the
+   * version stays in the record, and promote, backout and every other upload from the archive refuse
+   * it, naming this date. Null or absent = the archive script is kept.
+   */
+  bundlePrunedAt: instant.nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;
@@ -517,6 +568,8 @@ export type PublishVersionInput = z.infer<typeof publishVersionInput>;
  */
 export const storedVersionInput = publishVersionInput.extend({
   bundleDigest: verticalVersion.shape.bundleDigest,
+  /** Owner decision 2026-12-21: what the admission rests on (`versionAdmissionBasis`); control plane only. */
+  admissionBasis: versionAdmissionBasis.optional(),
 });
 export type StoredVersionInput = z.infer<typeof storedVersionInput>;
 

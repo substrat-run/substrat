@@ -5,11 +5,12 @@ import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
+import { resolveWhoami } from '../src/builder-auth.js';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
 import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
-import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
-import { BROKER_LIVE_HOLD_MS, brokerHoldFrom, lakeHoldOf } from '../src/delivery-broker-switch.js';
+import { SCOPE_WAKE_KICK, SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
+import { brokerHoldFrom, deliveryBrokerSwitchesOf, lakeHoldOf } from '../src/delivery-broker-switch.js';
 
 /**
  * Slice 1's definition of done, as an automated workerd test (first-flow.md §4):
@@ -27,8 +28,11 @@ import { BROKER_LIVE_HOLD_MS, brokerHoldFrom, lakeHoldOf } from '../src/delivery
 // A valid ULID platform actor; the dev stub (enabled via ALLOW_DEV_ACTOR in
 // vitest.config.ts) trusts this header verbatim.
 const ACTOR = ulid();
-/** K-69: every kick is answered who owns each phase; with `SCOPE_WAKE_PHASES` unset, the pass owns both. */
-const PASS_OWNS_BOTH = { platformRequests: 'pass', events: 'pass', broker: 'off' };
+/**
+ * K-69: every kick is answered who owns each phase. The drain object is bound here, so the intents are
+ * the scope's; the lake is the pass's in code (`LAKE_DRAIN_OWNER`).
+ */
+const INTENTS_TO_SCOPE = { platformRequests: 'scope', events: 'pass', broker: 'off' };
 const authed = {
   [DEV_ACTOR_HEADER]: ACTOR,
   'content-type': 'application/json',
@@ -44,6 +48,18 @@ describe('shared control-plane worker', () => {
     const response = await SELF.fetch(url, { headers: authed });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+  });
+
+  it('lets only staff stop or resume the directory dual-write', async () => {
+    const post = (headers: Record<string, string>, to: unknown) =>
+      SELF.fetch('https://cp.test/api/directory-split/mirror', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ to }) });
+    expect((await post({}, 'stop')).status).toBe(401);
+    expect((await post({ 'x-service-token': 'test-service-token' }, 'stop')).status).toBe(403);
+    expect((await post(authed, 'off')).status).toBe(400);
+    // The dual-write is off in this suite's directory, so the call reaches the object and is refused there.
+    const response = await post(authed, 'stop');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ detail: expect.stringMatching(/DIRECTORY_MIRROR/) });
   });
 
   it('lets only staff read the SecretBox canary preflight, which seeds nothing and leaves one access receipt per read (#3464)', async () => {
@@ -276,6 +292,48 @@ describe('builder auth — live self-serve path', () => {
     await host.close();
   });
 
+  it('sends the signed subject and selected workspace to the private gate on both writes', async () => {
+    const token = await sessionFor(userId, email);
+    const calls: string[][] = [];
+    const access = { allowed: async (team: string, subject: string) => { calls.push([team, subject]); return false; } };
+    for (const suffix of ['', `/${ulid()}/update`]) {
+      const res = await worker.fetch(new Request(`https://cp.test/api/tenants/${t}/installs${suffix}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-substrat-actor': 'forged' },
+        body: JSON.stringify(suffix ? {} : { vertical: 'todo' }),
+      }), { ...env, STUDIO_ACCESS: access } as never);
+      expect(res.status).toBe(403);
+    }
+    expect(calls).toEqual([[t, userId], [t, userId]]);
+  });
+
+  // #4245: the mint domain is read by the request that would name an app, and never defaulted.
+  it('refuses only the request that mints when PLATFORM_HOSTNAME_DOMAIN is unset', async () => {
+    const headers = { authorization: `Bearer ${await sessionFor(userId, email)}`, 'content-type': 'application/json' };
+    const unset = { ...env, PLATFORM_HOSTNAME_DOMAIN: '', TENANT_TOKEN_SECRET: 'test-tenant-secret', STUDIO_ACCESS: { allowed: async () => true } } as never;
+
+    const other = await worker.fetch(new Request('https://cp.test/api/auth/whoami', { headers }), unset);
+    expect(other.status).toBe(200);
+    const res = await worker.fetch(
+      new Request(`https://cp.test/api/tenants/${t}/installs/${ulid()}/update`, { method: 'POST', headers, body: '{}' }),
+      unset,
+    );
+    expect(res.status, await res.clone().text()).toBe(503);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining('PLATFORM_HOSTNAME_DOMAIN is not set') });
+  });
+
+  it('forbids signed-in strangers on both install routes even without another workspace', async () => {
+    const token = await sessionFor(ulid(), 'other@example.test');
+    for (const suffix of ['', `/${ulid()}/update`]) {
+      const res = await SELF.fetch(`https://cp.test/api/tenants/${t}/installs${suffix}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(suffix ? {} : { vertical: 'todo' }),
+      });
+      expect(res.status).toBe(403);
+    }
+  });
+
   it('whoami resolves the session to its tenants', async () => {
     const token = await sessionFor(userId, email);
     const res = await SELF.fetch('https://cp.test/api/auth/whoami', {
@@ -285,6 +343,85 @@ describe('builder auth — live self-serve path', () => {
     const body = (await res.json()) as { user: { id: string } | null; tenants: { slug: string }[] };
     expect(body.user?.id).toBe(userId);
     expect(body.tenants.map((t) => t.slug)).toContain('acme-co');
+  });
+
+  const whoamiRequest = (token: string, query = '?identityOnly=1') =>
+    new Request(`https://cp.test/api/auth/whoami${query}`, { headers: { authorization: `Bearer ${token}` } });
+
+  it('only skips the directory on an explicit identity-only lookup', async () => {
+    const token = await sessionFor(userId, email);
+    const res = await SELF.fetch(whoamiRequest(token));
+    expect(await res.json()).toEqual({ user: { id: userId, email } });
+
+    // Count actual directory RPCs (including access records) on each uncached lookup.
+    let calls = 0;
+    const directory = env.CONTROL_PLANE;
+    const isolated = directory.idFromName(ulid());
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: {
+        idFromName: (_name: string) => isolated,
+        get: (id: DurableObjectId) => new Proxy(directory.get(id), {
+          get(stub, key) {
+            const method = Reflect.get(stub, key, stub);
+            return (...args: unknown[]) => {
+              calls++;
+              return Reflect.apply(method, stub, args);
+            };
+          },
+        }),
+      } as typeof directory,
+    });
+    try {
+      await host.admin.registerIdentityPool(RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
+      const subject = ulid();
+      const session = await sessionFor(subject, email);
+      for (let i = 0; i < 12; i++) {
+        const id = tenantId.parse(ulid());
+        await host.admin.createTenant(RESOLVER, { id, slug: 'group-' + id.toLowerCase(), name: 'Group' });
+        await host.admin.linkIdentity(RESOLVER, { provider: PROVIDER, externalId: subject, principal: me, tenantId: id });
+      }
+      calls = 0;
+      await host.admin.registerIdentityPool(RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
+      const previous = [];
+      for (const id of await host.admin.listIdentityTenants(RESOLVER, PROVIDER, subject)) {
+        const tenant = await host.admin.getTenant(RESOLVER, id);
+        if (tenant) previous.push({ id, name: tenant.name, slug: tenant.slug });
+      }
+      expect(calls).toBe(28);
+      calls = 0;
+      const full = await resolveWhoami(host, oidcEnv, whoamiRequest(session, ''));
+      expect(full.tenants).toEqual(previous);
+      expect(calls).toBe(2);
+      calls = 0;
+      expect(await resolveWhoami(host, oidcEnv, whoamiRequest(session))).toEqual({ user: full.user });
+      expect(calls).toBe(0);
+      // A deleted team is no workspace, even while its link is still there.
+      await host.admin.setTenantStatus(RESOLVER, previous[0]!.id, 'deleting');
+      expect((await resolveWhoami(host, oidcEnv, whoamiRequest(session, ''))).tenants).toEqual(previous.slice(1));
+    } finally {
+      await host.close();
+    }
+  });
+
+  it('rejects invalid, expired and key-revoked CLI sessions with or without the opt-in', async () => {
+    // CLI sessions are stateless. Rotating the signing secret revokes outstanding bearers.
+    const previous = { ...oidcEnv, SESSION_SECRET: 'retired-test-secret' };
+    const revoked = await mintSession(previous, { id: userId });
+    const expired = await mintSession(oidcEnv, { id: userId }, 0);
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    try {
+      expect((await resolveWhoami(host, previous, whoamiRequest(revoked))).user?.id).toBe(userId);
+    } finally {
+      await host.close();
+    }
+    for (const token of ['invalid', expired, revoked]) {
+      for (const query of ['', '?identityOnly=1']) {
+        const res = await SELF.fetch(whoamiRequest(token, query));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ user: null, tenants: [] });
+      }
+    }
   });
 
   it('whoami is empty for no session', async () => {
@@ -407,6 +544,9 @@ describe('router kick — /internal/drain-scope', () => {
     const staff = platformActorId.parse(ulid());
     const t = tenantId.parse(ulid());
     const producers = [ulid(), ulid()];
+    /** A producer whose app serves a version recorded as handing everything to its broker (K-74). */
+    const leaving = ulid();
+    const leavingApp = 'acme/broker-crm';
     let fork = '';
     const kickRoute = (over: Record<string, unknown>, body: object) =>
       worker.fetch(
@@ -442,12 +582,21 @@ describe('router kick — /internal/drain-scope', () => {
         await host.admin.activateScope(staff, t, s as never);
       }
       fork = await host.snapshotScope(staff, t, producers[0] as never);
+      await host.admin.registerVertical(staff, { slug: leavingApp, name: 'Broker CRM', source: 'cli', ownerTenant: t });
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: leavingApp, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `broker-${id.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true }),
+      });
+      await host.admin.setVerticalServing(staff, leavingApp, { versionId: id, ref: `kick-${t.toLowerCase()}`, doClasses: [], migrationTag: 'v1' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: leaving as never, vertical: leavingApp });
+      await host.admin.activateScope(staff, t, leaving as never);
     });
 
     it("asks the producer's coalescer, and a second kick inside the window is deferred, not a second pass", async () => {
       const first = await kickRoute({}, exportsKick(producers[0]!));
       expect(first.status).toBe(200);
-      expect(await first.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, wake: PASS_OWNS_BOTH, crossVertical: 'ran' });
+      expect(await first.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, wake: INTENTS_TO_SCOPE, crossVertical: 'ran' });
       expect(await (await kickRoute({}, exportsKick(producers[0]!))).json()).toMatchObject({ crossVertical: 'deferred' });
       // Another producer is its own coalescer.
       expect(await (await kickRoute({}, exportsKick(producers[1]!))).json()).toMatchObject({ crossVertical: 'ran' });
@@ -476,10 +625,34 @@ describe('router kick — /internal/drain-scope', () => {
       const res = await kickRoute({}, intentsKick(producers[0]!));
       expect(res.status).toBe(200);
       // Run from the object's alarm, never in the router's `waitUntil` that this request lives in.
-      expect(await res.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: PASS_OWNS_BOTH });
+      expect(await res.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: INTENTS_TO_SCOPE });
       const spy = spyNamespace();
       expect(await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns }, intentsKick(ulid()))).json()).toMatchObject({ drain: 'not-on-record' });
       expect(spy.asked).toEqual([]);
+    });
+
+    it("K-69: a scope's own wake asking for its lake is answered `pass` and ships nothing, whatever SCOPE_WAKE_PHASES says", async () => {
+      const asks: (readonly string[] | undefined)[] = [];
+      const ns = {
+        idFromName: (name: string) => ({ name }),
+        get: () => ({ kick: async (_t: string, _s: string, wants?: readonly string[]) => (asks.push(wants), 'ran') }),
+      };
+      // The lake wired as production wires it, and the value its runbook planned: no longer read.
+      const over = {
+        PLATFORM_DRAIN_KICK: ns, SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, DISPATCH: {},
+        SCOPE_WAKE_PHASES: 'platform-requests,events',
+      };
+      const wake = async (platformRequests: boolean) => {
+        const res = await kickRoute(over, { tenantId: t, scopeId: producers[0]!, platformRequests, exports: false, events: true, source: 'scope' });
+        return (await res.json()) as { wake: unknown; lake?: unknown };
+      };
+      const both = await wake(true);
+      expect(both.wake).toEqual(INTENTS_TO_SCOPE);
+      const lakeOnly = await wake(false);
+      expect(lakeOnly.wake).toEqual(INTENTS_TO_SCOPE);
+      expect(lakeOnly.lake).toBeUndefined();
+      // The intents reach the drain object; the lake never does.
+      expect(asks).toEqual([['intents', SCOPE_WAKE_KICK]]);
     });
 
     it("#3461: a scope's own wake asking for its intents is remembered past the coalescer's cleanup; a router kick is not", async () => {
@@ -505,23 +678,23 @@ describe('router kick — /internal/drain-scope', () => {
       expect(await scopeWokeAtFor(kicks, t, scope as never)).toBe(woke);
     });
 
-    it("A5: tells an install its tenant's delivery mode, a fork always off, and declines a broker's ask unless the tenant is live", async () => {
+    it("A5, K-74: tells an install live only while its running version leaves the drain, a fork always off, and declines a broker's ask unless it is live", async () => {
       const intentsKick = (scopeId: string, extra: object = {}) => ({ tenantId: t, scopeId, platformRequests: true, exports: false, ...extra });
       const wakeOf = async (over: Record<string, unknown>, body: object) => ((await (await kickRoute(over, body)).json()) as { wake: unknown }).wake;
-      expect(await wakeOf({ DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, broker: 'shadow' });
+      // The version is read where this deployment can reach the app (DISPATCH beside the secret).
+      const reads = { DISPATCH: {} };
       // Live: the scope keeps looking on its back-off, which is the backstop behind its broker.
-      expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, platformRequests: 'scope', broker: 'live' });
-      // `all` follows the running version, and this install's is on no record.
-      expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
-      expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(fork))).toMatchObject({ broker: 'off' });
-      // A value the switch cannot read switches nothing on.
-      expect(await wakeOf({ DELIVERY_BROKER_SHADOW: `${t},not-a-tenant` }, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
+      expect(await wakeOf(reads, intentsKick(leaving))).toEqual({ ...INTENTS_TO_SCOPE, broker: 'live' });
+      // A version on no record, a deployment that cannot read one, and a fork: drain only.
+      expect(await wakeOf(reads, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
+      expect(await wakeOf({ DISPATCH: undefined }, intentsKick(leaving))).toMatchObject({ broker: 'off' });
+      expect(await wakeOf(reads, intentsKick(fork))).toMatchObject({ broker: 'off' });
 
       const spy = spyNamespace();
-      const declined = await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns, DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!, { broker: true }))).json();
+      const declined = await (await kickRoute({ ...reads, PLATFORM_DRAIN_KICK: spy.ns }, intentsKick(producers[0]!, { broker: true }))).json();
       expect(declined).toMatchObject({ broker: 'declined', drained: 0 });
       expect(spy.asked).toEqual([]);
-      const driven = await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns, DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!, { broker: true }))).json();
+      const driven = await (await kickRoute({ ...reads, PLATFORM_DRAIN_KICK: spy.ns }, intentsKick(leaving, { broker: true }))).json();
       expect(driven).toMatchObject({ drain: 'ran' });
       expect(spy.asked).toHaveLength(1);
     });
@@ -536,9 +709,9 @@ describe('router kick — /internal/drain-scope', () => {
         }),
       };
       const wired = { PLATFORM_DRAIN_KICK: ns, SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, DISPATCH: {} };
-      const on = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t };
+      const on = { ...wired, DELIVERY_BROKER_LAKE: t };
       const lakeAsk = (scopeId: string) => ({ tenantId: t, scopeId, platformRequests: false, events: true, broker: true, lake: true });
-      const ask = async (over: Record<string, unknown>, scopeId = producers[0]!) => {
+      const ask = async (over: Record<string, unknown>, scopeId = leaving) => {
         const res = await kickRoute(over, lakeAsk(scopeId));
         return { status: res.status, body: (await res.json()) as { brokerLake?: string; broker?: string; wake: Record<string, unknown> } };
       };
@@ -546,14 +719,14 @@ describe('router kick — /internal/drain-scope', () => {
       // Switched on and wired: the scope is told, and the ask queues the events for the broker, unheld.
       const shipping = await ask(on);
       expect(shipping).toMatchObject({ status: 200, body: { brokerLake: 'shipping', wake: { broker: 'live', brokerLake: true } } });
-      expect(asks).toEqual([{ name: kickCoalescerName(t, producers[0] as never), wants: ['events', 'broker-lake'] }]);
+      expect(asks).toEqual([{ name: kickCoalescerName(t, leaving as never), wants: ['events', 'broker-lake'] }]);
       asks.length = 0;
       // Every other answer leaves the event to the drain, and kicks nothing: live without the lake, the
       // lake without live, a deployment that does not ship from the drain object, a fork.
       for (const [over, scopeId] of [
-        [{ ...wired, DELIVERY_BROKER_LIVE: t }, producers[0]!],
-        [{ ...wired, DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LAKE: t }, producers[0]!],
-        [{ PLATFORM_DRAIN_KICK: ns, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t }, producers[0]!],
+        [wired, leaving],
+        [on, producers[0]!],
+        [{ ...on, SUBSTRAT_OUTBOX_STREAM: undefined }, leaving],
         [on, fork],
       ] as const) {
         const { status, body } = await ask(over, scopeId);
@@ -572,11 +745,11 @@ describe('router kick — /internal/drain-scope', () => {
       // ships nothing for it; anything else stays the pass's.
       answer = async () => 'ran';
       asks.length = 0;
-      const rec = (await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(staff, t, producers[0] as never))!;
+      const rec = (await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(staff, t, leaving as never))!;
       const passEnv = { ...env, PLATFORM_SECRET: SECRET } as never as Parameters<typeof delegateLakeToDrainObject>[0];
       expect(await delegateLakeToDrainObject({ ...passEnv, ...on } as never, rec)).toBe(true);
-      expect(asks).toEqual([{ name: kickCoalescerName(t, producers[0] as never), wants: ['events'] }]);
-      expect(await delegateLakeToDrainObject({ ...passEnv, ...wired, DELIVERY_BROKER_LIVE: t } as never, rec)).toBe(false);
+      expect(asks).toEqual([{ name: kickCoalescerName(t, leaving as never), wants: ['events'] }]);
+      expect(await delegateLakeToDrainObject({ ...passEnv, ...wired } as never, rec)).toBe(false);
       expect(asks).toHaveLength(1);
     });
 
@@ -587,7 +760,7 @@ describe('router kick — /internal/drain-scope', () => {
         get: (id: { name: string }) => ({ kick: async (_t: string, _s: string, wants?: readonly string[]) => (asks.push({ name: id.name, wants }), 'ran') }),
       };
       const wired = { PLATFORM_DRAIN_KICK: ns, SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, DISPATCH: {} };
-      const lakeOn = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t };
+      const lakeOn = { ...wired, DELIVERY_BROKER_LAKE: t };
       const envsOn = { ...lakeOn, DELIVERY_BROKER_LAKE_ENVIRONMENTS: `${t}:acme/crm` };
       // The pinned preview that is the app's staging environment, given connections of its own.
       const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
@@ -643,33 +816,23 @@ describe('router kick — /internal/drain-scope', () => {
       expect(asks).toEqual([]);
     });
 
-    it('separates the Drive live wake and broker kick from Auth Server drain on the same tenant', async () => {
-      const drive = 't-5ra4yxscep/drive-vertical';
-      const issuer = 'substrat-9yjbbn/auth-server';
+    it("separates a live app's wake and broker kick from an issuer's drain on the same tenant", async () => {
       const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
-      const provision = async (vertical: string) => {
-        const scopeId = scopeIdSchema.parse(ulid());
-        await host.provisionScope(staff, { tenantId: t, scopeId, vertical });
-        await host.admin.activateScope(staff, t, scopeId);
-        return scopeId;
-      };
-      const driveScope = await provision(drive);
-      const issuerScope = await provision(issuer);
+      const issuerScope = scopeIdSchema.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: issuerScope, vertical: 'acme/auth-server' });
+      await host.admin.activateScope(staff, t, issuerScope);
       const spy = spyNamespace();
-      const shadow = { DELIVERY_BROKER_SHADOW: t, PLATFORM_DRAIN_KICK: spy.ns };
-      const live = { ...shadow, DELIVERY_BROKER_LIVE: `${t}:${drive}` };
+      // No issuer mail is configured here, so the issuer is drain only.
+      const live = { DISPATCH: {}, PLATFORM_DRAIN_KICK: spy.ns };
       const kick = async (over: Record<string, unknown>, scopeId: string, broker = false) =>
         (await kickRoute(over, { tenantId: t, scopeId, platformRequests: true, broker })).json();
 
-      expect(await kick(live, driveScope, true)).toMatchObject({
+      expect(await kick(live, leaving, true)).toMatchObject({
         drain: 'ran', wake: { platformRequests: 'scope', broker: 'live' },
       });
       expect(await kick(live, issuerScope, true)).toMatchObject({ broker: 'declined', drained: 0 });
-      expect(await kick(live, issuerScope)).toMatchObject({ drain: 'ran', wake: { broker: 'shadow' } });
-      expect(await kick(shadow, driveScope, true)).toMatchObject({ broker: 'declined', drained: 0 });
-      expect(await kick(shadow, driveScope)).toMatchObject({ drain: 'ran', wake: { broker: 'shadow' } });
-      expect(await kick(shadow, issuerScope)).toMatchObject({ drain: 'ran', wake: { broker: 'shadow' } });
-      expect(spy.asked).toHaveLength(4);
+      expect(await kick(live, issuerScope)).toMatchObject({ drain: 'ran', wake: { broker: 'off' } });
+      expect(spy.asked).toHaveLength(2);
     });
 
     it('a coalescer that is unavailable loses the kick quietly: 200, and the sweep is the backstop', async () => {
@@ -731,46 +894,47 @@ describe('router kick — /internal/drain-scope', () => {
 
   it("tells a named environment's own scope its environment, only when its reach was read, and production none (#3639)", () => {
     const t = ulid();
-    const env = { DELIVERY_BROKER_SHADOW: t };
+    const env = {};
     const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
     const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
-    expect(deliveryOfScope(env, install)).toEqual({ mode: 'shadow' });
-    expect(deliveryOfScope(env, install, 'all')).toEqual({ mode: 'shadow' });
-    expect(deliveryOfScope(env, staging, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
+    // K-74: every scope that may be told live is selected, pending its version's proof.
+    expect(deliveryOfScope(env, install)).toEqual({ mode: 'live' });
+    expect(deliveryOfScope(env, install, 'all')).toEqual({ mode: 'live' });
+    expect(deliveryOfScope(env, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
     // A scope from before, whose reach the plane did not read, and one nobody gave connections: off.
     expect(deliveryOfScope(env, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(env, staging, 'none')).toEqual({ mode: 'off' });
-    // A tenant whose switch is off names no environment either.
-    expect(deliveryOfScope({}, staging, 'own')).toEqual({ mode: 'off' });
+    // Without a proof nothing is selected, and no environment is named either.
+    expect(deliveryOfScope(env, staging, 'own', deliveryBrokerSwitchesOf(env, false))).toEqual({ mode: 'off' });
     expect(deliveryModeForScope(env, staging)).toBe('off');
-    // A live tenant's environment is held from every kick but its broker's, as production is.
-    const live = deliveryOfScope({ DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t }, staging, 'own').mode;
+    // A live environment is held from every kick but its broker's, as production is.
+    const live = deliveryOfScope(env, staging, 'own').mode;
     expect(brokerHoldFrom(live, false, Date.now())).toBeDefined();
     expect(brokerHoldFrom(live, true, Date.now())).toBeUndefined();
     // A6 (#3472): the lake switch alone gives the broker the production install's lake; an environment's
     // stays the drain's until the environments switch names it too, and then only by its reach.
     const wired = { PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DISPATCH: {}, PLATFORM_SECRET: 's' };
-    const lakeOn = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t } as never;
+    const lakeOn = { ...wired, DELIVERY_BROKER_LAKE: t } as never;
     expect(deliveryOfScope(lakeOn, install)).toEqual({ mode: 'live', lake: true });
     expect(deliveryOfScope(lakeOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
-    const envsOn = { ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never;
+    const envsOn = { ...wired, DELIVERY_BROKER_LAKE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never;
     expect(deliveryOfScope(envsOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', lake: true });
     expect(deliveryOfScope(envsOn, install)).toEqual({ mode: 'live', lake: true });
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
-    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
     // G (#3473): a retired drain is told to the drain only where the scope is live, environments included.
-    const retired = { DELIVERY_BROKER_SHADOW: t, DELIVERY_BROKER_LIVE: t, DELIVERY_DRAIN_RETIRED: t };
+    const retired = { DELIVERY_DRAIN_RETIRED: t };
     expect(deliveryOfScope(retired, install)).toEqual({ mode: 'live', drainRetired: true });
     expect(deliveryOfScope(retired, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', drainRetired: true });
-    expect(deliveryOfScope({ ...retired, DELIVERY_BROKER_LIVE: 'off' }, install)).toEqual({ mode: 'shadow' });
+    expect(deliveryOfScope(retired, install, undefined, deliveryBrokerSwitchesOf(retired, false))).toEqual({ mode: 'off' });
   });
 
   it('K-74, D-83: tells a live scope to owe the relay only while scripts are given one, a named environment only by its own opt-in', () => {
     const t = ulid();
     const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
     const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
-    const on = { DELIVERY_BROKER_LIVE: t, DELIVERY_BROKER_RELAY: t, SUPERVISOR_RELAY_SERVICE: 'substrat-router' };
+    const on = { DELIVERY_BROKER_RELAY: t, SUPERVISOR_RELAY_SERVICE: 'substrat-router' };
     expect(deliveryOfScope(on, install)).toEqual({ mode: 'live', relay: true });
     // No relay service, no relay: no broker could relay what it would be owed.
     expect(deliveryOfScope({ ...on, SUPERVISOR_RELAY_SERVICE: undefined }, install)).toEqual({ mode: 'live' });
@@ -781,33 +945,27 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(environments, staging, 'none')).toEqual({ mode: 'off' });
   });
 
-  it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {
+  it('makes the issuer live in production only where its mail is routed to its broker (K-74)', async () => {
     const t = ulid();
     const app = 'acme/auth-server';
     const issuer = { tenantId: t, vertical: app, status: 'active', kind: 'app', forkedFrom: null, slug: 'auth-server' } as unknown as Scope;
     const preview = { ...issuer, kind: 'preview', slug: 'auth-server--staging', forkedFrom: ulid() } as unknown as Scope;
-    const selected = { DELIVERY_BROKER_LIVE: `${t}:${app}`, AUTH_SERVER_MAIL_BROKER_APP: app, PLATFORM_DRAIN_KICK: {} as DurableObjectNamespace };
-    const wired = { ...selected, AUTH_SERVER_MAIL_BROKER_SERVICE: 'control-plane-test' };
-    expect(deliveryOfScope(selected, issuer)).toEqual({ mode: 'shadow' });
+    const configured = { AUTH_SERVER_MAIL_BROKER_APP: app, PLATFORM_DRAIN_KICK: {} as DurableObjectNamespace };
+    const wired = { ...configured, AUTH_SERVER_MAIL_BROKER_SERVICE: 'control-plane-test' };
+    // Its mail goes to the broker only with the service named and the drain object bound.
+    expect(deliveryOfScope(configured, issuer)).toEqual({ mode: 'off' });
+    expect(deliveryOfScope({ ...wired, PLATFORM_DRAIN_KICK: undefined }, issuer)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(wired, issuer)).toEqual({ mode: 'live', issuerMail: true });
-    expect(deliveryOfScope(wired, preview, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
-    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'off' }, issuer)).toEqual({ mode: 'off' });
-    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, issuer)).toEqual({ mode: 'shadow' });
-    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: t }, issuer)).toEqual({ mode: 'shadow' });
-    // With every tenant live, the issuer is still named by its own pair, beside `all`.
-    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: `all,${t}:${app}` }, issuer)).toEqual({ mode: 'live', issuerMail: true });
-    const otherTenant = tenantId.parse(ulid());
-    const withBroaderTenant = { ...wired, DELIVERY_BROKER_LIVE: `${t}:${app},${otherTenant}` };
-    expect(deliveryOfScope(withBroaderTenant, issuer)).toEqual({ mode: 'live', issuerMail: true });
-    expect(deliveryOfScope(withBroaderTenant, { ...issuer, tenantId: otherTenant })).toEqual({ mode: 'shadow' });
-    expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LIVE: 'all' }, { ...issuer, vertical: 'other/auth-server' })).toEqual({ mode: 'shadow' });
-    const tenantWide = { ...wired, DELIVERY_BROKER_LIVE: 'off', DELIVERY_BROKER_LIVE_TENANTS: t, DELIVERY_BROKER_SHADOW: t };
-    expect(await effectiveDeliveryOfScope({ ...tenantWide, DELIVERY_BROKER_SHADOW: undefined } as never, issuer)).toEqual({ mode: 'off' });
-    expect(await effectiveDeliveryOfScope(tenantWide as never, issuer)).toEqual({ mode: 'shadow' });
-    expect(await effectiveDeliveryOfScope({ ...tenantWide, DELIVERY_BROKER_LIVE: wired.DELIVERY_BROKER_LIVE } as never, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    // A named environment of it, and an issuer the setting does not name, hand nothing off.
+    expect(deliveryOfScope(wired, preview, 'own')).toEqual({ mode: 'off' });
+    expect(deliveryOfScope(wired, { ...issuer, vertical: 'other/auth-server' })).toEqual({ mode: 'off' });
+    // Its version is asked nothing, and a retired drain is never told to it: its mail takes its own path.
+    expect(await effectiveDeliveryOfScope(wired as never, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    expect(await effectiveDeliveryOfScope({ ...wired, DELIVERY_DRAIN_RETIRED: t } as never, issuer)).toEqual({ mode: 'live', issuerMail: true });
+    expect(await effectiveDeliveryOfScope(configured as never, issuer)).toEqual({ mode: 'off' });
   });
 
-  it('lets the additional tenant switch use only a proven running production version', async () => {
+  it('K-74: tells a production install live only while its running version leaves the drain', async () => {
     const tenant = tenantId.parse(ulid());
     const actor = platformActorId.parse(ACTOR);
     const slug = `broker-wave-${tenant.toLowerCase()}`;
@@ -825,59 +983,38 @@ describe('router kick — /internal/drain-scope', () => {
     };
     const [old, supported, handsOff] = [await publish('1.0.0'), await publish('1.0.1', true), await publish('1.0.2', true, true)];
     const install = { tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug, verticalVersionId: old } as Scope;
-    const switched = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant } as never;
-
-    expect(await effectiveDeliveryOfScope(switched, install)).toEqual({ mode: 'shadow' });
-    expect(await effectiveDeliveryOfScope(switched, { ...install, verticalVersionId: supported })).toEqual({ mode: 'live' });
-    const servingRef = slug;
-    await host.admin.setVerticalServing(actor, vertical, { versionId: supported, ref: servingRef, doClasses: [], migrationTag: 'v1' });
-    expect(await effectiveDeliveryOfScope(switched, { ...install, servingRef })).toEqual({ mode: 'live' });
-    expect(await effectiveDeliveryOfScope(switched, { ...install, servingRef: 'unrecorded', verticalVersionId: supported })).toEqual({ mode: 'shadow' });
-    expect(await effectiveDeliveryOfScope(switched, { ...install, kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'shadow', environment: 'staging' });
-
-    // The fallback stays eligible for the regular drain immediately, while an existing exact
-    // pilot still uses its previous selection and never depends on the new manifest check.
-    const unsupported = await effectiveDeliveryOfScope(switched, install);
-    expect(brokerHoldFrom(unsupported.mode, false, Date.now())).toBeUndefined();
-    const withPilot = { ...env, DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_BROKER_LIVE_TENANTS: tenant } as never;
-    expect(await effectiveDeliveryOfScope(withPilot, install)).toEqual({ mode: 'live' });
-
-    // `all` follows the running version: live once it hands everything to the broker, and until then the mode
-    // the install has without `all`. What is named is live as named, and so are the additional tenants.
-    const everyone = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_SHADOW: 'all', DELIVERY_DRAIN_RETIRED: 'all' };
+    const reads = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's' };
     const modeUnder = async (over: object, versionId: string, rec: object = {}, reach?: 'own') =>
-      effectiveDeliveryOfScope({ ...everyone, ...over } as never, { ...install, verticalVersionId: versionId, ...rec } as Scope, reach);
-    expect(await modeUnder({}, handsOff)).toEqual({ mode: 'live', drainRetired: true });
-    for (const versionId of [old, supported, ulid()]) {
-      expect(await modeUnder({}, versionId)).toEqual({ mode: 'shadow', retirementHeld: true });
-      expect(await modeUnder({ DELIVERY_BROKER_SHADOW: undefined, DELIVERY_DRAIN_RETIRED: undefined }, versionId)).toEqual({ mode: 'off' });
-    }
-    expect(await modeUnder({ DELIVERY_BROKER_LIVE: `all,${tenant}:${vertical}` }, supported)).toEqual({ mode: 'live', retirementHeld: true });
-    expect(await modeUnder({ DELIVERY_BROKER_LIVE_TENANTS: tenant }, supported)).toEqual({ mode: 'live', retirementHeld: true });
-    expect(await modeUnder({ DELIVERY_BROKER_LIVE_TENANTS: tenant }, old)).toEqual({ mode: 'shadow', retirementHeld: true });
-    // A named environment is live under `all` unjudged, also where its tenant is an additional one.
-    for (const tenants of [undefined, tenant]) {
-      expect(await modeUnder({ DELIVERY_DRAIN_RETIRED: undefined, DELIVERY_BROKER_LIVE_TENANTS: tenants }, old, { kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
-    }
+      effectiveDeliveryOfScope({ ...reads, ...over } as never, { ...install, verticalVersionId: versionId, ...rec } as Scope, reach);
+
+    // Live once its version hands everything to the broker; any other version, or one on no record, is drain only.
+    expect(await modeUnder({}, handsOff)).toEqual({ mode: 'live' });
+    for (const versionId of [old, supported, ulid()]) expect(await modeUnder({}, versionId)).toEqual({ mode: 'off' });
+    // Without the means to read a version, nothing is live.
+    expect(await effectiveDeliveryOfScope({ ...env, DISPATCH: undefined, PLATFORM_SECRET: 's' } as never, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'off' });
+    // The serving pointer is read where the scope names its reference, and one it cannot place is drain only.
+    const servingRef = slug;
+    await host.admin.setVerticalServing(actor, vertical, { versionId: handsOff, ref: servingRef, doClasses: [], migrationTag: 'v1' });
+    expect(await modeUnder({}, old, { servingRef })).toEqual({ mode: 'live' });
+    expect(await modeUnder({}, handsOff, { servingRef: 'unrecorded' })).toEqual({ mode: 'off' });
+    // A named environment is live unjudged: its script is no version the registry can place.
+    expect(await modeUnder({}, old, { kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // Drain only means unheld: the regular drain runs its intents at once.
+    expect(brokerHoldFrom((await modeUnder({}, old)).mode, false, Date.now())).toBeUndefined();
 
     // G (#3473): the drain is retired only for a live install whose version carries the broker AND was
-    // recorded as handing a sweeper's report to it (#4281). One on a version without either, or a named
-    // environment, keeps the hour's hold, after which its old intent runs.
-    const retired = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE: `${tenant}:${vertical}`, DELIVERY_DRAIN_RETIRED: tenant } as never;
-    expect(await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'live', drainRetired: true });
-    const now = Date.now();
-    for (const versionId of [old, supported]) {
-      // H (#3473): held, and marked so, for the pass's `heldUnproven`.
-      const unproven = await effectiveDeliveryOfScope(retired, { ...install, verticalVersionId: versionId });
-      expect(unproven).toEqual({ mode: 'live', retirementHeld: true });
-      expect(brokerHoldFrom(unproven.mode, false, now, undefined, unproven.drainRetired === true)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
-    }
-    expect(await effectiveDeliveryOfScope(retired, { ...install, kind: 'preview', slug: `${slug}--staging`, verticalVersionId: handsOff }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // recorded as handing a sweeper's report to it (#4281). An install on any other version is drain only
+    // and counted (H, the pass's `heldUnproven`); a named environment keeps the hour's hold.
+    const retired = { DELIVERY_DRAIN_RETIRED: tenant };
+    expect(await modeUnder(retired, handsOff)).toEqual({ mode: 'live', drainRetired: true });
+    for (const versionId of [old, supported]) expect(await modeUnder(retired, versionId)).toEqual({ mode: 'off', retirementHeld: true });
+    expect(await modeUnder(retired, handsOff, { kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
     // G (#3473): where its broker owns the lake as well, the same verdict retires the lake's backstop.
-    const lake = { ...(retired as object), PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DELIVERY_BROKER_LAKE: tenant } as never;
+    const now = Date.now();
+    const lake = { ...reads, ...retired, PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DELIVERY_BROKER_LAKE: tenant } as never;
     expect(await lakeDrainOf(lake, { ...install, verticalVersionId: handsOff }, false, now)).toEqual({ retired: true, hold: lakeHoldOf(true, false, now) });
-    expect(await lakeDrainOf(lake, { ...install, verticalVersionId: supported }, false, now)).toEqual({ retired: false, hold: lakeHoldOf(false, false, now) });
-    expect(await lakeDrainOf(retired, { ...install, verticalVersionId: handsOff }, false, now)).toBeUndefined();
+    expect(await lakeDrainOf(lake, { ...install, verticalVersionId: supported }, false, now)).toBeUndefined();
+    expect(await lakeDrainOf({ ...reads, ...retired } as never, { ...install, verticalVersionId: handsOff }, false, now)).toBeUndefined();
 
     // H (#3473): the census judges each production scope by the same verdict, once per app and version.
     const census = await brokerRetirementCensus(
@@ -907,7 +1044,7 @@ describe('router kick — /internal/drain-scope', () => {
   it.each([
     { appName: 'team-issuer', provides: ['oidc-issuer'] },
     { appName: 'auth-server', provides: undefined },
-  ])('does not select issuer mail through the tenant switch for $appName', async ({ appName, provides }) => {
+  ])('an issuer the mail setting does not name is drain only, whatever its version records ($appName)', async ({ appName, provides }) => {
     const tenant = tenantId.parse(ulid());
     const actor = platformActorId.parse(ACTOR);
     const tag = `broker-wave-${tenant.toLowerCase()}`;
@@ -924,9 +1061,9 @@ describe('router kick — /internal/drain-scope', () => {
     const install = {
       tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug: appName, servingRef: tag, verticalVersionId: id,
     } as Scope;
-    const selected = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_BROKER_LIVE_TENANTS: tenant, DELIVERY_BROKER_SHADOW: tenant };
+    const selected = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_DRAIN_RETIRED: 'all' };
     const result = await effectiveDeliveryOfScope(selected as never, install);
-    expect(result).toEqual({ mode: 'shadow' });
+    expect(result).toEqual({ mode: 'off' });
     expect(brokerHoldFrom(result.mode, false, Date.now())).toBeUndefined();
   });
 });

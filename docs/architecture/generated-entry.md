@@ -26,28 +26,23 @@ declares its service accounts (`services`), its sign-in options (`src/door.ts`) 
 (`harness/entry-routes.ts`: the widget, the sign-up pages, mail in and out, the live feeds and its
 own invite flow), and serves the routes its hand-written entry served, in the same order. The
 three demos that ran a node server with no worker entry at all follow (#3378). `demos/handlebar`
-declares its repair timeline and protocol list (`src/entry-routes.ts`). `demos/tock` declares
+declared its repair timeline and protocol list (that demo has since been removed). `demos/tock` declares
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
-store instead of on disk. `demos/shop` declares its whole route table, acting as a `public`
-service account (`services`) for a visitor who has not signed in, a `/api/me` of its own
-(`src/door.ts`), and open sign-up (`signUp`): a stranger who signs in becomes a shopper with a
-customer record of their own. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
+store instead of on disk. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
-the signed-in person (below). The scaffold template runs on one too (below), and so does
-`examples/external-vertical`, the app built from published packages alone (below). No app in
-this repository writes its own entry now.
+the signed-in person (below). The scaffold template runs on one too (below). No app in this repository writes its own entry
+now.
 
-**The outside app.** `examples/external-vertical` is not a workspace member: it installs every
-`@substrat-run/*` package from npm, so it is the repository's one app on a generated entry that no
-workspace link stands behind. It used to write its whole worker by hand, with a control plane of its
-own embedded, a `/seed` route and a relying party it configured itself. Now it declares a model
-(`spec/model.ts`: its notes, and the workorder module's list as a published module route), a provision module
-and a world, and `substrat entry` from the registry's CLI renders `src/worker.generated.ts` with the
-model-emit it pins. Its page is a static asset (`runtimeNeeds.assets`), so it declares no route of
-its own. It runs with `substrat serve` from the registry, and its registry job in `scaffold.yml`
-gates it with `substrat push --check`, which re-renders the entry and refuses a stale one, so a
-model-emit release that would render it differently goes red after the release rather than at the
-next push.
+**From outside the workspace.** The TEST fixtures in `examples/environment-effects` and
+`examples/environment-edge` (`ask` and `answer`) install from npm outside the workspace. When PR
+CI selects `packages/template-check`, its test suite (`packages/template-check/outside`) renders,
+checks and serves a fresh scaffold's entry in a temporary directory with the CLI and model-emit
+built from the checkout. After
+each release and weekly, `tools/scaffold-check.mjs` scaffolds with the published `create-substrat`,
+installs from npm and runs `substrat push --check`, which re-renders the entry with the model-emit the
+project pins and refuses a stale one, so a model-emit release that would render it differently goes
+red after the release rather than at the next push. `examples/external-vertical` used to be that app
+and was removed once the scaffold check ran `push --check` itself.
 
 **The scaffold template.** `create-substrat` writes a project's package.json from `packageJson(name)`
 in `project-files.js`, so the template's `substrat.entry` is declared there: the three operation
@@ -187,6 +182,16 @@ platform's version. The generated entry is the app's, at the version it pinned.
   the control plane says it ships one, the platform build refuses it unless the builder's switch is
   on, and `substrat push --check` always does ([scope-facets.md](scope-facets.md) §6–§7). `substrat serve` runs it locally: it
   packages the facet from the app's own pins (`bundleScopeFacet`) and binds both names itself.
+- `routesFacet` (optional, `true`, beside `scopes` and `routes`): run the app's own routes in an
+  isolate of their own, per (release, tenant, app), rather than in the script (25d A,
+  [scope-facets.md](scope-facets.md) §9). The entry imports no routes module and runs the door
+  module's hooks in that facet. With `scopes: "supervised"`, where no scope class over the modules runs
+  in the script either, the entry also imports no provision module: `substrat entry` has the app's own
+  kernel state its modules and permission surface as data (`appDeclarationsOf`), writes that value into
+  the entry, and the entry builds `MODULES`, `ROLES`, `permissions`, `envSpec` and `SERVICE_ROLES` from
+  it (`declaredApp`), so its host registers every module and runs none of their code. Refused beside
+  `people`, whose `rolesFromMaster` is code. No app declares it, and the uploader ships it only behind a
+  switch that is off everywhere.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it
@@ -378,14 +383,14 @@ routed as the upload routes them, so a file an app serves as an asset answers lo
 The scope's attachments land in a local bucket, bound under the name the host reads the dev
 tenant's files by (`ATTACHMENTS__<tenant>`), as the platform binds one per installed tenant.
 
-Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`, `demos/meridian`,
-`demos/ticket0`, `demos/handlebar`, `demos/tock`, `demos/shop` and `demos/notes` (#3378), each with
+Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`,
+`demos/ticket0`, `demos/tock` and `demos/notes` (#3378), each with
 `substrat serve` as its `server` script, a `world` in its entry, and no `src/server.ts`. A world
-seats one scope, so a local run holds what one scope holds: Manyfold's café alone, Meridian's
-Swedish office without Spain or the second company, ticket0's own desk without Kestrel, its inbox
+seats one scope, so a local run holds what one scope holds: Manyfold's café alone,
+ticket0's own desk without Kestrel, its inbox
 filled by the widget rather than seeded, since the seed acts as service accounts a world does not
-hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's, the shop without
-the second roastery. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
+hold; Tock's publisher without Petra's. The node
+seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
 suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port, the
 Notes pair's among them.
 
@@ -475,7 +480,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | manyfold, meridian, the template (until #3524) | yes |
 | The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold, todo | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
-| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json`, the shop's whole route table (#3378) |
+| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the app declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |

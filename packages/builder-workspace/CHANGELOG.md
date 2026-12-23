@@ -1,5 +1,210 @@
 # @substrat-run/builder-workspace
 
+## 0.14.60
+
+### Patch Changes
+
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [c8375c3]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/contracts@0.275.0
+
+## 0.14.59
+
+### Patch Changes
+
+- Updated dependencies [b7d662f]
+  - @substrat-run/contracts@0.274.2
+
+## 0.14.58
+
+### Patch Changes
+
+- Updated dependencies [2a1959f]
+  - @substrat-run/contracts@0.274.1
+
+## 0.14.57
+
+### Patch Changes
+
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+
+## 0.14.56
+
+### Patch Changes
+
+- Updated dependencies [026fd42]
+- Updated dependencies [ce328f6]
+  - @substrat-run/contracts@0.273.1
+
+## 0.14.55
+
+### Patch Changes
+
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+
+## 0.14.54
+
+### Patch Changes
+
+- Updated dependencies [36d51d9]
+  - @substrat-run/contracts@0.272.1
+
+## 0.14.53
+
+### Patch Changes
+
+- Updated dependencies [c580b71]
+  - @substrat-run/contracts@0.272.0
+
+## 0.14.52
+
+### Patch Changes
+
+- Updated dependencies [ca03b79]
+  - @substrat-run/contracts@0.271.0
+
+## 0.14.51
+
+### Patch Changes
+
+- Updated dependencies [63567b2]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+
+## 0.14.50
+
+### Patch Changes
+
+- Updated dependencies [4e16fa6]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+
+## 0.14.49
+
+### Patch Changes
+
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [36b724a]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [3a5d040]
+- Updated dependencies [62b9d50]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+
+## 0.14.48
+
+### Patch Changes
+
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [5234ee7]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+
+## 0.14.47
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+
+## 0.14.46
+
+### Patch Changes
+
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+  - @substrat-run/contracts@0.265.0
+
+## 0.14.45
+
+### Patch Changes
+
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/contracts@0.264.0
+
+## 0.14.44
+
+### Patch Changes
+
+- Updated dependencies [39fbd5d]
+- Updated dependencies [06c68d8]
+- Updated dependencies [175d316]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/contracts@0.263.0
+
+## 0.14.43
+
+### Patch Changes
+
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/contracts@0.262.0
+
 ## 0.14.42
 
 ### Patch Changes

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { environmentName } from './environments.js';
 import { instant, scopeId, tenantId } from './ids.js';
+import { viewedMessageBody } from './platform-request-view.js';
 
 // The delivery broker's dead letter, as people see it (K-74, rfc/broker-and-tenant-isolation.md
 // §4.6 and §9.1, #3474). A broker runs per (tenant, app, environment) in the app's own deployment
@@ -136,11 +137,22 @@ export function withoutContent(entry: BrokerDeadLetter): BrokerDeadLetter {
 }
 
 /**
+ * An entry with content, as its reader may see it: an intent's row keeps only what its kind shows
+ * (`platform-request-view.ts`), so a mail that is waiting or dead is never read here.
+ */
+export function withViewedBody<T extends { kind: 'event' | 'intent'; body?: string | undefined }>(entry: T): T {
+  if (entry.body === undefined) return entry;
+  const { body, ...rest } = entry;
+  const viewed = viewedMessageBody(entry.kind, body);
+  return { ...rest, ...(viewed === undefined ? {} : { body: viewed }) } as T;
+}
+
+/**
  * The page a reader is given, whatever the deployment answered: with content only when `content`
  * is true, and stripped of it otherwise, so a deployment that ignored the flag still shows staff
  * nothing of a message. Parsed, so a field the schema does not name never rides through.
  */
 export function deadLetterView(answer: unknown, content: boolean, environment?: string): BrokerDeadLettersPage {
   const entries = z.object({ entries: z.array(brokerDeadLetter) }).parse(answer).entries;
-  return { entries: content ? entries : entries.map(withoutContent), content, ...(environment ? { environment } : {}) };
+  return { entries: entries.map(content ? withViewedBody : withoutContent), content, ...(environment ? { environment } : {}) };
 }

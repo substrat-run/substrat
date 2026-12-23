@@ -1,4 +1,4 @@
-import { errorCodeOf, type ErrorCode } from '@substrat-run/contracts';
+import { errorCodeOf, SCOPE_GATE_REASONS, type ErrorCode } from '@substrat-run/contracts';
 import { WooCommerceApiError } from './api.js';
 import { WooCommerceMappingError } from './commerce.js';
 
@@ -18,7 +18,7 @@ import { WooCommerceMappingError } from './commerce.js';
  *   the next pass. After {@link WOOCOMMERCE_ROW_ATTEMPTS} passes in a row on the same record it is
  *   skipped too.
  * - **Not the record's** — the key was refused, the store is rate-limiting or is not a store, the
- *   pass's time for the connection ran out, the connection may no longer land (a permission, a
+ *   pass's share ran out on a record that was not the first it tried (#4445), the connection may no longer land (a permission, a
  *   missing operation, an unavailable scope). Those
  *   say nothing about the record and would fail every one after it, so the pass ends there, as it
  *   always did, and nothing is skipped.
@@ -26,6 +26,9 @@ import { WooCommerceMappingError } from './commerce.js';
  * A skipped record is tried again by id as each reconcile round starts ({@link WOOCOMMERCE_SKIPPED_RETRIES}
  * at a time, longest-waiting first), and leaves the list the moment it lands — then, or because a
  * merchant saved it and the walk met it again.
+ *
+ * A removal the vertical refused is kept on the same list (#4445), its error saying so. The walk is not
+ * what tries it again: the reconcile reports every removal it still owes once a round.
  */
 export interface WooCommerceRowFailure {
   resource: 'products' | 'orders';
@@ -49,6 +52,13 @@ export const WOOCOMMERCE_ROW_ATTEMPTS = 3;
  * only hide it.
  */
 export const WOOCOMMERCE_MAX_SKIPPED = 100;
+
+/**
+ * The most records one resource keeps skipped while a refused removal still joins them. The rest of
+ * {@link WOOCOMMERCE_MAX_SKIPPED} is left to the walk, which stalls when the list is full. A removal
+ * past it is still owed and reported again each round, and counted in the pass's error.
+ */
+export const WOOCOMMERCE_MAX_REMOVALS_LISTED = 50;
 
 /** Skipped records tried again per resource as one reconcile round starts. */
 export const WOOCOMMERCE_SKIPPED_RETRIES = 10;
@@ -90,13 +100,19 @@ function landingOf(err: unknown): { cause: unknown; said: string | undefined } {
 const notTheRecordsStatus = (status: number): boolean =>
   status === 401 || status === 403 || status === 404 || status === 407 || status === 408 || status === 429 || status >= 500;
 
-/** How a failure on one record is judged (see {@link WooCommerceRowFailure}). */
-export function verdictOf(err: unknown): RowVerdict {
+/** Whether the pass's share of the sweep ran out: the kernel's `SweepBudgetSpent`, matched by name as below. */
+export const budgetSpent = (err: unknown): boolean => err instanceof Error && err.name === 'SweepBudgetSpent';
+
+/**
+ * How a failure on one record is judged (see {@link WooCommerceRowFailure}). `first` says the record was the
+ * first one the pass tried: a share that ran out on it was spent by its own read, not by those before it.
+ */
+export function verdictOf(err: unknown, first = false): RowVerdict {
   if (err instanceof WooCommerceMappingError) return 'unreadable';
   // A Zod refusal of the store's row: matched by name, since the contracts' Zod and ours may be two copies.
   if (err instanceof Error && err.name === 'ZodError') return 'unreadable';
-  // The pass's share ran out (the kernel's `SweepBudgetSpent`, by name as above): it would end any record's read.
-  if (err instanceof Error && err.name === 'SweepBudgetSpent') return 'pass';
+  // Spent by the records before it, it says nothing about this one. On the first, waiting would never end (#4445).
+  if (budgetSpent(err)) return first ? 'failing' : 'pass';
   if (err instanceof WooCommerceApiError) return err.refused || err.notStore || err.status === 429 ? 'pass' : 'failing';
   const { cause } = landingOf(err);
   // Over the hosted hop the landing call fails as the control-plane client's error: a status and the
@@ -105,6 +121,8 @@ export function verdictOf(err: unknown): RowVerdict {
   if (hop !== null && typeof hop === 'object' && typeof hop.status === 'number' && 'body' in hop) {
     return notTheRecordsStatus(hop.status) ? 'pass' : 'failing';
   }
+  // The platform's scope gate, before the app ran: a `conflict` like an app's own, told apart by its reason.
+  if ((cause as { extensions?: { reason?: unknown } } | null)?.extensions?.reason === SCOPE_GATE_REASONS.notActive) return 'pass';
   const code = errorCodeOf(cause);
   return code !== undefined && NOT_THE_RECORDS.has(code) ? 'pass' : 'failing';
 }
@@ -122,6 +140,7 @@ export function failureMessage(err: unknown, operation: string): string {
     return clip(`the store's row does not read as WooCommerce's: ${at}: ${issue?.message ?? 'malformed'}`);
   }
   if (err instanceof WooCommerceApiError) return clip(`reading it, the store answered ${err.status}${err.code ? ` (${err.code})` : ''}`);
+  if (budgetSpent(err)) return 'reading it took more than one pass may read, or longer than one pass may take';
   const { said } = landingOf(err);
   return clip(said ?? `the app's '${operation}' did not take it; the reason is on the platform's failure record`);
 }
@@ -146,12 +165,27 @@ export class WooCommerceRowStall extends Error {
   }
 }
 
+/** Removals a pass could not land (#4445): the round went on past them, and the next one reports them again. */
+export class WooCommerceRemovalsRefused extends Error {
+  /** What the connection's tenant may read about it, one line. */
+  readonly said: string;
+  constructor(refused: readonly { resource: WooCommerceRowFailure['resource']; id: number; error: unknown }[], operation: string) {
+    const { resource, id, error } = refused[0]!;
+    const line = (why: string): string =>
+      `${refused.length} removal${refused.length === 1 ? '' : 's'} did not land, reported again at the next check; first: ${resource === 'products' ? 'product' : 'order'} ${id}: ${why}`;
+    super(line(staffText(error)), { cause: error });
+    this.name = 'WooCommerceRemovalsRefused';
+    this.said = clip(line(failureMessage(error, operation)), 200);
+  }
+}
+
 /** The stalled and skipped records of one binding, carried from the pass before and changed by this one. */
 export class RowFailures {
   private readonly stalled: Map<WooCommerceRowFailure['resource'], WooCommerceRowFailure>;
   private readonly skippedRows: WooCommerceRowFailure[];
   /** Records that failed in this pass, which a retry in the same pass would only read again. */
   private readonly failedNow = new Set<string>();
+  private tried = false;
 
   constructor(
     previous: { stalled?: readonly WooCommerceRowFailure[]; skipped?: readonly WooCommerceRowFailure[] } | undefined,
@@ -159,6 +193,13 @@ export class RowFailures {
   ) {
     this.stalled = new Map((previous?.stalled ?? []).map((f) => [f.resource, f]));
     this.skippedRows = [...(previous?.skipped ?? [])];
+  }
+
+  /** Called as the walk tries a record: whether it is the first one this pass tries, of either resource. */
+  firstTried(): boolean {
+    const first = !this.tried;
+    this.tried = true;
+    return first;
   }
 
   /**
@@ -204,6 +245,24 @@ export class RowFailures {
     this.skippedRows[listed] = { ...skipped, modifiedAt, error: failureMessage(err, operation), failedAt: this.now(), attempts: skipped.attempts + 1 };
   }
 
+  /** The vertical refused `id`'s removal: listed with its reason, while there is room, until a later round lands it. */
+  removalFailed(resource: WooCommerceRowFailure['resource'], id: number, err: unknown, operation: string): void {
+    const at = this.now();
+    const listed = this.skippedRows.findIndex((f) => f.resource === resource && f.id === id);
+    const before = this.skippedRows[listed];
+    const failure: WooCommerceRowFailure = {
+      resource,
+      id,
+      modifiedAt: before?.modifiedAt ?? null,
+      error: clip(`its removal did not land: ${failureMessage(err, operation)}`),
+      firstFailedAt: before?.firstFailedAt ?? at,
+      failedAt: at,
+      attempts: (before?.attempts ?? 0) + 1,
+    };
+    if (listed >= 0) this.skippedRows[listed] = failure;
+    else if (this.skippedRows.filter((f) => f.resource === resource).length < WOOCOMMERCE_MAX_REMOVALS_LISTED) this.skippedRows.push(failure);
+  }
+
   /** `id` landed: it is neither stalled nor skipped any more. */
   landed(resource: WooCommerceRowFailure['resource'], id: number): void {
     if (this.stalled.get(resource)?.id === id) {
@@ -231,6 +290,12 @@ export class RowFailures {
       .filter((f) => f.resource === resource && !this.failedNow.has(`${resource}:${f.id}`))
       .sort((a, b) => (a.failedAt < b.failedAt ? -1 : a.failedAt > b.failedAt ? 1 : a.id - b.id))
       .slice(0, WOOCOMMERCE_SKIPPED_RETRIES);
+  }
+
+  /** Which resource's skipped records to retry first: the longest-waiting one's, so neither holds the other back. */
+  retryOrder(): WooCommerceRowFailure['resource'][] {
+    const oldest = (resource: WooCommerceRowFailure['resource']): string => this.retryable(resource)[0]?.failedAt ?? '';
+    return oldest('orders') < oldest('products') ? ['orders', 'products'] : ['products', 'orders'];
   }
 
   get stalledRows(): WooCommerceRowFailure[] {

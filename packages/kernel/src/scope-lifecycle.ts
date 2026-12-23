@@ -1,10 +1,14 @@
 import {
   storedScopeLifecycle,
+  substratError,
+  type SubstratError,
   type LifecycleDelivery,
   type LifecycleRevision,
   type ScopeLifecycle,
   type StoredScopeLifecycle,
 } from '@substrat-run/contracts';
+import { isWriteStatement } from './carried-copy.js';
+import type { ScopedSql } from './scope-host.js';
 import type { SwitchSql } from './system-switch.js';
 
 /**
@@ -137,6 +141,15 @@ export const scopeNotHeldRefusal = (scopeId: string): string =>
   `scope ${scopeId} is not held by this deployment: it was never provisioned here, was reaped, or was carried away`;
 
 /**
+ * The refusal text of a door that will not hold a (tenant, scope) pair (K-3): the same words for a
+ * scope that does not exist, one of another tenant, and one whose store records no tenant (#2035).
+ * Deployed verticals answer these words, and the platform's intent drain recognises them (#4140),
+ * so they do not change.
+ */
+export const unknownScopeRefusal = (tenantId: string, scopeId: string): string =>
+  `unknown scope for tenant: (${tenantId}, ${scopeId})`;
+
+/**
  * The directory's record of what a deployment last acknowledged, compared with the directory's
  * own lifecycle by the heal sweep: the statuses AND the full revision, so a restore that left the
  * statuses as they were still reads as drift, and the scope is brought onto the new epoch. Never
@@ -146,3 +159,64 @@ export const scopeNotHeldRefusal = (scopeId: string): string =>
 export const lifecycleReceipt = (state: Pick<StoredScopeLifecycle, 'scope' | 'tenant' | 'revision'>): string =>
   `${state.scope}/${state.tenant}` +
   (state.revision ? `@${state.revision.epoch}.${state.revision.scope}.${state.revision.tenant}` : '');
+
+/**
+ * D-88 (owner, 2026-12-21): when the delivered pause lapses, if the scope is paused at `now`, or
+ * null. A pause that has lapsed, or none delivered, runs the scope as before; so does a value that
+ * does not read as a time, since the pause fails open wherever it is read.
+ */
+export function pausedUntilAt(state: Pick<ScopeLifecycle, 'pausedUntil'> | null, now: Date): string | null {
+  const until = state?.pausedUntil;
+  if (!until) return null;
+  const ms = Date.parse(until);
+  return Number.isFinite(ms) && ms > now.getTime() ? until : null;
+}
+
+/** Why a paused scope runs no background work: the refusal's message (`pausedUntilAt`), or null. */
+export function backgroundPauseRefusal(
+  state: Pick<ScopeLifecycle, 'pausedUntil'> | null,
+  now: Date,
+  ids?: { tenantId: string; scopeId: string },
+): string | null {
+  const until = pausedUntilAt(state, now);
+  if (until === null) return null;
+  return `background work is paused until ${until}: the team's free allowance for the month is used and no card is on file` +
+    (ids ? ` (${ids.tenantId}, ${ids.scopeId})` : '');
+}
+
+/** The reason a write refused by the pause carries, the change gate's own (`payment_required`). */
+export const ALLOWANCE_PAUSE_REASON = 'payment_required';
+
+/**
+ * The refusal of one write while the scope is paused (`pausedUntilAt`): `forbidden` with the change
+ * gate's reason, so an app and the studio read the two alike. Reads are never refused.
+ */
+export function allowancePauseWriteRefusal(verb: string, until: string): SubstratError {
+  return substratError(
+    'forbidden',
+    `${verb} is refused until ${until}: this app is read-only while its team's free allowance for the month is used ` +
+      'and no card is on file. Reads keep working and nothing is deleted; adding a card lifts it.',
+    { reason: ALLOWANCE_PAUSE_REASON },
+  );
+}
+
+/**
+ * A module's `ctx.sql` while its scope is paused (D-88): every read as before, and every statement
+ * that can change the store (`isWriteStatement`, which over-counts an unknown statement rather
+ * than let it past) refused before it runs.
+ */
+export function pausedSql(inner: ScopedSql, until: string): ScopedSql {
+  const judge = (sql: string): void => {
+    if (isWriteStatement(sql)) throw allowancePauseWriteRefusal('a write through ctx.sql', until);
+  };
+  return {
+    query: (sql, params) => {
+      judge(sql);
+      return inner.query(sql, params);
+    },
+    exec: (sql, params) => {
+      judge(sql);
+      return inner.exec(sql, params);
+    },
+  };
+}

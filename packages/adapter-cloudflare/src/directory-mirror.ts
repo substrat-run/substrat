@@ -110,8 +110,10 @@ const LIFECYCLE_SUBJECT = target(
         WHEN ${ref}."subject" GLOB 'scope:*' THEN '${tenantPrefix}' || (SELECT s.tenant_id FROM scopes s WHERE s.scope_id = substr(${ref}."subject", 7))
    END`,
   {
+    // One IN on the key, not an OR of two: SQLite walks an IN list in key order, so a page ends at its
+    // LIMIT; an OR of two lookups is sorted whole on every page (K-68 A2).
     tenant: (ref) => ({
-      sql: `(${ref}."subject" = '${tenantPrefix}' || ? OR ${ref}."subject" IN (SELECT 'scope:' || s.scope_id FROM scopes s WHERE s.tenant_id = ?))`,
+      sql: `${ref}."subject" IN (SELECT '${tenantPrefix}' || ? UNION ALL SELECT 'scope:' || s.scope_id FROM scopes s WHERE s.tenant_id = ?)`,
       binds: 2,
     }),
   },
@@ -119,6 +121,12 @@ const LIFECYCLE_SUBJECT = target(
 
 export interface MirrorRoute {
   targets: readonly TargetSql[];
+  /**
+   * 3c's indexed filter for the whole route, in place of the OR of its targets' (`mirrorOwnerRowsSql`):
+   * for a route of several targets whose OR no index reads in key order. It may name more rows than the
+   * targets do, never fewer; `? IN (targets)` beside it decides.
+   */
+  rows?: TargetSql['rows'];
   /** Why the route is not the placement's default, for the PR's owner list. */
   note?: string;
 }
@@ -143,14 +151,34 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   },
   peer_bindings: {
     targets: [TENANT, viaScope('target_scope_id')],
+    // K-68 A2: the tenant's own bindings and those of every tenant that binds into one of its scopes, as
+    // one IN on the key's first column, so a page is read in key order: the OR of the two targets was
+    // sorted whole on every page. The other tenants' bindings into elsewhere are read and left out, from
+    // the page's cursor on: a page that fills before another tenant's key range never reaches it, so a
+    // fill walks such a tenant's bindings once (again only for a page ending inside its range, which takes
+    // a page of its bindings into this tenant). No key-ordered read is narrower: a binding into this
+    // tenant may sit anywhere in its owner's key order, and a row-value IN is not read as an index lookup.
+    rows: {
+      tenant: (ref) => ({
+        sql:
+          `${ref}."tenant_id" IN (SELECT ? UNION ALL SELECT p.tenant_id FROM peer_bindings p` +
+          ` WHERE p.target_scope_id IN (SELECT s.scope_id FROM scopes s WHERE s.tenant_id = ?))`,
+        binds: 2,
+      }),
+    },
     note: 'a cross-tenant binding lives in both tenants’ objects (placement: "both" read as both tenants)',
   },
   // Each object ships its own logs to the lake (K-70): copying the directory's queue would ship twice.
   _substrat_directory_outbox: { notMirrored: 'each object keeps and ships its own lake outbox (K-70)' },
   _substrat_directory_capture: { notMirrored: 'each object switches its own lake capture (K-70)' },
+  _substrat_directory_archive: { notMirrored: 'each object records where its own admin archive began (K-70)' },
+  _substrat_directory_prune_cursor: { notMirrored: 'each object resumes its own verified admin-log prune (K-70)' },
+  _substrat_admin_archive_keys: { notMirrored: 'each object mints the archive keys of the admin rows it seals and ships (K-70)' },
   // K-67: a hold lasts a minute and is taken in the object the delivery's record is written in.
-  scope_sign_in_holds: { notMirrored: 'a transient hold on one sign-in delivery, held where the record is written (K-67)' },
+  scope_sign_in_holds: { notMirrored: 'a transient hold on one sign-in delivery, held where the record is written: the tenant’s object once its scopes are cut over (K-67, #4133)' },
   scope_sign_in_detached: { notMirrored: 'a transient record of a detached sign-in delivery, beside the holds (#4134)' },
+  outside_connector_starts: { notMirrored: 'a lease on one call into an outside connector release, gone when the call returns (#2614)' },
+  outside_connector_deliveries: { notMirrored: 'the release stamped on an outside connector delivery still owed, gone when it settles (#2614)' },
 };
 
 /** The route of a mirrored table, or null for one no object takes a copy of. */
@@ -189,6 +217,9 @@ export function mirrorTargetsSql(table: string, ref: string): string[] {
 export function mirrorOwnerRowsSql(table: string, ref: string, kind: DirectoryObjectKind): { sql: string; binds: number } | null {
   const route = mirrorRouteOf(table);
   if (!route) throw new Error(`directory mirror: ${table} is not mirrored`);
+  const whole = route.rows?.[kind];
+  if (whole) return whole(ref);
+  if (route.rows) return null;
   const filters = route.targets.map((t) => t.rows[kind]?.(ref)).filter((f): f is { sql: string; binds: number } => f !== undefined);
   if (filters.length === 0) return null;
   return { sql: filters.map((f) => `(${f.sql})`).join(' OR '), binds: filters.reduce((n, f) => n + f.binds, 0) };
@@ -216,12 +247,59 @@ export function parseDirectoryMirror(value: unknown): string[] {
 // The directory's half: tables, triggers, the flush.
 // ---------------------------------------------------------------------------
 
+/**
+ * K-68 A2: the indexes a tenant's page of a mirrored table is read on (`readOwnerRows`, 3c's backfill
+ * and 3d's comparison). A page is `WHERE <the owner filter> AND (key) > (cursor) ORDER BY key LIMIT ?`,
+ * and without an index on (tenant_id, key) each page either sorted all of the tenant's rows in the table
+ * or walked the key's index rejecting other tenants' rows on the way. With one, a page is an index range
+ * that ends at its LIMIT. The plan probe (`test/directory-query-plans.test.ts`) found 26 such reads and
+ * refuses any of them coming back; the two these do not answer, `lifecycle_revisions` and `peer_bindings`,
+ * were an OR of two lookups and are one IN on the key instead (their `rows` above).
+ *
+ * Built by the directory only, after its schema (`buildDirectorySchema`), never in a directory object:
+ * an object holds one tenant, so its pages are its own rows already. Each is `IF NOT EXISTS`, so a
+ * directory that holds them builds nothing, and one that does not reads each table once, and once more
+ * for the sort that feeds the index, and writes an entry per row (`test/directory-page-indexes.test.ts`
+ * measures it). No table is rewritten.
+ *
+ * A key column equal to the filter (`_substrat_meter_days_woken`'s `tenant_id`) is not repeated: equality
+ * on it orders nothing. `_substrat_connection_grants` is keyed by an expression
+ * (`MIRROR_DECLARED_KEYS`), so its index names the same expression. The three tables a connection holds
+ * (`_substrat_connection_secrets`, `_keys`, `_connector_state`) carry no tenant: their page finds the
+ * tenant's connections through `_substrat_connections_mirror_page` and then searches their own key.
+ */
+export const MIRROR_PAGE_INDEXES: readonly string[] = [
+  ['_substrat_markup_schedule', 'tenant_id, id'],
+  ['scope_studio_admissions', 'tenant_id, scope_id'],
+  ['orgs', 'tenant_id, org_id'],
+  ['_substrat_model_usage', 'tenant_id, id'],
+  ['_substrat_build_usage', 'tenant_id, build_id'],
+  ['_substrat_connect_links', 'tenant_id, id'],
+  ['_substrat_findings', 'tenant_id, id'],
+  ['_substrat_finding_rules', 'tenant_id, id'],
+  ['_substrat_support_grants', 'tenant_id, id'],
+  ['_substrat_scope_storage', 'tenant_id, scope_id, day'],
+  ['_substrat_scope_attachment_storage', 'tenant_id, scope_id, day'],
+  ['_substrat_scope_store_storage', 'tenant_id, scope_id, binding, day'],
+  ['scope_reconcile_marks', 'tenant_id, scope_id'],
+  ['pass_receipt_priors', 'tenant_id, receipt_admin_id'],
+  ['hostnames', 'tenant_id, hostname'],
+  ['_substrat_connections', 'tenant_id, id'],
+  ['_substrat_connection_grants', "tenant_id, connection_id, permission, COALESCE(scope_id, '')"],
+  ['_substrat_subject_keys', 'tenant_id, scope_id, subject_id'],
+  ['_substrat_scope_storage_attempts', 'tenant_id, scope_id'],
+  ['_substrat_scope_objects', 'tenant_id, object_id'],
+  ['_substrat_meter_days_woken', 'tenant_id, day'],
+].map(([table, columns]) => `CREATE INDEX IF NOT EXISTS ${table}_mirror_page ON ${table} (${columns})`);
+
 const OUTBOX = 'directory_mirror_outbox';
 const STATE = 'directory_mirror_state';
 const TABLES = 'directory_mirror_tables';
 /** Owners whose registry claim work is not drained yet; 3c's backfill records into it as the flush does. */
 export const MIRROR_CLAIMS_DUE_TABLE = 'directory_mirror_claims_due';
 const CLAIMS_DUE = MIRROR_CLAIMS_DUE_TABLE;
+/** A row while staff has stopped the mirror (`DirectoryMirror.stop`), whatever `DIRECTORY_MIRROR` says. */
+const STOP = 'directory_mirror_stop';
 
 const SOURCE_DDL = [
   // Append-only: `id` is the rowid, so no trigger insert can meet a constraint. No index: the flush
@@ -236,6 +314,7 @@ const SOURCE_DDL = [
   // page until the object has none, so work beyond one page, or a round that failed, is never left
   // waiting for that tenant's next write. A row per owner with work, written once until it is done.
   `CREATE TABLE IF NOT EXISTS ${CLAIMS_DUE} (owner TEXT PRIMARY KEY, since TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ${STOP} (id INTEGER PRIMARY KEY CHECK (id = 1), stopped_at TEXT NOT NULL, stopped_by TEXT NOT NULL)`,
 ];
 
 export const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -494,6 +573,12 @@ export interface MirrorStatus {
   claimsDue: number;
 }
 
+/** Who stopped the mirror, and when. */
+export interface MirrorStop {
+  at: string;
+  by: string;
+}
+
 interface OutboxRow {
   id: number;
   tbl: string;
@@ -577,8 +662,45 @@ export class DirectoryMirror {
    */
   firstOf: ((owner: string) => readonly string[] | null) | null = null;
 
-  constructor(readonly options: DirectoryMirrorOptions) {
+  readonly options: DirectoryMirrorOptions;
+  /** Set while staff has stopped the mirror; held in storage too, so a restart keeps it (`install`). */
+  private stop_: MirrorStop | null = null;
+
+  constructor(options: DirectoryMirrorOptions) {
     this.sql = options.sql;
+    // The flush, the backfill and the comparison each ask `quiet` before every batch and page, so a stop
+    // reaches a pass already running at its next one.
+    this.options = { ...options, quiet: () => this.stop_ === null && options.quiet() };
+  }
+
+  /** The stop in force, or null. */
+  stopped(): MirrorStop | null {
+    return this.stop_;
+  }
+
+  /**
+   * Stop mirroring now, in this live object, in the caller's transaction. `DIRECTORY_MIRROR` is read once,
+   * when the object is built, and a changed secret does not rebuild it at once: on 2026-12-22 the directory
+   * went on mirroring for four minutes after the switch was off. The triggers go, so nothing more is queued,
+   * and nothing more is sent than the batch in flight. What is queued stays. Like the switch, a stop loses
+   * the changes made while it holds: `resume` takes a new `since`, and the backfill fills again.
+   */
+  stop(by: string): void {
+    this.stop_ ??= { at: new Date(this.now()).toISOString(), by };
+    this.sql.exec(`INSERT OR IGNORE INTO ${STOP} (id, stopped_at, stopped_by) VALUES (1, ?, ?)`, this.stop_.at, this.stop_.by);
+    uninstallDirectoryMirror(this.sql);
+  }
+
+  /** The stop as storage holds it: on construction, and after a transaction that rolled a stop or resume back. */
+  readStop(): MirrorStop | null {
+    const row = this.sql.exec(`SELECT stopped_at, stopped_by FROM ${STOP} WHERE id = 1`).toArray()[0] as { stopped_at: string; stopped_by: string } | undefined;
+    return (this.stop_ = row ? { at: row.stopped_at, by: row.stopped_by } : null);
+  }
+
+  /** Lift a stop, in the caller's transaction. The caller arms the alarm for the backfill it makes due. */
+  resume(): void {
+    this.sql.exec(`DELETE FROM ${STOP}`);
+    this.install();
   }
 
   /** 3c, 3d: drive this runner from the mirror's own kick, one pass at a time, after the outbox. */
@@ -588,7 +710,7 @@ export class DirectoryMirror {
 
   /** A runner wants a pass now (the caller arms the alarm so it gets one). */
   backfillWanted(): boolean {
-    return this.runners.some((r) => r.runner.wanted());
+    return this.stop_ === null && this.runners.some((r) => r.runner.wanted());
   }
 
   private now(): number {
@@ -603,6 +725,10 @@ export class DirectoryMirror {
   install(): { enabled: string[]; disabled: string[] } {
     for (const stmt of SOURCE_DDL) this.sql.exec(stmt);
     this.sql.exec(`INSERT OR IGNORE INTO ${STATE} (id, version, restored_at) VALUES (1, 0, NULL)`);
+    if (this.readStop()) {
+      uninstallDirectoryMirror(this.sql);
+      return { enabled: [], disabled: [] };
+    }
     const before = new Set((this.sql.exec(`SELECT tbl FROM ${TABLES}`).toArray() as { tbl: string }[]).map((r) => r.tbl));
     const want = new Set(this.options.tables);
     const enabled: string[] = [];
@@ -828,6 +954,7 @@ export class DirectoryMirror {
     if (!sender.settleClaims || !sender.claimWork) return;
     const due = this.sql.exec(`SELECT owner FROM ${CLAIMS_DUE} ORDER BY since, owner LIMIT ?`, MIRROR_CLAIM_OWNERS_PER_FLUSH).toArray() as { owner: string }[];
     for (const { owner } of due) {
+      if (this.stop_) return;
       if (failed.has(owner)) continue;
       try {
         await this.claimsOf(owner, out);
@@ -847,6 +974,7 @@ export class DirectoryMirror {
     if (!sender.settleClaims || !sender.claimWork) return true;
     let empty = false;
     for (let page = 0; page < MIRROR_CLAIM_PAGES_PER_OWNER; page++) {
+      if (this.stop_) return false;
       const work = await sender.claimWork(owner);
       if (work.crossings.length === 0 && work.releases.length === 0) {
         empty = true;
@@ -889,6 +1017,7 @@ export class DirectoryMirror {
    * flush runs one more round after it. After a failure only the alarm retries (`retry`).
    */
   kick(): void {
+    if (this.stop_) return;
     if (this.now() < this.retryAfter) return;
     if (this.flushing) {
       this.again = true;

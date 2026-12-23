@@ -7,9 +7,10 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { BUILD_ID_REUSE_MS } from '@substrat-run/contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
-import type { BuildRecord } from '../src/build-log.js';
+import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_ID_KEPT_MS, ACCEPTED_ID_PREFIX, ACCEPTED_PREFIX, ACCEPTED_RETRY_MS, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { RECORD_PREFIX, type BuildRecord } from '../src/build-log.js';
 import { BUILD_WAIT_MS } from '../src/build-queue.js';
 
 const revision = 'a'.repeat(40);
@@ -21,9 +22,12 @@ function memory(): AcceptedStorage & { alarms: number[]; data: Map<string, unkno
 	return {
 		data, alarms,
 		get: async <T>(key: string) => structuredClone(data.get(key)) as T | undefined,
-		put: async (key, value) => { data.set(key, structuredClone(value)); },
+		put: async (key: string | Record<string, unknown>, value?: unknown) => {
+			for (const [k, v] of typeof key === 'string' ? [[key, value] as const] : Object.entries(key)) data.set(k, structuredClone(v));
+		},
 		delete: async (key) => data.delete(key),
 		list: async <T>({ prefix }: { prefix: string }) => new Map([...data].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, structuredClone(v) as T])),
+		getAlarm: async () => alarms.at(-1) ?? null,
 		setAlarm: async (at) => { alarms.push(at); },
 	};
 }
@@ -50,6 +54,61 @@ describe('a build accepted without a waiting client', () => {
 		const isolate = () => new AcceptedBuilds(storage, { run: runs.run, deliver, abandon, heartbeatMs: 30, now: () => now, ...opts });
 		return { storage, runs, deliver, abandon, isolate, advance: (ms: number) => { now += ms; } };
 	}
+
+	it('accepts an id once: a repeat starts nothing while its build waits, and after it ended with its record cleared (D-66)', async () => {
+		const { storage, runs, isolate, advance } = setup();
+		const again = (buildId = 'b1') => isolate().accept({ buildId, tenant: 't1', slug: 'acme/crm', request });
+		expect(await again()).toBe(true);
+		// An alarm is set, so the repeat leaves it: a busy caller cannot use up the build's starts.
+		expect(await again()).toBe(false);
+		expect(storage.alarms).toEqual([1_000]);
+
+		await isolate().tick();
+		runs.starts[0]!.end('finished');
+		await settle();
+		// No record is kept here at all, which is what a newer build's pushing it out leaves.
+		expect(stored(storage)).toBeUndefined();
+		advance(BUILD_ID_REUSE_MS);
+		expect([await again(), await again('b2')]).toEqual([false, true]);
+		expect(stored(storage)).toBeUndefined();
+		// Remembered past the time its id may be sent in, then forgotten when a later build is accepted.
+		expect(ACCEPTED_ID_KEPT_MS).toBeGreaterThan(BUILD_ID_REUSE_MS);
+		advance(ACCEPTED_ID_KEPT_MS - BUILD_ID_REUSE_MS + 1);
+		await again('b3');
+		expect([...storage.data.keys()].filter((k) => k.startsWith(ACCEPTED_ID_PREFIX))).toEqual([`${ACCEPTED_ID_PREFIX}b2`, `${ACCEPTED_ID_PREFIX}b3`]);
+	});
+
+	it('sets the alarm for a build stored by an accept that failed to, when its id comes again (D-66)', async () => {
+		const { storage, runs, isolate } = setup();
+		const set = storage.setAlarm;
+		storage.setAlarm = async () => { throw new Error('no alarm'); };
+		await expect(isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request })).rejects.toThrow('no alarm');
+		// Still failing: the repeat is refused too, never answered as a build that will run.
+		await expect(isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request })).rejects.toThrow('no alarm');
+		storage.setAlarm = set;
+		expect(await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request })).toBe(false);
+		expect(storage.alarms).toEqual([1_000]);
+		await isolate().tick();
+		expect(runs.starts.map((s) => s.build.buildId)).toEqual(['b1']);
+	});
+
+	it('accepts one of several at once under an id, and the next when the first stored nothing (D-66)', async () => {
+		let failing = 1;
+		const keep = vi.fn(async () => { await settle(); if (failing-- > 0) throw new Error('not kept'); });
+		const { storage, isolate } = setup({ source: { keep, drop: async () => {} } });
+		const builds = isolate();
+		const snapshot = { files: [{ path: 'package.json', base64: 'e30=' }], directory: '.' };
+		const answers = await Promise.allSettled(Array.from({ length: 5 }, () => builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: { ...request, revision: undefined, snapshot } })));
+		expect(answers.map((a) => (a.status === 'fulfilled' ? a.value : 'failed'))).toEqual(['failed', true, false, false, false]);
+		expect(keep).toHaveBeenCalledTimes(2);
+		expect(storage.alarms).toEqual([1_000]);
+	});
+
+	it('answers a repeat with its build in the agent, before it writes a record (D-66)', () => {
+		const source = (file: string) => readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), 'utf8');
+		expect(source('agent.ts')).toMatch(/const fresh = await this\.#accepted\.accept\(\{ buildId,[\s\S]*?if \(!fresh\) return json\(202, \{ buildId \}\);[\s\S]*?await this\.#keepBuildRecord\(buildId\);/);
+		expect(source('worker.ts')).toContain('const acceptId = buildIdFrom(c.req.header(BUILD_ID_HEADER) ?? null);');
+	});
 
 	it('is stored and alarmed before anything runs, then runs once and is forgotten when it finishes', async () => {
 		const { storage, runs, isolate } = setup();
@@ -120,7 +179,7 @@ describe('a build accepted without a waiting client', () => {
 		const { storage, runs, abandon, isolate, advance } = setup();
 		const builds = isolate();
 		for (const [buildId, builtForScope] of [['waited', 'scp_1'], ['lost', 'scp_1'], ['team', undefined]] as const) {
-			await builds.accept({ buildId, tenant: 't1', slug: 'acme/crm', ...(builtForScope ? { builtForScope } : {}), request });
+			await builds.accept({ buildId, tenant: 't1', slug: `acme/${buildId}`, ...(builtForScope ? { builtForScope } : {}), request });
 		}
 		advance(ACCEPTED_SCOPE_EXPIRY_MS - 1);
 		await builds.tick();
@@ -132,18 +191,77 @@ describe('a build accepted without a waiting client', () => {
 		await isolate().tick();
 		expect(abandon.mock.calls.map(([b, reason]) => [b.buildId, b.attempts, reason])).toEqual([['waited', 0, 'expired'], ['lost', 1, 'expired']]);
 		expect(runs.starts.slice(3).map((s) => s.build.buildId)).toEqual(['team']);
-		expect([...storage.data.keys()]).toEqual([`${ACCEPTED_PREFIX}team`]);
+		expect([...storage.data.keys()].filter((k) => k.startsWith(ACCEPTED_PREFIX))).toEqual([`${ACCEPTED_PREFIX}team`]);
 	});
 
-	it('keeps a build whose run threw, and counts the throw as a start', async () => {
+	describe("while its team's changes are paused (D-88)", () => {
+		const pause = 'this team has used $5.20 of its $5.00 free allowance for 2026-12 and has no card on file, so changes are paused: add a card in Billing to make changes again.';
+
+		it('holds the build without spending a start, asks again later, and starts it once changes are allowed', async () => {
+			const standing: Array<string | null> = [pause, pause, null];
+			const paused = vi.fn<NonNullable<AcceptedBuildsOptions['paused']>>(async () => standing.shift() ?? null);
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const { storage, runs, isolate } = setup({ paused, attempts: 1, holdRecheckMs: 60 });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+			await isolate().tick();
+			expect(paused).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b1', tenant: 't1' }));
+			expect(runs.starts).toHaveLength(0);
+			expect(stored(storage)).toMatchObject({ attempts: 0, held: pause });
+			expect(storage.alarms.at(-1)).toBe(1_060);
+			// Held again by a new isolate: still no start spent, so one start is all it needs.
+			await isolate().tick();
+			expect(runs.starts).toHaveLength(0);
+			await isolate().tick();
+			expect(runs.starts.map((s) => s.build.attempts)).toEqual([1]);
+			expect(runs.starts[0]!.build.held).toBeUndefined();
+			expect(stored(storage)?.held).toBeUndefined();
+			expect(warn).toHaveBeenCalledTimes(1);
+			warn.mockRestore();
+		});
+
+		it('starts the build when its standing cannot be read', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { runs, isolate } = setup({ paused: async () => { throw new Error('unreachable'); } });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+			await isolate().tick();
+			expect(runs.starts).toHaveLength(1);
+			log.mockRestore();
+		});
+
+		it('ends a build still held when its window closes as having waited out the pause, and never asks before a hand-over', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const { storage, runs, abandon, deliver, isolate, advance } = setup({ paused: async () => pause, expiryMs: 10_000 });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+			await isolate().tick();
+			advance(10_000);
+			await isolate().tick();
+			expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b1', attempts: 0, held: pause }), 'paused');
+			expect(stored(storage)).toBeUndefined();
+			expect(runs.starts).toHaveLength(0);
+
+			// A built release is handed over whatever the standing: its push was let in, and its build has run.
+			const built = { buildId: 'b2', tenant: 't1', slug: 'acme/crm', request, acceptedAt: 0, attempts: 1, stage: 'deliver' as const, deliveries: 1 };
+			await storage.put(`${ACCEPTED_PREFIX}b2`, built);
+			await isolate().tick();
+			expect(runs.starts).toHaveLength(0);
+			expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b2', deliveries: 2 }));
+			warn.mockRestore();
+		});
+	});
+
+	it('keeps a build whose run threw, and starts it again as its next attempt once its wait is over', async () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const { storage, runs, isolate } = setup();
+		const { storage, runs, isolate, advance } = setup();
 		const builds = isolate();
 		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
 		await builds.tick();
 		runs.starts[0]!.end(new Error('storage reset'));
 		await settle();
 		expect(stored(storage)).toMatchObject({ attempts: 1 });
+		advance(ACCEPTED_RETRY_MS[0] - 1);
+		await builds.tick();
+		expect(runs.starts).toHaveLength(1);
+		advance(1);
 		await builds.tick();
 		expect(runs.starts.map((s) => s.build.attempts)).toEqual([1, 2]);
 		expect(log).toHaveBeenCalledWith('source.build.accepted.run_threw', { buildId: 'b1', attempt: 1, stage: 'build' }, expect.any(Error));
@@ -178,6 +296,43 @@ describe('a build accepted without a waiting client', () => {
 		expect(stored(storage)).toBeUndefined();
 		expect(log).toHaveBeenCalledWith('source.build.accepted.run_threw', { buildId: 'b1', attempt: 1, stage: 'deliver' }, expect.any(Error));
 		log.mockRestore();
+	});
+
+	it.each([
+		['published or refused', async (): Promise<DeliveryOutcome> => 'finished', 1],
+		['given up, the app never having answered', async (): Promise<DeliveryOutcome> => ({ retry: 'the app could not say' }), 5],
+	])('keeps the login of a scope builder for every hand-over, and nothing of it once the build is %s (#4443)', async (_end, deliver, handOvers) => {
+		const login = { issuer: 'https://login.acme.test', sub: 'owner-1', verifiedEmail: 'owner@corner.test' };
+		const handed: unknown[] = [];
+		const { storage, runs, isolate } = setup({ deliver: async (build) => { handed.push(build.login); return deliver(); } });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', builtForScope: 's1', login, request });
+		await builds.tick();
+		runs.starts[0]!.end('built');
+		await settle();
+		for (let i = 0; i < 6; i++) { await builds.tick(); await settle(); }
+		expect(handed).toEqual(Array(handOvers).fill(login));
+		expect(stored(storage)).toBeUndefined();
+		const left = JSON.stringify([...storage.data]);
+		for (const named of Object.values(login)) expect(left).not.toContain(named);
+	});
+
+	it('keeps a build it could not give up whole, and gives it up at a later alarm, so nothing it kept is left behind (#4443)', async () => {
+		const { storage, runs, abandon, isolate, advance } = setup({ attempts: 1 });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+		await builds.tick();
+		runs.starts[0]!.end(new Error('lost'));
+		await settle();
+		abandon.mockRejectedValueOnce(new Error('the kept release could not be deleted'));
+		advance(30);
+		await builds.tick();
+		expect(stored(storage)).toBeDefined();
+		expect(storage.alarms.at(-1)).toBe(1_060);
+		await builds.tick();
+		expect(abandon).toHaveBeenCalledTimes(2);
+		expect(stored(storage)).toBeUndefined();
+		expect(runs.starts).toHaveLength(1);
 	});
 
 	it('ends undelivered once its hand-overs run out, however long ago it was accepted', async () => {
@@ -297,7 +452,23 @@ describe('a build accepted without a waiting client', () => {
 			await isolate().tick();
 			expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b2' }), 'interrupted');
 			expect(source.sources.size).toBe(0);
-			expect(storage.data.size).toBe(0);
+			expect([...storage.data.keys()]).toEqual([`${ACCEPTED_ID_PREFIX}b1`, `${ACCEPTED_ID_PREFIX}b2`]);
+		});
+
+		it('never starts an ended build again when forgetting it fails part way', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const source = { ...kept(), drop: async () => { throw new Error('storage reset'); } };
+			const { storage, runs, isolate, advance } = setup({ source });
+			const builds = isolate();
+			await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
+			await builds.tick();
+			runs.starts[0]!.end('finished');
+			await settle();
+			expect(stored(storage)).toBeUndefined();
+			advance(ACCEPTED_RETRY_MS[0]);
+			await builds.tick();
+			expect(runs.starts).toHaveLength(1);
+			log.mockRestore();
 		});
 
 		it('stores nothing when the snapshot cannot be kept, and refuses one with nowhere to keep it', async () => {
@@ -353,6 +524,16 @@ describe('the record of an accepted build given up', () => {
 		expect(abandonedRecord(ended, { ...scoped, attempts: 1 }, 'expired')).toEqual(ended);
 	});
 
+	it('tells the person a build held past its window waited out its team\'s pause (D-88), and keeps an outcome it already has', () => {
+		const held = { ...build, attempts: 0, held: 'changes are paused: add a card in Billing to make changes again.' };
+		expect(abandonedRecord(kept, held, 'paused', 60_000)).toEqual({
+			...kept, outcome: 'failed',
+			detail: 'the build was held for 1 minutes after it was accepted, because its team\'s changes are paused, and was not started: changes are paused: add a card in Billing to make changes again. Push again once changes are allowed (build b1)',
+		});
+		const ended = { ...kept, outcome: 'failed' as const, detail: 'install and build failed' };
+		expect(abandonedRecord(ended, held, 'paused')).toEqual(ended);
+	});
+
 	it('ends with the control plane\'s answer to the hand-over: the version it published, or its refusal', () => {
 		vi.spyOn(console, 'log').mockImplementationOnce(() => {}).mockImplementationOnce(() => {});
 		expect(handedOverRecord(kept, build, { published: { versionId: 'v1', admission: 'admitted' } })).toEqual({ ...kept, outcome: 'built', published: { versionId: 'v1', admission: 'admitted' } });
@@ -387,12 +568,16 @@ describe('the record of an accepted build given up', () => {
 describe('the agent runs accepted builds from its alarm', () => {
 	const agent = readFileSync(fileURLToPath(new URL('../src/agent.ts', import.meta.url)), 'utf8');
 
+	it("holds a build on its team's standing, asked of the control plane as the platform (D-88)", () => {
+		expect(agent).toMatch(/paused: \(build\) => paymentPause\(\(path, init\) => \{\s*const headers = new Headers\(init\?\.headers\);\s*headers\.set\('x-service-token', this\.env\.CP_SERVICE_TOKEN \?\? ''\);\s*return this\.env\.CONTROL_PLANE_SVC\.fetch\(`https:\/\/control-plane\/api\$\{path\}`, \{ \.\.\.init, headers \}\);\s*\}, build\.tenant\),/);
+	});
+
 	it('queues a build that waited out its vertical again rather than failing it', () => {
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired && accepted\?\.requeueOnWait\) throw error;/);
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired\) return 'requeue';/);
 		// Its wait ends with the time it may still be started in, which is short for one scope's build (D-94).
 		expect(agent).toMatch(/startBy: build\.acceptedAt \+ startWindowMs\(build\),/);
-		expect(agent).toMatch(/\}, accepted && queueWaitMs\(accepted\.startBy, Date\.now\(\)\)\);/);
+		expect(agent).toMatch(/let waitMs = accepted \? queueWaitMs\(accepted\.startBy, Date\.now\(\)\) : BUILD_WAIT_MS;[\s\S]*?\}, waitMs\);/);
 		expect(agent).toMatch(/override async alarm\(\): Promise<void> \{\s*await this\.#accepted\.tick\(\);/);
 	});
 
@@ -407,13 +592,21 @@ describe('the agent runs accepted builds from its alarm', () => {
 	});
 
 	it('keeps whose push a build is, and its scope, and names both at the hand-over, where they are judged and recorded (D-94)', () => {
-		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
+		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*const fresh = await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
 		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
+	});
+
+	it('hands the login over in the kept release alone, whose copy ends with it, and never in a header (#4443)', () => {
+		expect(agent).toMatch(/if \(accepted\.login\) form\.set\(BUILDER_LOGIN_FIELD, JSON\.stringify\(accepted\.login\)\);/);
+		expect(agent).toMatch(/submitted: build\.submitted, login: build\.login \}/);
+		expect(agent).toMatch(/build = \{ slug: source\.slug, request: source\.scalars, login: source\.login \};/);
+		expect(agent).toMatch(/build = \{ slug, request: parsed\.data, login: login\.data \};/);
+		expect(agent.match(/BUILDER_LOGIN_FIELD/g)).toHaveLength(2);
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {
 		expect(agent).toMatch(/if \(!release\.ok\) \{\s*void this\.#flushCheckRuns\(\);\s*return 'finished';\s*\}\s*await keepRelease\(this\.ctx\.storage, build\.buildId, release\);\s*return 'built';/);
-		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*await log\.finish\('built'\);/);
+		expect(agent).toMatch(/if \(accepted\) \{[\s\S]*?await log\.begin\('hand the release to the control plane'\);\s*\} else \{\s*\/\/[^\n]*\s*if \(keepsPlace\) await place\?\.keep\(buildId\);\s*await log\.finish\('built'\);/);
 		// A given-up build drops what it kept.
 		expect(agent).toMatch(/async #abandonAccepted\(build: AcceptedBuild, reason: AbandonReason\): Promise<void> \{\s*await dropRelease\(this\.ctx\.storage, build\.buildId\);/);
 	});

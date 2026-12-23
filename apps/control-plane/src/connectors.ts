@@ -665,7 +665,7 @@ const SCRIVE: ConnectorRegistration = {
   ownDispatch: (env) => scriveDispatch(env, { own: true }),
   sweep: (env) => async (h, id, o) => {
     required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o));
+    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o), o.inactiveScopes);
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -760,7 +760,7 @@ const ofRow = (row: Pick<Connection, 'tenantId'>): ConnectionOfTenant => ({ tena
  * spend one budget of invoice details and one rate window between them, as one pass always did. One
  * scope failing never stops another, and the pass answers what it always answered.
  */
-async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of }: SweepIo): Promise<FortnoxSweepResult> {
+async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of, inactiveScopes }: SweepIo): Promise<FortnoxSweepResult> {
   const door = firstPartyConnectionDoor(h, id, 'fortnox', { fetch, of, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
   const pass = fortnoxSweepPass();
   const swept = await sweepFirstPartyScopes<{ swept: FortnoxSweepResult }>(
@@ -769,6 +769,7 @@ async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch
     'fortnox',
     {
       scopes: fortnoxBoundScopes,
+      inactiveScopes,
       binding: (state, scopeId) => fortnoxScopeBinding(id, state, scopeId),
       config: fortnoxCallConfig(fortnoxOptions(env)),
       serve: (request, io) => runFortnoxCall(request, { ...io, pass }),
@@ -886,17 +887,20 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * and the provider host in its `config`, which answers what each scope lands; the platform lands it
  * through each binding's operation as the connection, and writes each scope's cursor only after all
  * of its pages landed. In process, one call answers any number of pages and Planima's own `report`.
+ * A plan too large for one pass is read and landed over several: the call stops short of the pass's
+ * limit and answers how far it came, as that scope's state, and the next pass's call carries it.
  *
  * Placed on Planima's script (`placedConnectionSweep`, phase 2, test environment only), a call carries
  * one binding and answers the wire's result, which has no `report`: a scope that landed is read back
- * off its pages (`planimaSyncOfPages`), a call that answered no scope found its plan unchanged, and a
+ * off its pages (`planimaSyncOfPages`), a call that landed nothing and has no `more` found its plan unchanged, and a
  * scope whose read failed is its call's failure, which the platform already counts.
  */
-async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of }: SweepIo): Promise<PlanimaSweepResult> {
+async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of, inactiveScopes }: SweepIo): Promise<PlanimaSweepResult> {
   const placed = placedConnectionSweep(env, planimaSpec(env), host);
   type Answered = PlanimaConnectionSweepResult | { scopes: { scopeId: string; land: unknown[] }[]; more: boolean; report?: undefined };
   const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, of, guard: guardFor(env, 'planima') }, {
     bindings: planimaConnectionBindings,
+    inactiveScopes,
     config: planimaConfig(env),
     serve: placed.serve,
     ...(placed.bindingsPerCall ? { bindingsPerCall: placed.bindingsPerCall } : {}),
@@ -904,31 +908,33 @@ async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<C
   const landed = new Set(swept.landed);
   const synced: PlanimaSyncResult[] = [];
   const failed: { scopeId: string; error: string }[] = [];
+  const unfinished: PlanimaSweepResult['unfinished'] = [];
   let unchanged = 0;
   for (const r of swept.results) {
     if (r.report) {
       synced.push(...r.report.changed);
       unchanged += r.report.unchanged.length;
+      unfinished.push(...r.report.unfinished);
       failed.push(...r.report.failed);
       continue;
     }
-    // Over the hop: one binding to a call, so an answer naming no scope is one unchanged plan.
-    if (r.scopes.length === 0) unchanged += 1;
+    // Over the hop: one binding to a call, so an answer that lands nothing and has no more to come is one unchanged plan.
+    if (!r.more && r.scopes.every((s) => s.land.length === 0)) unchanged += 1;
     for (const scope of r.scopes) {
       const sync = planimaSyncOfPages(scope.scopeId, scope.land as Parameters<typeof planimaSyncOfPages>[1]);
       if (sync) synced.push(sync);
     }
   }
-  return { found: swept.found, synced: synced.filter((s) => landed.has(s.scopeId)), unchanged, failed: [...failed, ...swept.failed] };
+  return { found: swept.found, synced: synced.filter((s) => landed.has(s.scopeId)), unchanged, unfinished, failed: [...failed, ...swept.failed] };
 }
 
 const PLANIMA: ConnectorRegistration = {
   provider: 'planima',
   grants: PLANIMA_CONNECTION_GRANTS,
   credentialHosts: (env) => credentialBindingsOf(planimaCredentialHosts(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {})),
-  // 250 facilities need at least 751 reads. Twelve polls/day spend 9,012 of Planima's
-  // 10,000 daily calls; a 105-minute interval would spend more than the allowance.
-  // Two hours also leaves room for pagination and connect-time probes.
+  // A pass stops after eight minutes (`PLANIMA_PASS_MS`), some 480 reads. Twelve a day spend at most
+  // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
+  // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
@@ -1226,7 +1232,7 @@ const STRIPE: ConnectorRegistration = {
       pass,
       landsByAnswer(env, 'stripe') ? { carried: true, answered: true } : carriesState(env, 'stripe') ? { carried: true, live: door.state } : {},
     );
-    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass);
+    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass, o.inactiveScopes);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
@@ -1642,7 +1648,7 @@ const LOOPBACK_MAIL: ConnectorRegistration = {
  * connection's state live, the call's scope and its attachments, and the unrecorded egress with the use
  * recorder. One scope failing never stops another, and the pass answers what it always answered.
  */
-async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of }: SweepIo): Promise<Microsoft365SweepResult> {
+async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of, inactiveScopes }: SweepIo): Promise<Microsoft365SweepResult> {
   const door = environmentOwnableConnectionDoor(h, id, MICROSOFT365_PROVIDER, {
     fetch,
     of,
@@ -1652,6 +1658,7 @@ async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { 
   });
   const swept = await sweepFirstPartyScopes<{ sync: Microsoft365SyncResult }>(door, MICROSOFT365_PROVIDER, {
     scopes: microsoft365BoundScopes,
+    inactiveScopes,
     binding: microsoft365ScopeBinding,
     config: microsoft365CallConfig(microsoft365Options(env)),
     serve: (request, io) => runMicrosoft365Call(request, io),

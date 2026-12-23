@@ -61,6 +61,9 @@ export const MIRROR_CLAIMS_DDL = [
      recorded_at TEXT NOT NULL,
      PRIMARY KEY (namespace, claim_key, claim_id)
    ) WITHOUT ROWID`,
+  // `mirrorClaimWork` reads the oldest releases on every apply and every claims round. Without this it read
+  // and sorted the whole table each time, so its cost grew with the releases held rather than with one page.
+  `CREATE INDEX IF NOT EXISTS directory_mirror_releases_oldest ON directory_mirror_releases (recorded_at, claim_id)`,
 ];
 
 /** How much open claim work one apply hands back to the sender. */

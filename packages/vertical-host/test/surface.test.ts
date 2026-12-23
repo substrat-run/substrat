@@ -821,6 +821,32 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect((await appWith(fakeHost()).request(url, { headers: authed() }, ENV)).status).toBe(501);
   });
 
+  // Track B (scope-facets.md §6): a move into a facet, as the platform asks a deployed app for it. The
+  // scope's answer crosses parsed; a host that predates the move answers 501, and an answer of another
+  // shape is a 500, never passed on.
+  it('registers, reads, withdraws and rolls back a scope move behind the gate, and 501s on a host that cannot', async () => {
+    const tenant = '01KTENANT0000000000000000A';
+    const host = fakeHost({
+      requestFacetMoveLocal: async (s) => ({ registered: { scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 } }),
+      facetMoveStateLocal: async () => ({ class: 'object', registration: null }),
+      withdrawFacetMoveLocal: async () => ({ refused: 'in-flight' }),
+      rollbackScopeFromFacetLocal: async (_s, opts) => ({ class: 'object', attempt: opts?.tenantId === tenant ? 1 : 0, pages: 2, batches: 1, check: {} } as never),
+    });
+    const post = (app: ReturnType<typeof appWith>, path: string, body: unknown) =>
+      app.request(path, { method: 'POST', headers: { ...authed(), 'content-type': 'application/json' }, body: JSON.stringify(body) }, ENV);
+    const app = appWith(host);
+    expect(await (await post(app, '/internal/facet-move', { scopeId: SCOPE })).json()).toEqual({
+      registered: { scopeId: SCOPE, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 },
+    });
+    expect(await (await app.request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).json()).toEqual({ class: 'object', registration: null });
+    expect(await (await post(app, '/internal/facet-move/withdraw', { scopeId: SCOPE })).json()).toEqual({ refused: 'in-flight' });
+    expect(await (await post(app, '/internal/facet-rollback', { scopeId: SCOPE, tenantId: tenant })).json()).toEqual({ class: 'object', attempt: 1, pages: 2, batches: 1 });
+    expect((await app.request('/internal/facet-move', { method: 'POST', body: JSON.stringify({ scopeId: SCOPE }) }, ENV)).status).toBe(403);
+    expect((await post(appWith(fakeHost()), '/internal/facet-move', { scopeId: SCOPE })).status).toBe(501);
+    const odd = fakeHost({ facetMoveStateLocal: async () => ({ class: 'elsewhere' }) as never });
+    expect((await appWith(odd).request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).status).toBe(500);
+  });
+
   // #2541: a scope the deployment does not hold is the host's refusal, and the route lets it through
   // as a 409 on both size reads: not a 404, which the platform reads as "this deployment predates
   // the route", and not a 200 with a size of 0.
@@ -1568,6 +1594,33 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect(child.status).toBe(201);
     expect(await child.json()).toMatchObject({ childOf: PARENT });
     expect(seen).toEqual([undefined, PARENT]);
+  });
+
+  it("reconcile tells the hook which child it runs for, as the child's provision did (#4137)", async () => {
+    const PARENT = '01JZ0000000000000000PARNT1';
+    // What the scope holds: fixed by the first provision, answered again to a call that names neither.
+    const held: { scopeType?: string; parentScopeId?: string } = {};
+    const hooked: Record<string, unknown>[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => {
+        held.scopeType ??= input.scopeType;
+        held.parentScopeId ??= input.parentScopeId;
+        return held;
+      },
+    });
+    const post = (path: string, body: Record<string, unknown>) =>
+      appWith(host, {
+        resolveOwner: async () => OWNER as never,
+        onProvision: async (_env, { scopeType, parentScopeId, childOf }) => void hooked.push({ scopeType, parentScopeId, childOf }),
+      }).request(
+        path,
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      );
+    const child = { scopeType: 'record', parentScopeId: PARENT, childOf: PARENT };
+    expect((await post('/internal/provision', { owner: OWNER, ...child })).status).toBe(201);
+    expect((await post('/internal/reconcile', {})).status).toBe(200);
+    expect(hooked).toEqual([child, child]);
   });
 
   /**
@@ -4108,5 +4161,40 @@ describe('mountPlatformSurface — a seeded preview (#3108)', () => {
     const world = { personas: [ANNA], seat: async () => undefined };
     expect((await call(fakeHost({ isCleanRoomCopyLocal: async () => true }), {}, '/internal/seed-world', { build: false })).status).toBe(501);
     expect((await call(fakeHost(), { seedWorld: world }, '/internal/seed-world', { build: false })).status).toBe(501);
+  });
+});
+
+/** #4322: the two ends of a preview's service accounts. The copy check is the scope's own answer. */
+describe('mountPlatformSurface — service accounts on a copy (#4322)', () => {
+  const WIDGET = '01JZ0000000000000000WDGET1';
+  const call = (host: VerticalScopeHost, deps: Parameters<typeof appWith>[1], path: string, body: object = {}) =>
+    appWith(host, deps).request(
+      path,
+      { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+      ENV,
+    );
+
+  it("records a source's accounts only in a scope that reads as a copy", async () => {
+    const carried: unknown[] = [];
+    const serviceAccounts = {
+      read: async () => ({ widget: WIDGET as never }),
+      carry: async (_env: Env, b: object) => (carried.push(b), { missing: [] }),
+    };
+    let copy = false;
+    const host = fakeHost({ isCopyLocal: async () => copy });
+    expect(await (await call(host, { serviceAccounts }, '/internal/service-accounts')).json()).toEqual({ accounts: { widget: WIDGET } });
+    expect((await call(host, { serviceAccounts }, '/internal/service-accounts/carry', { accounts: { widget: WIDGET } })).status).toBe(409);
+    expect(carried).toEqual([]);
+    copy = true;
+    const res = await call(host, { serviceAccounts }, '/internal/service-accounts/carry', { accounts: { widget: WIDGET } });
+    expect(await res.json()).toEqual({ missing: [] });
+    expect(carried).toEqual([{ tenantId: TENANT, scopeId: SCOPE, accounts: { widget: WIDGET } }]);
+    // Only principals cross: a value that is anything else, a secret say, is refused.
+    expect((await call(host, { serviceAccounts }, '/internal/service-accounts/carry', { accounts: { widget: 'SECRET' } })).status).toBe(400);
+  });
+
+  it('answers that an app with no service accounts has none', async () => {
+    expect(await (await call(fakeHost(), {}, '/internal/service-accounts')).json()).toEqual({ accounts: {} });
+    expect(await (await call(fakeHost(), {}, '/internal/service-accounts/carry', { accounts: {} })).json()).toEqual({ missing: [] });
   });
 });

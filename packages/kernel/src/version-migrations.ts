@@ -312,6 +312,21 @@ function doClassesOf(raw: unknown): string[] | null {
 }
 
 /**
+ * The Durable Object classes a stored manifest records, for a review to show. Null when there is no
+ * manifest, or it names none or does not read: "not known". The digest reads a manifest without the
+ * field as `[]`, which a review must not repeat as "no classes".
+ */
+export function recordedStoreClasses(manifestJson: string | null | undefined): string[] | null {
+  if (!manifestJson) return null;
+  try {
+    const raw = (JSON.parse(manifestJson) as { doClasses?: unknown } | null)?.doClasses;
+    return raw === undefined ? null : doClassesOf(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A version's migration digest as the control plane derives it (#2339): `migrationDigestOf`
  * over the manifest's `doClasses` and the migrations the version stores, with what each
  * declares. A version that stores no migrations to derive it from (`migrations` null), or whose

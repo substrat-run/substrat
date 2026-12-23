@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/control-plane-api",
-  "version": "0.267.0",
+  "version": "0.284.0",
   "description": "HTTP surface over HostAdmin — the audited control-plane transport (control-plane.md §4.5)",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -20,6 +20,10 @@
     "./browser": {
       "types": "./dist/browser.d.ts",
       "default": "./dist/browser.js"
+    },
+    "./app-install": {
+      "types": "./dist/app-install.d.ts",
+      "default": "./dist/app-install.js"
     }
   },
   "files": [
@@ -36,12 +40,14 @@
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/control-plane-client": "workspace:^",
     "@substrat-run/kernel": "workspace:^",
+    "@substrat-run/oidc-rp": "workspace:^",
     "@substrat-run/psl": "workspace:^",
     "hono": "catalog:"
   },
   "devDependencies": {
     "@hono/node-server": "^1.13.0",
     "@substrat-run/adapter-sqlite": "workspace:^",
+    "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/connector-fortnox": "workspace:^",
     "@substrat-run/connector-planima": "workspace:^",
     "@substrat-run/connector-woocommerce": "workspace:^",

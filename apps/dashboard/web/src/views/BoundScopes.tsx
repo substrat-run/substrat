@@ -408,7 +408,7 @@ export function BoundScopes({
                   The migration histories differ. Their SQL is shown only to the team that owns both apps.
                 </span>
               ) : (
-                <PromoteMigrations section={{ digests: null, sql: r.migrations, enforced: true }} />
+                <PromoteMigrations section={{ digests: null, sql: r.migrations, enforced: true, classes: r.classes }} />
               )}
             </div>
           ))}
@@ -429,7 +429,7 @@ export function BoundScopes({
         open={dialog === 'retire'}
         danger
         title={`Retire ${plural(chosen.length, 'install')}`}
-        description="For each: its names are released, it is archived, then its storage is wiped. A backup is taken first — if it can’t be, that install is left archived, not wiped. Snapshot forks are deleted outright. There is no restore from here."
+        description="For each: its names are released, it is archived, then its storage is wiped. A backup is taken first — if it can’t be, that install is left archived, not wiped. Snapshot forks are deleted outright. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
         confirmLabel="Retire"
         confirmDisabled={!isRetireArmed(typed, chosen.length)}
         busy={busy}

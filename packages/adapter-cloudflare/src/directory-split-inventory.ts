@@ -66,6 +66,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
 
   row('snapshotDirectory', BACKUP, 'retired', 'none', 'D-78: PITR and an incremental export per object.'),
   row('loadDump', BACKUP, 'retired', 'none', 'D-78: a tenant restores into a fresh object under a new epoch. The load both restores run: `importDump`\'s and the paged one\'s (#3494).'),
+  row('setDirectoryMirrorStopped', BACKUP, 'retired', 'none', 'K-68: staff stops the dual-write, or lifts the stop, with its admin row. Goes with the dual-write once every tenant is cut over.'),
   row('stageRestorePage', BACKUP, 'retired', 'none', 'The paged restore (#3494): opening the stage, and staging one page. D-78: a tenant restores into a fresh object.', 2),
 
   row('recordStoreDriverRevokeWalk', DRIVERS, 'registry'),
@@ -89,6 +90,9 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
     'D-83 (#3530): every write of an environment, with its admin row. It reads the app’s scopes, which are the same tenant’s; the two ' +
     'versions a serve is judged between are G’s, read before the object is asked.'),
   row('applyMembership', TENANT, 'tenant'),
+  row('copyScopeMembership', TENANT, 'tenant', 'none',
+    'K-82, after the rfc: the rollback copy of a scope’s own roles into the tenant’s roles, with the position it applied. ' +
+    'Run first in a cut-over tenant’s object with the tuples it sets (the nineteenth family); refused for a tenant flipped before it.'),
   row('revokeAndFence', TENANT, 'tenant'),
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),
   row('audited', TENANT, 'tenant', 'none', 'Findings. Callers: `AUDITED_CALLERS`.'),
@@ -112,14 +116,21 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordCostContainers', ROLLUPS, 'lake'),
   row('pruneCostDays', ROLLUPS, 'lake'),
   row('recordScopeObject', ROLLUPS, 'tenant', 'none', 'The object-id map: D, projected to X.'),
-  row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69).'),
-  row('pruneMeterDays', ROLLUPS, 'tenant'),
+  row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69). '
+    + 'The pass takes the day here over every tenant not cut over, and asks each cut-over tenant’s object for its row (the twentieth family).'),
+  row('recordMeterDayElsewhere', ROLLUPS, 'tenant', 'none', 'recordMeterDay’s row for a cut-over tenant cut back while the pass waited, or since the pass that took the day: read and written here, the first of the day standing.'),
+  row('pruneMeterDays', ROLLUPS, 'tenant', 'none', 'A cut-over tenant’s object prunes its own, asked when its copy shows expired rows.'),
+  row('pruneScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: the pass’s net over the directory’s samples, its lake verdict read in the same transaction as the delete; a cut-over tenant’s object prunes its own.'),
+  row('pruneTenantScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: one tenant’s storage samples past retention, from its alarm, after its reading of the day and once the lake holds them; pruneScopeStorage stays the net.'),
+  row('recordWokenMeterDay', ROLLUPS, 'tenant', 'none', 'K-69 dual run: one tenant’s reading on its object’s first wake of a day, beside recordMeterDay’s, until the comparison retires the pass’s. A cut-over tenant’s is taken in its object.'),
   row('recordOpsFailure', ROLLUPS, 'both', 'projection',
     'L, with a recent window in D and platform-level rows in G. A cut-over tenant’s row is written in its object first, and the staff row and the grouped issue follow here as its carried write. The second site keeps as the platform’s one a cut-over tenant’s object did not take.', 2),
   row('insertMarkupRowAndAudit', ROLLUPS, 'both', 'none', 'The rfc counts it in G; a per-tenant markup row is D’s (§3.1), with its admin row.'),
   row('recordSweepRun', ROLLUPS, 'tenant', 'none', 'The cadence guard’s last row in D; history to L.'),
 
   row('recordStaleScopes', REPORTS, 'registry', 'none', 'Computed from the index and Analytics Engine (rfc §8.2).'),
+  row('recordWireWalk', REPORTS, 'registry', 'none',
+    'K-70: a fleet walk pass’s admin row and the down channel’s own record (`_substrat_wire_down_channel`), caught up from it in one unit.'),
 
   row('bindHostnameInDirectory', HOSTNAMES, 'both', 'intent-first', 'Claim and confirm in G, bind in D (rfc §7.3).'),
   row('auditedHostnameUpdate', HOSTNAMES, 'both', 'intent-first', 'A change of scope or surface re-claims in G under the new crossing; issuance state is D’s alone.'),
@@ -143,7 +154,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
  * The members that call `writeAndAudit`: the 46 rfc §7.2 splits (19 G, 21 D, 2 L, 4 crossing), and the four
  * step 2 added afterwards (#3403's outbox shipping, #3406's window prune), which each object runs over its own,
  * and D-83's six (#3530 steps 3, 4 and 6) and K-63's one (#3624), each in the tenant's object, and K-65's two (#3539),
- * on the vertical's row in the registry, and #3374 (c)'s one, on a version's row there.
+ * on the vertical's row in the registry, and #3374 (c)'s one and the archive-script retention's one, on a version's row there.
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
@@ -153,34 +164,44 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
+  row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
+  row('clearVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention’s undo of its own mark, a compare-and-set on the version’s row in G.'),
+  row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
-    'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
+    'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'selectConnectorReleaseAndAudit', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
     '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction. For a cut-over tenant (step 3e, #4133) ' +
-    'the row is written in its object first and the hold settled here once it has, in one scope step.'),
+    'the holds are its object’s: the judgement, the hold’s settlement and the row are one unit there (`recordSignInIn`).'),
   row('beginScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: a delivery that changes the scope’s sign-in clears it, with its admin row, as it takes the hold. For a cut-over tenant ' +
-    '(step 3e, #4133) the clear is the object’s, first, and the hold is taken here once it has landed.'),
+    '(step 3e, #4133) the clear and the hold are one unit in its object (`beginSignInIn`).'),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),
-  ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'setDirectoryLakeCapture'].map((m) =>
+  ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'advanceDirectoryLakeArchiveBackfill', 'setDirectoryLakeCapture'].map((m) =>
     row(m, 'writeAndAudit → each object’s outbox (#3403)', 'both', 'none', 'K-70 shipping: every object ships its own outbox, so it runs in whichever holds it.')),
   row('pruneDirectoryLakeWindow', 'writeAndAudit → each object’s window (#3406)', 'both', 'none',
     'K-70: the prune to the window runs in each object over the data sets it holds, once the lake holds them.'),
   row('pruneAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping.'),
-  row('createTenant', 'writeAndAudit → crossing', 'both', 'intent-first',
+  row('shredAdminArchiveKey', 'writeAndAudit → each object’s archive keys', 'both', 'none',
+    'K-70: an owner’s archive key is held where its admin rows are written: a tenant’s in its object, the platform’s in the registry.'),
+  row('createTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first',
     'Claim id and slug in G, create the tenant object with its record, owner seat and admin row, confirm in G. ' +
-    'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent.'),
+    'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent. ' +
+    'Built behind `DIRECTORY_TENANT_CLAIMS=registry` (off; `directory-tenant-claims.ts`): G leases id and slug, the row is written, G confirms.'),
   row('setServingHold', 'writeAndAudit → crossing', 'both', 'projection',
     'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; one D each after the split.'),
   row('setServingHoldApart', 'writeAndAudit → crossing', 'both', 'projection',
     'setServingHold where one of the payer’s tenants keeps its own row (K-68): each tenant’s object written in turn, the payer’s first with the admin row; a failure throws and the call made again sets the rest.'),
-  row('setTenantStatus', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy.'),
-  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first.'),
+  row('setBackgroundPause', 'writeAndAudit → crossing', 'both', 'projection',
+    'D-88’s hard cap at the allowance: setServingHold’s write on the pause’s column, onto every tenant the payer pays for, so each D reads its own.'),
+  row('setBackgroundPauseApart', 'writeAndAudit → crossing', 'both', 'projection',
+    'setBackgroundPause where one of the payer’s tenants keeps its own row (K-68), as setServingHoldApart.'),
+  row('setTenantStatusJudged', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy. With `DIRECTORY_TENANT_CLAIMS=registry`, `setTenantStatus` first refuses an un-delete of a tenant the registry removed.'),
+  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first. Behind `DIRECTORY_TENANT_CLAIMS=registry` (off), G tombstones the id and frees the slug before the rows are emptied.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),
 ];
 
@@ -188,6 +209,8 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
 export const AUDITED_CALLERS: readonly SiteRow[] = [
   'insertConnectLink', 'revokeConnectLink', 'consumeConnectLink', 'restoreConnectLink',
   'pruneFindings', 'setFindingStatus', 'createFindingRule', 'revokeFindingRule',
+  // D-92 Q3: support grants, and the read under one, which judges and records in one unit.
+  'giveSupportGrant', 'revokeSupportGrant', 'openSupportRead',
 ].map((m) => row(m, 'audited / auditedConnectLink', 'tenant'));
 
 /**

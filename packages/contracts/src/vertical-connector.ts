@@ -48,6 +48,11 @@ export const verticalConnectorProvider = connectionProvider.refine(
  * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
  * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
  * own `sentTo`.
+ *
+ * `reaches` (D-98, #4846) says the field holds the address of the customer's own server, so a call
+ * made for that one connection may reach the host typed there, beside the version's `outbound`. At
+ * most one field of a connector declares it, and that field is required and not secret: the address
+ * is shown back to the person who typed it, and logged by host.
  */
 export const verticalConnectorField = z
   .object({
@@ -58,6 +63,7 @@ export const verticalConnectorField = z
     optional: z.literal(true).optional(),
     sentTo: credentialBinding.optional(),
     injectAs: credentialInjectionScheme.optional(),
+    reaches: z.literal(true).optional(),
   })
   .strict();
 export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
@@ -126,6 +132,15 @@ export const verticalConnectorDeclaration = z
         }
       }
     }
+    const typed = d.fields.flatMap((f, i) => (f.reaches ? [{ f, i }] : []));
+    for (const { f, i } of typed) {
+      const refuse = (message: string) => ctx.addIssue({ code: 'custom', path: ['fields', i, 'reaches'], message });
+      if (f.secret) refuse(`'${f.key}' holds the address this connector may reach, which is shown and logged, so it cannot be secret`);
+      if (f.optional) refuse(`'${f.key}' holds the address this connector may reach, so it cannot be optional`);
+    }
+    if (typed.length > 1) {
+      ctx.addIssue({ code: 'custom', path: ['fields', typed[1]!.i, 'reaches'], message: `a connector reaches one typed address, and ${typed.map(({ f }) => `'${f.key}'`).join(' and ')} both declare it` });
+    }
     if (d.injectsConnectionCalls && d.credential !== 'injected') {
       ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
     }
@@ -185,6 +200,16 @@ export function isConnectionLevelConnectorRole(role: string): role is Connection
 export const VERTICAL_CONNECTOR_BINDING_PREFIX = 'vc:binding:';
 /** The connector-state prefix the vertical's own state lives under (§6.2). */
 export const VERTICAL_CONNECTOR_STATE_PREFIX = 'vc:state:';
+
+/**
+ * The connector-state key holding the host a person typed in for this connection on one of the platform's
+ * own surfaces (D-98, #4846). A call is opened for the address in the credential only while the two name
+ * one host, so an address an app stored itself, before its version declared the field, opens nothing. The
+ * platform's alone, as a binding is: no call carries it and no answer writes it.
+ */
+export const VERTICAL_CONNECTOR_HOST_KEY = 'vc:host';
+export const verticalConnectorHost = z.object({ host: z.string().min(1), typedAt: z.string().min(1) }).strict();
+export type VerticalConnectorHost = z.infer<typeof verticalConnectorHost>;
 
 export function verticalConnectorBindingKey(scopeId: string): string {
   return `${VERTICAL_CONNECTOR_BINDING_PREFIX}${scopeId}`;
@@ -378,6 +403,17 @@ export function injectsAnyField(declaration: { readonly fields: readonly Pick<Ve
   return declaration.fields.some((f) => f.injectAs !== undefined);
 }
 
+/**
+ * The field holding the address of the customer's own server, which a call for that connection may
+ * reach (D-98, #4846), or `undefined` for a connector that reaches only what the version declares.
+ */
+export function typedHostFieldOf<F extends Pick<VerticalConnectorField, 'reaches'>>(declaration: { readonly fields?: readonly F[] }): F | undefined {
+  return declaration.fields?.find((f) => f.reaches);
+}
+
+/** What such a connector may do, for every reader of a review or a permission diff to show as written. */
+export const REACHES_TYPED_HOST_NOTE = 'may call the server whose address the person connecting types in';
+
 /** The credentials a connector's app sees: its secret fields that are not injected. What an install review names. */
 export function credentialsTheAppSees<F extends Pick<VerticalConnectorField, 'secret' | 'injectAs'>>(declaration: { readonly fields: readonly F[] }): F[] {
   return declaration.fields.filter((f) => f.secret && !f.injectAs);
@@ -570,7 +606,8 @@ export const CONNECTOR_CALL_MAX_OPENED_ATTACHMENTS = 8;
  * came from (`keyId` and `ciphertext`, which the connector matches against the cell it reads). An
  * attachment is opened by the platform too, as the delivery: the call declares each one (its id, the
  * filename and content type of its record, and the length of its bytes), and the bytes travel with the
- * call, in the order declared, never inside it. Optional on a first-party dispatch; a vertical's call
+ * call, in the order declared, never inside it: as streams in process, and framed into the call's one body
+ * over a hop (`connectorCallFrame`). Optional on a first-party dispatch; a vertical's call
  * carries none, since its connector is handed no sealed cell.
  */
 export const connectorCallOpened = z

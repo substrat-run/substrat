@@ -16,7 +16,20 @@
   "access": "public",
   "baseBranch": "main",
   "updateInternalDependencies": "minor",
-  "ignore": [],
+  "ignore": [
+    "@substrat-run/demo-auth-server",
+    "@substrat-run/demo-auth-server-app",
+    "@substrat-run/demo-todo",
+    "@substrat-run/demo-todo-app",
+    "@substrat-run/demo-ticket0",
+    "@substrat-run/demo-ticket0-app",
+    "@substrat-run/demo-manyfold",
+    "@substrat-run/demo-manyfold-app",
+    "@substrat-run/demo-notes",
+    "@substrat-run/demo-tock",
+    "@substrat-run/demo-tock-app",
+    "@substrat-run/demo-start"
+  ],
   "___experimentalUnsafeOptions_WILL_CHANGE_IN_PATCH": {
     "onlyUpdatePeerDependentsWhenOutOfRange": true
   }

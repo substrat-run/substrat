@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
-import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
+import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { moduleManifest, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
@@ -30,6 +30,8 @@ import {
 } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { createR2DirectoryBackupStore } from '../src/r2-backups.js';
+import type { PlatformRetention } from '../src/platform-runtime.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * The transport contract (control-plane.md §4.5). These drive the HTTP surface
@@ -37,6 +39,8 @@ import { createR2DirectoryBackupStore } from '../src/r2-backups.js';
  * mapping, and the one property the whole surface exists to preserve: the actor
  * is stamped from the authenticated request and cannot be supplied by the caller.
  */
+const EMPTY_REGISTRY_DIGEST = await permissionDigestOf({ permissions: [], roles: [], entityGrants: [] });
+
 describe('control-plane API', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -362,34 +366,56 @@ describe('control-plane API', () => {
     expect((await req(`/tenants/${t2}/scopes/${s1}`)).status).toBe(404);
   });
 
-  it('reports fleet migration progress in the §5.3 shape (#49)', async () => {
+  // This host registers no modules, like the hosted control plane: its scopes' migrations are recorded
+  // by nothing, so a count would say every one is migrated whatever had happened.
+  it('refuses fleet migration progress on a host that runs no modules (#49)', async () => {
     const res = await req('/fleet/migrations');
-    expect(res.status).toBe(200);
-    const p = (await res.json()) as {
-      release: string;
-      total: number;
-      migrated: number;
-      pending: number;
-      failed: number;
-      complete: boolean;
-      stragglers: unknown[];
-      summary: string;
-    };
-    // This host registers no modules, so the frontier is 0 and every live scope
-    // is at it — the honest reading of "nothing to migrate". The shape is the
-    // contract; the interesting numbers are proven against real modules in the
-    // adapter suites.
-    expect(p.release).toBe('0');
-    expect(p.total).toBeGreaterThan(0);
-    expect(p.migrated).toBe(p.total);
-    expect(p.pending).toBe(0);
-    expect(p.failed).toBe(0);
-    expect(p.complete).toBe(true);
-    expect(p.stragglers).toEqual([]);
-    expect(p.summary).toMatch(/^release 0: \d+\/\d+ migrated, 0 pending, 0 failed$/);
-    // Narrowable by vertical — each deployment has its own frontier.
-    const narrowed = (await (await req('/fleet/migrations?vertical=housing')).json()) as { total: number };
-    expect(narrowed.total).toBe(1);
+    expect(res.status).toBe(501);
+    expect(await res.json()).toMatchObject({ detail: expect.stringMatching(/not known here/) });
+  });
+
+  it('reports fleet migration progress in the §5.3 shape where the host runs the modules (#49)', async () => {
+    const migDir = mkdtempSync(join(tmpdir(), 'cp-api-mig-'));
+    const migHost = new SqliteScopeHost({ dir: migDir });
+    migHost.registerModule({
+      manifest: moduleManifest.parse({
+        id: '@test/notes',
+        version: '1.0.0',
+        kernelContract: '^0.0.1',
+        permissions: [{ key: 'notes:read', description: 'read notes' }],
+        events: { emits: [], consumes: [] },
+        migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+        attachmentTargets: [],
+        entitlementKey: 'notes',
+      }),
+      migrations: [{ version: '0001-init', sql: 'CREATE TABLE notes (id TEXT PRIMARY KEY)' }],
+    });
+    const migApp = createControlPlaneApi({ host: migHost, authenticate: UNSAFE_devPlatformActorAuth() });
+    try {
+      const tm = tenantId.parse(ulid());
+      await migHost.admin.createTenant(staff, { id: tm, slug: 'notes-co', name: 'Notes Co' });
+      await migHost.admin.grantEntitlement(staff, tm, 'notes');
+      const s = scopeId.parse(ulid());
+      await migHost.provisionScope(staff, { tenantId: tm, scopeId: s, vertical: 'notes-app' });
+      await migHost.admin.activateScope(staff, tm, s);
+      const get = async (path: string) => (await migApp.request(path, { headers: auth })).json();
+
+      expect(await get('/fleet/migrations')).toMatchObject({
+        release: '1',
+        total: 1,
+        migrated: 1,
+        pending: 0,
+        failed: 0,
+        complete: true,
+        stragglers: [],
+        summary: 'release 1: 1/1 migrated, 0 pending, 0 failed',
+      });
+      // Narrowable by vertical — each deployment has its own frontier.
+      expect(await get('/fleet/migrations?vertical=other')).toMatchObject({ total: 0 });
+    } finally {
+      await migHost.close();
+      rmSync(migDir, { recursive: true, force: true });
+    }
   });
 
   it('introspects a scope database, read-only (§5.4 admin-query RPC)', async () => {
@@ -1785,6 +1811,62 @@ describe('control-plane API', () => {
     ).toBe(1);
 
     expect((await app.request(`/tenants/${t1}/scopes/${ulid()}/intents`, { headers: auth })).status).toBe(404);
+
+    // A logout still waiting holds its signed token: the app it is for shows, the token does not,
+    // whatever name it was written under.
+    await stub.invoke('intents/enqueue', { kind: 'deliver-logout', payload: { scopeId: sI, logoutToken: 'a.b.c', logout_token: 'a.b.c' } });
+    const [logout] = (await (
+      await app.request(`/tenants/${t1}/scopes/${sI}/intents?kind=deliver-logout`, { headers: auth })
+    ).json()) as Array<Record<string, unknown>>;
+    expect(logout).toMatchObject({ status: 'pending', payload: { scopeId: sI, _substratHidden: true } });
+    expect(JSON.stringify(logout)).not.toContain('a.b.c');
+    await stub.invoke('intents/enqueue', { kind: 'deliver-logout', payload: { scopeId: { t: 'x.y.z' }, _substratCleared: { t: 'x.y.z' } } });
+    const forged = await (await app.request(`/tenants/${t1}/scopes/${sI}/intents?kind=deliver-logout`, { headers: auth })).text();
+    expect(forged).not.toContain('x.y.z');
+  });
+
+  it("shows a mail's state at every door that reads the journal, and its text at none", async () => {
+    const sM = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sM, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t1, sM);
+    host.defineOperation('intents/mail', (ctx, input: { kind: string; payload: unknown }) => ctx.requestPlatform(input));
+    const stub = await host.getScope(staff, t1, sM);
+    const mail = { to: 'ada@example.com', subject: 'Code 918273', html: '<a href="https://app.example/r?t=s3cr3t">x</a>', text: 's3cr3t' };
+    const settled = (await stub.invoke('intents/mail', { kind: 'send-email', payload: mail })) as string;
+    await host.settlePlatformRequest(t1, sM, settled as never, { status: 'failed', lastError: 'HTTP 400' });
+    await stub.invoke('intents/mail', { kind: 'send-email', payload: mail });
+
+    const base = `/tenants/${t1}/scopes/${sM}`;
+    const journal = '_substrat_platform_requests';
+    for (const path of ['/intents', `/tables/${journal}`, '/export', '/export?full=true']) {
+      const res = await app.request(base + path, { headers: auth });
+      const text = await res.text();
+      expect([path, res.status]).toEqual([path, 200]);
+      expect(text, path).toContain('send-email');
+      expect(text, path).not.toMatch(/s3cr3t|918273/);
+    }
+    // The tenant-wide export takes the same view of each scope; a tenant of its own keeps it small.
+    const own = tenantId.parse(ulid());
+    const ownScope = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: `mail-${own.toLowerCase()}`, name: 'Mail' });
+    await host.provisionScope(staff, { tenantId: own, scopeId: ownScope, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, own, ownScope);
+    await (await host.getScope(staff, own, ownScope)).invoke('intents/mail', { kind: 'send-email', payload: mail });
+    for (const full of ['', '?full=true']) {
+      const text = await (await app.request(`/tenants/${own}/export${full}`, { headers: auth })).text();
+      expect(text).toContain('send-email');
+      expect(text).not.toMatch(/s3cr3t|918273/);
+    }
+
+    const rows = (await (await app.request(`${base}/intents`, { headers: auth })).json()) as Record<string, unknown>[];
+    expect(rows.map((r) => r.status).sort()).toEqual(['failed', 'pending']);
+    expect(rows.find((r) => r.status === 'failed')).toMatchObject({ lastError: 'HTTP 400', payload: { to: mail.to } });
+
+    const refused = await json(`${base}/query`, 'POST', { sql: `SELECT payload FROM ${journal}` });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).not.toContain('s3cr3t');
+    const counted = await json(`${base}/query`, 'POST', { sql: `SELECT status, count(*) AS n FROM ${journal} GROUP BY status` });
+    expect(counted.status).toBe(200);
   });
 
   it("propagates the vertical's own refusal status instead of collapsing to 500", async () => {
@@ -2047,6 +2129,7 @@ describe('control-plane API', () => {
         exports += 1;
         return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         restores.push({ scopeId: sid, tables: tables.length });
         return { tables: tables.length };
@@ -2175,6 +2258,7 @@ describe('control-plane API', () => {
           const m = storeOf(ref).get(sid)?.find((tb) => tb.name === '_substrat_meta');
           return { table: '_substrat_meta', columns: m?.columns ?? ['key', 'value'], rows: m?.rows ?? [] };
         },
+        ...NO_SERVICE_ACCOUNTS,
         restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
           calls.push(`restore ${ref} ${sid}`);
           if (failRestoreInto === ref) throw new ControlPlaneError(503, `storage blip in ${ref}`);
@@ -2576,6 +2660,7 @@ describe('control-plane API', () => {
         return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
       },
       // The transient: the FIRST restore blows up, every later one lands.
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         if (restores.length === 0) {
           restores.push(sid);
@@ -2670,6 +2755,7 @@ describe('control-plane API', () => {
         exports += 1;
         return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         restores.push(sid);
         // The blip: Cloudflare's redacted storage fault, once. VerticalClient surfaces
@@ -2739,6 +2825,7 @@ describe('control-plane API', () => {
           exports += 1;
           return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
         },
+        ...NO_SERVICE_ACCOUNTS,
         restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
           restores.push(sid);
           const h = hold;
@@ -2990,6 +3077,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => [
         { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] },
       ],
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async () => {
         throw new ControlPlaneError(502, 'internal error; reference = 9tsvbrr50lrn5b6qeieuk2kh');
       },
@@ -3066,6 +3154,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => {
         throw new ControlPlaneError(502, 'internal error; reference = q01etq01etq01etq01etq01e');
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async () => ({ tables: 0 }),
       deleteScope: async () => {},
     } as unknown as VerticalClient;
@@ -3186,6 +3275,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => [
         { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] },
       ],
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async () => ({ tables: 1 }),
       deleteScope: async () => {},
     } as unknown as VerticalClient;
@@ -3252,6 +3342,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => [
         { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] },
       ],
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, _sid: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
       deleteScope: async (_input: { scopeId: string }) => {},
     } as unknown as VerticalClient;
@@ -3816,10 +3907,21 @@ describe('control-plane API', () => {
       const order: string[] = [];
       const { store, committed } = fakeStore(order);
       const { t, s } = await archivedScope('backup-co');
+      const journal: ScopeDumpTable = {
+        name: '_substrat_platform_requests',
+        ddl: 'CREATE TABLE _substrat_platform_requests (id TEXT, kind TEXT, payload TEXT)',
+        columns: ['id', 'kind', 'payload'],
+        rows: [['i1', 'send-email', '{"to":"ada@example.com","text":"s3cr3t"}']],
+      };
       const api = createControlPlaneApi({
         host,
         authenticate: UNSAFE_devPlatformActorAuth(),
-        verticals: { 'demo-vert': fakeVerticalFor(order) },
+        verticals: {
+          'demo-vert': {
+            ...fakeVerticalFor(order),
+            exportScope: async () => [...(await fakeVerticalFor(order).exportScope({} as never)), journal],
+          } as unknown as VerticalClient,
+        },
         scopeBackups: store,
       });
 
@@ -3838,7 +3940,7 @@ describe('control-plane API', () => {
 
       // Full fidelity, not the export route's masked default: a masked copy restores a
       // structurally-valid but factually wrong scope, which is not a backup.
-      expect(body.backup).toMatchObject({ tenantId: t, scopeId: s, vertical: 'demo-vert', tables: 1 });
+      expect(body.backup).toMatchObject({ tenantId: t, scopeId: s, vertical: 'demo-vert', tables: 2 });
       const stored = await (await store.get({ tenantId: t, scopeId: s, capturedAt: body.backup.capturedAt }))!.entry(0);
       expect(stored.tables.find((x) => x.name === 'customers')!.rows[0]).toEqual(['c1', 'anna@example.com']);
 
@@ -3858,7 +3960,11 @@ describe('control-plane API', () => {
         { headers: auth },
       );
       expect(fetched.status).toBe(200);
-      expect((await fetched.json()) as ScopeDump).toMatchObject({ tenantId: t, scopeId: s });
+      const served = await fetched.text();
+      expect(JSON.parse(served) as ScopeDump).toMatchObject({ tenantId: t, scopeId: s });
+      // The stored copy is whole, for a restore. A person who reads it is shown no mail's text.
+      expect(JSON.stringify(stored)).toContain('s3cr3t');
+      expect(served).not.toContain('s3cr3t');
     });
 
     it("reaps a parent's children first, backing up every one before the first wipe (#2995)", async () => {
@@ -4208,6 +4314,8 @@ describe('control-plane API', () => {
     // Both scope rows are `reaped` tombstones…
     expect((await host.admin.getScopeRecord(staff, tR, sActive))!.status).toBe('reaped');
     expect((await host.admin.getScopeRecord(staff, tR, sArch))!.status).toBe('reaped');
+    // …the name the active scope held is released, not left `active` on a tombstone…
+    expect(await host.admin.listHostnames(staff, { tenantId: tR })).toEqual([]);
     // …the tenant row survives as a tombstone (resolvable, status reaped)…
     expect((await host.admin.getTenant(staff, tR))!.status).toBe('reaped');
     // …and a second reap is refused (terminal).
@@ -4652,6 +4760,11 @@ describe('control-plane API — vertical registry', () => {
         version: id.toLowerCase(),
         entry: 'index.js',
         compatibilityDate: '2026-07-01',
+        // The digest a promote compares is this registry's own, so the tag names a key in it.
+        registry: {
+          permissions: [{ key: `${over.permissionDigest ?? 'perm-1'}:read`, description: 'Read', declaredBy: ['fsm'] }],
+          roles: [], entityGrants: [],
+        },
         digests: { manifest: 'man-1', permission: over.permissionDigest ?? 'perm-1', migration: 'mig-1' },
       }),
       ...over,
@@ -5139,6 +5252,9 @@ describe('control-plane API — vertical registry', () => {
       schedules: [{ operation: 'fsm/sweep', cadence: { everyMinutes: 60 }, permissions: [], moduleId: 'fsm' }],
       outbound: ['api.example.com'],
       calls: ['acme/crm'],
+      // D-89: a version that offers nothing implies no delegation, and uses nothing as the person.
+      offerDelegations: [],
+      personUses: [],
     });
 
     // EMPTY: the modules declare no events. `[]`, never null — the card renders, and its
@@ -5156,6 +5272,9 @@ describe('control-plane API — vertical registry', () => {
       schedules: [],
       outbound: [],
       calls: [],
+      // D-89: a version that offers nothing implies no delegation, and uses nothing as the person.
+      offerDelegations: [],
+      personUses: [],
     });
 
     // TRUNCATED: a surface cut at the cap is a sample, and the flag is what stops the
@@ -5216,6 +5335,35 @@ describe('control-plane API — vertical registry', () => {
     const refused = await json('/verticals/fsm/versions', 'POST', version(ulid(), { manifestJson: manifest(undefined, [declared]) }));
     expect(refused.status).toBe(400);
     expect(await refused.text()).toContain("delegations 'todo': module declaration is absent from registry");
+  });
+
+  // D-89 (row 14 step 3-2): the dashboard grants an offer's keys to a bound install whose running version
+  // uses the contract as the person, so `/flow` serves both halves off the registry.
+  it("serves the delegations a version's offers imply and the contracts it uses as the person (D-89)", async () => {
+    const id = ulid();
+    const manifestJson = JSON.stringify({
+      version: 'flow',
+      entry: 'index.js',
+      compatibilityDate: '2026-07-01',
+      registry: {
+        permissions: [{ key: 'fsm:job-create', description: 'Open a job', declaredBy: ['fsm'] }],
+        roles: [],
+        entityGrants: [],
+        offers: [{ contract: '@acme/jobs@1', operations: [], permissions: ['fsm:job-create'], declaredBy: ['fsm'] }],
+        uses: [
+          { contract: '@acme/people@1', as: 'person', personalData: false },
+          { contract: '@acme/feed@1', as: 'app', personalData: true },
+        ],
+      },
+      modules: [{ id: 'fsm', permissions: [{ key: 'fsm:job-create', description: 'Open a job' }] }],
+      digests: { manifest: 'm', permission: 'p', migration: 'g' },
+    });
+    const res = await json('/verticals/fsm/versions', 'POST', version(id, { manifestJson }));
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    expect(await (await get(`/verticals/fsm/versions/${id}/flow`)).json()).toMatchObject({
+      offerDelegations: [{ contract: '@acme/jobs@1', permissions: ['fsm:job-create'], channels: ['peer'] }],
+      personUses: ['@acme/people@1'],
+    });
   });
 
   it('returns a null registry for a version that retained no manifest (pre-#286)', async () => {
@@ -5311,7 +5459,7 @@ describe('control-plane API — deploy', () => {
     compatibilityDate: '2025-01-01',
     doClasses: ['ScopeDO'],
     bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
-    digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
+    digests: { manifest: 'm1', permission: EMPTY_REGISTRY_DIGEST, migration: 'g1' },
     registry: { permissions: [], roles: [], entityGrants: [] },
     ...over,
   });
@@ -7629,6 +7777,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         dispatchCalls.push('export');
         return { tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null };
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         dispatchCalls.push('restore');
         ensure(ref).set(sc, tables);
@@ -7782,7 +7931,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
       verticalSlug: slug,
       version: '0.0.9',
       manifestDigest: 'm1',
-      permissionDigest: 'p1',
+      permissionDigest: EMPTY_REGISTRY_DIGEST,
       migrationDigest: 'g1',
       deploymentRef: deploymentRefFor(slug, id),
       manifestJson: JSON.stringify(old),
@@ -8758,7 +8907,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     dispatchNamespace: 'substrat-verticals',
   };
 
-  const appWith = (platformRuntime?: typeof RUNTIME) =>
+  const appWith = (platformRuntime?: typeof RUNTIME, platformRetention?: PlatformRetention) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -8767,6 +8916,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
           ? { actor: platformActorId.parse(ulid()), tenantId: builderTenant, tenantSlug: 'builder-co' }
           : null,
       platformRuntime,
+      ...(platformRetention ? { platformRetention } : {}),
     });
 
   beforeAll(async () => {
@@ -8793,6 +8943,14 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     expect(await res.json()).toBeNull();
   });
 
+  it('answers the retention windows, telling "no window" from "the host did not say"', async () => {
+    const read = async (retention?: PlatformRetention) =>
+      (await appWith(undefined, retention).request('/platform/retention', { headers: asStaff })).json();
+    expect(await read({ archivedScopeDays: 30, scopeBackupDays: null })).toEqual({ archivedScopeDays: 30, scopeBackupDays: null });
+    expect(await read({ archivedScopeDays: 0, scopeBackupDays: 0 })).toEqual({ archivedScopeDays: 0, scopeBackupDays: 0 });
+    expect(await read()).toBeNull();
+  });
+
   it('lists a tenant’s minted stores with the provider refs the dashboard addresses', async () => {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'stores-co', name: 'Stores Co' });
@@ -8817,6 +8975,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     const app = appWith(RUNTIME);
     const asBuilder = { [BUILDER_HEADER]: '1', 'content-type': 'application/json' };
     expect((await app.request('/platform/runtime', { headers: asBuilder })).status).toBe(403);
+    expect((await app.request('/platform/retention', { headers: asBuilder })).status).toBe(403);
     expect((await app.request(`/tenants/${builderTenant}/stores`, { headers: asBuilder })).status).toBe(403);
   });
 

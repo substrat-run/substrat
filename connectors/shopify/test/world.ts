@@ -128,6 +128,9 @@ export async function world(mock: ShopifyMock, opts: { grant?: boolean; onLand?:
     host,
     connId,
     scopeId: s,
+    /** Staff suspending the app's scope, or bringing it back: the host's gate judges every landing. */
+    suspend: () => host.admin.suspendScope(staff, t, s),
+    unsuspend: () => host.admin.unsuspendScope(staff, t, s),
     landed,
     waited,
     clock,

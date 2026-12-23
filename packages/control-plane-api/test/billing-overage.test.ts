@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -177,6 +177,32 @@ describe("charging a closed month's overage (D-88)", () => {
     // The billing app's grant for a saved card has no end, and replaces the exemption.
     await host.admin.grantEntitlement(staff, EXEMPT, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
     expect(await outcomeOf()).toMatchObject({ outcome: 'charged', amountUsd: '1.65' });
+  });
+
+  it('charges nothing for a month that began after the team was deleted, unless it has managed tenants to pay for', async () => {
+    const ids = { before: tenantId.parse(ulid()), within: tenantId.parse(ulid()), manager: tenantId.parse(ulid()) };
+    const child = tenantId.parse(ulid());
+    for (const [slug, id] of Object.entries(ids)) await host.admin.createTenant(staff, { id, slug: `tenant-gone-${slug}`, name: slug });
+    await host.admin.createTenant(staff, { id: child, slug: 'tenant-gone-child', name: 'child', provisionedByTenant: ids.manager });
+    for (const id of Object.values(ids)) await host.admin.grantEntitlement(staff, id, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+    for (const tenant of [ids.before, ids.within, child]) {
+      await host.admin.recordModelUsage({ requestId: ulid(), line: {
+        attribution: { tenant, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
+        model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+        inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '5.123', at: `${MONTH}-02T00:00:00.000Z`, elapsedMs: 10,
+      } });
+    }
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-12-31T23:59:00.000Z');
+      for (const id of [ids.before, child, ids.manager]) await host.admin.setTenantStatus(staff, id, 'deleting');
+      vi.setSystemTime(`${MONTH}-15T00:00:00.000Z`);
+      await host.admin.setTenantStatus(staff, ids.within, 'deleting');
+    } finally {
+      vi.useRealTimers();
+    }
+    const got = await outcomes(await run());
+    expect(got).toMatchObject({ [ids.before]: 'deleted', [ids.within]: 'charged 1.65', [ids.manager]: 'charged 1.65', [child]: 'managed' });
   });
 
   it("charges a team for every managed tenant below it, not only the first ones a view reads", async () => {

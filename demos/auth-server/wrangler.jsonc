@@ -22,12 +22,21 @@
 	// signing secret is generated and persisted inside each DO, so there is no shared
 	// `wrangler secret` to manage.
 	"durable_objects": {
-		"bindings": [{ "name": "AUTH", "class_name": "AuthServerDO" }]
+		"bindings": [
+			{ "name": "AUTH", "class_name": "AuthServerDO" },
+			// K-71: a shared issuer's people, in partitions (`AuthPartitionDO`, `src/auth-do.ts`).
+			// Addressed only by an issuer switched onto its partitions.
+			{ "name": "AUTH_PARTITION", "class_name": "AuthPartitionDO" }
+		]
 	},
 	"migrations": [
 		{
 			"tag": "v1",
 			"new_sqlite_classes": ["AuthServerDO"]
+		},
+		{
+			"tag": "v2",
+			"new_sqlite_classes": ["AuthPartitionDO"]
 		}
 	]
 	// Config on deploy (secrets / vars). A Durable Object reads these off `this.env` exactly

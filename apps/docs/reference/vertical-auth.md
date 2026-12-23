@@ -75,6 +75,7 @@ const instance = await instanceAuthFor({
   scopeId: node.scopeId,
   envSpec: TICKET0_ENV,             // the vertical's declared env spec
   env,                              // the worker's own bindings
+  headers: request.headers,         // answers whether its session has ended, in the same hop
 });
 
 // { identity, sessionSecret, settings, config, provider() }
@@ -112,7 +113,7 @@ try {
 }
 ```
 
-`meridian`, `manyfold` and `ticket0` all mount it, and so does the `create-substrat` template —
+`manyfold` and `ticket0` both mount it, and so does the `create-substrat` template —
 through `workerDoor` rather than by calling it: the door takes the `AUTH` directory binding, reads
 the instance's configuration with `instanceAuthFor`, and mounts `/api/auth/*`, `/api/me` and
 `/api/claim-owner`. A worker that wants something other than the door's composition calls
@@ -140,10 +141,10 @@ With neither — no usable delivered OIDC choice, and no `AUTH_PROVIDER=oidc` wi
 
 `GET /api/auth/logout` clears this app's session cookie and sends the browser to a
 same-origin `returnTo`. That is not the whole sign-out: the **issuer** holds a session on
-its own domain, so the next "Sign in" is a silent re-authentication as the same person, and
-"use another account" never works.
+its own domain, shared with every other app signed in through it.
 
-`GET /api/auth/logout?federated` ends that one too, through OIDC RP-Initiated Logout — the
+`GET /api/auth/logout?federated` ends that one too, and at the platform's auth server that signs the
+browser out of every app opened from the same sign-in. It goes through OIDC RP-Initiated Logout — the
 issuer's `end_session_endpoint`, with the ID token from this login as `id_token_hint`. The
 hint is what makes it a straight redirect: without it the issuer cannot tell a real sign-out
 from a link somebody was tricked into following, so it may interrupt with a *Confirm logout*
@@ -165,13 +166,71 @@ instead of coming back. At an issuer that asks for confirmation, the first sign-
 turning them on can still show its page: the ID token minted before then
 carries no session id for the issuer to match, and the next sign-in puts one there.
 
+After either logout, for ten minutes, the next sign-in asks which account to use
+(`prompt=select_account`), because a session further up, such as Google's, would otherwise sign
+the same person straight back in. The `sb_signed_out` cookie carries that, and the page can read
+it: an app that starts sign-in by itself when nobody is signed in should show a signed-out page
+while it is set. See [the sign-in after a
+sign-out](/reference/oidc-rp#the-sign-in-after-a-sign-out).
+
 Local sign-out happens **first, always**. An issuer that is down, advertises no end-session
 endpoint, or refuses the redirect URI can only leave its own session standing — never keep
 somebody signed in here.
 
+### When the session ends at the issuer
+
+An issuer that supports [OpenID Connect Back-Channel Logout
+1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) can tell the app that a session
+ended there: a sign-out, a password reset, an administrator ending it. The provider takes that at
+**`POST /api/auth/backchannel-logout`**, on any of the app's hostnames. An app on `workerDoor` serves it
+already. At the platform's auth server there is nothing to register: it tells the apps of its own tenant
+through the platform ([what the apps are told](/reference/oidc-rp#what-the-apps-are-told)). At another
+issuer, register that address as the client's `backchannel_logout_uri`.
+
+The session here is a signed cookie, so there is no session row to delete. The directory records what
+ended instead, for the seven days a cookie from before could still be presented, and each request
+asks about its own session in the call that already fetches its configuration.
+
+| The logout token names | What ends |
+|---|---|
+| a `sid` | the sessions signed in from that issuer session |
+| a `sub` and no `sid` | every session of that person made up to the token's `iat` |
+
+A session whose ID token carried no `sid` cannot say which issuer session it came from. When a token
+names both a `sid` and that person, such a session made before it ends too, and they sign in again. A
+record is one issuer's word: another issuer configured in the same tenant ends nothing with it.
+
+The answer is `200` once recorded, `400` for a token that must not be acted on, and `503` when the
+issuer's keys could not be read, which is worth sending again. Repeating a token ends nothing new,
+except from an issuer whose clock runs ahead: a session made in between, up to the token's own `iat`
+and at most 60 seconds on, can end with it.
+
+It does not reach what is not a session cookie: an access or ID token already issued is good until it
+expires, and a live-read connection already open stays open until its session would have expired. An app that
+calls `instanceAuthFor` itself passes the request's `headers` to have this answered in the one hop.
+
+#### In an app that mounts its own sign-in
+
+A Worker that uses [`oidc-rp`](/reference/oidc-rp)'s mounted routes, with no tenant identity directory,
+gets the same from three pieces:
+
+- **`EndedSessionsDO`** and `deploymentEndedSessions(binding)`, from
+  `@substrat-run/vertical-auth/ended-sessions-do`: one Durable Object for the whole deployment, holding
+  only what ended. Export the class, bind it, and add it to the migrations as a SQLite class.
+- **`receiveBackchannelLogout(request, issuers, ended)`**, from
+  `@substrat-run/vertical-auth/backchannel-logout`: the answer to a `POST` at `BACKCHANNEL_LOGOUT_PATH`.
+  `issuers` is every issuer the app signs people in at, with its client id there.
+- **`sessionHasEnded(ended, session, issuers)`**, from the same place: ask it for every request, about a
+  session cookie that `verifySession` accepted, and treat `true` as signed out. If it throws, refuse the
+  request: nobody could say whether the session stands.
+
+Such an app is not one the platform runs in the issuer's tenant, so register the address as its client's
+`backchannel_logout_uri`. At the platform's auth server that is **Back-channel logout address** on the
+application.
+
 ## The identity directory
 
-`IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, and the OIDC session-signing secret.
+`IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, the sessions the issuer ended, and the OIDC session-signing secret.
 Credentials belong to the configured OIDC issuer. It is one of the app's own DO classes, so it stays
 [sandbox-clean](/concepts/deploying): the platform refuses cross-script bindings, not an
 app's own.

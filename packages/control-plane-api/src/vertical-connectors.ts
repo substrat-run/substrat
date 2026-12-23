@@ -16,8 +16,12 @@ import {
   connectorDispatchPayload,
   connectorSweepResult,
   scopeId as scopeIdSchema,
+  typedAddressHost,
+  typedHostFieldOf,
+  VERTICAL_CONNECTOR_HOST_KEY,
   verticalConnectorBinding,
   verticalConnectorBindingKey,
+  verticalConnectorHost,
   verticalConnectorStateKey,
   verticalConnectorStatePrefix,
   type Connection,
@@ -65,6 +69,8 @@ export interface VerticalConnectorTarget {
   tenantId: string;
   scopeId: string | null;
   hosts: string[];
+  /** D-98 (#4846): the host of the address this connection's customer typed in, which this one call may reach beside `hosts`. */
+  connectionHost?: string;
   /** A typed credential's trial alone: that credential, sealed (`connectorCallTarget.candidate`). */
   candidate?: string;
 }
@@ -99,6 +105,13 @@ export interface VerticalConnectorDeps {
    * `VERTICAL_CONNECTOR_FAILURE_FACTS`, which no environment sets yet.
    */
   failureFacts?: boolean;
+  /**
+   * D-98 (#4846): the platform's own domains, given where a call carries the host its connection's
+   * customer typed in ({@link callThrough}). Absent, no call does, and such a connector reaches what its
+   * version declares: the router refuses a call naming a field it does not know, so this is given only
+   * once the router that takes it is in place (`CONNECTION_TYPED_HOSTS`).
+   */
+  typedHosts?: readonly string[];
   /**
    * #3476: seal a typed credential for the one call that tries it (`sealCredentialCandidate`), for a
    * connector with a field its code is not handed. Absent where this control plane resolves no injected
@@ -191,6 +204,34 @@ export async function resolveVerticalConnectorTarget(
   return { declaration, target: { deploymentRef, slug: vertical, tenantId, scopeId, hosts: version.outbound ?? [] } };
 }
 
+/** The host typed into the field `declaration` says holds one, or null when there is none a call may reach. */
+function typedHostIn(deps: Pick<VerticalConnectorDeps, 'typedHosts'>, declaration: VerticalConnectorDeclaration, secret: Readonly<Record<string, string>>): string | null {
+  const field = deps.typedHosts && typedHostFieldOf(declaration);
+  if (!field) return null;
+  const address = typedAddressHost(secret[field.key] ?? '', deps.typedHosts!);
+  return 'host' in address ? address.host : null;
+}
+
+/**
+ * Where one call goes and the connection it carries, both from ONE opening of the credential, so the host
+ * a call may reach is always the address in the very credential it carries (D-98, #4846). The host is
+ * given only while it is the one a person typed in on a platform surface (`VERTICAL_CONNECTOR_HOST_KEY`,
+ * which dies with the connection): an address saved any other way, one changed since the credential was
+ * opened and a disconnected connection's all open nothing, and the call reaches what the version declares.
+ */
+async function callThrough(
+  deps: VerticalConnectorDeps,
+  resolved: { declaration: VerticalConnectorDeclaration; target: VerticalConnectorTarget },
+  opened: ConnectorCallConnection,
+): Promise<{ target: VerticalConnectorTarget; connection: ConnectorCallConnection }> {
+  const connection = callConnectionFor(resolved.declaration, opened);
+  // A connection answered from a recording reaches no host (D-93 Q4).
+  const host = opened.recorded ? null : typedHostIn(deps, resolved.declaration, opened.secret);
+  if (host === null) return { target: resolved.target, connection };
+  const typed = verticalConnectorHost.safeParse(await deps.host.admin.getConnectorState(opened.id, VERTICAL_CONNECTOR_HOST_KEY, { tenantId: opened.tenantId }));
+  return { target: typed.success && typed.data.host === host ? { ...resolved.target, connectionHost: host } : resolved.target, connection };
+}
+
 type ConnectionRow = Pick<Connection, 'id' | 'tenantId' | 'vertical' | 'provider' | 'externalAccountRef' | 'ownerScopeId'>;
 /** A failed call carries the vertical's answer (`answer`) when it produced one; a call that never answered carries none. */
 type CallOutcome = { ok: true; result: unknown } | { ok: false; refused: boolean; error: string; answer?: ConnectorCallFailure };
@@ -241,7 +282,7 @@ async function openFor(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connectio
 type OwnedConnection = Pick<Connection, 'id' | 'tenantId'>;
 
 /** The connector's state for one call — the connection's, or one scope's — without its storage prefix. */
-async function stateOf(host: ScopeHost, connection: OwnedConnection, scopeId: string | null): Promise<ConnectorCallState> {
+export async function stateOf(host: ScopeHost, connection: OwnedConnection, scopeId: string | null): Promise<ConnectorCallState> {
   const prefix = verticalConnectorStatePrefix(scopeId);
   const rows = await host.admin.listConnectorState(connection.id, prefix, { tenantId: connection.tenantId });
   const parsed = connectorCallState.safeParse(
@@ -346,7 +387,7 @@ async function answerOf(
  * Why `writes` may not land on the stored state of `scopeId` (null for the connection's own), or
  * null when the merged state (stored, then the writes, a `null` deleting) fits one call's cap.
  */
-async function stateCapAfter(
+export async function stateCapAfter(
   host: ScopeHost,
   connection: OwnedConnection,
   scopeId: string | null,
@@ -368,7 +409,7 @@ async function stateCapAfter(
 }
 
 /** The bindings the platform holds for a connection, tombstones and unreadable rows left out. */
-async function storedBindings(host: ScopeHost, connection: OwnedConnection): Promise<VerticalConnectorBinding[]> {
+export async function storedBindings(host: ScopeHost, connection: OwnedConnection): Promise<VerticalConnectorBinding[]> {
   const rows = await host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId });
   return rows.flatMap((r) => {
     if (r.value === null) return [];
@@ -391,9 +432,13 @@ type BindingSweep = { skipped: true } | { busy: true } | { failed: string } | { 
  * since rows written under it exist. Fifteen minutes, a scheduled invocation's ceiling: a holder that
  * died blocks the scope's connector calls for at most one pass.
  */
-const SWEEP_LEASE_PREFIX = 'vc:sweep:';
+export const SWEEP_LEASE_PREFIX = 'vc:sweep:';
 const SWEEP_LEASE_MS = 15 * 60_000;
 const sweepLease = z.object({ holder: z.string(), until: z.string() });
+/** A scope's state lease as its holder keeps it: who holds it, and until when. */
+export type StateLease = z.infer<typeof sweepLease>;
+/** What taking and giving back a state lease reads: the directory, and the clock. Shared with the outside connectors' calls. */
+export type LeaseDeps = Pick<VerticalConnectorDeps, 'host' | 'now'>;
 
 /**
  * How long the call made under a state lease may run, from the lease's taking. The answer must
@@ -438,7 +483,7 @@ async function answeredBy<T>(deps: VerticalConnectorDeps, call: () => Promise<T>
 }
 
 /** Take the scope's state lease, or `null` when another call holds a live one. */
-async function claimStateLease(deps: VerticalConnectorDeps, connection: OwnedConnection, scopeId: string): Promise<z.infer<typeof sweepLease> | null> {
+export async function claimStateLease(deps: LeaseDeps, connection: OwnedConnection, scopeId: string): Promise<StateLease | null> {
   const key = `${SWEEP_LEASE_PREFIX}${scopeId}`;
   const held = await deps.host.admin.getConnectorState(connection.id, key, { tenantId: connection.tenantId });
   const now = Date.parse(deps.now());
@@ -450,7 +495,7 @@ async function claimStateLease(deps: VerticalConnectorDeps, connection: OwnedCon
 }
 
 /** Give the lease back, only if it is still this call's; a failed release just runs out. */
-async function releaseStateLease(deps: VerticalConnectorDeps, connection: OwnedConnection, scopeId: string, mine: z.infer<typeof sweepLease>): Promise<void> {
+export async function releaseStateLease(deps: LeaseDeps, connection: OwnedConnection, scopeId: string, mine: StateLease): Promise<void> {
   await deps.host.admin.swapConnectorState(connection.id, `${SWEEP_LEASE_PREFIX}${scopeId}`, mine, null, { tenantId: connection.tenantId }).catch(() => false);
 }
 
@@ -478,10 +523,11 @@ async function sweepBinding(
     const held = heldLease(deps, lease);
     try {
       const state = await stateOf(deps.host, connection, scopeId);
-      const outcome = await applyConnectorCall(deps, connection, scopeId, resolved.target, {
+      const through = await callThrough(deps, resolved, await opened());
+      const outcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'sweep',
         provider: connection.provider,
-        connection: callConnectionFor(resolved.declaration, await opened()),
+        connection: through.connection,
         binding: binding.data,
         state,
       }, held);
@@ -510,9 +556,11 @@ function openedOnce(deps: VerticalConnectorDeps, connection: Connection): () => 
  * (`connectorSweepAnswerOf`).
  */
 export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection: Connection): ConnectorSweeper {
-  return async (_host, connectionId) => {
+  return async (_host, connectionId, opts) => {
     if (connectionId !== connection.id) throw new Error(`this sweeper was built for connection ${connection.id}, not ${connectionId}`);
-    const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter((r) => r.value !== null);
+    const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter(
+      (r) => r.value !== null && !opts.inactiveScopes?.has(r.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length)),
+    );
     if (rows.length === 0) return { found: 0, failed: [], landed: 0 };
     // Opened before any call, as it always was: a credential that will not open fails the
     // connection's pass, not each of its bindings.
@@ -617,10 +665,11 @@ async function sweepWholeConnection(
   };
   try {
     const state = await stateOf(deps.host, connection, null);
-    const answered = await answerOf(deps, connection, level.target, {
+    const through = await callThrough(deps, level, open);
+    const answered = await answerOf(deps, connection, through.target, {
       role: 'sweep-connection',
       provider: connection.provider,
-      connection: callConnectionFor(level.declaration, open),
+      connection: through.connection,
       bindings: carried,
       state,
     }, held);
@@ -725,10 +774,11 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
     const held = heldLease(deps, lease);
     let outcome: CallOutcome;
     try {
-      outcome = await applyConnectorCall(deps, connection, scopeId, resolved.target, {
+      const through = await callThrough(deps, resolved, await openFor(deps, connection));
+      outcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'bind',
         provider: connection.provider,
-        connection: callConnectionFor(resolved.declaration, await openFor(deps, connection)),
+        connection: through.connection,
         scopeId,
         options: raw,
       }, held);
@@ -790,7 +840,7 @@ function probeOf(outcome: CallOutcome): ConnectionProbe {
   return probe.success ? probe.data : probeFailure('the connector answered a probe that does not read as one');
 }
 
-function scopeBindingOf(connection: Connection, b: VerticalConnectorBinding): ConnectionScopeBinding {
+export function scopeBindingOf(connection: Connection, b: VerticalConnectorBinding): ConnectionScopeBinding {
   return {
     ...b.options,
     operation: b.operation,
@@ -831,10 +881,10 @@ export function verticalConnectorInspector(
       try {
         const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
         if ('refused' in resolved) return probeFailure(resolved.refused);
-        const opened = await openFor(deps, connection);
+        const through = await callThrough(deps, resolved, await openFor(deps, connection));
         const state = await stateOf(host, connection, null);
         return probeOf(
-          await applyConnectorCall(deps, connection, null, resolved.target, { role: 'probe', provider: connection.provider, connection: callConnectionFor(resolved.declaration, opened), state }),
+          await applyConnectorCall(deps, connection, null, through.target, { role: 'probe', provider: connection.provider, connection: through.connection, state }),
         );
       } catch (e) {
         return probeFailure(`the probe could not run: ${message(e)}`);
@@ -845,7 +895,9 @@ export function verticalConnectorInspector(
     probeCandidate: async (secret) => {
       const resolved = await deps.resolve({ tenantId: context.tenantId, vertical: context.vertical, scopeId: null, provider });
       if ('refused' in resolved) return probeFailure(resolved.refused);
-      let target = resolved.target;
+      // The trial is the one call with no connection yet: the relay judged and counted the address first.
+      const typed = typedHostIn(deps, resolved.declaration, secret);
+      let target = typed === null ? resolved.target : { ...resolved.target, connectionHost: typed };
       if (injectsAnyField(resolved.declaration)) {
         if (!deps.sealCandidate) {
           return probeFailure(`${provider} is tried without handing the credential to the app, which this environment cannot do yet; the credential was not checked`);
@@ -921,7 +973,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     const row = rows[0]!;
     const resolved = await deps.resolve({ tenantId: ctx.tenantId, vertical: ctx.vertical, scopeId: ctx.scopeId, provider, connectionOwner: row.ownerScopeId });
     if ('refused' in resolved) throw new Error(resolved.refused);
-    const opened = await openFor(deps, row);
+    const through = await callThrough(deps, resolved, await openFor(deps, row));
     const stored = await deps.host.admin.getConnectorState(row.id, verticalConnectorBindingKey(ctx.scopeId), { tenantId: row.tenantId });
     let binding: VerticalConnectorBinding | null = null;
     if (stored !== undefined && stored !== null) {
@@ -937,10 +989,10 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     let outcome: CallOutcome;
     try {
       const state = await stateOf(deps.host, row, ctx.scopeId);
-      outcome = await applyConnectorCall(deps, row, ctx.scopeId, resolved.target, {
+      outcome = await applyConnectorCall(deps, row, ctx.scopeId, through.target, {
         role: 'dispatch',
         provider,
-        connection: callConnectionFor(resolved.declaration, opened),
+        connection: through.connection,
         scopeId: ctx.scopeId,
         binding,
         event: payload.event,

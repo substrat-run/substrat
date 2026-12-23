@@ -17,7 +17,9 @@
  *   - the forward fence (an object holding a scope's rows is refused) and the rollback fence (the
  *     scope class as an object refuses an object a supervisor served).
  *
- * Every scope is fresh: storage carries across `it`s in this pool.
+ * Every scope is fresh: storage carries across `it`s in this pool. Each is on `HELD_SCOPE`, whose
+ * alarm fires only when a test runs it. A test that reads the supervisor's side while a call is in
+ * flight holds that call until it releases it, not for a span of time.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
@@ -33,7 +35,7 @@ import {
   SUPERVISOR_MARKER_TABLE,
 } from '../src/scope-facets.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
-import { ScopeDO, FIXTURE_PREARM_MS, type FixtureEnv } from './fixture/worker.js';
+import { ScopeDO, HELD_PREARM_MS, type FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
 const owner = principalId.parse(ulid());
@@ -49,14 +51,15 @@ interface Probe {
 }
 interface SupervisedStub {
   probe(): Promise<Probe>;
-  hold(ms: number): Promise<number>;
+  holdUntilReleased(): Promise<void>;
+  release(): Promise<void>;
   claimTenant(tenant: string): Promise<void>;
 }
 
-const host = new CloudflareScopeHost({ scope: e.SCOPE, permissions });
+const host = new CloudflareScopeHost({ scope: e.HELD_SCOPE, permissions });
 for (const m of MODULES) host.registerModule(m);
 
-const stub = (s: ScopeId) => e.SCOPE.get(e.SCOPE.idFromName(s)) as DurableObjectStub & SupervisedStub;
+const stub = (s: ScopeId) => e.HELD_SCOPE.get(e.HELD_SCOPE.idFromName(s)) as DurableObjectStub & SupervisedStub;
 
 async function freshScope(t: TenantId = tenantId.parse(ulid())): Promise<{ t: TenantId; s: ScopeId }> {
   const s = scopeId.parse(ulid());
@@ -171,12 +174,11 @@ describe('a scope served by its supervisor (Track B)', () => {
 
   it('keeps the alarm armed before a call in flight when another call settles', async () => {
     const { t, s } = await freshScope();
-    let held = false;
-    const holding = stub(s).hold(300).then(() => (held = true));
+    const holding = stub(s).holdUntilReleased();
     await until(() => supervisorSide(s), (side) => side.alarm !== null);
     await invoke(t, s, 'facets/touch', { noteId: 'n1' });
-    expect(held).toBe(false);
     expect((await supervisorSide(s)).alarm).not.toBeNull();
+    await stub(s).release();
     await holding;
     expect((await supervisorSide(s)).alarm).toBeNull();
   });
@@ -188,16 +190,17 @@ describe('a scope served by its supervisor (Track B)', () => {
     const w = await watch(t, s);
     const before = await stub(s).probe();
     let held = 'running';
-    const holding = stub(s).hold(400).then(
+    const holding = stub(s).holdUntilReleased().then(
       () => (held = 'done'),
       () => (held = 'aborted'),
     );
     await until(() => supervisorSide(s), (side) => side.alarm !== null);
-    // This invoke pins the tenant, and its catch-up reaches the facet while `hold` is still inside.
+    // This invoke pins the tenant, and its catch-up reaches the facet while the held call is still inside.
     await invoke(t, s, 'facets/touch', { noteId: 'n1' });
     expect((await supervisorSide(s)).record.tenant).toBe(t);
     const frames = await until(async () => w.frames, (f) => f.length >= 1);
     expect(frames.map((f) => f.entityId)).toEqual(['n1']);
+    await stub(s).release();
     await holding;
     expect(held).toBe('done');
     // Nothing is inside now: the next call restarts the facet under the tenant's isolate.
@@ -240,7 +243,7 @@ describe('a scope served by its supervisor (Track B)', () => {
     expect(heard.map((f) => f.entityId)).toEqual(['n1']);
 
     // A call in flight, a write that commits beside it, then the object resets before it settles.
-    const holding = stub(s).hold(2_000).catch(() => 'reset');
+    const holding = stub(s).holdUntilReleased().catch(() => 'reset');
     await until(() => supervisorSide(s), (side) => side.alarm !== null);
     await invoke(t, s, 'facets/touch', { noteId: 'n2' });
     await until(async () => first.frames, (f) => f.length === 2);
@@ -252,7 +255,7 @@ describe('a scope served by its supervisor (Track B)', () => {
     // The alarm armed before the calls survived the reset, and when it runs it reaches the facet.
     const armed = (await supervisorSide(s)).alarm;
     expect(armed).not.toBeNull();
-    expect(armed!).toBeLessThanOrEqual(Date.now() + FIXTURE_PREARM_MS);
+    expect(armed!).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
     expect(await runDurableObjectAlarm(stub(s) as DurableObjectStub)).toBe(true);
     expect((await stub(s).probe()).alarms).toBe(1);
 

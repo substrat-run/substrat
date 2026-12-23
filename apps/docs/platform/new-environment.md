@@ -80,7 +80,7 @@ its id into the env file as `CF_SAAS_ZONE_ID`.
 | `app.substrat.net` / `app-test.substrat.net` | `substrat-dashboard[-test]` | the customer dashboard; also where provider consent rounds and the GitHub App land | `apps/dashboard/wrangler.jsonc` `routes` (custom domain) |
 | `builder.substrat.net` / none | `substrat-builder[-test]` | the builder studio. The test block declares no route and serves on its `workers.dev` URL | `apps/builder/wrangler.jsonc` `routes`, `env.test.workers_dev` |
 | `id.substrat.net` / `id-test.substrat.net` | `substrat-social-relay[-test]` | the platform's sign-in relay: one OAuth client per upstream (Google, GitHub, Apple) | `apps/social-relay/wrangler.jsonc` `routes` (custom domain) |
-| `*.global.substrat.run/*` / `*.global.test.substrat.run/*` | `substrat-router[-test]` | tenant platform hostnames, `<label>.global[.test].substrat.run`. A zone route: it needs a proxied DNS record and an advanced certificate, both created by step 2. The dashboard and the control plane mint these names under `PLATFORM_HOSTNAME_DOMAIN` (`test.substrat.run` on TEST), or the first of `PLATFORM_BASE_DOMAINS` when it is unset | `apps/router/wrangler.jsonc` `routes` (zone route); `PLATFORM_HOSTNAME_DOMAIN` in the dashboard's and control plane's `vars` |
+| `*.global.substrat.run/*` / `*.global.test.substrat.run/*` | `substrat-router[-test]` | tenant platform hostnames, `<label>.global[.test].substrat.run`. A zone route: it needs a proxied DNS record and an advanced certificate, both created by step 2. The dashboard and the control plane mint these names under `PLATFORM_HOSTNAME_DOMAIN` (`substrat.run` on prod, `test.substrat.run` on TEST). It has no default: unset, or under none of `PLATFORM_BASE_DOMAINS`, nothing is minted | `apps/router/wrangler.jsonc` `routes` (zone route); `PLATFORM_HOSTNAME_DOMAIN` in the dashboard's and control plane's `vars` |
 | `*/*` on the SaaS zone, prod only | `substrat-router` | the Cloudflare for SaaS leg: a custom hostname reaches the worker only through this catch-all | `apps/router/wrangler.jsonc` `routes` |
 | `auth.substrat.net` / `auth-test.substrat.net` | none of the platform's own: an Auth Server app on the platform | the platform's OIDC issuer (see [section 3](#_3-sign-in-for-the-console-dashboard-and-builder)) | `OIDC_ISSUER` in `secrets/platform.<env>.env` |
 | `in.substrat.run` / `in-test.substrat.run` | `substrat-control-plane[-test]` (its `email()` handler) | inbound mail for scopes' mail-in addresses | `MAIL_IN_DOMAIN` in `apps/control-plane/wrangler.jsonc` `vars` |
@@ -230,6 +230,11 @@ In the Auth Server's admin UI, under **Applications**, register one web applicat
 | Console (control plane) | `CP_OIDC_CLIENT_ID`, `CP_OIDC_CLIENT_SECRET` | `https://<console host>/api/auth/callback` | `https://<console host>/` and `https://<console host>/api/auth/logged-out` |
 | Dashboard | `DASH_OIDC_CLIENT_ID`, `DASH_OIDC_CLIENT_SECRET` | `https://<dashboard host>/api/auth/callback` | the same two paths on the dashboard host |
 | Builder | `BUILDER_OIDC_CLIENT_ID`, `BUILDER_OIDC_CLIENT_SECRET` | `https://<builder host>/api/auth/callback` | the same two paths on the builder host |
+
+Give the dashboard's application a **Back-channel logout address** as well,
+`https://<dashboard host>/api/auth/backchannel-logout`. The auth server then tells the dashboard when a
+session ends there. Without it, a dashboard session lasts until the person signs out of the dashboard or
+it expires, seven days after the sign-in.
 
 The hosts are the ones in [the table above](#domains-and-zones). The test builder has no custom
 domain, so its host is its `workers.dev` URL, `substrat-builder-test.<account subdomain>.workers.dev`.

@@ -29,7 +29,9 @@
  * since stays, and the comparison (step 3d) counts it as extra.
  */
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
+import { DIRECTORY_LAKE_DATASETS, STORAGE_SAMPLE_DATASETS, storageRetentionHorizon } from '@substrat-run/kernel';
 import {
+  DIRECTORY_EXPORT_BUCKET_BINDING,
   DIRECTORY_OBJECT_EXPORT_FORMAT,
   DIRECTORY_OBJECT_EXPORT_PREFIX,
   exportedTables,
@@ -47,9 +49,22 @@ const CROSSINGS = '_substrat_directory_crossings';
 /** Tables that say how this object stands with others, not what the tenant has: never loaded. */
 const OBJECT_OWN: ReadonlySet<string> = new Set([
   '_substrat_directory_self', '_substrat_directory_bookmarks', '_substrat_directory_schema',
-  '_substrat_directory_outbox', '_substrat_directory_capture',
+  '_substrat_directory_outbox', '_substrat_directory_capture', '_substrat_directory_archive', '_substrat_directory_prune_cursor',
   'directory_mirror_rows', 'directory_mirror_parked', 'directory_mirror_releases', 'directory_mirror_owed', 'directory_mirror_owed_seq',
 ]);
+
+/**
+ * Tables an export carried before they became lake data sets, which no new export carries (D-78): the
+ * storage gauge's samples, since K-69 step 6. A restore still loads them from an export that holds them,
+ * replacing the object's own rows of that table, so an export taken before the change restores whole. An
+ * export without them leaves the object's samples as they are.
+ *
+ * Only the samples still inside retention load (`day >= storageRetentionHorizon(now)`): an older export can
+ * hold samples the directory has since pruned, by the tenant's wake (K-69) or the pass's net, and a restore
+ * that brought them back would hold rows the prune has judged gone. So restore and prune agree on which
+ * samples may exist. A table whose every exported sample is past retention is not replaced at all.
+ */
+const FORMERLY_EXPORTED: ReadonlySet<string> = new Set(STORAGE_SAMPLE_DATASETS.map((d) => DIRECTORY_LAKE_DATASETS[d].table));
 
 /** The account's bucket, as a restore reads it. */
 export interface ExportReader {
@@ -58,9 +73,13 @@ export interface ExportReader {
   get(key: string): Promise<ReadableStream | null>;
 }
 
-/** The bucket exports are written to in the account, or null where none is bound. Needs no switch: an old export is still one. */
-export function directoryObjectExportReaderOf(env: unknown): ExportReader | null {
-  const bucket = Reflect.get((env ?? {}) as object, 'DIRECTORY_BACKUPS') as R2Bucket | undefined;
+/**
+ * The bucket a jurisdiction's exports are written to in the account (`DIRECTORY_EXPORT_BUCKET_BINDING`), or
+ * null where none is bound. Needs no switch: an old export is still one. A tenant in a jurisdiction is read
+ * from its own jurisdiction's bucket only, never from `global`'s (D-78).
+ */
+export function directoryObjectExportReaderOf(env: unknown, jurisdiction: Jurisdiction = 'global'): ExportReader | null {
+  const bucket = Reflect.get((env ?? {}) as object, DIRECTORY_EXPORT_BUCKET_BINDING[jurisdiction]) as R2Bucket | undefined;
   if (!bucket) return null;
   return {
     list: async (prefix) => (await bucket.list({ prefix })).objects.map((o) => o.key),
@@ -146,24 +165,34 @@ export function loadTenantExport(
   const count = (table: string): number => Number(sql.exec(`SELECT COUNT(*) AS n FROM "${table}"`).one().n);
   if (count('directory_mirror_owed') > 0) refuse('this object still owes the directory writes it made first');
   const tables = exportedTables(sql).filter((t) => placed.has(t) && !OBJECT_OWN.has(t));
+  // An older export's samples, only those still inside retention: the prune's horizon decides what may exist.
+  const horizon = storageRetentionHorizon(options.nowMs);
+  const exported = body.tables.map((table) => {
+    if (!FORMERLY_EXPORTED.has(table.name)) return table;
+    const day = table.columns.indexOf('day');
+    if (day < 0) refuse(`the export holds ${table.name} without its day`);
+    return { ...table, rows: table.rows.filter((row) => typeof row[day] === 'string' && (row[day] as string) >= horizon) };
+  });
+  // A table an older export still carries is replaced too, so the force guard counts it as well.
+  const formerly = [...FORMERLY_EXPORTED].filter((t) => placed.has(t) && exported.some((b) => b.name === t && b.rows.length > 0));
   if (!options.force) {
-    const held = tables.find((t) => count(t) > 0);
+    const held = [...tables, ...formerly].find((t) => count(t) > 0);
     if (held) refuse(`this object holds rows (${held}): force to replace everything in it`);
   }
-  const here = new Set([...tables, CROSSINGS]);
+  const here = new Set([...tables, ...formerly, CROSSINGS]);
   // Parents may load after children; the references are checked when the transaction commits.
   sql.exec('PRAGMA defer_foreign_keys = ON');
   const epochOf = (): number => Number(sql.exec(`SELECT revision FROM lifecycle_revisions WHERE subject = 'directory:epoch'`).toArray()[0]?.revision ?? 0);
   const before = epochOf();
   const tenantId = body.tenantId!;
   const erased = [...options.erased, ...erasedSubjectsIn(sql, tenantId)];
-  for (const table of tables) sql.exec(`DELETE FROM "${table}"`);
+  for (const table of [...tables, ...formerly]) sql.exec(`DELETE FROM "${table}"`);
   // The versions and the parked changes were of the rows just replaced.
   sql.exec('DELETE FROM directory_mirror_rows');
   sql.exec('DELETE FROM directory_mirror_parked');
 
   const rows: Record<string, number> = {};
-  for (const table of body.tables) {
+  for (const table of exported) {
     if (OBJECT_OWN.has(table.name) || table.rows.length === 0) continue;
     if (!here.has(table.name)) refuse(`the export holds rows of ${table.name}, which this object does not have`);
     const known = new Set(sql.exec(`SELECT name FROM pragma_table_info(?)`, table.name).toArray().map((c) => String(c.name)));

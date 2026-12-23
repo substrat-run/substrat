@@ -37,7 +37,7 @@ export interface SqlToken {
    */
   readonly parts?: readonly string[];
   /**
-   * One of `( ) , = ;`, present only when asked for (`{ punctuation: true }`). A reader that
+   * One of `( ) , = ;`, present only when asked for (`{ punctuation: true }`), or `*` (`{ star: true }`). A reader that
    * has to know WHERE in a statement a name sits — an assignment target, a column list — needs
    * these; one that only looks for table names does not, and gets the same tokens it always did.
    */
@@ -45,9 +45,10 @@ export interface SqlToken {
 }
 
 const PUNCTUATION = new Set(['(', ')', ',', '=', ';']);
+const STAR = '*';
 
 /** The statement text as identifier and keyword tokens, comments and whitespace dropped. */
-export function tokenizeSql(sql: string, options?: { readonly punctuation?: boolean }): SqlToken[] {
+export function tokenizeSql(sql: string, options?: { readonly punctuation?: boolean; /** `*` too. */ readonly star?: boolean }): SqlToken[] {
   const tokens: SqlToken[] = [];
   const n = sql.length;
   let i = 0;
@@ -145,7 +146,7 @@ export function tokenizeSql(sql: string, options?: { readonly punctuation?: bool
     }
     // Whitespace does not break a dotted name (`main . tbl` is one); anything else does.
     if (!/\s/.test(c)) continues = false;
-    if (options?.punctuation && PUNCTUATION.has(c)) tokens.push({ text: c, quoted: false, punct: true });
+    if ((options?.punctuation && PUNCTUATION.has(c)) || (options?.star && c === STAR)) tokens.push({ text: c, quoted: false, punct: true });
     i += 1;
   }
   return tokens;

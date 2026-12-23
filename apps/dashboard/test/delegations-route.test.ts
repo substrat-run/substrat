@@ -149,8 +149,10 @@ beforeEach(async () => {
           for (const e of entries) configured.push([target[1]!, e.key, e.value]);
           return Response.json({});
         }
-        // Each app follows prod: none is bound to a version of its own.
+        // Each app follows prod: none is bound to a version of its own, and no serving script names one.
         if (target && (init?.method ?? 'GET') === 'GET' && target[1] !== dashScope) return Response.json({ verticalVersionId: null });
+        const notice = /^\/tenants\/[^/]+\/scopes\/([^/]+)\/release-notice$/.exec(path);
+        if (notice && notice[1] !== dashScope) return Response.json({ vertical: null, running: null, update: null, newerMajor: null, retirement: null });
         return plane.request(path + u.search, init);
       },
     },

@@ -162,14 +162,27 @@ CREATE TABLE _substrat_platform_requests (
   requested_at  TEXT NOT NULL,
   settled_at    TEXT
 );
+CREATE INDEX _substrat_platform_requests_pending
+  ON _substrat_platform_requests (status) WHERE status = 'pending';
 ```
+
+The partial index (#4282) is what every read of the pending rows takes: the drain's page, the caps,
+the scope's alarm. Settled rows stay in the table and are not in the index. Nothing in a kernel
+scope deletes them, whatever their kind, the `sweep-runs` reports of its own scheduled work included
+(#4282 was filed assuming that settled rows are pruned). An app that keeps a journal of its own
+prunes it by its own rule (§3e).
+
+**One kind is pruned (#4282): the platform's own `sweep-runs` reports.** A report that settled `done`
+has landed in the directory, which is where it is read, so the scope's copy goes after seven days
+(`pruneSweepReports`), at most 500 rows each time the scope files a new one. A pending report, a failed
+one and every other kind stay.
 
 It is **spine** — written only by the kernel (module code may never write `_substrat_*`), read
 and settled only by the platform drain.
 
-**Being spine, it is also reached by subject erasure (#1600).** Nothing ever deletes an intent
-row — that retention is the point of `ctx.platformRequests` and `listPlatformRequestHistory` —
-so a payload holding a person's data would otherwise outlive their erasure indefinitely, here
+**Being spine, it is also reached by subject erasure (#1600).** Nothing ever deletes a
+request somebody made — that retention is the point of `ctx.platformRequests` and
+`listPlatformRequestHistory` — so a payload holding a person's data would otherwise outlive their erasure indefinitely, here
 and in every copy taken from the scope afterwards. `HostAdmin.shredSubject` therefore redacts
 this table alongside the outbox, on the same Tier-1 line (kernel-design.md §13.1): the payload
 is replaced by an obviously-redacted tombstone rather than nulled, because the column is `NOT
@@ -368,6 +381,26 @@ Retry classification follows the drain's rule (`isTerminalDispatchFailure`), rea
 `cause` a tenant send's 502 carries, so the provider's own status decides. Delivery is at least
 once: if a send succeeds but its settle is lost, the mail is sent again on the next pass.
 
+### 3b-2. `deliver-logout` — an issuer's logout, posted to one app
+
+An issuer inside a Durable Object may not reach an app's hostname, and has no retry. So it asks by writing:
+`{ scopeId, logoutToken }`, the app's scope and the signed OpenID Connect logout token for that app's client. The handler
+(`packages/control-plane-api/src/logout-intent.ts`) posts the token to `/api/auth/backchannel-logout` there.
+
+- **No address in the payload.** The scope must belong to the tenant the row was read from; another tenant's and an
+  unknown one are refused with the same words. The hostname is an active one from the directory, a platform name before
+  a custom domain. Redirects are not followed.
+- **Outcomes.** A 2xx is done. So is a 404 (an app not rebuilt since it could take one) and an app with no active
+  scope or hostname. A redirect and any other 4xx are final. A 5xx, a 408, 423, 425 or 429, and no answer are retried
+  after 30 s, doubling to an hour, until `DELIVER_LOGOUT_WINDOW_MS` (24 hours) after the request. No retry starts later,
+  so a token valid for longer than that from the moment its row is written covers them all. Repeating one is harmless:
+  an app ends only sessions made up to the token's `iat`.
+- **Nothing waits for a dead app.** The drain runs these after everything else it listed. One attempt ends after 5 s, an
+  app that is down is not called again in the pass, and past 10 s of logouts the rest wait for a later pass.
+- **The token is shown nowhere.** Every settle clears it, with no flag to ask, and no view shows it while the row is
+  pending (§3j). No error text quotes the app's answer or a thrown message.
+  An issuer with a journal of its own has to clear it in its own settle, with `clearedIntentPayload`.
+
 ### 3c. `provision-reconcile` — a scope asking for its own reconcile (K-69)
 
 A platform-authored kind, like `sweep-runs`: `ctx.requestPlatform` refuses it from module code. The
@@ -415,16 +448,14 @@ kernel table's columns and rules. The Auth Server is the one that does (`demos/a
   request wrote a row, so the router asks for a drain as it does for a kernel scope. A row written
   outside a router-served request (the bootstrap administrator's verification mail, at provision)
   waits for the pass.
-- **Beside the delivery broker, in shadow (#3695).** The drain's pending read tells the issuer its
-  tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be told on; a
-  kernel scope ignores the parameter. While the mode is on, each row the issuer writes is handed to
-  the app's broker after the request, carrying its id, kind and time and nothing else: the address,
-  the subject and the link or code stay in the journal for the drain that sends them. The handoff
-  stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off, and is
-  idempotent by id at the broker. The deployment's broker (`demos/auth-server/src/delivery-broker.ts`)
-  records only: it has no live receiver, so the drain is the one path that sends the issuer's mail
-  whatever the switch says. Its comparison witness is the journal's own outcome (`settled_at`), and
-  the deployment answers the staff comparison at `/internal/delivery-comparison` as vertical-host does.
+- **Handed to the delivery broker while live (#3695, K-74).** The drain's pending read tells the
+  issuer its tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be
+  told on; a kernel scope ignores the parameter, and `shadow`, from a control plane from before, is
+  off. While the issuer's mail is live ([Auth Server mail](#auth-server-mail)), each row it writes past the live fence is handed
+  to the app's broker after the request, carrying its id, kind and time and nothing else: the
+  address, the subject and the link or code stay in the journal for the drain that sends them. The
+  handoff stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off,
+  and is idempotent by id at the broker. Not live, the issuer hands off nothing.
 
 ### 3f. The relay writes — asked for by writing (#3374, decision (d)(1))
 
@@ -519,9 +550,8 @@ rather than minting another; a link revoked, used or expired meanwhile ends the 
 attempts the handler revokes the link and gives up with `gaveUp: true`. A mail accepted whose settle is
 then lost is mailed again for the same link: the row still opens once.
 
-**Off by default.** The control plane runs it only while `CONNECT_LINK_SEND` is `on`. Otherwise each
-request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
-unchanged either way, and stays accepted until K-58 step 7.
+**Always on.** The setting that held it off until production had proven it is gone (#3374). The relay
+route stays accepted until K-58 step 7.
 
 ### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
 
@@ -556,9 +586,8 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   probe now (`503`) spends nothing. Every outcome is a page of the form's own, with a link to the
   vouched-for `returnUrl`, never a redirect: a browser holds a redirect answering the form's POST to
   the form's `form-action 'self'`, so a 303 to the app's origin would be blocked.
-- **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
-  event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
-  its event (status `503`). Off, the page renders no form.
+- **The drain** leaves a fresh request alone and settles an expired one `failed` as expected with its
+  event. The form's setting is gone (#3374): the form is always served.
 - **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
   inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. The page reads the
   same switch and the scope's reach before anything else, so it refuses such a request (and any other
@@ -590,6 +619,28 @@ writes it on the pass that reaches the ceiling.
 
 An app built before the event types refuses a settle that carries one, with a `400`. The drain then settles
 without it, for every kind: the outcome is on the row, and the work does not run again.
+
+### 3j. What a person may see of an intent
+
+A payload is whatever the app wrote, and some hold a message or a token. So every door that shows the journal to a
+person goes through one allowlist by kind, `packages/contracts/src/platform-request-view.ts`: a kind names the payload
+and result fields that show, a kind not named there shows none, and `_substratHidden` stands beside what is left when
+something was left out. The row's own columns always show: kind, state, times, attempts, who asked and the error. A mail
+shows its addresses, never its subject, text or links, pending or settled. A connector delivery shows its event's
+envelope; the content is in the event's own history.
+
+| Door | What it does |
+|---|---|
+| `GET …/intents` | The view above |
+| The table browser | The same, for the journal's rows. The working tables of a copy in progress are refused |
+| The SQL console | A statement over the journal may name neither `payload` nor `result`, nor select `*` |
+| An export, masked | The same view, for every kind |
+| A full export, and a backup read over HTTP | A message kind (`send-email`, `connect-link-send`, `deliver-logout`) is reduced and the rest is whole. A reduced row fails its kind's parse, so a restored one is refused, never sent |
+| The delivery broker's dead letters and queue | An intent's row is reduced the same way; an event's is the app's own data |
+
+The control plane applies it, so it holds whatever version an app is on. The drain, the app's own code
+(`ctx.platformRequests`) and a stored backup read or keep the row itself. A new kind that support should be able to
+read adds its fields to that file.
 
 ### 4. The router kick
 
@@ -663,11 +714,17 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   intent's attempt ceiling is counted in drains at the pass's cadence; for the lake, it asks no more
   for an hour. A control plane that predates the answer reads as `pass`.
 
-The control plane's `SCOPE_WAKE_PHASES` names the phases the scopes own: `platform-requests`,
-`events`, or both. Unset, the default, the pass owns both and nothing changes but the commit's kick.
-A phase the scopes own runs in check mode in the pass: work younger than an hour is left to its
-scope and counted `held`, older work is drained as before and counted `rescued` (a lost alarm, a
-drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
+The intent phase is the scopes' wherever the control plane binds the drain object, with no switch:
+it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
+was removed after the wait. The lake is the pass's, fixed in code (`LAKE_DRAIN_OWNER` in
+`apps/control-plane/src/scope-wake.ts`): a scope's own kick for it is answered `pass`, and nothing
+changes for it but that kick. `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
+(`events`), and it is no longer read, whatever value an environment still holds. Handing the
+lake to the scopes would first need the `unwoken` split below for events, which the lake's check
+never had; the lake leaves the pass per install through its broker instead (K-74, A6,
+`DELIVERY_BROKER_LAKE`). The intent phase runs in check mode in the pass: work younger than an hour
+is left to its scope and counted `held`, older work is drained as before and counted `rescued` (a
+lost alarm, a drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
 
 For intents, check mode holds only where holding can delay an intent and never fail an operation
 (#3461). A scope's drain object remembers when the scope's own wake last asked for its intents
@@ -736,7 +793,8 @@ every scope, so the idle cost falls only when that lands.
   `pending_signature`) looking exactly like success. Three reads, one journal:
   `ctx.platformRequests` in the app (2b above), `ScopeHost.listPlatformRequestHistory` for the
   platform, and `GET /tenants/:t/scopes/:s/intents` on the control plane — which is what the
-  dashboard's integration detail renders, `lastError` **verbatim and untruncated**.
+  dashboard's integration detail renders, `lastError` **verbatim and untruncated**. What it shows of a payload is
+  §3j's.
 - **Retry classification (#618).** `pending` means *try again*, and a handler that throws gets it by
   default — correct for a provider outage, wrong for a provider's refusal. A **4xx carrying a
   status** (`isTerminalProviderError`, `packages/control-plane-api/src/provider-error.ts`) settles `failed` on
@@ -770,8 +828,8 @@ privileged action an app needs — and it reuses the machinery the platform alre
 
 The Auth Server keeps its own mail journal. Its broker hands off the intent id, kind and time and reads back only the status. The control plane's existing per-scope drain still sends the mail and settles the same journal row.
 
-The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. Then add the exact `<tenant id>:<registry app slug>` pair to `DELIVERY_BROKER_LIVE`. A tenant-only entry or `all` keeps issuer mail on drain. While every tenant is live, write the pair beside it: `all,<tenant id>:<registry app slug>`. Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
+The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. With both set, every primary production install of that app is told live; no other setting selects it (K-74). Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
 
 The broker kick, the router kick and the reserve pass for the selected app use the same per-scope drain object. A retry rereads the intent before asking for a kick. A mail that settled before a broker acknowledgement was lost does not send again. As with ordinary drain, this is not a provider deduplication guarantee if a provider accepted a send and the platform never learned the outcome.
 
-To cut back without replacing the app, remove its live selection or unset `AUTH_SERVER_MAIL_BROKER_SERVICE` and keep `AUTH_SERVER_MAIL_BROKER_APP` in place. The service declines subsequent live kicks and the same drain object accepts the work by its ordinary path.
+To cut back without replacing the app, unset `AUTH_SERVER_MAIL_BROKER_SERVICE` and keep `AUTH_SERVER_MAIL_BROKER_APP` in place. The service declines subsequent live kicks and the same drain object accepts the work by its ordinary path.

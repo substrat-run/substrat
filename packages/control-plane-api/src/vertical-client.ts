@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -185,7 +185,7 @@ import {
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
 import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -212,6 +212,15 @@ export function isRouteMiss(err: ControlPlaneError): boolean {
  */
 export function isScopeNotHeld(err: unknown, scopeId: ScopeId): boolean {
   return err instanceof ControlPlaneError && err.status === 409 && err.message.includes(scopeNotHeldRefusal(scopeId));
+}
+
+/**
+ * The 404 a deployment answers a door for a pair it will not hold (`unknownScopeRefusal`): for a
+ * scope the directory names, its store records no tenant, or another one. Told by its sentence, so
+ * a route the deployment does not have (also 404) is not read as one.
+ */
+export function isScopeUnknown(err: unknown, tenantId: TenantId, scopeId: ScopeId): boolean {
+  return err instanceof ControlPlaneError && err.status === 404 && err.message.includes(unknownScopeRefusal(tenantId, scopeId));
 }
 
 /**
@@ -483,6 +492,15 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
 export const AUDITED_CALL_DEADLINE_MS = 60_000;
 
 /**
+ * How long a rollback of a scope out of its facet may run (#3466, scope-facets.md §6). Its copy runs
+ * inline in the request and is as large as the scope's move in was, which a wake may have run for
+ * minutes, so `AUDITED_CALL_DEADLINE_MS` would cut every large rollback off part-way and leave the
+ * transition claimed until its lease lapsed. Sized to that lease (adapter-cloudflare's
+ * `SCOPE_TRANSITION_LEASE_MS`, 15 minutes), past which the scope's claim is no longer this call's.
+ */
+export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
+
+/**
  * How long one call of a paged copy may run (#2450): a page read, a page staged, a stage dropped.
  * A page is at most `SCOPE_DUMP_PAGE_MAX_BYTES`, seconds of work, so a call past this has stalled.
  * Answered 504, it ends the job step it held up as a transient fault: a cancel or forget, which
@@ -541,7 +559,17 @@ export interface VerticalClientOptions {
   log?: (line: string) => void;
 }
 
+/** Only on a platform-authenticated call made for the installer. Never an editable setting. */
+export interface InstallerSetup {
+  /** Original creator when the dashboard confirmed ownership after their departure. */
+  predecessor?: PrincipalId;
+  scopeId: ScopeId;
+  principal: PrincipalId;
+  expiresAt: number;
+}
+
 export interface ProvisionInstanceInput {
+  installerSetup?: InstallerSetup;
   tenantId: TenantId;
   scopeId: ScopeId;
   /** The first admin — whoever asked for the instance. */
@@ -668,6 +696,7 @@ export interface ProvisionInstanceInput {
 }
 
 export interface ConfigureInstanceInput {
+  installerSetup?: InstallerSetup;
   /** The scope's tenant — CP-less verticals shard identity/config storage per tenant
    *  (e.g. Meridian's IdentityDO is addressed by tenant id), so the address rides along. */
   tenantId: TenantId;
@@ -963,13 +992,50 @@ export class VerticalClient {
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
    */
   async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    await this.postInternal<unknown>('/internal/configure', input, 'configure', options.deadlineMs);
+    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+    if (input.installerSetup && ack?.administratorReady !== true) {
+      throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
+    }
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
   async readPreviewConfig(input: ReadPreviewConfigInput): Promise<Array<{ key: string; value: string }>> {
     const response = await this.postInternal<unknown>('/internal/preview-config', input, 'preview-config');
     return z.object({ entries: z.array(z.object({ key: z.string(), value: z.string() })) }).parse(response).entries;
+  }
+
+  /** The service accounts a scope's deployment records for it (#4322); null when it cannot say. */
+  async serviceAccounts(input: ServiceAccountsBody): Promise<ServiceAccounts | null> {
+    return (await this.serviceAccountsAnswer(SERVICE_ACCOUNTS_PATH, input, serviceAccountsAnswer))?.accounts ?? null;
+  }
+
+  /**
+   * Record a source's service accounts in a copy of it (#4322). Answers the service roles the copy has
+   * no account for, or null from a deployment that predates the route.
+   */
+  async carryServiceAccounts(input: CarryServiceAccountsBody): Promise<CarriedServiceAccounts | null> {
+    return this.serviceAccountsAnswer(SERVICE_ACCOUNTS_CARRY_PATH, input, carriedServiceAccounts);
+  }
+
+  /**
+   * Both service-account verbs' answer. Every preview of every app asks them, so an older deployment
+   * must never fail one: a 404 or 501, and also any 200 that is not this answer (an app's own
+   * catch-all, its HTML shell), reads as null. Both verbs are safe to repeat, so nothing is lost by it.
+   */
+  private async serviceAccountsAnswer<T>(
+    path: string,
+    body: ServiceAccountsBody | CarryServiceAccountsBody,
+    schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+  ): Promise<T | null> {
+    let answer: unknown;
+    try {
+      answer = await this.routeAnswer('service-accounts', { legacy501: true, lost: 'it is safe to repeat' }, () => this.postRaw(path, body));
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.malformed) return null;
+      throw e;
+    }
+    const parsed = schema.safeParse(answer);
+    return parsed.success ? parsed.data : null;
   }
 
   /**
@@ -1250,7 +1316,7 @@ export class VerticalClient {
   async listPlatformRequests(
     tenantId: TenantId,
     scopeId: ScopeId,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
     issuerMailBrokerAfter?: (after: string | undefined) => void,
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams({
@@ -1308,7 +1374,7 @@ export class VerticalClient {
     tenantId: TenantId,
     scopeId: ScopeId,
     after: string | null,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
   ): Promise<PlatformRequestPage> {
     const q = new URLSearchParams({
       tenantId,
@@ -2749,7 +2815,8 @@ export class VerticalClient {
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new ControlPlaneError(502, `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
+      const message = `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`;
+      throw new ControlPlaneError(502, message, undefined, { malformed: true });
     }
   }
 
@@ -2929,6 +2996,8 @@ export class VerticalClient {
    */
   async appliedMigrations(
     scopeId: ScopeId,
+    /** Bounds the whole exchange, for a caller that has a page waiting on the answer. */
+    opts: { deadlineMs?: number } = {},
   ): Promise<{
     moduleId: string;
     version: string;
@@ -2936,15 +3005,24 @@ export class VerticalClient {
     durationMs: number | null;
     rowsChanged: number | null;
   }[]> {
-    const rows = await this.getInternal<{
+    type Row = {
       moduleId: string;
       version: string;
       appliedAt: string | null;
       durationMs?: number | null;
       rowsChanged?: number | null;
-    }[]>(
-      `/internal/migrations?scopeId=${encodeURIComponent(scopeId)}`,
-    );
+    };
+    const path = `/internal/migrations?scopeId=${encodeURIComponent(scopeId)}`;
+    const rows = opts.deadlineMs === undefined
+      ? await this.getInternal<Row[]>(path)
+      : await this.getInternalWithin<Row[]>(path, 'migrations', opts.deadlineMs);
+    const isRow = (row: unknown) =>
+      typeof (row as Row | null)?.moduleId === 'string' && typeof (row as Row).version === 'string';
+    if (!Array.isArray(rows) || !rows.every(isRow)) {
+      throw new ControlPlaneError(502, `app answered migrations without a journal for scope ${scopeId}`, undefined, {
+        malformed: true,
+      });
+    }
     // A deployed vertical may predate the metrics fields. Its older endpoint is
     // still readable, and absence means unrecorded rather than zero.
     return rows.map((row) => ({ ...row, durationMs: row.durationMs ?? null, rowsChanged: row.rowsChanged ?? null }));
@@ -2983,46 +3061,57 @@ export class VerticalClient {
   }
 
   /**
-   * K-74, A5 (#3471): one tenant's shadow comparison from this deployment's delivery broker: what the
-   * drain delivered against what the broker recorded, with latency. Ids, types and times only. A
-   * deployment with no broker answers 404, one whose broker records nothing 501; both throw.
-   *
-   * #3684: `filter` narrows it to one scope and to what was committed since an instant (as
-   * `comparisonSince` writes it). The answer must name each filter asked for in its own `filter`: a
-   * deployment from before #3684 ignores the parameters and answers the unfiltered comparison, which
-   * is never shown under a filtered label.
+   * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
+   * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
+   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
+   * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
+   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * changed the scope.
    */
-  async deliveryComparison(
-    tenantId: TenantId,
-    cursor?: string,
-    environment?: string,
-    filter: { scopeId?: string; since?: string } = {},
-  ): Promise<unknown> {
-    // #3639: a named environment's broker; production's names none, as before.
-    const q = new URLSearchParams({
-      tenantId,
-      ...(cursor ? { cursor } : {}),
-      ...(environment ? { environment } : {}),
-      ...(filter.scopeId ? { scopeId: filter.scopeId } : {}),
-      ...(filter.since ? { since: filter.since } : {}),
-    });
-    const answer = await this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
-    const named = (answer as { filter?: { scopeId?: unknown; since?: unknown } } | null)?.filter;
-    if ((filter.scopeId && named?.scopeId !== filter.scopeId) || (filter.since && named?.since !== filter.since)) {
-      throw new ControlPlaneError(
-        501,
-        "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684) — redeploy it",
-      );
-    }
-    // A named environment's answer must say it is that environment's: a deployment from before #3639
-    // ignores the parameter and answers production's comparison, which is never shown as another's.
-    if (environment && (answer as { environment?: unknown } | null)?.environment !== environment) {
-      throw new ControlPlaneError(
-        501,
-        `this deployment's delivery broker did not answer for environment ${environment} (#3639) — redeploy it`,
-      );
-    }
-    return answer;
+  async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
+    return this.facetMoveAnswer(
+      'facet-move state',
+      facetMoveState,
+      await this.getInternalWithin<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`, 'facet-move state', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */
+  async requestFacetMove(scopeId: ScopeId): Promise<FacetMoveRequested> {
+    return this.facetMoveAnswer(
+      'facet-move',
+      facetMoveRequested,
+      await this.postInternal<unknown>('/internal/facet-move', { scopeId }, 'facet-move', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
+    return this.facetMoveAnswer(
+      'facet-move withdraw',
+      facetMoveWithdrawn,
+      await this.postInternal<unknown>('/internal/facet-move/withdraw', { scopeId }, 'facet-move withdraw', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /**
+   * Roll one moved scope back into its own object, here and now: the copy, the check, the facet's copy
+   * tombstoned and the route moved back. Bounded by `deadlineMs` (`FACET_ROLLBACK_DEADLINE_MS` unless
+   * named); a call that times out may have rolled the scope back, which the state read says.
+   */
+  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs: number = FACET_ROLLBACK_DEADLINE_MS): Promise<FacetRolledBack> {
+    return this.facetMoveAnswer(
+      'facet rollback',
+      facetRolledBack,
+      await this.postInternal<unknown>('/internal/facet-rollback', { tenantId, scopeId }, 'facet rollback', deadlineMs),
+    );
+  }
+
+  private facetMoveAnswer<T>(verb: string, schema: z.ZodType<T>, answer: unknown): T {
+    const parsed = schema.safeParse(answer);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape`);
+    return parsed.data;
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */
@@ -3174,6 +3263,12 @@ export class VerticalClient {
    * asynchronous peer call, whose caller the platform took from the scope it drained the
    * intent from. The door at the other end admits it (declared peer, switch on, operation
    * allowlisted) and every check inside runs as `{ vertical, scope }`.
+   *
+   * Said to be queued (`PEER_CALL_QUEUED_HEADER`), since it is: on such a call the calling app may
+   * start a process in the target (K-77 step 3, a proposed amendment), and the door then names the
+   * run beside the result, which `onProcess` is told. A door from before it ignores the header. The
+   * mark is in the URL's query too (`PEER_CALL_QUEUED_QUERY`), which the call's envelope signs, so on a
+   * call the envelope alone admits the platform entry hands the header on as proven (#4732).
    */
   async verticalInvoke(input: {
     caller: VerticalCaller;
@@ -3182,9 +3277,11 @@ export class VerticalClient {
     operation: string;
     input?: unknown;
     idempotencyKey?: string;
+    /** K-77 step 3: the process run the call started in the target, as the calling app reads it. */
+    onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
-    const { result } = await this.postInternal<{ result: unknown }>(
-      '/internal/vertical-invoke',
+    const answer = await this.postInternal<unknown>(
+      `/internal/vertical-invoke?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`,
       {
         caller: input.caller,
         tenantId: input.tenantId,
@@ -3194,8 +3291,33 @@ export class VerticalClient {
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
       },
       'peer call',
+      undefined,
+      // The second is for the target's line, and the one of the two the platform entry hands on
+      // beside a signed call's envelope (`PEER_CALL_PLACED_HEADER`).
+      { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED, [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE },
     );
-    return result;
+    const parsed = queuedPeerAnswer.safeParse(answer);
+    // The run is a promise the target made about what it is still doing: one that does not parse is
+    // never read as "no process", which would settle the call done while the target is still at it.
+    if (!parsed.success) throw new Error('the peer call was answered in a shape this platform does not read');
+    if (parsed.data.process !== undefined) input.onProcess?.(parsed.data.process);
+    return parsed.data.result;
+  }
+
+  /**
+   * K-77 step 3 (a proposed amendment): follow a process run the calling app started in this
+   * deployment by a queued call (`verticalInvoke`'s `onProcess`). `null` when the deployment does not
+   * know the run as that app's: never read as "ended".
+   */
+  async verticalRunStatus(input: { caller: VerticalCaller; tenantId: TenantId; scopeId: ScopeId; runId: string }): Promise<ProcessRunStatus | null> {
+    const answer = await this.postInternal<unknown>(
+      '/internal/vertical-run-status',
+      { caller: input.caller, tenantId: input.tenantId, scopeId: input.scopeId, runId: input.runId },
+      'peer call',
+    );
+    const parsed = z.object({ run: processRunStatus.nullable() }).safeParse(answer);
+    if (!parsed.success) throw new Error('the process status was answered in a shape this platform does not read');
+    return parsed.data.run;
   }
 
   /**
@@ -3282,7 +3404,7 @@ export class VerticalClient {
   }
 
   /** `deadlineMs` bounds the call (#2064): past it the request is aborted and answered 504. */
-  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number): Promise<T> {
+  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number, headers?: Record<string, string>): Promise<T> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     // The request and the reading of its answer are ONE exchange, so a deadline bounds both.
     const exchange = async (signal?: AbortSignal): Promise<T> => {
@@ -3290,6 +3412,7 @@ export class VerticalClient {
         this.options.fetch(`${base}${path}`, {
           method: 'POST',
           headers: {
+            ...headers,
             'content-type': 'application/json',
             [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
           },
@@ -3306,6 +3429,18 @@ export class VerticalClient {
   /** A platform-authenticated GET to the vertical's `/internal/*` surface. */
   private async getInternal<T>(path: string): Promise<T> {
     return this.parseInternal<T>('introspection', path, await this.getInternalResponse(path));
+  }
+
+  /** `getInternal`, with the request and the reading of its answer bounded as one exchange. */
+  private async getInternalWithin<T>(path: string, verb: string, deadlineMs: number): Promise<T> {
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, deadlineMs, async (signal) => {
+      const res = await this.reach(verb, () =>
+        this.options.fetch(`${base}${path}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret }, signal }),
+      );
+      if (!res.ok) throw await this.refusal(verb, res);
+      return this.parseInternal<T>(verb, path, res);
+    });
   }
 
   /** `getInternal`'s request, answering the response itself, for a caller that reads a header too. */
@@ -3347,9 +3482,12 @@ export const TRANSFER_ATTEMPTS = 3;
 export const COPY_MAX_BYTES = 4 * 1024 ** 3;
 
 /**
- * How many change batches one attempt's catch-up reads before it gives up (#2450): a source that
- * writes faster than the copy drains its log never reaches a final batch, and the copy then starts
- * again like one torn at a quiet moment, and is refused once the attempts are spent.
+ * How many change batches of a moving source one attempt's catch-up reads before it gives up (#2450): a
+ * source that writes faster than the copy drains its log never reaches a final batch, and the copy then
+ * starts again like one torn at a quiet moment, and is refused once the attempts are spent.
+ *
+ * A batch that answers the revision the one before it did is not counted. Nothing was logged between
+ * them, so what is left is finite: the rest of a cut, or of a log at rest, however many batches it is.
  */
 export const CATCH_UP_BATCHES = 50;
 
@@ -3383,13 +3521,25 @@ export interface TransferState {
   meta: ScopeDumpPageTable[];
   /** Absent from a copy read at a quiet moment, and from a record stored before captures. */
   capture?: true;
+  /** Why the copy is read at a quiet moment, for the refusal to say; absent from a captured one. */
+  quiet?: QuietReason;
   batch?: number;
+  /** How many change batches found the source written since the one before (`CATCH_UP_BATCHES`). */
+  moving?: number;
+  /** The revision the last change batch answered. */
+  batchRevision?: string | null;
   /**
    * #3232: a sampled copy's plan, as its first page answered it (the floors included). Every later
    * page and change batch is read under it. Absent from a whole copy.
    */
   sample?: ScopeDumpSample;
 }
+
+/**
+ * Why a copy has no capture: the source refused one over a unique index on an expression, the source
+ * was built before captures (`predates`), or the destination was built before it could stage one's changes.
+ */
+export type QuietReason = 'expressionIndex' | 'predates' | 'destination';
 
 /** A copy finished (`done`), or one still to move (`state`). */
 export type TransferProgress = { done: TransferredScope } | { state: TransferState };
@@ -3536,6 +3686,8 @@ export async function beginTransfer(
     attempt?: number;
     /** False: read at a quiet moment, asking for no capture (a copy that met an end unable to catch up). */
     capture?: boolean;
+    /** With `capture: false`, why: the attempt before this one found it out. */
+    quiet?: QuietReason;
   } = {},
 ): Promise<TransferProgress> {
   const { source, dest } = ends;
@@ -3597,7 +3749,9 @@ export async function beginTransfer(
     from, into, stamp, stageId, seq: 0, cursor: first.next,
     revision: first.revision, loadStamp: first.loadStamp,
     attempt: opts.attempt ?? 1, pages: 1, rows: rowsIn(first.tables), meta: metaOf([first.tables]),
-    ...(captured && opened !== 'predates' ? { capture: true as const, batch: 0 } : {}),
+    ...(captured && opened !== 'predates'
+      ? { capture: true as const, batch: 0 }
+      : { quiet: refused ? 'expressionIndex' : captured ? 'destination' : (opts.quiet ?? 'predates') }),
     ...plan,
   };
   if (opened !== 'predates') {
@@ -3621,7 +3775,7 @@ export async function beginTransfer(
     const at: string = cursor;
     const page = await retry(() => source.exportScopePage(from, at, { stamp, ...plan }));
     if (page === 'predates') throw stoppedPaging(from);
-    if (page.revision !== first.revision) return restart(ends, state, { ...opts, capture: false }, false);
+    if (page.revision !== first.revision) return restart(ends, state, { ...opts, capture: false }, false, 'written');
     held.push(page.tables);
     cursor = page.next;
   }
@@ -3659,9 +3813,9 @@ export async function transferStep(
       if (next.capture && captureRefusal(e, 'gone', 'schemaMoved')) return 'lost' as const;
       throw e;
     });
-    if (page === 'lost') return restart(ends, next, opts, true);
+    if (page === 'lost') return restart(ends, next, opts, true, 'lost');
     if (page === 'predates') throw stoppedPaging(next.from);
-    if (!next.capture && page.revision !== next.revision) return restart(ends, next, opts, true);
+    if (!next.capture && page.revision !== next.revision) return restart(ends, next, opts, true, 'written');
     const seq = next.seq + 1;
     const staged = await retry(() => dest.stageScopePage(next.into, next.stageId, seq, page.tables));
     if (staged === 'predates') {
@@ -3681,7 +3835,7 @@ export async function transferStep(
     const batch = next.batch ?? 0;
     // Stopped: no batch more, the first one included. A budget spent still lets one batch through.
     if (opts.stopped?.()) return { state: next };
-    if (batch >= (opts.catchUpBatches ?? CATCH_UP_BATCHES)) return restart(ends, next, opts, true);
+    if ((next.moving ?? 0) >= (opts.catchUpBatches ?? CATCH_UP_BATCHES)) return restart(ends, next, opts, true, 'behind');
     if (batch > 0 && opts.until?.()) return { state: next };
     const at = next;
     const changes = typeof source.exportScopeChanges !== 'function'
@@ -3691,16 +3845,16 @@ export async function transferStep(
         if (captureRefusal(e, 'gone', 'schemaMoved')) return 'lost' as const;
         throw e;
       });
-    if (changes === 'lost') return restart(ends, next, opts, true);
+    if (changes === 'lost') return restart(ends, next, opts, true, 'lost');
     // An end that cannot catch up: the copy is one read only if the source took no write since.
-    if (changes === 'predates') return restart(ends, next, { ...opts, capture: false }, true);
+    if (changes === 'predates') return restart(ends, { ...next, quiet: 'predates' }, { ...opts, capture: false }, true, 'written');
     let seq = next.seq + 1;
     if (changes.tables.length > 0) {
       for (;;) {
         const staged = typeof dest.stageScopeChanges !== 'function'
           ? ('predates' as const)
           : await retry(() => dest.stageScopeChanges!(at.into, at.stageId, seq, changes.tables));
-        if (staged === 'predates') return restart(ends, next, { ...opts, capture: false }, true);
+        if (staged === 'predates') return restart(ends, { ...next, quiet: 'destination' }, { ...opts, capture: false }, true, 'written');
         if (staged.staged) break;
         seq++;
       }
@@ -3711,17 +3865,50 @@ export async function transferStep(
       ...next,
       seq,
       batch: batch + 1,
+      moving: (next.moving ?? 0) + (changes.revision !== null && changes.revision === next.batchRevision ? 0 : 1),
+      batchRevision: changes.revision,
       rows: next.rows + rowsIn(changes.tables),
       meta: foldMeta(next.meta, changes.tables),
     };
     if (changes.final) {
       // The source ended the capture with this batch: the copy is true at the moment it names.
-      const { capture: _, batch: __, ...caught } = next;
+      const { capture: _, batch: __, moving: ___, batchRevision: ____, ...caught } = next;
       return { done: doneOf({ ...caught, revision: changes.revision }) };
     }
   }
   return { done: doneOf(next) };
 }
+
+/**
+ * Why a copy's last attempt did not come true, and what to do about it, for the person whose release or
+ * fork it refused. `written`: it was read at a quiet moment there never was. `behind`: the changes never
+ * ran out. `lost`: the capture ended under it.
+ */
+type TornReason = 'written' | 'behind' | 'lost';
+
+/**
+ * A rebuild that changes no migration is released without a copy (K-79), so it is always the way out
+ * for an app whose running code cannot be copied while it is used.
+ */
+const REBUILD_FIRST =
+  'Rebuild the app on the current @substrat-run/adapter-cloudflare with no change to its database, release that, and then ' +
+  'try this again; or try again when nothing writes to it.';
+
+const tornSentence = (state: TransferState, why: TornReason): string => {
+  if (why === 'lost') {
+    return 'its schema changed, or the log of its writes ended, while it was copied. Try again when no migration or restore is running.';
+  }
+  if (why === 'behind') return `it changed more between two reads than one read carries, every time. ${REBUILD_FIRST}`;
+  if (state.quiet === 'destination') {
+    return (
+      'the version that receives the copy was built before it could take one from an app that writes. Rebuild that one on the ' +
+      'current @substrat-run/adapter-cloudflare, or try again when nothing writes to this scope.'
+    );
+  }
+  return state.quiet === 'expressionIndex'
+    ? `one of its tables has a unique index on an expression, which the version it runs cannot follow while the app writes. ${REBUILD_FIRST}`
+    : `the version it runs was built before an app could be copied while it writes. ${REBUILD_FIRST}`;
+};
 
 /** A torn copy: discard its stage and begin again, or refuse once the attempts are spent. */
 async function restart(
@@ -3729,6 +3916,7 @@ async function restart(
   state: TransferState,
   opts: TransferOptions & { stopped?: () => boolean; capture?: boolean },
   staged: boolean,
+  why: TornReason,
 ): Promise<TransferProgress> {
   // Best effort: a stage nothing commits is replaced by the next one, and goes with a wipe. (An
   // unstaged copy holds no capture: it was ended when the destination turned out unable to stage.)
@@ -3740,13 +3928,15 @@ async function restart(
     throw new ControlPlaneError(
       409,
       `scope ${state.from} took writes while each of ${attempts} attempts was copying it, so no copy was true at ` +
-        'one moment and nothing was moved (#2450). Retry when it is quieter.',
+        `one moment and nothing was moved (#2450): ${tornSentence(state, why)}`,
     );
   }
   // A sampled copy starts again as one, planned afresh: the plan it had read a moment that is gone.
   const sample = state.sample?.rows ?? opts.sample;
   return beginTransfer(ends, { from: state.from, to: state.into }, {
-    ...opts, stamp: state.stamp, attempt: state.attempt + 1, ...(sample === undefined ? {} : { sample }),
+    ...opts, stamp: state.stamp, attempt: state.attempt + 1,
+    ...(opts.capture === false && state.quiet ? { quiet: state.quiet } : {}),
+    ...(sample === undefined ? {} : { sample }),
   });
 }
 

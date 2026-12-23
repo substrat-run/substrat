@@ -212,6 +212,8 @@ Two things a promotion always respects:
   [an acknowledgement answers one review](/guide/deploying#acknowledgement-answers-one-review)). This is the same two-human-
   checkpoint discipline the kernel applies to [modules](/concepts/modules#two-human-checkpoints),
   applied at the deploy boundary — with the owner as the human at their own checkpoint.
+  The platform computes both digests itself from what the version carries, so what is compared is
+  what a review shows.
 - **Channel history.** Every promotion appends a row: what went live, what it replaced, who did
   it, and exactly when. That history is the dashboard's rollback picker, and each timestamp is
   the instant a point-in-time rewind would restore the data to.
@@ -318,10 +320,18 @@ platform's `_substrat_*` tables, it also needs `@substrat-run/adapter-sqlite` in
 as a devDependency, to build them. When it cannot run, the push still goes ahead and says so
 loudly. That happens when SQLite is unavailable, when your kernel predates the replay, or when a
 migration's SQL cannot run on made-up values (a `json_extract` over text that is not JSON) or in
-time. The
-summary line reads `data-loss check: SKIPPED (…)`, or `INCOMPLETE (3 of 7 authored migration(s)
-were not replayed after …)`, because the replay stops at the first migration it cannot run. That
-default is permissive on purpose, because promote is the hard gate: the fence still refuses
+time. The summary line then reads `data-loss check: SKIPPED (…)` or `INCOMPLETE (…)`, never
+`PASSED`:
+
+- `INCOMPLETE (1 of 7 authored migration(s) were not replayed: notes@0004 skipped)`: that one
+  could not be judged on made-up values, and every other one was.
+- `INCOMPLETE (3 of 7 authored migration(s) were not replayed after notes@0005 failed)`: the replay
+  stopped there. It ran out of time, or reads a table that is not there, so nothing after it was
+  judged either.
+
+A migration that moves a JSON list column into rows (`INSERT INTO … SELECT … FROM t,
+json_each(t.list)`) is judged on made-up lists and is not skipped. The permissive
+default is on purpose, because promote is the hard gate: the fence still refuses
 there. To make a skipped or incomplete check refuse the push as well, pass
 `--require-data-loss-check`, or set `SUBSTRAT_REQUIRE_DATA_LOSS_CHECK` to `1`, `true` or `yes` in
 CI. Any other value is read as no, with a warning. There is no flag

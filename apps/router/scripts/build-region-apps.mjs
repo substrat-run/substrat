@@ -25,15 +25,14 @@ const options = {
 accessSync(resolve(demos, 'auth-server/app/dist/index.html'));
 await import('../../../demos/auth-server/scripts/gen-assets.mjs');
 
-for (const app of ['auth-server', 'meridian']) {
-  await build({
-    ...options,
-    entryPoints: [resolve(demos, app, 'region.ts')],
-    outfile: resolve(router, '.celld/releases', app + '.txt'),
-    inject: app === 'meridian' ? [resolve(demos, app, 'region-fetch.mjs')] : [],
-    alias: app === 'auth-server' ? { '@better-auth/utils/password': portable, crypto: 'node:crypto' } : {},
-  });
-}
+// The app half (an OIDC relying party behind this issuer) was the meridian demo, removed
+// from the repo; no other demo has a region build yet.
+await build({
+  ...options,
+  entryPoints: [resolve(demos, 'auth-server', 'region.ts')],
+  outfile: resolve(router, '.celld/releases', 'auth-server.txt'),
+  alias: { '@better-auth/utils/password': portable, crypto: 'node:crypto' },
+});
 
 // The smoke entry seeds disposable local KV. Never include it in the fleet.
 if (process.argv.includes('--smoke')) {

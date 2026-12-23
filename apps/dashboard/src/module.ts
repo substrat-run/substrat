@@ -33,6 +33,7 @@ import {
 } from '@substrat-run/kernel';
 import { INVITES_PERM, sendInvite, acceptInvite, revokeInvite, readInvitation } from '@substrat-run/engine-invites';
 import { refuseUnlistedModels } from './model-setting.js';
+import { TEAM_DELETE_REQUESTED, teamDeleteRequestedPayload, teamEntity } from './team-deletion.js';
 
 // ============================================================================
 // The Dashboard — the tenant-facing self-service surface, built AS a Substrat
@@ -95,6 +96,17 @@ export const DASHBOARD_PERM = {
    * content is the tenant's data in the app's own words, and a resend re-runs a delivery.
    */
   manageDeadLetters: dashboardKey('dashboard:manage-dead-letters'),
+  /**
+   * D-92 Q3: give one app's developer a time-bound read of the team's traces, and revoke it. Owner
+   * and admin only: the grant lets people outside the team see how the team's requests ran.
+   */
+  giveSupportAccess: dashboardKey('dashboard:give-support-access'),
+  /**
+   * D-92 Q3: read another team's trace under a support grant that team gave one of this team's apps.
+   * Owner and admin only (the owner's decision, 2026-12-17): what another team let the app's
+   * developer see is read by the people who answer for the app, not by everyone who runs it.
+   */
+  readSupportTraces: dashboardKey('dashboard:read-support-traces'),
 };
 
 /**
@@ -110,8 +122,8 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
   member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
@@ -157,9 +169,18 @@ export const dashboardManifest = moduleManifest.parse({
       key: 'dashboard:manage-dead-letters',
       description: 'Read an app’s undelivered messages with their content, and resend or discard them',
     },
+    {
+      key: 'dashboard:give-support-access',
+      description: 'Give an app’s developer a time-bound read of the team’s traces, and revoke it',
+    },
+    {
+      key: 'dashboard:read-support-traces',
+      description: 'Read another team’s trace under a support grant that team gave one of this team’s apps',
+    },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
-  events: { emits: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1 }], consumes: [] },
+  // A deleted team is asked of the platform the same way (`team-deletion.ts`).
+  events: { emits: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1 }, { type: TEAM_DELETE_REQUESTED, schemaVersion: 1 }], consumes: [] },
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   attachmentTargets: [],
   entitlementKey: 'dashboard',
@@ -609,7 +630,21 @@ function keysetPage<R>(
 
 const envKey = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'env keys are UPPER_SNAKE_CASE');
 
+// Encrypted by the worker before it enters the dashboard scope. This reserved row is
+// never part of Environment, and is needed only until activation or deletion.
+const PENDING_INSTALL = 'substrat:pending-install';
+const pendingInstallInput = z.object({ appScopeId: z.string().min(1) });
+const pendingInstallOp: OperationHandler<z.infer<typeof pendingInstallInput>, { sealed: string | null }> = async (ctx, input) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
+  return { sealed: storedEnvValue(ctx, input.appScopeId, PENDING_INSTALL) ?? null };
+};
+
+function clearPendingInstall(ctx: OperationContext, scope: string) {
+  ctx.sql.exec('DELETE FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [scope, PENDING_INSTALL]);
+}
+
 const provisionAppInput = z.object({
+  sealedInstall: z.string().optional(),
   /** The scope id the app will run under (minted by the caller). */
   appScopeId: z.string().min(1),
   /** Which vertical this app runs — 'meridian', 'callout', … (catalog slug). */
@@ -637,6 +672,12 @@ const provisionAppOp: OperationHandler<z.infer<typeof provisionAppInput>, Dashbo
      VALUES (?, ?, ?, ?, 'provisioning', NULL, ?, ?)`,
     [id, input.appScopeId, input.verticalSlug, input.name, ctx.principal, ctx.now()],
   );
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      'INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, ctx.now()],
+    );
+  }
   if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
   recordAppEvent(ctx, input.appScopeId, 'created', input.verticalSlug);
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE id = ?', [id])[0]!;
@@ -647,22 +688,26 @@ const adoptAppInput = z.object({
   verticalSlug,
   name: z.string().min(1),
   hostname: z.string().min(1).nullable(),
+  /** Where it was installed: the studio (D-94), or the CLI (#4599). The studio when absent. */
+  createdBy: z.enum(['studio', 'cli']).optional(),
 });
 
 /**
  * Record an app that is already installed in this team's tenant and was not installed here: a plugin
- * one of its app's people built and confirmed in the studio (D-94, `studio-installs.ts`). From then on
+ * one of its app's people built and confirmed in the studio (D-94, `studio-installs.ts`), or an app
+ * the team owns that one of its people installed with `substrat install` (#4599). From then on
  * it is an app of the team like any other, so the team can see, disable and delete it. Same authority
  * as provisioning one. A scope the dashboard already knows, a deleted app's included, is left as it is.
- * Nobody here created it, so `created_by` says the studio, and the trail does not open with a
- * 'created' line naming whoever loaded the page: who confirmed it is in the tenant's admin log.
+ * Nobody here created it, so `created_by` says where it was (the studio or the CLI), and the trail does
+ * not open with a 'created' line naming whoever loaded the page: who installed it is in the tenant's
+ * admin log.
  */
 const adoptAppOp: OperationHandler<z.infer<typeof adoptAppInput>, DashboardAppRow> = async (ctx, input) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   ctx.sql.exec(
     `INSERT INTO dashboard_apps (id, app_scope_id, vertical_slug, name, status, hostname, created_by, created_at)
-     VALUES (?, ?, ?, ?, 'active', ?, 'studio', ?) ON CONFLICT (app_scope_id) DO NOTHING`,
-    [ulid(), input.appScopeId, input.verticalSlug, input.name, input.hostname, ctx.now()],
+     VALUES (?, ?, ?, ?, 'active', ?, ?, ?) ON CONFLICT (app_scope_id) DO NOTHING`,
+    [ulid(), input.appScopeId, input.verticalSlug, input.name, input.hostname, input.createdBy ?? 'studio', ctx.now()],
   );
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [input.appScopeId])[0]!;
 };
@@ -686,6 +731,7 @@ const markAppActiveOp: OperationHandler<z.infer<typeof markAppActiveInput>, Dash
        provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ?`,
     [input.hostname ?? null, input.provisionResult ? JSON.stringify(input.provisionResult) : null, input.appScopeId],
   );
+  clearPendingInstall(ctx, input.appScopeId);
   recordAppEvent(ctx, input.appScopeId, 'active', input.hostname ?? null);
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
     input.appScopeId,
@@ -865,6 +911,12 @@ const authorizeSubjectAccessOp = checkOnly(DASHBOARD_PERM.subjectAccess);
 /** Whether the caller may see an app's dead letter with content and move it (#3474). The read and the move are the plane's. */
 const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
 
+/** D-92 Q3: whether the caller may give and revoke the team's support grants. The grant and its admin row are the plane's. */
+const authorizeSupportGrantsOp = checkOnly(DASHBOARD_PERM.giveSupportAccess);
+
+/** D-92 Q3: whether the caller may read another team's trace under a support grant. The grant is judged by the plane. */
+const authorizeSupportTraceReadOp = checkOnly(DASHBOARD_PERM.readSupportTraces);
+
 /** Whether the caller may read the team's lake events (#1334). The read is the plane's. */
 const authorizeEventLakeReadOp = checkOnly(DASHBOARD_PERM.readEventLake);
 const authorizeRewindOp = checkOnly(DASHBOARD_PERM.provisionApp);
@@ -1043,6 +1095,7 @@ const deleteAppOp: OperationHandler<z.infer<typeof deleteAppInput>, DashboardApp
     ctx.now(),
     named,
   ]);
+  clearPendingInstall(ctx, named);
   // Only record on the transition (first delete), not on an idempotent repeat.
   if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, named, 'deleted');
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
@@ -1109,6 +1162,7 @@ function rememberModelKeys(ctx: OperationContext, appScopeId: string, given: rea
 }
 
 const setAppEnvInput = z.object({
+  sealedInstall: z.string().optional(),
   appScopeId: z.string().min(1),
   /**
    * The vertical's `kind: 'model'` keys, from its env-spec — required, so no caller can leave the
@@ -1132,6 +1186,15 @@ const setAppEnvOp: OperationHandler<z.infer<typeof setAppEnvInput>, { saved: num
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = setAppEnvInput.parse(raw);
   const now = ctx.now();
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+       SELECT ?, ?, ?, ?, 1, ?, ? WHERE EXISTS (
+         SELECT 1 FROM dashboard_apps WHERE app_scope_id = ? AND status IN ('failed', 'provisioning') AND deleted_at IS NULL
+       ) ON CONFLICT (app_scope_id, key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, now, input.appScopeId],
+    );
+  }
   const saved: string[] = [];
   const modelKeys = rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
   refuseUnlistedModels(input.entries, modelKeys, (key) => storedEnvValue(ctx, input.appScopeId, key));
@@ -1551,12 +1614,16 @@ const leaveSelfOp: OperationHandler<undefined, void> = async (ctx) => {
   ctx.sql.exec(`UPDATE dashboard_members SET status = 'revoked' WHERE principal = ? AND status IN ('active','joining')`, [ctx.principal]);
 };
 
+/** The refusal of a delete by anyone but the owner. */
+export const OWNER_DELETES_TEAM = 'permission denied: only the owner can delete the organization';
+
 /**
  * Delete the organization — the roster half. OWNER-ONLY: `manage-members` is the base
  * gate, and the roster (not a new permission key) is the owner check, mirroring how
  * `remove-member` protects the owner row. Revokes every roster row and returns the
- * active members so the worker can sever their identity links — the platform effects
- * (deprovision apps, tenant → `deleting`) happen host-side after this asserts.
+ * active members so the worker can sever their identity links at once. Open invitations are
+ * withdrawn, so nobody joins a team that is ending. The tenant's own end is asked for by the
+ * event, in this transaction, and carried out by the executor in `team-deletion.ts`.
  */
 const deleteTeamOp: OperationHandler<undefined, { members: Array<{ principal: string; roleKey: string }> }> = async (ctx) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.manageMembers));
@@ -1565,10 +1632,21 @@ const deleteTeamOp: OperationHandler<undefined, { members: Array<{ principal: st
     [ctx.principal],
   )[0];
   if (!me || me.role_key !== 'owner') {
-    throw substratError('permission_denied', 'permission denied: only the owner can delete the organization');
+    throw substratError('permission_denied', OWNER_DELETES_TEAM);
   }
   const active = ctx.sql.query<DashboardMemberRow>(`SELECT * FROM dashboard_members WHERE status IN ('active','joining')`);
-  ctx.sql.exec(`UPDATE dashboard_members SET status = 'revoked' WHERE status IN ('active','joining')`);
+  const invited = ctx.sql.query<{ invitation_id: string }>(
+    `SELECT invitation_id FROM dashboard_members WHERE status = 'invited' AND invitation_id IS NOT NULL`,
+  );
+  for (const { invitation_id } of invited) revokeInvite(ctx, invitation_id);
+  ctx.sql.exec(`UPDATE dashboard_members SET status = 'revoked' WHERE status IN ('active','joining','invited')`);
+  ctx.emit({
+    type: TEAM_DELETE_REQUESTED,
+    schemaVersion: 1,
+    entity: teamEntity(ctx.tenantId),
+    piiClass: 'none',
+    payload: teamDeleteRequestedPayload.parse({ deletedBy: ctx.principal }),
+  });
   return {
     members: active
       .filter((m) => m.principal)
@@ -1976,9 +2054,17 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.readEventLake,
   DASHBOARD_PERM.subjectAccess,
   DASHBOARD_PERM.manageDeadLetters,
+  DASHBOARD_PERM.giveSupportAccess,
+  DASHBOARD_PERM.readSupportTraces,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
+  'dashboard/pending-install': {
+    summary: 'Read the sealed configuration for an unfinished installation',
+    permission: DASHBOARD_PERM.provisionApp,
+    input: pendingInstallInput,
+    output: z.object({ sealed: z.string().nullable() }),
+  },
   'dashboard/provision-app': {
     summary: 'Record a new app in this team, before its scope is provisioned',
     permission: DASHBOARD_PERM.provisionApp,
@@ -1986,7 +2072,7 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     output: dashboardAppRow,
   },
   'dashboard/adopt-app': {
-    summary: 'Record an app one of the team’s people installed from the studio',
+    summary: 'Record an app one of the team’s people installed from the studio or the CLI',
     permission: DASHBOARD_PERM.provisionApp,
     input: adoptAppInput,
     output: dashboardAppRow,
@@ -2014,18 +2100,24 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/delete-app-snapshot': {
     summary: 'Authorize deleting an app’s snapshot',
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/export-app-data': {
     summary: 'Authorize exporting an app’s data',
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/restore-app-data': {
     summary: 'Authorize restoring an app’s data',
@@ -2038,52 +2130,87 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/unbind-app-hostname': {
     summary: 'Authorize unbinding a custom hostname from an app',
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-scope-change': {
     summary: 'Answer whether the caller may move or retire the installs a vertical still backs',
     permission: DASHBOARD_PERM.provisionApp,
     output: ok,
+    // The act behind this door is made at the control plane with the member's own credential, which
+    // carries no staff stamp, so under a staff session it would be recorded as the member's own.
+    // No session passes (#4708); staff use the control plane's own routes.
+    impersonation: 'refused',
   },
   'dashboard/authorize-findings-read': {
     summary: 'Answer whether the caller may read the team’s findings',
     permission: DASHBOARD_PERM.readFindings,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's read as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-findings-change': {
     summary: 'Answer whether the caller may act on the team’s findings',
     permission: DASHBOARD_PERM.manageFindings,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-event-lake-read': {
     summary: 'Answer whether the caller may read the team’s lake events',
     permission: DASHBOARD_PERM.readEventLake,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's read as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-restore': {
     summary: 'Answer whether the caller may replace an app’s data with an uploaded dump',
     permission: DASHBOARD_PERM.restoreAppData,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-subject-access': {
     summary: 'Answer whether the caller may download everything an app holds about one person',
     permission: DASHBOARD_PERM.subjectAccess,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-dead-letters': {
     summary: 'Answer whether the caller may see an app’s undelivered messages with content, and resend or discard them',
     permission: DASHBOARD_PERM.manageDeadLetters,
+    output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    // It would also show staff the messages' content, which the control plane withholds from them.
+    impersonation: 'refused',
+  },
+  'dashboard/authorize-support-grants': {
+    summary: 'Answer whether the caller may give an app’s developer a time-bound read of the team’s traces, and revoke it',
+    permission: DASHBOARD_PERM.giveSupportAccess,
+    output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
+  },
+  'dashboard/authorize-support-trace-read': {
+    summary: 'Answer whether the caller may read another team’s trace under a support grant',
+    permission: DASHBOARD_PERM.readSupportTraces,
     output: ok,
   },
   'dashboard/authorize-rewind': {
     summary: 'Answer whether the caller may rewind an app to a migration bookmark',
     permission: DASHBOARD_PERM.provisionApp,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/mark-app-failed': {
     summary: 'Mark an app’s install failed',
@@ -2325,6 +2452,7 @@ export const dashboardModule: ModuleRegistration = {
   manifest: dashboardManifest,
   migrations: dashboardMigrations,
   ...operationsFor(dashboardOperations)({
+    'dashboard/pending-install': pendingInstallOp,
     'dashboard/provision-app': provisionAppOp,
     'dashboard/adopt-app': adoptAppOp,
     'dashboard/mark-app-active': markAppActiveOp,
@@ -2343,6 +2471,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-restore': authorizeRestoreOp,
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
+    'dashboard/authorize-support-grants': authorizeSupportGrantsOp,
+    'dashboard/authorize-support-trace-read': authorizeSupportTraceReadOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/mark-app-failed': markAppFailedOp,
     'dashboard/record-install-step': recordInstallStepOp,
@@ -2382,5 +2512,9 @@ export const dashboardModule: ModuleRegistration = {
   // `member.remove-requested` is emitted from `removeMemberOp`'s code, not an operation's `emits`
   // (its payload is not drawn from the output), so its shape is stated here for the generated
   // AsyncAPI contract (#3367): the membership executor's own parse, which is what reads it.
-  emittedPayloads: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1, payload: memberRemoveRequestedPayload }],
+  // The team's delete request is emitted from `deleteTeamOp` the same way.
+  emittedPayloads: [
+    { type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1, payload: memberRemoveRequestedPayload },
+    { type: TEAM_DELETE_REQUESTED, schemaVersion: 1, payload: teamDeleteRequestedPayload },
+  ],
 };

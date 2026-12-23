@@ -1,0 +1,108 @@
+import { reviewLine } from './review-text.js';
+
+/**
+ * What a move from one version to another asks a person to acknowledge, and the part of it no SQL
+ * shows: the Durable Object classes.
+ *
+ * The promote gate compares two digests. Every review used to work out its own answer from the
+ * diffs it could itemise, so a change the digest covers and a diff does not (a class added, a
+ * registry field no diff lists) was "nothing" in the review and a refusal at the promote. This is
+ * the one rule: the hosts' gates, the environment checkpoints, the control plane's review read and
+ * every client that shows a review call it.
+ */
+
+/** One side of the comparison: a version's id and its two stored digests. */
+export interface JudgedVersion {
+  id: string;
+  permissionDigest: string;
+  migrationDigest: string;
+}
+
+/** The digest checkpoints a move consumes, named as the acknowledgements that answer them. */
+export interface PromotionNeeds {
+  permissionChange: boolean;
+  migrationChange: boolean;
+}
+
+/** `base` is what serves now. Null (a first promote), or the same version again, asks nothing. */
+export function promotionNeeds(base: JudgedVersion | null | undefined, incoming: JudgedVersion): PromotionNeeds {
+  if (!base || base.id === incoming.id) return { permissionChange: false, migrationChange: false };
+  return {
+    permissionChange: base.permissionDigest !== incoming.permissionDigest,
+    migrationChange: base.migrationDigest !== incoming.migrationDigest,
+  };
+}
+
+/** The Durable Object classes a version declares over another's. */
+export type StoreClassDiff =
+  | {
+      known: true;
+      added: string[];
+      removed: string[];
+      /** The same classes, declared in another order or more than once. The migration digest covers that too. */
+      relisted: boolean;
+    }
+  /** A side recorded no classes, so nothing can say whether one is added. Never "none". */
+  | { known: false; unrecorded: 'serving' | 'incoming' | 'both' };
+
+/** `null` is a version that recorded no classes. */
+export function storeClassDiff(base: readonly string[] | null, incoming: readonly string[] | null): StoreClassDiff {
+  if (base === null || incoming === null) {
+    return { known: false, unrecorded: base !== null ? 'incoming' : incoming !== null ? 'serving' : 'both' };
+  }
+  const added = [...new Set(incoming)].filter((c) => !base.includes(c));
+  const removed = [...new Set(base)].filter((c) => !incoming.includes(c));
+  return {
+    known: true,
+    added,
+    removed,
+    relisted: added.length === 0 && removed.length === 0 && JSON.stringify(base) !== JSON.stringify(incoming),
+  };
+}
+
+export interface StoreClassNote {
+  kind: 'added' | 'removed' | 'note';
+  /** The class the note is about, made safe to show; null when it is about none in particular. */
+  className: string | null;
+  text: string;
+}
+
+/**
+ * The class half of a review, in the words every reader shows: the terminal, the console, the
+ * dashboard and, through the terminal's text, the approvals pane. Empty only when the classes are
+ * known, unchanged, and nothing else is left unexplained.
+ *
+ * `classes` is absent from a control plane that does not report them, which is "not known" too.
+ * `unexplained` is set when the migration digest moved and the SQL diff shows nothing.
+ * A class name is the pusher's text, so it goes through `reviewLine`.
+ */
+export function storeClassNotes(classes: StoreClassDiff | null | undefined, unexplained: boolean): StoreClassNote[] {
+  if (!classes) {
+    return [{ kind: 'note', className: null, text: 'Durable Object classes: not known. This control plane does not report them, so a class may be added or removed.' }];
+  }
+  if (!classes.known) {
+    const who = {
+      serving: 'The serving version did not record its classes',
+      incoming: 'The incoming version did not record its classes',
+      both: 'Neither version recorded its classes',
+    }[classes.unrecorded];
+    return [{ kind: 'note', className: null, text: `Durable Object classes: not known. ${who}, so a class may be added or removed.` }];
+  }
+  const notes: StoreClassNote[] = [
+    ...classes.added.map(reviewLine).map((c) => ({ kind: 'added' as const, className: c, text: `Durable Object class ${c} is added. A class cannot be taken back once it has been served.` })),
+    ...classes.removed.map(reviewLine).map((c) => ({
+      kind: 'removed' as const,
+      className: c,
+      text: `Durable Object class ${c} is no longer declared. A class that has been served is not taken back: it stays on the app's script with what it stores.`,
+    })),
+  ];
+  if (classes.relisted) notes.push({ kind: 'note', className: null, text: 'The same Durable Object classes are declared in another order. None is added or removed.' });
+  if (notes.length === 0 && unexplained) {
+    notes.push({
+      kind: 'note',
+      className: null,
+      text: 'The migration digest changed, and neither the SQL nor the Durable Object classes shown here say why: a migration may be missing from the incoming version, or their order changed. Compare the two versions in the repository.',
+    });
+  }
+  return notes;
+}

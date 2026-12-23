@@ -24,6 +24,7 @@ import { contractBindingPlan, type ContractBindingAnswer } from './contract-bind
 import { BINDABLE_INSTALL_STATUSES, contractInstallsOf, offeringInstallsIn } from './install-preflight.js';
 import { installReviewOf, type InstallReview } from './install-review.js';
 import { bindManagedTenantHostname, registerManagedSignIn, type InstallSignInDeps } from './platform-drain.js';
+import { reviewedVersionOf } from './reviewed-version.js';
 import { studioBuilderAnswerFor, type StudioBuilderDeps } from './studio-builder.js';
 import { scopeIssuerOf, type ScopeIssuer, type StudioSignInDeps } from './studio-sign-in.js';
 
@@ -265,11 +266,11 @@ async function openAt(
   return { hostname, signsIn: registered !== 'unconfigurable' };
 }
 
-/** One version as a promote review reads it: its row and its stored migrations. */
+/** One version as a promote review reads it. */
 async function reviewedVersion({ admin, actor }: StudioInstallDeps, app: string, versionId: string): Promise<ReviewedVersion> {
-  const [version, migrations] = await Promise.all([admin.getVersion(actor, versionId, app), admin.versionMigrations(actor, app, versionId)]);
+  const version = await admin.getVersion(actor, versionId, app);
   if (!version) throw new ControlPlaneError(404, `no version ${versionId} of '${app}'`);
-  return { ...version, migrations };
+  return reviewedVersionOf(admin, actor, app, version);
 }
 
 /** The entitlement keys an install of `app` holds: what it may declare, else its own name, as the dashboard's install asks. */

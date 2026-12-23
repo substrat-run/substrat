@@ -29,13 +29,22 @@ import {
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { SessionExpired } from './config.js';
 import { fetchWhoami } from './whoami.js';
-import { ControlPlaneError, type DumpTable, type ExportBreakAck, type PromoteReviewBinding, type PulledDump } from '@substrat-run/control-plane-client';
+import {
+  ControlPlaneError,
+  SCOPE_MIGRATION_UNKNOWN_REASONS,
+  type DumpTable,
+  type ExportBreakAck,
+  type PromoteReviewBinding,
+  type PulledDump,
+  type ScopeMigrationStatus,
+} from '@substrat-run/control-plane-client';
 import { planeFor, refusalBody, viaPlane } from './plane.js';
 import { formatScopeEntitlements } from './entitlements.js';
 import type { EntitlementGrant } from '@substrat-run/contracts';
 import { orderTablesByForeignKeys } from './dump-order.js';
-import { exportBreakListing, formatMigrationDiff, idOf, reviewToken, type ExportBreaks } from './promote.js';
+import { exportBreakListing, formatMigrationDiff, formatStoreClasses, idOf, reviewToken, type ExportBreaks } from './promote.js';
 
 interface Backup {
   tables: DumpTable[];
@@ -57,7 +66,8 @@ export async function resolveTenantId(
     throw new Error('no tenant — pass --tenant <id-or-slug> or set a default with `substrat login`');
   }
   if (ULID.test(tenant)) return tenant.toUpperCase();
-  const { tenants } = await fetchWhoami(controlPlaneUrl, header);
+  const { user, tenants } = await fetchWhoami(controlPlaneUrl, header);
+  if (user === null && header.authorization) throw new SessionExpired('session expired — run `substrat login`');
   const match = tenants.find((t) => t.slug === tenant || t.id === tenant);
   if (!match) {
     throw new Error(
@@ -370,6 +380,30 @@ export async function provisionScope(opts: {
   }
 }
 
+/** How many unapplied migrations `scope status` names before it counts the rest. */
+const MISSING_MIGRATIONS_SHOWN = 10;
+
+/**
+ * The `schema` lines of `scope status`. What the app was just asked wins. Without an answer, a
+ * count the directory holds is shown (only a host that runs the app's modules records one), and
+ * '0' there means no record, never that nothing ran.
+ */
+export function formatScopeMigrations(status: ScopeMigrationStatus | null, recorded: string): string[] {
+  if (status?.known) {
+    const version = status.version ? `version ${status.version}` : `version ${status.versionId}`;
+    const lines = [`schema    ${status.applied} of ${status.total} migration(s) applied (${version})`];
+    if (status.missing.length === 0) return lines;
+    for (const m of status.missing.slice(0, MISSING_MIGRATIONS_SHOWN)) lines.push(`          missing ${m.moduleId} ${m.version}`);
+    const rest = status.missing.length - MISSING_MIGRATIONS_SHOWN;
+    if (rest > 0) lines.push(`          and ${rest} more`);
+    lines.push('          a scope migrates on its next use, so a missing one is not by itself a failure');
+    return lines;
+  }
+  if (recorded !== '0') return [`schema    ${recorded} migration(s) applied`];
+  const why = status ? SCOPE_MIGRATION_UNKNOWN_REASONS[status.reason] : 'the control plane did not answer';
+  return [`schema    unknown (${why})`];
+}
+
 /**
  * `substrat scope status <scopeId>` — the DIRECTORY's truth about one scope (#424): its
  * status, the version it is bound to, the script serving it, and the role-projection
@@ -396,7 +430,9 @@ export async function scopeStatus(opts: {
   console.log(`status    ${record.status}`);
   console.log(`version   ${record.verticalVersionId ?? '— (static binding)'}`);
   console.log(`serving   ${record.servingRef ?? '— (per-version dispatch)'}`);
-  console.log(`schema    ${record.schemaVersion} migration(s) applied`);
+  // Best-effort like health below: it asks the app, and an older control plane has no such route.
+  const migrations = await client.getScopeMigrationStatus(opts.tenantId, opts.scopeId).catch(() => null);
+  for (const line of formatScopeMigrations(migrations, record.schemaVersion)) console.log(line);
   console.log(`created   ${record.createdAt}`);
   if (health) {
     console.log(`roles     ${health.roleCount ?? 'off-DO'}${health.roleProjectionEmpty ? '  ⚠ EMPTY on an active scope — run `substrat scope provision`' : ''}`);
@@ -431,7 +467,7 @@ export async function scopeStatus(opts: {
 /** #1756: the ack a move sends when asked, and a refusal's own words plus the apps it breaks. */
 const ackBody = (ackExportBreak?: boolean): ExportBreakAck =>
   ackExportBreak ? { acknowledge: { exportBreak: true } } : {};
-function refusalText(body: unknown, fallback: string): string {
+export function refusalText(body: unknown, fallback: string): string {
   const breaks = (body as { exportBreaks?: ExportBreaks } | null)?.exportBreaks;
   return (problemDetail(body) ?? fallback) + (breaks ? exportBreakListing(breaks) : '');
 }
@@ -566,7 +602,10 @@ export async function explainRebind(opts: {
       'migration changes:',
       ...(read.migrationsWithheld
         ? ['the migration digests differ; the SQL is shown only to the owner of both apps']
-        : formatMigrationDiff(read.migrations, !read.digestsMatch)
+        : [
+            ...formatMigrationDiff(read.migrations, !read.digestsMatch),
+            ...formatStoreClasses(read.classes, read.migrations, !read.digestsMatch),
+          ]
       ).map((l) => `  ${l}`),
       '',
       `to acknowledge exactly what is shown above, re-run with --ack-migrations and --review ${idOf(reviewToken(read.review))}`,

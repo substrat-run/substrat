@@ -1,5 +1,113 @@
 # @substrat-run/builder-generator
 
+## 0.12.96
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.60
+
+## 0.12.95
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.59
+
+## 0.12.94
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.58
+
+## 0.12.93
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.57
+
+## 0.12.92
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.56
+
+## 0.12.91
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.55
+
+## 0.12.90
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.54
+
+## 0.12.89
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.53
+
+## 0.12.88
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.52
+
+## 0.12.87
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.51
+
+## 0.12.86
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.50
+
+## 0.12.85
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.49
+
+## 0.12.84
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.48
+
+## 0.12.83
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.47
+
+## 0.12.82
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.46
+
+## 0.12.81
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.45
+
+## 0.12.80
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.44
+
+## 0.12.79
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.43
+
 ## 0.12.78
 
 ### Patch Changes

@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { moduleId, permissionKey, verticalSlug } from './ids.js';
 import { eventType } from './events.js';
 import { uploadLinkPolicy } from './attachments.js';
-import { offerSpec, peerSpec } from './peer.js';
-import { parseContractName } from './app-contracts.js';
+import { offerSpec, peerSpec, useSpec } from './peer.js';
+import { contractMemberName, parseContractName } from './app-contracts.js';
 import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { connectionLandingSpec } from './connection-landing.js';
 import { isKernelNamespace } from './object-ref.js';
@@ -37,7 +37,14 @@ export const semverVersion = z
  */
 export const manifestDelegation = z
   .object({
-    actor: verticalSlug,
+    /** The other app of the tenant that may act here, by registry slug. Or name `contract` instead. */
+    actor: verticalSlug.optional(),
+    /**
+     * D-89 (row 14): instead of an app, a contract this vertical offers, in its canonical
+     * `@<owner>/<name>@<major>` spelling. Whichever install a tenant binds here for that contract may
+     * act for a person here, on the `peer` channel alone, and no other install: the host names no app.
+     */
+    contract: z.string().min(1).optional(),
     permissions: z.union([
       z
         .array(permissionKey)
@@ -49,6 +56,20 @@ export const manifestDelegation = z
     channels: delegationChannels.optional(),
   })
   .strict()
+  .refine((d) => (d.actor === undefined) !== (d.contract === undefined), {
+    message: 'a delegation names one app (`actor`) or one contract (`contract`)',
+    path: ['actor'],
+  })
+  .refine((d) => d.contract === undefined || parseContractName(d.contract)?.canonical === d.contract, {
+    message: 'a delegation names a contract in its canonical @<owner>/<name>@<major> spelling',
+    path: ['contract'],
+  })
+  // A contract names no app, so only a bound install's call reaches it: the `peer` channel, with a key
+  // list. The `mcp` channel's grant is addressed to one app, which a contract does not name.
+  .refine((d) => d.contract === undefined || (d.permissions !== OWN_KEYS && d.channels !== undefined && d.channels.length === 1 && d.channels[0] === 'peer'), {
+    message: 'a delegation to a contract lists its keys and names the peer channel alone',
+    path: ['channels'],
+  })
   // The issuer refuses a `peer` exchange for the person's own keys, so on `peer` alone they would
   // read as a delegation that works and admit nothing. Absent channels are `mcp`.
   .refine((d) => d.permissions !== OWN_KEYS || d.channels === undefined || d.channels.includes('mcp'), {
@@ -56,6 +77,41 @@ export const manifestDelegation = z
     path: ['channels'],
   });
 export type ManifestDelegation = z.infer<typeof manifestDelegation>;
+
+/**
+ * D-89 (row 14 step 3-2, owner decision 2026-12-17): the delegations an app's offers imply. An install
+ * a tenant bound here for a contract, whose own use of it says it calls as the person (`as: 'person'`),
+ * may act for the person signed in to it with the keys the offer opens, on the `peer` channel: the offer
+ * is the host's consent, its keys the ceiling, as a `delegations` entry naming the contract would be.
+ * One entry per contract, its keys merged across the offers naming it. None for a contract a declared
+ * delegation already names, whose keys stand instead, nor for an offer that opens no key.
+ *
+ * Who may act under one is not decided here. The scope host counts its keys only for a calling install
+ * it finds bound for the contract (`delegationThroughBindings`), and the team's auth-server exchanges a
+ * person's token only for a bound install whose running version uses the contract as the person (the
+ * dashboard's delegation pass), so an install that uses the contract as the app gets none.
+ */
+export function offerDelegations(
+  declared: readonly Pick<ManifestDelegation, 'contract'>[],
+  offers: readonly { readonly contract: string; readonly permissions: readonly string[] }[],
+): ManifestDelegation[] {
+  const named = new Set(declared.flatMap((d) => (d.contract !== undefined ? [d.contract] : [])));
+  const keys = new Map<string, Set<string>>();
+  for (const o of offers) {
+    if (named.has(o.contract) || o.permissions.length === 0) continue;
+    const held = keys.get(o.contract) ?? new Set<string>();
+    for (const k of o.permissions) held.add(k);
+    keys.set(o.contract, held);
+  }
+  // A stored row a delegation cannot carry (a name or key that does not parse, more keys than one
+  // carries) implies none: its contract's offer is withheld, and every other entry still stands.
+  return [...keys.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([contract, held]) => {
+      const entry = manifestDelegation.safeParse({ contract, permissions: [...held].sort(), channels: ['peer'] });
+      return entry.success ? [entry.data] : [];
+    });
+}
 
 export const permissionDeclaration = z.object({
   key: permissionKey,
@@ -183,6 +239,31 @@ export const consumedEventRef = eventTypeRef.extend({
   delivery: receiverDelivery.optional(),
 });
 export type ConsumedEventRef = z.infer<typeof consumedEventRef>;
+
+/**
+ * An event this module takes THROUGH A USE (D-89, row 14 step 2): a member of a contract another app
+ * offers, from whichever install the tenant's admin bound this one to for that contract. It names
+ * the contract and the member, never the app and never the producer's own type, so the consuming
+ * code depends on what the contract promises and not on how the offering app spells it.
+ *
+ * Its handler goes in `ModuleRegistration.imports[use][event]`. The platform delivers an event its
+ * producer stamps as that member (`ExportedEvent.offered`), and the handler runs AS THIS APP, as an
+ * in-scope consumer does: the default of D-89 Q3, "as the app, without personal data". No
+ * `schemaVersion`: the contract's major is the version, and the push holds a use to the bound offer.
+ *
+ * Its own list, beside `consumes` rather than in it, so no reader of `consumes` can take an entry
+ * that names no `from` and no `type` for an in-scope one. A host that predates the list strips it,
+ * and then refuses the module, since its handler is under a key the manifest does not declare.
+ */
+export const usedContractEvent = z
+  .object({
+    /** The contract, in its canonical `@<owner>/<name>@<major>` spelling. */
+    use: z.string().min(1),
+    /** The event member of that contract. */
+    event: contractMemberName,
+  })
+  .strict();
+export type UsedContractEvent = z.infer<typeof usedContractEvent>;
 
 /**
  * An event type this module lets OTHER verticals of the same tenant receive (#1705).
@@ -395,8 +476,55 @@ export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
  * such a bundle, and `substrat push` refuses a supervised entry before it uploads anything.
  */
 export const PLATFORM_FEATURE_SCOPE_FACET = 'scope-facet';
-/** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
-export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
+/**
+ * Track B (#3466, scope-facets.md §8): the names a supervised delivery broker's facet takes in an
+ * upload. A release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged
+ * broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the app pins) as a Text module
+ * under {@link PLATFORM_BROKER_FACET_MODULE}, and registers the broker's supervisor under
+ * {@link PLATFORM_DELIVERY_BROKER_KEY}, so the class the platform supplies ({@link PLATFORM_BROKER_CLASS})
+ * forwards to the supervisor rather than to a broker object. The platform entry publishes the text under
+ * {@link PLATFORM_BROKER_FACET_KEY}, where adapter-cloudflare's `brokerFacetCodeFrom` reads it.
+ */
+export const PLATFORM_BROKER_FACET_MODULE = 'substrat-broker-facet.txt';
+/** The `Symbol.for` key the platform entry publishes a supervised broker's facet text under. */
+export const PLATFORM_BROKER_FACET_KEY = 'substrat.broker-facet';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_BROKER_FACET_MODULE} (#3466). Listed behind the
+ * same switch as {@link PLATFORM_FEATURE_SCOPE_FACET}: a supervised broker runs only beside supervised
+ * scopes, and loads its facet through the same Worker Loader.
+ */
+export const PLATFORM_FEATURE_BROKER_FACET = 'broker-facet';
+/**
+ * 25d, alternative A (scope-facets.md §9): the names an app's routes facet takes in an upload. A release
+ * whose scopes are supervised may carry its routes and door modules as a Text module under
+ * {@link PLATFORM_ROUTES_FACET_MODULE}, which the platform's own routes module loads through the scope
+ * facet's Worker Loader, an isolate per (release, tenant, app), for each request the router asserted.
+ * The handles the routes facet holds are that module's entrypoints, {@link PLATFORM_ROUTES_LIVE_ENTRYPOINT}
+ * and {@link PLATFORM_ROUTES_DOOR_ENTRYPOINT}, their props pinning the asserted tenant (and its way out,
+ * {@link PLATFORM_ROUTES_EGRESS_ENTRYPOINT}, when the egress gate is switched on); what they answer
+ * is what the app's entry registers under {@link PLATFORM_ROUTES_DOOR_KEY}. The platform's module
+ * publishes the door hooks' way into the same isolate under {@link PLATFORM_ROUTES_HOOKS_KEY}.
+ */
+export const PLATFORM_ROUTES_FACET_MODULE = 'substrat-routes-facet.txt';
+/** The `Symbol.for` key the app's entry registers the platform's side of the routes handles under. */
+export const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
+/** The `Symbol.for` key the platform's routes module publishes its loader of the app's door hooks under. */
+export const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
+/** The live-read handle's entrypoint, a fetcher: a WebSocket does not cross RPC. */
+export const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
+/** The door handle's entrypoint, RPC. */
+export const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
+/**
+ * The routes' way out, a fetcher: the routes facet's `globalOutbound` when the deployment points its
+ * facets at the egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound). Its props pin the
+ * asserted tenant, which it writes into every call as the claimed tenant, over whatever the routes wrote.
+ */
+export const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_ROUTES_FACET_MODULE}. Behind a switch of its own,
+ * off everywhere: a plane that does not list it refuses such a bundle.
+ */
+export const PLATFORM_FEATURE_ROUTES_FACET = 'routes-facet';
 
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =
@@ -456,6 +584,13 @@ export const envVarSpec = z.object({
   path: ['previewCarry'],
 });
 export type EnvVarSpec = z.infer<typeof envVarSpec>;
+
+/** The built-in issuer predates capability declarations. A private name alone carries no contract. */
+export function usesInstallerSetup(slug: string, provides?: readonly string[], envSpec?: readonly { key: string }[]): boolean {
+  return slug === 'auth-server' || (slug.endsWith('/auth-server') && !!provides?.includes('oidc-issuer') &&
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].every((key) => envSpec?.some((field) => field.key === key)));
+}
+
 
 /**
  * A named capability a vertical **provides** or **requires** (e.g. `oidc-issuer`), wired
@@ -652,6 +787,9 @@ export const moduleManifest = z.object({
     // #1705: what other verticals of the same tenant may receive. Optional and additive
     // (D-28): every earlier manifest parses unchanged and exports nothing.
     exports: z.array(eventExport).optional(),
+    // D-89 (row 14 step 2): events taken through a use, by contract and member. Optional and
+    // additive (D-28). See `usedContractEvent`.
+    uses: z.array(usedContractEvent).optional(),
   }),
   migrations: z.object({
     journalDir: z.string().min(1), // Drizzle journal location within the package
@@ -762,6 +900,13 @@ export const moduleManifest = z.object({
   //
   // Optional: additive-only surface (D-28) — every earlier manifest still parses.
   offers: z.array(offerSpec).optional(),
+  // USES (D-89 Q3): the contracts this module's app uses, each with whom a call through it is made as
+  // and whether a person's data reaches the app through it, derived from the model by `usesDeclaredBy`.
+  // PERMISSIONS.md renders every one, so acting as the person, or receiving personal data, is part of
+  // the reviewed permission diff. See `useSpec`.
+  //
+  // Optional: additive-only surface (D-28) — every earlier manifest still parses.
+  uses: z.array(useSpec).optional(),
   // DELEGATIONS (#3161): other apps of the same tenant that may act for a PERSON here — a master
   // calling its plugin as the signed-in person, with that person's token exchanged at the issuer
   // — each with the keys of this vertical it may act with. Where `peers` seats keys for the app
@@ -949,6 +1094,26 @@ export const moduleManifest = z.object({
       });
     }
   }
+  // D-89: one entry per (contract, member), the contract spelled canonically, as an offer's is.
+  const usedEvents = new Set<string>();
+  for (const [i, u] of (m.events.uses ?? []).entries()) {
+    if (parseContractName(u.use)?.canonical !== u.use) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['events', 'uses', i, 'use'],
+        message: `module '${m.id}' takes events through '${u.use}', which is not a contract name in its canonical @<owner>/<name>@<major> spelling`,
+      });
+    }
+    const key = `${u.use}\u0000${u.event}`;
+    if (usedEvents.has(key)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['events', 'uses', i],
+        message: `module '${m.id}' takes '${u.event}' through ${u.use} twice — one entry per contract and member`,
+      });
+    }
+    usedEvents.add(key);
+  }
   const exported = new Set<string>();
   for (const [i, e] of (m.events.exports ?? []).entries()) {
     if (exported.has(e.type)) {
@@ -1005,18 +1170,43 @@ export const moduleManifest = z.object({
       });
     }
   }
-  // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
-  // as their union, and a reviewer reading the second would not see the first.
-  const actors = new Set<string>();
-  for (const [i, d] of (m.delegations ?? []).entries()) {
-    if (actors.has(d.actor)) {
+  // D-89 Q3: one entry per contract, spelled canonically, as an offer's.
+  const used = new Set<string>();
+  for (const [i, u] of (m.uses ?? []).entries()) {
+    if (parseContractName(u.contract)?.canonical !== u.contract) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['delegations', i, 'actor'],
-        message: `module '${m.id}' declares a delegation to '${d.actor}' more than once — declare it once`,
+        path: ['uses', i, 'contract'],
+        message: `module '${m.id}' uses '${u.contract}', which is not a contract name in its canonical @<owner>/<name>@<major> spelling`,
       });
     }
-    actors.add(d.actor);
+    if (used.has(u.contract)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['uses', i, 'contract'], message: `module '${m.id}' uses ${u.contract} more than once — declare it once` });
+    }
+    used.add(u.contract);
+  }
+  // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
+  // as their union, and a reviewer reading the second would not see the first.
+  // D-89 (row 14): so is one per contract, and a module delegates only through a contract it offers.
+  const actors = new Set<string>();
+  const offers = new Set((m.offers ?? []).map((o) => o.contract));
+  for (const [i, d] of (m.delegations ?? []).entries()) {
+    const named = d.actor ?? d.contract ?? '';
+    if (actors.has(named)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['delegations', i, d.actor !== undefined ? 'actor' : 'contract'],
+        message: `module '${m.id}' declares a delegation to '${named}' more than once — declare it once`,
+      });
+    }
+    actors.add(named);
+    if (d.contract !== undefined && !offers.has(d.contract)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['delegations', i, 'contract'],
+        message: `module '${m.id}' delegates through ${d.contract}, which it does not offer — only an install bound for a contract this module offers can be delegated to by it`,
+      });
+    }
   }
   // #1232: a freshness expectation naming a type this module neither emits nor
   // consumes would read as permanently stale forever — a typo becoming a permanent

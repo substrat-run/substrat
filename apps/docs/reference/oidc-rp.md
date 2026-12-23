@@ -156,8 +156,8 @@ admission policies.
 ### Signing out, locally and at the issuer
 
 `GET /api/auth/logout` clears the session cookie and redirects to a same-origin `returnTo`.
-The issuer keeps its own session on its own domain, so the next "Sign in" is a silent
-re-authentication as the same person. `GET /api/auth/logout?federated` ends that one too,
+The issuer keeps its own session on its own domain, and the other apps signed in through it
+keep theirs. `GET /api/auth/logout?federated` ends the issuer's too,
 through OIDC RP-Initiated Logout: the issuer's `end_session_endpoint`, with this login's ID
 token as `id_token_hint`. The mounted callback keeps that token in its own cookie
 (`sb_oidc_idt`, scoped to the logout path, `SameSite=Strict`), and the logout route clears
@@ -167,8 +167,8 @@ from a cross-site navigation, so a hostile page linking to `?federated` cannot h
 issuer a valid hint (logout CSRF against the issuer session). What that link gets is
 whatever the issuer does without one: a confirmation page where the issuer asks. The
 platform's auth server does not ask for a request naming an enabled client, so there the
-link does end the issuer session, and every app signed in through it hears by back-channel
-logout. It signs the person out and exposes nothing. The route also withholds the hint from
+link does end the issuer session, and with it [every app opened from
+it](#what-the-apps-are-told). It signs the person out and exposes nothing. The route also withholds the hint from
 an `http:` end-session endpoint (loopback excepted, for the dev issuer), because it is a
 signed assertion about who is signed in, travelling in a URL the browser keeps in history
 and `Referer`. A session minted
@@ -197,6 +197,93 @@ sign-in buys nothing at sign-out; the mismatch does not fail loudly, the person 
 and simply left at the issuer. See [signing
 out in vertical-auth](/reference/vertical-auth#signing-out-and-the-issuer-s-own-session).
 
+### What the apps are told
+
+When a session ends at the platform's auth server, the apps signed in from it are told, with an OpenID
+Connect back-channel logout. **So a federated sign-out from one app signs that browser out of every
+app opened from the same sign-in.** A local sign-out still ends that one app's session alone.
+
+| What happens at the auth server | What ends in the apps |
+|---|---|
+| Signing out, or one session revoked | the app sessions opened from that session |
+| All sessions revoked, a password reset, a ban, SCIM `active: false`, the account deleted or merged away | every app session of that person |
+| Ending the other sessions, also as part of a password change | the app sessions opened from the ones that ended |
+
+- **An app of the same tenant the platform runs** needs to register nothing. It must be built with a
+  release whose [`vertical-auth`](/reference/vertical-auth#when-the-session-ends-at-the-issuer) takes a
+  logout (0.51.0). The platform delivers it, normally within seconds, and keeps trying for 24 hours if
+  the app does not answer.
+- **An app of another tenant, or one that has not been rebuilt,** is not reached: its session lasts until
+  the person signs out there or it expires.
+- **A client that registered a `backchannel_logout_uri` of its own** gets one POST from the auth server,
+  not repeated, and none for SCIM, a deleted account or a merge.
+- **When many people are shut out at once**, or an app is down, the logouts that do not fit in one
+  delivery wait and follow in turn, people who were shut out before ordinary sign-outs. Somebody shut out
+  is kept for an app that does not answer until the app sessions from before have run out, seven days.
+  An ordinary sign-out is given up 24 hours after its delivery began, which is later than the sign-out
+  itself when it had to wait its turn.
+- An app ends the sessions it made up to the logout's `iat`. The auth server sets that two seconds
+  ahead, because the app's clock may be, and otherwise a session opened just before a ban would stay. A
+  sign-in made within two seconds after one may be asked for once more.
+- After a password change that ends the other sessions, the browser it was made in has a new session at
+  the auth server. The apps it had open stay open, and signing out there later does not close them.
+
+A session in an app that names no issuer session, because it was made before the app recorded one, ends
+as well when any one session of that person does. Ending the *other* sessions is the exception: it leaves
+such an app session open, because it could be the one that stays.
+
+### Checking a logout token
+
+An issuer can also tell an app that a session ended, by posting a signed `logout_token` to an
+address the app registered ([OpenID Connect Back-Channel Logout
+1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html)). `verifyLogoutToken(env, token)`
+checks one: the signature against the issuer's keys, `iss`, `aud`, `iat` and `exp` (with 60 seconds
+for clock skew), a `jti`, the logout event, a `sid` or a `sub`, no `nonce`, and a `typ` made for something
+else refused. It returns `{ issuer, sid?, sub?, issuedAt }`. A token that must not be acted on throws
+`LogoutTokenRefused`, which is a 400; any other error means the issuer's keys could not be read, so
+the token was never judged and may be sent again.
+
+The session carries the issuer's session id when its ID token has a `sid`, and
+`verifySessionEnvelope` returns it as `issuerSid`, to compare with the token's `sid`. It is not the
+envelope's own `sid`, which is this app's key for a stored refresh token. A session without one is
+still valid: the issuer names none, or the person signed in before the session carried it. Only its
+`sub` can match.
+
+**This package ends no session.** Its mounted routes have no address for an issuer to post to, and
+the session is a signed cookie with no store to mark it ended in. An app on
+[`vertical-auth`](/reference/vertical-auth#when-the-session-ends-at-the-issuer) has both, and an app
+that mounts these routes itself can [take both from there](/reference/vertical-auth#in-an-app-that-mounts-its-own-sign-in).
+Another caller keeps that mark itself, and ends only sessions made up to `issuedAt`, so a repeated token
+changes nothing. `peekSessionRef(cookie)` reads which session a cookie claims to be before it can be
+verified, for asking such a store early. Act on the answer only once `verifySessionEnvelope` accepts
+the same cookie.
+
+### The sign-in after a sign-out
+
+Ending the issuer's session is not always enough. Google or GitHub behind it keeps a session of
+its own, and signs the same person straight back in without showing anything. So both logouts
+set a cookie, `sb_signed_out` (`SIGNED_OUT_COOKIE`): ten minutes, `SameSite=Lax`, the value `1`.
+While it stands, `GET /api/auth/login` with no `prompt` of its own asks the issuer for
+`prompt=select_account`. An issuer whose discovery lists `prompt_values_supported` without
+`select_account` is asked for `login` instead, and one that lists neither is asked for nothing.
+A first sign-in carries no cookie and asks for nothing.
+
+A `prompt` the link names wins over the cookie and is sent as it is, with one exception:
+`prompt=create` goes only to an issuer whose discovery lists it. At any other issuer it is dropped,
+and the cookie does not put `select_account` in its place, so a session the issuer still holds can
+answer an invite link opened right after a sign-out.
+
+The callback clears the cookie, also when the issuer answered with an error: it may be the prompt
+it refused, and the next attempt is then a plain one. `error=access_denied` is the exception. The
+person backed out, so the next attempt asks again.
+
+The cookie is the one a page may read, unlike the others here. An app that starts sign-in by
+itself when nobody is signed in should check for it first and show a page with a "Sign in"
+button instead, or signing out looks like nothing happened.
+
+A caller composing its own routes sets the cookie at logout, passes `signedOut` to `beginLogin`
+when it is present, and clears it in the callback unless `keepsSignedOutMarker(url)`.
+
 Lower-level pieces are exported for callers that don't want the mounted routes — `beginLogin` /
 `completeLogin` (the two halves of the round-trip), `mintSession` / `verifySession`,
 `sessionFromHeaders`, `federatedLogoutUrl`, `federatedLogout`, and `safePath` (the
@@ -223,6 +310,45 @@ the issuer must have registered — or `null` when the issuer advertises none or
 fails; clear the session cookie *before* calling it, never after. It applies the `http:`
 rule above itself: the hint is dropped from a non-HTTPS, non-loopback end-session URL, and
 the redirect still happens without it.
+
+### What a password reset ends
+
+When somebody completes a password reset at the platform's auth server, that person is signed out
+there on every device, and every refresh token an app holds for them stops working. So does every
+access token the auth server stores. Nobody else is affected, and a reset that is not completed ends
+nothing.
+
+**The app's own session ends where the app can be told** (see [What the apps are
+told](#what-the-apps-are-told)), some seconds later. It is this package's signed cookie, and it is not
+checked with the issuer on each request. This package can [check a logout token](#checking-a-logout-token)
+but mounts no endpoint that receives one, so in an app that uses it alone a session that began before
+the reset lasts until the person signs out of that app, or at most seven days from its sign-in. A JWT access token that an
+API verifies by itself is accepted until it expires, within an hour. So is one that carries no
+`sid`, even by the auth server's introspection: a token refreshed after its session had ended has
+none. To shut somebody out of an app at once, block them or remove them in that app.
+
+Changing a password while signed in is not a reset: other sessions stay unless the request asks
+for them to end (`revokeOtherSessions`), and refresh tokens with `offline_access` stay either way.
+
+### What a ban ends
+
+Banning somebody at the platform's auth server, or setting them `active: false` over SCIM, ends the
+same things a completed password reset does: every session they have there, and every refresh token
+and stored access token apps hold for them. While the ban lasts they cannot sign in, and no app gets
+a new token for them, from a refresh token or from a sign-in already under way.
+
+Lifting the ban, or a timed one running out, lets them sign in again. Nothing from before it comes
+back, so each app asks them to sign in. The app's own session ends as it does for a password reset, and
+what a reset does not reach, a ban does not either: a JWT access token until it expires.
+
+### What revoking all sessions ends
+
+An administrator of the auth server can revoke all of a person's sessions. That ends the same things
+a ban does, and does not block the person: they can sign in again at once, and what apps get from the
+new sign-in works. An app refreshing at that very moment is refused too.
+
+Revoking one session, signing out, and a person ending their other sessions are not this. They end
+sessions, and refresh tokens with `offline_access` stay.
 
 ## Status
 

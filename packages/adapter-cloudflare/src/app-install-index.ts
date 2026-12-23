@@ -1,0 +1,603 @@
+/**
+ * K-68 step 3f, part B (owner decision 2026-12-21): an app's installs are listed in an install index of
+ * the app's own, one Durable Object per app, which the tenant objects feed when they are written. The
+ * fleet's lists of one app's installs, and K-69's count of how far a promote's reconcile has reached
+ * them, read the index instead of the directory's copy of every tenant's scopes. The lake keeps the
+ * history and serves staff search; there is no D1 index.
+ *
+ * The feed has the shape of the staff team list's (`directory-object-summary.ts`): a tenant object
+ * counts its changes to `scopes` with triggers, a write that changed them makes a projection due, and
+ * the object's one alarm sends it, at most once an interval (four minutes, inside D-77's five), so an
+ * object at rest is never woken (D-79). A projection is the tenant's whole set of scope rows of one app,
+ * sent to that app's index, which replaces the tenant's rows with them. Only an app whose rows changed
+ * since the last send is sent (a digest per app), and an app the tenant no longer holds is sent empty
+ * once, which the index keeps as a tombstone, so a late older send cannot bring the rows back.
+ *
+ * The index's table is the directory's own `scopes` table, built from the same DDL, so the reads the
+ * directory answers for one app (`listScopesIn`, `PROVISIONED_VERSIONS_SQL`, the scope types held)
+ * run on it unchanged.
+ *
+ * Two switches, both off unless the deployment sets them:
+ * - `DIRECTORY_INSTALL_INDEX=on` (with `APP_INSTALL_INDEX` bound): the tenant objects project.
+ * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory answers one app's fleet reads from its index.
+ *   Turned on only once a comparison (`compareInstallIndexPage`) has found the index level with the copy.
+ */
+import { DurableObject } from 'cloudflare:workers';
+import { PROVISIONED_VERSIONS_SQL, installsReconciledOf, provisionedVersionsParams, type InstallsReconciled, type ServingPointer } from '@substrat-run/kernel';
+import type { Jurisdiction } from '@substrat-run/contracts';
+import { directoryObjectSchema, tableOfStatement } from './directory-placement.js';
+import { listScopesIn, type ScopeListFilter } from './directory-tenant-scopes.js';
+import type { ScopeRow } from './control-plane-do.js';
+
+// ── switches and addressing ─────────────────────────────────────────────────────────────────────
+
+/** `on` makes the tenant objects project their installs into the apps' indexes. */
+export const DIRECTORY_INSTALL_INDEX_SWITCH = 'DIRECTORY_INSTALL_INDEX';
+/** `on` makes the directory answer one app's fleet reads from its index. */
+export const DIRECTORY_INSTALL_INDEX_READS_SWITCH = 'DIRECTORY_INSTALL_INDEX_READS';
+/** The deployment's binding of the index's namespace. */
+export const APP_INSTALL_INDEX_BINDING = 'APP_INSTALL_INDEX';
+
+/** An app's index's name in its namespace: one object per app. */
+export const appInstallIndexNameOf = (vertical: string): string => `app:${vertical}`;
+
+const isNamespace = (value: unknown): value is DurableObjectNamespace =>
+  typeof value === 'object' && value !== null && typeof Reflect.get(value, 'idFromName') === 'function' && typeof Reflect.get(value, 'get') === 'function';
+
+/** The deployment's index namespace, or null where it binds none. */
+export function appInstallIndexNamespaceOf(env: unknown): DurableObjectNamespace<AppInstallIndexDO> | null {
+  const ns = Reflect.get((env ?? {}) as object, APP_INSTALL_INDEX_BINDING);
+  return isNamespace(ns) ? (ns as DurableObjectNamespace<AppInstallIndexDO>) : null;
+}
+
+/** One app's index. A stub per call: never held across requests. */
+export function appInstallIndexStub(ns: DurableObjectNamespace<AppInstallIndexDO>, vertical: string): DurableObjectStub<AppInstallIndexDO> {
+  return ns.get(ns.idFromName(appInstallIndexNameOf(vertical)));
+}
+
+const switchOn = (env: unknown, name: string): boolean => Reflect.get((env ?? {}) as object, name) === 'on';
+
+/** Whether the directory reads one app's fleet from its index: the switch on, and the namespace bound. */
+export function installIndexReadsOf(env: unknown): DurableObjectNamespace<AppInstallIndexDO> | null {
+  return switchOn(env, DIRECTORY_INSTALL_INDEX_READS_SWITCH) ? appInstallIndexNamespaceOf(env) : null;
+}
+
+// ── what a tenant object sends ──────────────────────────────────────────────────────────────────
+
+/** One tenant's whole set of scope rows of one app, as its object sends it. */
+export interface TenantInstalls {
+  tenantId: string;
+  vertical: string;
+  /** Above every version this object sent the app, even after its storage was rewound. */
+  version: number;
+  /** When the rows were read in the tenant's object. */
+  asOf: string;
+  /** Every row of the tenant's `scopes` with this `vertical`, reaped ones included. Empty: none any more. */
+  scopes: Record<string, unknown>[];
+}
+
+// ── the index ───────────────────────────────────────────────────────────────────────────────────
+
+/** The index's own tables. `scopes` is the directory's. */
+const INDEX_SELF_TABLE = '_substrat_install_index_self';
+const INDEX_TENANTS_TABLE = '_substrat_install_index_tenants';
+
+const INDEX_OWN_DDL = [
+  `CREATE TABLE IF NOT EXISTS ${INDEX_SELF_TABLE} (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    vertical TEXT NOT NULL,
+    bound_at TEXT NOT NULL
+  )`,
+  // One row per tenant that ever sent: the version that holds, and when its rows were true. A tenant
+  // with no installs left keeps its row (installs 0), so an older send is still refused.
+  `CREATE TABLE IF NOT EXISTS ${INDEX_TENANTS_TABLE} (
+    tenant_id  TEXT PRIMARY KEY,
+    version    INTEGER NOT NULL,
+    as_of      TEXT NOT NULL,
+    installs   INTEGER NOT NULL,
+    applied_at TEXT NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS _substrat_install_index_scopes_tenant ON scopes (tenant_id)',
+];
+
+/**
+ * The directory's `scopes` table, as a tenant object builds it: its `CREATE` and the columns ALTERed in
+ * after, and nothing else of the directory's (its indexes and its K-70 triggers name other tables).
+ */
+function scopesTableSchema(): ({ exec: string } | { addColumn: readonly [string, string] })[] {
+  return directoryObjectSchema('tenant').filter((step) =>
+    'exec' in step
+      ? /^\s*CREATE\s+TABLE/i.test(step.exec) && tableOfStatement(step.exec) === 'scopes'
+      : step.addColumn[0] === 'scopes',
+  );
+}
+
+function addColumn(sql: SqlStorage, table: string, column: string): void {
+  try {
+    sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+  } catch (err) {
+    if (!/duplicate column name/i.test((err as Error).message)) throw err;
+  }
+}
+
+/** Build the index's tables. Every statement is `IF NOT EXISTS` and every column tolerated. */
+export function ensureInstallIndexSchema(sql: SqlStorage): void {
+  for (const step of scopesTableSchema()) {
+    if ('exec' in step) sql.exec(step.exec);
+    else addColumn(sql, step.addColumn[0], step.addColumn[1]);
+  }
+  for (const stmt of INDEX_OWN_DDL) sql.exec(stmt);
+}
+
+/** The columns of a table, in order (`columnNames` of an empty read: DO SQLite restricts PRAGMA). */
+const columnsOf = (sql: SqlStorage, table: string): string[] => sql.exec(`SELECT * FROM ${table} LIMIT 0`).columnNames;
+
+const quoteId = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+
+/**
+ * Take one tenant's installs of this index's app, replacing the rows it held for the tenant. An older
+ * or repeated version changes nothing. Refused: a send for another app, or carrying a row of another
+ * tenant or app. A column the index does not know is left out (a tenant object of a later deploy);
+ * one it knows and the row lacks takes its default.
+ */
+export function applyTenantInstallsIn(sql: SqlStorage, input: TenantInstalls, nowMs: number): { applied: boolean } {
+  const [self] = sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
+  if (self && self.vertical !== input.vertical) throw new Error(`install index of '${self.vertical}' refuses a send for '${input.vertical}'`);
+  for (const row of input.scopes) {
+    if (row.tenant_id !== input.tenantId || row.vertical !== input.vertical) {
+      throw new Error(`install index refuses a row of another tenant or app (scope ${String(row.scope_id)})`);
+    }
+  }
+  const now = new Date(nowMs).toISOString();
+  if (!self) sql.exec(`INSERT INTO ${INDEX_SELF_TABLE} (id, vertical, bound_at) VALUES (1, ?, ?)`, input.vertical, now);
+  const [held] = sql.exec(`SELECT version FROM ${INDEX_TENANTS_TABLE} WHERE tenant_id = ?`, input.tenantId).toArray() as { version: number }[];
+  if (held && held.version >= input.version) return { applied: false };
+
+  sql.exec('DELETE FROM scopes WHERE tenant_id = ?', input.tenantId);
+  const known = new Set(columnsOf(sql, 'scopes'));
+  for (const row of input.scopes) {
+    const cols = Object.keys(row).filter((c) => known.has(c));
+    sql.exec(
+      `INSERT INTO scopes (${cols.map(quoteId).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+      ...cols.map((c) => row[c] as SqlStorageValue),
+    );
+  }
+  sql.exec(
+    `INSERT INTO ${INDEX_TENANTS_TABLE} (tenant_id, version, as_of, installs, applied_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (tenant_id) DO UPDATE SET version = excluded.version, as_of = excluded.as_of, installs = excluded.installs, applied_at = excluded.applied_at`,
+    input.tenantId, input.version, input.asOf, input.scopes.length, now,
+  );
+  return { applied: true };
+}
+
+/** One tenant the index has heard from. */
+export interface InstallIndexTenant {
+  tenantId: string;
+  version: number;
+  /** When the tenant's rows here were true in its object. */
+  asOf: string;
+  installs: number;
+}
+
+/** What an index holds: its app, how many tenants and rows, and the oldest tenant's rows' time. */
+export interface InstallIndexStatus {
+  vertical: string | null;
+  tenants: number;
+  installs: number;
+  /** The oldest `asOf` among tenants with installs: every row here was true at least then. */
+  oldestAsOf: string | null;
+}
+
+export function installIndexStatusIn(sql: SqlStorage): InstallIndexStatus {
+  const [self] = sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
+  const t = sql.exec(`SELECT COUNT(*) AS tenants, MIN(CASE WHEN installs > 0 THEN as_of END) AS oldest FROM ${INDEX_TENANTS_TABLE}`).one() as { tenants: number; oldest: string | null };
+  const { installs } = sql.exec('SELECT COUNT(*) AS installs FROM scopes').one() as { installs: number };
+  return { vertical: self?.vertical ?? null, tenants: Number(t.tenants), installs: Number(installs), oldestAsOf: t.oldest };
+}
+
+/**
+ * One app's installs, one per tenant object (K-68 step 3f, part B). Its rows are what the tenant
+ * objects sent; it decides nothing and wakes nothing.
+ */
+export class AppInstallIndexDO extends DurableObject {
+  private readonly sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    this.sql = ctx.storage.sql;
+    ctx.storage.transactionSync(() => ensureInstallIndexSchema(this.sql));
+  }
+
+  /** Take one tenant's installs (`applyTenantInstallsIn`). */
+  applyTenantInstalls(input: TenantInstalls): { applied: boolean } {
+    return this.ctx.storage.transactionSync(() => applyTenantInstallsIn(this.sql, input, Date.now()));
+  }
+
+  /** `listScopes` for this app, paged and filtered as the directory pages it. */
+  listScopes(filter: ScopeListFilter): ScopeRow[] {
+    return listScopesIn(this.sql, filter);
+  }
+
+  /** `PROVISIONED_VERSIONS_SQL` over this app's installs: K-69's count of a promote's reconcile. */
+  provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): InstallsReconciled[] {
+    return installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray());
+  }
+
+  /** The scope types other than `home` this app's live installs hold (`ControlPlaneDO.scopeTypesHeldBy`). */
+  scopeTypesHeldBy(vertical: string, servingRef?: string): string[] {
+    return scopeTypesHeldIn(this.sql, vertical, servingRef);
+  }
+
+  /** A page of this app's rows by scope id, for the comparison with the directory's copy. */
+  scopesBetween(after: string | null, through: string | null, limit: number): Record<string, unknown>[] {
+    return scopesBetweenIn(this.sql, null, after, through, limit);
+  }
+
+  /** The tenants the index has heard from, by id. */
+  tenants(ids: readonly string[]): InstallIndexTenant[] {
+    if (ids.length === 0) return [];
+    return (this.sql
+      .exec(`SELECT tenant_id, version, as_of, installs FROM ${INDEX_TENANTS_TABLE} WHERE tenant_id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids.slice(0, 500)))
+      .toArray() as { tenant_id: string; version: number; as_of: string; installs: number }[])
+      .map((r) => ({ tenantId: r.tenant_id, version: Number(r.version), asOf: r.as_of, installs: Number(r.installs) }));
+  }
+
+  status(): InstallIndexStatus {
+    return installIndexStatusIn(this.sql);
+  }
+
+  /** A page of scopes and the index's status from one synchronous read, so the status dates exactly those rows. */
+  listScopesWithStatus(filter: ScopeListFilter): { rows: ScopeRow[]; status: InstallIndexStatus } {
+    return { rows: listScopesIn(this.sql, filter), status: installIndexStatusIn(this.sql) };
+  }
+}
+
+/** The scope types held: the one statement the directory and the index both run. */
+export function scopeTypesHeldIn(sql: SqlStorage, vertical: string, servingRef?: string): string[] {
+  const onScript = servingRef === undefined ? '' : ' AND serving_ref = ?';
+  return sql
+    .exec(
+      `SELECT DISTINCT scope_type FROM scopes WHERE vertical = ?${onScript} AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type`,
+      ...(servingRef === undefined ? [vertical] : [vertical, servingRef]),
+    )
+    .toArray()
+    .map((r) => String((r as { scope_type: string }).scope_type));
+}
+
+/** Rows by scope id in `(after, through]`, at most `limit`; `vertical` null reads every row (the index holds one app). */
+export function scopesBetweenIn(
+  sql: SqlStorage,
+  vertical: string | null,
+  after: string | null,
+  through: string | null,
+  limit: number,
+): Record<string, unknown>[] {
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (vertical !== null) {
+    where.push('vertical = ?');
+    params.push(vertical);
+  }
+  if (after !== null) {
+    where.push('scope_id > ?');
+    params.push(after);
+  }
+  if (through !== null) {
+    where.push('scope_id <= ?');
+    params.push(through);
+  }
+  params.push(limit);
+  return sql.exec(`SELECT * FROM scopes${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY scope_id LIMIT ?`, ...params).toArray() as Record<string, unknown>[];
+}
+
+// ── the comparison ──────────────────────────────────────────────────────────────────────────────
+
+/** How many scope ids a comparison page names under each heading, at most. */
+const COMPARISON_NAMES_MAX = 50;
+
+/** One page of the comparison of an app's index with the directory's copy. */
+export interface InstallIndexComparison {
+  vertical: string;
+  /** Rows of the copy in this page. */
+  compared: number;
+  /** In the copy, not in the index. */
+  missing: { scopeId: string; tenantId: string }[];
+  /** In the index, not in the copy. */
+  extra: { scopeId: string; tenantId: string }[];
+  /** In both, with the columns whose values differ. */
+  differing: { scopeId: string; tenantId: string; columns: string[] }[];
+  /** How many there were of each, beyond the names listed. */
+  counts: { missing: number; extra: number; differing: number };
+  /**
+   * The index's time for each tenant named above: a difference with a tenant whose rows are newer in the
+   * copy than its `asOf` here, by less than the projection's interval, is the feed's lag, not a fault.
+   */
+  tenants: InstallIndexTenant[];
+  /** The last scope id of this page, to pass as `after` for the next; null when the copy is done. */
+  next: string | null;
+}
+
+/**
+ * Compare one page of the copy's rows of an app with the index's rows over the same range of scope ids.
+ * `copy` is the copy's page (by scope id, at most `limit`), `index` the index's rows in the same range.
+ * Only the columns both hold are compared.
+ */
+export function compareInstallPage(
+  vertical: string,
+  copy: readonly Record<string, unknown>[],
+  index: readonly Record<string, unknown>[],
+  limit: number,
+): Omit<InstallIndexComparison, 'tenants'> {
+  const byId = new Map(index.map((r) => [String(r.scope_id), r]));
+  const seen = new Set<string>();
+  const missing: InstallIndexComparison['missing'] = [];
+  const differing: InstallIndexComparison['differing'] = [];
+  const counts = { missing: 0, extra: 0, differing: 0 };
+  const shared = copy.length > 0 && index.length > 0 ? Object.keys(copy[0]!).filter((c) => c in index[0]!) : [];
+  for (const row of copy) {
+    const id = String(row.scope_id);
+    seen.add(id);
+    const there = byId.get(id);
+    if (!there) {
+      if (counts.missing++ < COMPARISON_NAMES_MAX) missing.push({ scopeId: id, tenantId: String(row.tenant_id) });
+      continue;
+    }
+    const columns = shared.filter((c) => (row[c] ?? null) !== (there[c] ?? null));
+    if (columns.length > 0 && counts.differing++ < COMPARISON_NAMES_MAX) differing.push({ scopeId: id, tenantId: String(row.tenant_id), columns });
+  }
+  const extra: InstallIndexComparison['extra'] = [];
+  for (const row of index) {
+    const id = String(row.scope_id);
+    if (!seen.has(id) && counts.extra++ < COMPARISON_NAMES_MAX) extra.push({ scopeId: id, tenantId: String(row.tenant_id) });
+  }
+  return { vertical, compared: copy.length, missing, extra, differing, counts, next: copy.length < limit ? null : String(copy[copy.length - 1]!.scope_id) };
+}
+
+// ── the tenant object's projection ──────────────────────────────────────────────────────────────
+
+/** Shortest time between two projections of one object: one minute inside D-77's five. */
+const DEFAULT_INTERVAL_MS = 4 * 60_000;
+/** How long a failed send is waited out first; doubled per failure in a row, up to the interval. */
+const DEFAULT_RETRY_MS = 60_000;
+
+export interface InstallProjectionConfig {
+  /** Hand one tenant's installs of one app to that app's index. */
+  send(input: TenantInstalls): Promise<{ applied: boolean }>;
+  intervalMs: number;
+  retryMs: number;
+}
+
+/** The projection's configuration in a tenant object, or null where the switch is off or no index is bound. */
+export function installProjectionConfigOf(env: unknown): InstallProjectionConfig | null {
+  const ns = switchOn(env, DIRECTORY_INSTALL_INDEX_SWITCH) ? appInstallIndexNamespaceOf(env) : null;
+  if (!ns) return null;
+  return {
+    send: (input) => appInstallIndexStub(ns, input.vertical).applyTenantInstalls(input) as Promise<{ applied: boolean }>,
+    intervalMs: DEFAULT_INTERVAL_MS,
+    retryMs: DEFAULT_RETRY_MS,
+  };
+}
+
+/** The projection's own state row. Not exported by D-78. */
+export const INSTALL_PROJECTION_STATE_TABLE = '_substrat_install_projection';
+/** What was last sent of each app: its version, digest and row count. Not exported by D-78. */
+export const INSTALL_PROJECTED_TABLE = '_substrat_install_projected';
+
+const PROJECTION_DDL = [
+  `CREATE TABLE IF NOT EXISTS ${INSTALL_PROJECTION_STATE_TABLE} (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    change_seq    INTEGER NOT NULL DEFAULT 0,
+    projected_seq INTEGER NOT NULL DEFAULT 0,
+    projected_at  TEXT,
+    due_at        TEXT,
+    attempted_at  TEXT,
+    failures      INTEGER NOT NULL DEFAULT 0,
+    last_error    TEXT
+  )`,
+  `INSERT OR IGNORE INTO ${INSTALL_PROJECTION_STATE_TABLE} (id) VALUES (1)`,
+  `CREATE TABLE IF NOT EXISTS ${INSTALL_PROJECTED_TABLE} (
+    vertical TEXT PRIMARY KEY,
+    version  INTEGER NOT NULL,
+    digest   TEXT NOT NULL,
+    installs INTEGER NOT NULL,
+    sent_at  TEXT NOT NULL
+  )`,
+];
+
+interface ProjectionRow {
+  change_seq: number;
+  projected_seq: number;
+  projected_at: string | null;
+  due_at: string | null;
+  attempted_at: string | null;
+  failures: number;
+  last_error: string | null;
+}
+
+/** What a tenant object knows of its projections. */
+export interface InstallProjectionState {
+  changeSeq: number;
+  projectedSeq: number;
+  projectedAt: string | null;
+  dueAt: string | null;
+  attemptedAt: string | null;
+  failures: number;
+  lastError: string | null;
+  /** Each app sent, with the rows it carried last. */
+  apps: { vertical: string; version: number; installs: number; sentAt: string }[];
+}
+
+const hasTable = (sql: SqlStorage, name: string): boolean =>
+  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+
+const readRow = (sql: SqlStorage): ProjectionRow =>
+  sql.exec(`SELECT * FROM ${INSTALL_PROJECTION_STATE_TABLE} WHERE id = 1`).one() as unknown as ProjectionRow;
+
+/** The state, or null where the projection was never on. Reads only. */
+export function readInstallProjectionState(sql: SqlStorage): InstallProjectionState | null {
+  if (!hasTable(sql, INSTALL_PROJECTION_STATE_TABLE)) return null;
+  const r = readRow(sql);
+  const apps = (sql.exec(`SELECT vertical, version, installs, sent_at FROM ${INSTALL_PROJECTED_TABLE} ORDER BY vertical`).toArray() as
+    { vertical: string; version: number; installs: number; sent_at: string }[])
+    .map((a) => ({ vertical: a.vertical, version: Number(a.version), installs: Number(a.installs), sentAt: a.sent_at }));
+  return {
+    changeSeq: r.change_seq, projectedSeq: r.projected_seq, projectedAt: r.projected_at, dueAt: r.due_at,
+    attemptedAt: r.attempted_at, failures: r.failures, lastError: r.last_error, apps,
+  };
+}
+
+/** An alarm that ran with the projection off clears its due time, so a later switch on arms afresh. */
+export function clearInstallProjectionDue(sql: SqlStorage): void {
+  if (hasTable(sql, INSTALL_PROJECTION_STATE_TABLE)) sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET due_at = NULL WHERE id = 1 AND due_at IS NOT NULL`);
+}
+
+/** Build the state and the triggers that count changes to `scopes`. Run in a tenant object's constructor, only with the projection on. */
+export function ensureInstallProjection(sql: SqlStorage): void {
+  for (const stmt of PROJECTION_DDL) sql.exec(stmt);
+  if (!hasTable(sql, 'scopes')) return;
+  for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
+    sql.exec(
+      `CREATE TRIGGER IF NOT EXISTS "${INSTALL_PROJECTION_STATE_TABLE}_${op.toLowerCase()}_scopes" AFTER ${op} ON "scopes" ` +
+        `BEGIN UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET change_seq = change_seq + 1 WHERE id = 1; END`,
+    );
+  }
+}
+
+const setDue = (sql: SqlStorage, dueMs: number): void => {
+  sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET due_at = ? WHERE id = 1`, new Date(dueMs).toISOString());
+};
+
+/**
+ * After a write: make a projection due if `scopes` changed since the last one and none is due yet. Due at
+ * once for an object never projected, else one interval after the last. The caller sets the alarm.
+ */
+export function armInstallProjection(sql: SqlStorage, config: Pick<InstallProjectionConfig, 'intervalMs'>, nowMs: number): void {
+  const r = readRow(sql);
+  if (r.due_at !== null && Date.parse(r.due_at) >= nowMs) return;
+  if (r.projected_at !== null && r.change_seq <= r.projected_seq) return;
+  setDue(sql, r.projected_at === null ? nowMs : Math.max(nowMs, Date.parse(r.projected_at) + config.intervalMs));
+}
+
+/**
+ * Make a projection due for an object that never projected, without a write: the backfill of a tenant at
+ * rest since the switch was turned on. Idempotent. Answers what it found.
+ */
+export function requestInstallProjectionIn(sql: SqlStorage, config: Pick<InstallProjectionConfig, 'intervalMs'>, nowMs: number): 'projected' | 'due' {
+  const r = readRow(sql);
+  if (r.projected_at !== null && r.change_seq <= r.projected_seq) return 'projected';
+  armInstallProjection(sql, config, nowMs);
+  return 'due';
+}
+
+/**
+ * Make every app this object knows of, and each of `apps`, due to be sent again whatever it last sent,
+ * and the projection due at once. For an object whose storage was rewound or restored (D-78): its record
+ * of what it sent went back with it, so a digest it holds may match rows the index no longer has, and an
+ * app it sent only after the bookmark is one it no longer knows. `apps` is what it had sent before (read
+ * by the directory's door before the rewind); an app it holds no rows of now is sent empty. The index
+ * takes the resend, since a version is at least the time it was sent.
+ *
+ * It counts as a change, as a write to `scopes` does: a pass that is sending while this arrives records
+ * the count it started from, so what is forced here is still owed when that pass finishes.
+ */
+export function forceInstallProjectionIn(sql: SqlStorage, apps: readonly string[], nowMs: number): void {
+  sql.exec(`UPDATE ${INSTALL_PROJECTED_TABLE} SET digest = ''`);
+  for (const vertical of apps) {
+    sql.exec(`INSERT OR IGNORE INTO ${INSTALL_PROJECTED_TABLE} (vertical, version, digest, installs, sent_at) VALUES (?, 0, '', 0, ?)`, vertical, new Date(nowMs).toISOString());
+  }
+  sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET change_seq = change_seq + 1, projected_at = NULL WHERE id = 1`);
+  setDue(sql, nowMs);
+}
+
+export type InstallProjectionOutcome =
+  | { projected: { changeSeq: number; sent: number; applied: number; unchanged: number } }
+  | { skipped: 'unchanged' | 'not-due' | 'unbound' | 'jurisdiction' }
+  | { failed: string; sent: number };
+
+const retryDelayMs = (config: InstallProjectionConfig, failures: number): number =>
+  Math.min(config.retryMs * 2 ** Math.max(0, failures - 1), config.intervalMs);
+
+async function digestOf(rows: readonly Record<string, unknown>[]): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(rows));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Send what is owed: what the object's alarm does. Reads the tenant's rows of every app it holds or
+ * last sent in one synchronous step, then sends each app whose rows changed since its last send. A
+ * failure is recorded and retried after a backoff; the apps already sent are not sent again. Never
+ * throws for an index's failure: the state row is the record. The caller sets the alarm afterwards.
+ */
+export async function runInstallProjection(
+  sql: SqlStorage,
+  id: { tenantId: string | null; jurisdiction: Jurisdiction },
+  config: InstallProjectionConfig,
+  nowMs: number,
+): Promise<InstallProjectionOutcome> {
+  const now = new Date(nowMs).toISOString();
+  sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET due_at = NULL, attempted_at = ? WHERE id = 1`, now);
+  const before = readRow(sql);
+  if (before.projected_at !== null && before.change_seq <= before.projected_seq) return { skipped: 'unchanged' };
+  if (before.projected_at !== null && nowMs < Date.parse(before.projected_at) + config.intervalMs) {
+    setDue(sql, Date.parse(before.projected_at) + config.intervalMs);
+    return { skipped: 'not-due' };
+  }
+  if (id.tenantId === null) return { skipped: 'unbound' };
+  // As the staff team list: a tenant held in a jurisdiction is not copied into a global object.
+  if (id.jurisdiction !== 'global') {
+    sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET last_error = ? WHERE id = 1`, `not projected: an install index lists no tenant of jurisdiction ${id.jurisdiction}`);
+    return { skipped: 'jurisdiction' };
+  }
+  const tenantId = id.tenantId;
+
+  // One synchronous read: the change count and every row it covers.
+  const changeSeq = before.change_seq;
+  const rows = sql.exec('SELECT * FROM scopes WHERE tenant_id = ? AND vertical IS NOT NULL ORDER BY vertical, scope_id', tenantId).toArray() as Record<string, unknown>[];
+  const sent = new Map((sql.exec(`SELECT vertical, version, digest FROM ${INSTALL_PROJECTED_TABLE}`).toArray() as
+    { vertical: string; version: number; digest: string }[]).map((r) => [r.vertical, r]));
+  const byApp = new Map<string, Record<string, unknown>[]>();
+  for (const v of sent.keys()) byApp.set(v, []);
+  for (const row of rows) {
+    const v = String(row.vertical);
+    (byApp.get(v) ?? byApp.set(v, []).get(v)!).push(row);
+  }
+
+  let sentCount = 0;
+  let applied = 0;
+  let unchanged = 0;
+  for (const [vertical, scopes] of [...byApp].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const digest = await digestOf(scopes);
+    const last = sent.get(vertical);
+    if (last?.digest === digest) {
+      unchanged++;
+      continue;
+    }
+    const version = Math.max(nowMs, (last?.version ?? 0) + 1);
+    try {
+      const answer = await config.send({ tenantId, vertical, version, asOf: now, scopes });
+      sentCount++;
+      if (answer.applied) applied++;
+    } catch (e) {
+      const reason = `projection of '${vertical}' failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
+      sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET failures = failures + 1, last_error = ? WHERE id = 1`, reason);
+      setDue(sql, nowMs + retryDelayMs(config, readRow(sql).failures));
+      return { failed: reason, sent: sentCount };
+    }
+    sql.exec(
+      `INSERT INTO ${INSTALL_PROJECTED_TABLE} (vertical, version, digest, installs, sent_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (vertical) DO UPDATE SET version = excluded.version, digest = excluded.digest, installs = excluded.installs, sent_at = excluded.sent_at`,
+      vertical, version, digest, scopes.length, now,
+    );
+  }
+  sql.exec(
+    `UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET projected_seq = ?, projected_at = ?, failures = 0, last_error = NULL WHERE id = 1`,
+    changeSeq, now,
+  );
+  // Writes that landed while the indexes were being written make the next one due an interval on.
+  armInstallProjection(sql, config, nowMs);
+  return { projected: { changeSeq, sent: sentCount, applied, unchanged } };
+}
+
+/** For the copy-reference and placement tables: the projection's tables are bookkeeping, never data. */
+export const INSTALL_PROJECTION_TABLES: readonly string[] = [INSTALL_PROJECTION_STATE_TABLE, INSTALL_PROJECTED_TABLE];

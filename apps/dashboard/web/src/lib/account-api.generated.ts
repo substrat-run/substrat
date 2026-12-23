@@ -125,7 +125,7 @@ export interface DashboardAccountClient {
    *
    * `GET /catalog` — `dashboard/public-catalog`
    */
-  publicCatalog(): Promise<{ slug: string; name: string; owned: boolean; listed: boolean; source: string; installable: boolean; envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[]; provides?: string[]; requires?: string[] }[]>;
+  publicCatalog(): Promise<{ slug: string; name: string; owned: boolean; listed: boolean; source: string; installable: boolean; envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[]; provides?: string[]; requires?: string[]; plugin?: boolean }[]>;
 
   /**
    * The support desk to embed and a signed claim of who is asking, or `desk: null` when there is none
@@ -140,6 +140,13 @@ export interface DashboardAccountClient {
    * `POST /teams/switch` — `dashboard/switch-team`
    */
   switchTeam(input: { teamId: string }): Promise<{ teamId: string }>;
+
+  /**
+   * Latest and served deployments grouped by workspace the signed-in person can read
+   *
+   * `GET /workspaces/deployments` — `dashboard/workspace-deployments`
+   */
+  workspaceDeployments(): Promise<({ id: string; name: string; slug: string; deployments: ({ slug: string; displaySlug: string; name: string; source: string; listed: boolean; versions: ({ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; schemaChange: boolean; origin: { source: "git" | "cli"; gitRepo?: string; gitCommit?: string; gitRef?: string; gate?: "passed" | "skipped" | "none"; checks?: { status: "passed"; ran: string[] } | { status: "none" } | { status: "skipped"; reason: string } } | null; retiresAt: string | null; createdAt: string })[]; channels: ({ channel: string; versionId: string; servingVersionId?: string | null })[]; repository: { state: string; kind: string; projectId?: string; branch?: string; owner?: string; repo?: string; directory?: string }; versionsTotal: number; gitRepo: string | null })[]; error?: string })[]>;
 
   /**
    * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and
@@ -167,6 +174,8 @@ export const reads = {
   publicCatalog: read("dashboard/public-catalog", "publicCatalog"),
   /** The support desk to embed and a signed claim of who is asking, or `desk: null` when there is none */
   supportIdentity: read("dashboard/support-identity", "supportIdentity"),
+  /** Latest and served deployments grouped by workspace the signed-in person can read */
+  workspaceDeployments: read("dashboard/workspace-deployments", "workspaceDeployments"),
 };
 
 /**
@@ -249,6 +258,8 @@ export function createClient(options: ClientOptions = {}): DashboardAccountClien
       send("/support/identity", "GET", undefined, undefined),
     switchTeam: (input: Args) =>
       send("/teams/switch", "POST", input, undefined),
+    workspaceDeployments: () =>
+      send("/workspaces/deployments", "GET", undefined, undefined),
     askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
   } as unknown as DashboardAccountClient;
 }

@@ -8,6 +8,7 @@ import {
   verifySessionEnvelope,
   readCookie,
   safePath,
+  keepsSignedOutMarker,
   SESSION_COOKIE,
   FLOW_COOKIE,
   LOGOUT_HINT_COOKIE,
@@ -15,6 +16,8 @@ import {
   LOGGED_OUT_PATH,
   LOGOUT_RETURN_COOKIE,
   LOGOUT_RETURN_MAXAGE,
+  SIGNED_OUT_COOKIE,
+  SIGNED_OUT_MAXAGE,
   SESSION_MAXAGE,
   FLOW_MAXAGE,
   type OidcEnv,
@@ -25,6 +28,11 @@ import { oidcAuthProvider, type DelegationOption } from './oidc.js';
 import { cookieDomainDecision } from './cookie-domain.js';
 import { mcpDiscovery } from './mcp-discovery.js';
 import type { RefreshStore } from './session-refresh.js';
+import type { EndedSessions } from './ended-sessions.js';
+import { BACKCHANNEL_LOGOUT_PATH, receiveBackchannelLogout, sessionHasEnded } from './backchannel-logout.js';
+
+/** Where the issuer posts a logout token (OIDC Back-Channel Logout 1.0): this path on any of the app's hostnames. */
+export { BACKCHANNEL_LOGOUT_PATH };
 
 /**
  * Standard OIDC as a full RELYING PARTY `AuthProvider` — the browser-login counterpart
@@ -79,6 +87,12 @@ export interface OidcRpConfig {
    */
   keepRefreshTokens?: false;
   /**
+   * Where the sessions the issuer ended are recorded. Set, `BACKCHANNEL_LOGOUT_PATH` takes the
+   * issuer's logout tokens and `resolve` refuses a session one of them ended. Absent, a session
+   * lasts until it expires or its browser signs out, and that path is a 404.
+   */
+  endedSessions?: EndedSessions;
+  /**
    * Share the login across every surface under this parent domain (`acme.se` covers
    * `crm.` and `eka.` alike) — the session cookie is set with `Domain=…` instead of
    * host-only. Delivered per scope (`substrat:auth`), validated against the request host
@@ -121,12 +135,13 @@ function cookie(
   path = '/',
   sameSite: 'Lax' | 'Strict' = 'Lax',
   framed = false,
+  httpOnly = true,
 ): string {
   const parts = [
     `${name}=${encodeURIComponent(value)}`,
     `Path=${path}`,
     `Max-Age=${maxAge}`,
-    'HttpOnly',
+    ...(httpOnly ? ['HttpOnly'] : []),
     `SameSite=${framed ? 'None' : sameSite}`,
   ];
   if (domain) parts.push(`Domain=${domain}`);
@@ -175,6 +190,15 @@ function hintCookies(value: string, origin: string, maxAge: number, domain: stri
     cookie(LOGOUT_HINT_COOKIE, value, origin, maxAge, domain, LOGOUT_PATH, 'Strict', framed),
     cookie(LOGOUT_HINT_COOKIE, '', origin, 0, null, LOGOUT_PATH, 'Strict', framed),
   ];
+}
+
+/**
+ * "Somebody signed out here a moment ago" (`SIGNED_OUT_COOKIE`), readable by the page. It follows
+ * the session's `cookieDomain`: a sign-out on one surface is one on all of them, so the next
+ * sign-in asks whichever surface it starts from.
+ */
+function signedOutCookie(value: string, origin: string, maxAge: number, domain: string | null, framed: boolean): string {
+  return cookie(SIGNED_OUT_COOKIE, value, origin, maxAge, domain, '/', 'Lax', framed, false);
 }
 
 function redirectWith(location: string, cookies: string[]): Response {
@@ -249,8 +273,10 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
    */
   async function forgetRefresh(cookieHeader: string | null): Promise<void> {
     if (!store) return;
-    const sid = (await verifySessionEnvelope(env, readCookie(cookieHeader, SESSION_COOKIE)))?.sid;
-    if (!sid) return;
+    await forgetRefreshOf((await verifySessionEnvelope(env, readCookie(cookieHeader, SESSION_COOKIE)))?.sid);
+  }
+  async function forgetRefreshOf(sid: string | undefined): Promise<void> {
+    if (!store || !sid) return;
     try {
       await store.delete(sid);
     } catch (err) {
@@ -286,6 +312,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
         loginHint: url.searchParams.get('login_hint') || undefined,
         screenHint: screen === 'signup' || screen === 'login' ? screen : undefined,
         prompt: forwardedPrompt(prompt),
+        signedOut: readCookie(request.headers.get('cookie'), SIGNED_OUT_COOKIE) !== undefined,
         ...(keeps ? { offlineAccess: true } : {}),
       });
       return redirectWith(location, [cookie(FLOW_COOKIE, flow, origin, FLOW_MAXAGE, null, '/', 'Lax', framed), ...cleanup]);
@@ -294,6 +321,8 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
     if (url.pathname === '/api/auth/callback') {
       const flow = readCookie(request.headers.get('cookie'), FLOW_COOKIE);
       const clearFlow = cookie(FLOW_COOKIE, '', origin, 0, null, '/', 'Lax', framed);
+      const marked = readCookie(request.headers.get('cookie'), SIGNED_OUT_COOKIE) !== undefined;
+      const clearMarker = marked && !keepsSignedOutMarker(url) ? [signedOutCookie('', origin, 0, domain, framed)] : [];
       try {
         const { session, returnTo, idToken, user, refreshToken, sid } = await completeLogin(
           env,
@@ -313,6 +342,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
         }
         return redirectWith(safePath(returnTo) ?? '/', [
           clearFlow,
+          ...clearMarker,
           ...sessionCookies(session, origin, SESSION_MAXAGE, domain, framed),
           // Same lifetime as the session, so the two expire together and a stale hint is
           // never the thing left over.
@@ -322,21 +352,24 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
       } catch (err) {
         // Loud in the logs, opaque to the browser — same stance as the oidc-rp mount.
         console.error('oidc.callback.failed', { reason: err instanceof Error ? err.message : String(err) });
-        return redirectWith('/?error=auth', [clearFlow, ...cleanup]);
+        return redirectWith('/?error=auth', [clearFlow, ...clearMarker, ...cleanup]);
       }
     }
 
     if (url.pathname === LOGOUT_PATH) {
       await forgetRefresh(request.headers.get('cookie'));
       const local = safePath(url.searchParams.get('returnTo')) ?? '/';
-      const cleared = [...sessionCookies('', origin, 0, domain, framed), ...hintCookies('', origin, 0, domain, framed), ...cleanup];
+      const cleared = [
+        ...sessionCookies('', origin, 0, domain, framed),
+        ...hintCookies('', origin, 0, domain, framed),
+        ...cleanup,
+        signedOutCookie('1', origin, SIGNED_OUT_MAXAGE, domain, framed),
+      ];
       /**
        * `?federated` ALSO ends the issuer's own session (OIDC RP-Initiated Logout 1.0).
-       * Without it the issuer's cookie silently signs the same person straight back in on
-       * the next "Sign in", so the sign-out looks like it never happened — and "use
-       * another account" can never work. Opt-in per link, as in `mountOidcRoutes`: a plain
-       * logout stays local, which is what a surface sharing an issuer session with others
-       * wants.
+       * Opt-in per link, as in `mountOidcRoutes`: a plain logout stays local, which is what
+       * a surface sharing an issuer session with others wants. The next sign-in here asks
+       * which account either way (`SIGNED_OUT_COOKIE`).
        *
        * The cookies above are on THIS response, whatever happens next: an issuer that is
        * down, advertises no end-session endpoint, or refuses our
@@ -364,6 +397,10 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
       return redirectWith(back, [cookie(LOGOUT_RETURN_COOKIE, '', origin, 0, null, LOGGED_OUT_PATH)]);
     }
 
+    if (url.pathname === BACKCHANNEL_LOGOUT_PATH && request.method === 'POST' && cfg.endedSessions) {
+      return receiveBackchannelLogout(request, [env], cfg.endedSessions);
+    }
+
     // Anything else under /api/auth/* (sign-up, password endpoints, …) has no server
     // here — accounts live at the issuer. A problem document, never a fall-through to the SPA;
     // `issuer` rides beside it as an extension member (RFC 9457 §3.2), so a caller can follow it.
@@ -379,7 +416,10 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
   async function resolve(headers: Headers, url?: string, options?: ResolveOptions): Promise<AuthSubject | null> {
     const cookie = readCookie(headers.get('cookie'), SESSION_COOKIE);
     const envelope = await verifySessionEnvelope(env, cookie);
-    if (envelope) {
+    const ended = envelope !== null && (await endedHere(envelope));
+    // Its refresh token has no other use: nothing can present the session it belongs to.
+    if (ended) await forgetRefreshOf(envelope.sid);
+    if (envelope && !ended) {
       recordAuthCheck({ stage: 'session', outcome: 'accepted', reason: 'verified' });
       const session = envelope.user;
       return {
@@ -400,6 +440,13 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
     // shared issuer it must be one minted for THIS app (#1683); `url` names our resource.
     // `options` carries the MCP endpoint's channel, which only a bearer can use (#1824).
     return bearerVerifier(cfg).resolve(headers, url, options);
+  }
+
+  /** Has THIS app's issuer ended the session? Another issuer configured in the tenant has no say over it. */
+  async function endedHere(envelope: NonNullable<Awaited<ReturnType<typeof verifySessionEnvelope>>>): Promise<boolean> {
+    if (!cfg.endedSessions) return false;
+    const { issuedAt, issuerSid } = envelope;
+    return sessionHasEnded(cfg.endedSessions, { sub: envelope.user.id, issuedAt, ...(issuerSid ? { issuerSid } : {}) }, [cfg.issuer]);
   }
 
   /** The peer door (#3161): the bearer verifier's, which holds the delegation option. */

@@ -5,6 +5,7 @@ import {
   lifecycleRefusal,
   PAYER_ANCESTORS_MAX,
   platformIntentFailureMessage,
+  PROCESS_HOLD_MAX_MS,
   provisioningChain,
   resolveScopeRecord,
   SIBLING_OF_HOME_REASON,
@@ -29,6 +30,8 @@ import {
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
+  peerProcessFollow,
+  type ProcessRunStatus,
   type PeerInvokePayload,
   PEER_CALL_DONE,
   PEER_CALL_REFUSED,
@@ -44,6 +47,7 @@ import {
   MAX_PENDING_PLATFORM_REQUESTS,
   modelUsageLine,
   MODEL_USAGE_KIND,
+  DELIVER_LOGOUT_KIND,
   SEND_EMAIL_KIND,
   SWEEP_RUNS_KIND,
   isUndecodablePlatformRequest,
@@ -84,6 +88,9 @@ import { connectionGrantsForScope, type VerticalClient } from './vertical-client
 import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
+import { staffOnlyConfigKeyOf } from './issuer-config.js';
+import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
+import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
@@ -160,7 +167,7 @@ export interface PlatformDrainContext extends PlatformRequestContext {
    * auth-server's intent journal, which has no scope wake to be told on. A kernel scope ignores it.
    * Absent, the read names none, and the deployment keeps whatever it was last told.
    */
-  broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string };
+  broker?: { mode: 'off' | 'live'; environment?: string };
 }
 
 /**
@@ -182,6 +189,8 @@ export interface PlatformRequestOutcome {
    * settled, so no attempt is counted: an attempt is something the provider saw.
    */
   status: 'done' | 'failed' | 'pending' | 'deferred';
+  /** On `deferred`: only this pass's own bound was in the way, so the report says `more`. */
+  more?: true;
   result?: unknown;
   error?: string;
   /**
@@ -194,6 +203,8 @@ export interface PlatformRequestOutcome {
    * this pass. The drain decides that, after the handler has answered.
    */
   gaveUpEvent?: PlatformOutcomeEvent;
+  /** A successful delivery that must persist its follow record even on the last attempt. */
+  acceptedProcess?: true;
   /**
    * WHO refused (#841) — journaled beside `error` so a reader never has to infer it from the
    * message. A handler that does not attribute leaves this undefined and the column stays
@@ -246,10 +257,16 @@ export interface PlatformDrainReport {
   };
   /**
    * #3365: the drain stopped at its deadline or its last round with intents it had not reached,
-   * or with new ones arriving. A caller that can come back (`ScopeDrainKickDO`) drains again soon.
-   * Absent otherwise, and always absent from a single-round drain with no deadline.
+   * or with new ones arriving, or a handler deferred one for want of time in this pass alone. A caller
+   * that can come back (`PlatformDrainKickDO`) drains again soon. Absent otherwise.
    */
   more?: true;
+  /**
+   * A logout was settled, or not started for want of time. An issuer holds few in its journal and puts the
+   * next ones there when it is read again, so a caller that listed once asks for another drain. Absent
+   * when each one listed is waiting out an app that is down.
+   */
+  logoutsFollow?: true;
   /**
    * K-69 check mode (`PlatformDrainOptions.holdFrom`): pending intents requested at or after the
    * hold, left to their scope's own wake and counted in `pending`, not run. Absent when none were.
@@ -639,6 +656,10 @@ export async function drainScopePlatformRequests(
     }
     if (outcome.status === 'deferred') {
       report.pending++;
+      if (outcome.more) {
+        report.more = true;
+        if (kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
+      }
       return;
     }
     // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is
@@ -652,7 +673,7 @@ export async function drainScopePlatformRequests(
     // leaves the intent pending: `withheldTransientReference`).
     const withheld = outcome.withheld;
     let journaled = outcome.error ?? null;
-    if (outcome.status === 'pending' && attempts + 1 >= maxAttempts) {
+    if (outcome.status === 'pending' && !outcome.acceptedProcess && attempts + 1 >= maxAttempts) {
       const gaveUp = `gave up after ${attempts + 1} drain attempts`;
       outcome = {
         status: 'failed',
@@ -721,7 +742,10 @@ export async function drainScopePlatformRequests(
       if (!event || (e as { status?: unknown } | null)?.status !== 400) throw e;
       return client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, settle);
     });
-    if (status !== 'pending') settledHere.add(id);
+    if (status !== 'pending') {
+      settledHere.add(id);
+      if (kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
+    }
     report[status]++;
   };
   // #4183: the pending read, one bounded page at a time, so no call carries more than a page. A
@@ -789,7 +813,9 @@ export async function drainScopePlatformRequests(
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
         ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
         : null;
-      const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      const due = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
+      const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];
       if (round === 0 && hold) {
         report.pending += hold.held.size;
         if (hold.leftToScope > 0) report.leftToScope = (report.leftToScope ?? 0) + hold.leftToScope;
@@ -803,6 +829,8 @@ export async function drainScopePlatformRequests(
         // #3365: a deadline stops between intents, never inside one; what is left is `more`.
         if (opts?.deadline !== undefined && clock() >= opts.deadline) {
           report.more = true;
+          // They are last, so any that were listed are among what is left.
+          if (pending.at(-1)!.kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
           return report;
         }
         if (request.id !== null) tried.add(request.id);
@@ -1311,6 +1339,48 @@ export interface PeerInvokeDeps {
    * from any scope that is not an install is refused, as it always was.
    */
   placeEnvironmentCall?: (caller: PeerCaller, request: PeerCallRequest) => Promise<EnvironmentPeerCallOutcome>;
+  /**
+   * K-63: `PEOPLE_MASTER_BINDING=enforce` on the control plane. A queued call from an install to its
+   * people master is refused unless the tenant bound that master as one, as the router refuses a call
+   * it places (`peopleMasterUnboundFor`). Absent, such a call is placed as before.
+   */
+  peopleMasterBinding?: 'enforce';
+  /** The clock a followed process's age is read against (K-77 step 3); injectable for a test. */
+  now?: () => Date;
+}
+
+/**
+ * K-77 step 3 (a proposed amendment): how long the drain follows a process a queued call started in
+ * its target before it stops. The longest a process may hold (`PROCESS_HOLD_MAX_MS`, 14 days) and a
+ * day besides: past its hold a process fails at its next step, so a run still `running` after that is
+ * one nobody is driving, and the intent would otherwise hold one of its scope's pending slots forever.
+ */
+export const PEER_PROCESS_FOLLOW_MAX_MS = PROCESS_HOLD_MAX_MS + 24 * 60 * 60_000;
+
+/** What the target's process came to, as the caller's answer settles it (K-77 step 3). */
+function settleFollowedProcess(
+  payload: PeerInvokePayload,
+  follow: { invoked: string; result: unknown; process: { runId: string; scopeId: ScopeId } },
+  run: ProcessRunStatus | null,
+  deliveryPath: PlatformRequestContext['deliveryPath'],
+  now: Date,
+): PlatformRequestOutcome {
+  const call = `the call to '${payload.vertical}' (operation '${payload.operation}')`;
+  if (run === null) {
+    return peerRefused('not_found', `${call} started process run ${follow.process.runId}, which its deployment no longer reports as this app's`);
+  }
+  if (run.status === 'running') {
+    if (now.getTime() - Date.parse(run.startedAt) > PEER_PROCESS_FOLLOW_MAX_MS) {
+      return peerRefused('precondition_failed', `${call} started process run ${run.id}, which has not ended within the longest a process may hold`);
+    }
+    // The target answered accepted, and still does: nothing was attempted, so no attempt is counted.
+    return { status: 'deferred' };
+  }
+  if (run.status === 'failed') return peerRefused('conflict', `${call} started the process '${run.job}' (run ${run.id}), which failed`);
+  return {
+    status: 'done',
+    result: { invoked: follow.invoked, result: follow.result ?? null, process: run, ...(deliveryPath === undefined ? {} : { deliveryPath }) },
+  };
 }
 
 /** What the router's peer transport answers (`PeerCallOutcome` in apps/router), as this handler reads it. */
@@ -1420,6 +1490,36 @@ function peerInvokeDelivery(
     const admin = deps.host.admin;
     if (payload.vertical === ctx.vertical) {
       return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
+    }
+    // K-77 step 3: an earlier pass delivered the call and it started a process in the target. The
+    // call is not made again (its recorded answer outlives no process); the run is followed where it
+    // runs, as the app that started it, until it ends.
+    const follow = peerProcessFollow.safeParse(request.result);
+    if (follow.success) {
+      const { runId, scopeId } = follow.data.process;
+      let tenant: Awaited<ReturnType<typeof admin.getTenant>>;
+      let target: Scope | undefined;
+      try {
+        [tenant, target] = await Promise.all([admin.getTenant(deps.actor, ctx.tenantId), admin.getScopeRecord(deps.actor, ctx.tenantId, scopeId)]);
+      } catch (error) {
+        return { status: 'pending', error: `could not read where the process this call started runs: ${String(error)}` };
+      }
+      const client = target && tenant ? await deps.resolveVerticalForScope(target) : undefined;
+      if (!client || !tenant) {
+        return peerRefused('not_found', `the instance of '${payload.vertical}' running the process this call started is gone`);
+      }
+      let run: ProcessRunStatus | null;
+      try {
+        run = await client.verticalRunStatus({
+          caller: { vertical: ctx.vertical, scope: ctx.scopeId, tenantSlug: tenant.slug },
+          tenantId: ctx.tenantId,
+          scopeId,
+          runId,
+        });
+      } catch (e) {
+        return withheldThrow(e, `the process the call to '${payload.vertical}' started could not be read at its deployment`);
+      }
+      return settleFollowedProcess(payload, follow.data, run, ctx.deliveryPath, deps.now?.() ?? new Date());
     }
     // Revalidate on every delivery, including direct kicks and intents queued before suspension.
     let caller: Scope | undefined;
@@ -1535,11 +1635,29 @@ function peerInvokeDelivery(
     }
     // 3. The target's own deployment.
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);
+    // K-63: the people-master refusal the router applies to a call it places, for a call queued here.
+    if (deps.peopleMasterBinding === 'enforce' && target && caller) {
+      let unbound: Awaited<ReturnType<typeof peopleMasterUnboundFor>>;
+      try {
+        const versionId = ctx.versionId ?? (await runningVersionOf(admin, deps.actor, caller)).versionId;
+        unbound = await peopleMasterUnboundFor(admin, deps.actor, {
+          tenant: { id: ctx.tenantId, slug: tenant.slug },
+          caller,
+          versionId: versionId ?? null,
+          vertical: payload.vertical,
+          target,
+        });
+      } catch (error) {
+        return { status: 'pending', error: `could not read whether '${payload.vertical}' is this app's people master: ${String(error)}` };
+      }
+      if (unbound) return peerRefused('precondition_failed', peopleMasterUnboundMessage(ctx.vertical, payload.vertical));
+    }
     const client = target ? await deps.resolveVerticalForScope(target) : undefined;
     if (!client) {
       return peerRefused('not_found', `no deployment serves '${payload.vertical}' in this tenant`);
     }
     let result: unknown;
+    let started: ProcessRunStatus | undefined;
     try {
       result = await client.verticalInvoke({
         // `tenantSlug`: the directory's, for the tenant this intent was drained in (#2252), so a
@@ -1551,6 +1669,10 @@ function peerInvokeDelivery(
         ...(payload.input === undefined ? {} : { input: payload.input }),
         // The intent id: a redelivery reaches the recorded response instead of running twice.
         idempotencyKey: request.id,
+        // K-77 step 3: the call started a process there, which the target answers as the app reads it.
+        onProcess: (run) => {
+          started = run;
+        },
       });
     } catch (e) {
       // #2556: the target's answer is its deployment's text, possibly another builder's code, so
@@ -1564,6 +1686,13 @@ function peerInvokeDelivery(
         return { status: 'failed', error: e instanceof Error ? e.message : String(e), failure: doorRefusalAttribution(e), withheld: `${call} was refused at its deployment` };
       }
       return withheldThrow(e, `${call} did not complete at its deployment`);
+    }
+    if (started !== undefined) {
+      const follow = { invoked: payload.operation, result: result ?? null, process: { runId: started.id, scopeId: resolution.instance.scopeId } };
+      // Still running: the target answered accepted. The intent stays pending with the run journaled,
+      // so every later pass follows it (above) instead of calling again.
+      if (started.status === 'running') return { status: 'pending', result: follow, acceptedProcess: true };
+      return settleFollowedProcess(payload, follow, started, ctx.deliveryPath, deps.now?.() ?? new Date());
     }
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {
@@ -1816,6 +1945,9 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     });
     if (!checked.ok) return checked.refusal;
     const { tenantId, scopeId, scopeInput } = checked.value;
+    // K-71: a managed tenant's config is a tenant's, and a staff-only key is no tenant's to send.
+    const staffOnly = staffOnlyConfigKeyOf(Object.keys(payload.config ?? {}));
+    if (staffOnly) return { status: 'failed', error: `'${staffOnly}' is set by staff only`, failure: INPUT_REFUSED };
     // D-80: a managed tenant may provision tenants of its own, and the root of the chain pays for
     // all of them. `payerOf` and `payerSql` reach the root through `PAYER_ANCESTORS_MAX` ancestors,
     // so a provisioner that already has that many is refused rather than starting a chain they

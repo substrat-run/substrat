@@ -38,7 +38,8 @@ import { assertUtcDay, pruneBillingDays, pushDayWindow } from './billing-retenti
  * and a read day cannot be attributed by different rules.
  *
  * `_substrat_cost_day_reads` is the request rollup's day ledger, for the same reason: a day without
- * a successful read has no rows to say anything with. Empty strings stand for "none" in the key
+ * a successful read has no rows to say anything with, except the catalog's script count, which needs
+ * no analytics (`catalogOnly`). Empty strings stand for "none" in the key
  * columns (`scope_id`, `object_class`, `object_id`), which a primary key cannot hold as NULL.
  *
  * Every per-object row keeps its object id, so a day read before its scopes' ids were recorded
@@ -143,7 +144,8 @@ export const SCOPE_OBJECT_RETRY_MS = 86_400_000;
 
 /** One attempt to roll up a day: the raw usage the analytics answered, or why the read failed. */
 export type CostDayReadInput =
-  | { day: string; attemptedAt: string; usage: CloudflareUsageDay }
+  // `catalogOnly`: the usage holds the catalog's script count and no analytics, which were out of reach.
+  | { day: string; attemptedAt: string; usage: CloudflareUsageDay; catalogOnly?: boolean }
   | { day: string; attemptedAt: string; error: string; failingSince?: string; failingCount?: number };
 
 /** Filter for `listCostDays`: inclusive UTC days, at most `limit` rows, in key order. */
@@ -155,7 +157,32 @@ export interface CostDayFilter {
   since?: string;
   until?: string;
   limit?: number;
+  /**
+   * Resume after this row, as `costDayKeyOf` names it: only rows with a larger key are returned. A
+   * page that returned `limit` rows is continued with its last row's key, so a window larger than
+   * one page is read whole, also when a single day holds more rows than a page.
+   */
+  after?: CostDayKey;
 }
+
+/** A cost row's primary key in key order: day, script, scope, class, object, dimension (absent ones as ''). */
+export type CostDayKey = readonly [string, string, string, string, string, string];
+
+/** The key a cost row is ordered and resumed by. */
+export const costDayKeyOf = (r: Pick<CostDay, 'day' | 'script' | 'scopeId' | 'objectClass' | 'objectId' | 'dimension'>): CostDayKey => [
+  r.day,
+  r.script,
+  r.scopeId ?? '',
+  r.objectClass ?? '',
+  r.objectId ?? '',
+  r.dimension,
+];
+
+/** Whether key `a` sorts after `b`, as the table's own order does (binary, field by field). */
+export const costDayKeyAfter = (a: CostDayKey, b: CostDayKey): boolean => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! > b[i]!;
+  return false;
+};
 
 /** Filter for `listCostRollupDays`: inclusive UTC days. */
 export interface CostRollupDayFilter {
@@ -202,7 +229,23 @@ export interface CostDirectory {
    * containers alone has no lines to judge.
    */
   tenantByScope?: ReadonlyMap<string, string>;
+  /**
+   * Every tenant the directory holds, so an object the platform named `tenant:<id>` is attributed
+   * only to a tenant that exists here (`object`). Optional: a directory read for containers alone.
+   */
+  tenants?: ReadonlySet<string>;
+  /**
+   * A script the directory records scopes in → the one tenant they belong to, or null when they
+   * belong to several (`installation`). Optional, as `tenants` is.
+   */
+  installationTenantByScript?: ReadonlyMap<string, string | null>;
 }
+
+/** The classes whose objects hold a scope: an object of one is attributed by its recorded id, never by its script. */
+export const SCOPE_OBJECT_CLASSES: ReadonlySet<string> = new Set(['ScopeDO', SUPERVISED_SCOPE_CLASS]);
+
+/** The name the platform gives a tenant's own object (`TenantDirectoryDO`): `tenant:<tenant id>`. */
+const TENANT_OBJECT_NAME = /^tenant:([0-9A-HJKMNP-TV-Z]{26})$/;
 
 interface ScriptInfo {
   attribution: 'script' | 'platform' | 'unknown';
@@ -217,6 +260,13 @@ const ULID_SUFFIX = /^(.+)-([0-9a-hjkmnp-tv-z]{26})$/;
 export const CONTAINER_SCRIPT_PREFIX = 'container:';
 /** A container row's `objectClass`; its `objectId` is the container instance. */
 export const CONTAINER_OBJECT_CLASS = 'Container';
+/** The script a day's dispatch-namespace script count is recorded under: the platform's, with no tenant. */
+export const DISPATCH_SCRIPTS_SCRIPT = 'dispatch-namespace';
+
+/** The pseudo script a day's count of dispatch-namespace scripts is kept under (`wfp_script_days`), by stem and kind. */
+export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
+/** The same count from the platform's own catalog (`wfp_catalog_script_days`), kept under its own pseudo script. */
+export const WFP_CATALOG_COUNT_PREFIX = 'catalog-count:';
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -242,7 +292,9 @@ function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
       tenantId: dir.ownerBySlug.get(version.slug) ?? null,
     };
   }
-  const slug = dir.slugByScript.get(script);
+  // An environment's serving script (`<stem>_e<ulid>`) and a major's (`<stem>_m<N>`) belong to the stem's app.
+  const suffixed = /^(.+)(?:_e[0-9a-hjkmnp-tv-z]{26}|_m\d+)$/.exec(script);
+  const slug = dir.slugByScript.get(script) ?? (suffixed ? dir.slugByScript.get(suffixed[1]!) : undefined);
   if (slug !== undefined) {
     return { attribution: 'script', vertical: slug, versionId: null, kind: 'live', tenantId: dir.ownerBySlug.get(slug) ?? null };
   }
@@ -272,7 +324,9 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     value: number,
     interval?: { lower?: number | undefined; upper?: number | undefined },
   ) => {
-    if (value === 0) return;
+    // A zero is no usage and gets no row, except the namespace's count: a list that answered empty
+    // is a reading, and a day without the row says the list was not read.
+    if (value === 0 && dimension !== 'dispatch_scripts') return;
     const quantity = decimalOf(value);
     const sampled = interval?.lower !== undefined && interval.upper !== undefined;
     const lower = sampled ? decimalOf(Math.max(0, interval.lower!)) : null;
@@ -339,9 +393,25 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
       // In a preview script the copy ledger says whose it is, when it names one tenant (#3353).
       const base = scriptRow(ns?.script ?? '', ns?.objectClass ?? null);
       const copyTenant = base.attribution === 'script' && base.kind === 'preview' ? dir.copyTenantByScript.get(base.script) ?? null : null;
+      // The platform names a tenant's own object after it (#3316 follow-up): only platform code
+      // runs in a platform script, so the name is the platform's, and the tenant must be one the
+      // directory holds. Any other platform object serves every tenant and stays `platform`.
+      const named = base.attribution === 'platform' && o.name !== undefined ? TENANT_OBJECT_NAME.exec(o.name)?.[1] : undefined;
+      const objectTenant = named !== undefined && dir.tenants?.has(named) ? named : null;
+      // A vertical script's object of a class that holds no scope is the installation's when the
+      // directory records one tenant's scopes in that script. A scope class's object is not: its id
+      // is recorded later, and an object of an unknown class may be one.
+      const installationTenant =
+        base.attribution === 'script' && base.objectClass !== null && !SCOPE_OBJECT_CLASSES.has(base.objectClass)
+          ? dir.installationTenantByScript?.get(base.script) ?? null
+          : null;
       row = copyTenant !== null
         ? { ...base, objectId: o.objectId, attribution: 'copy', tenantId: copyTenant as TenantId }
-        : { ...base, objectId: o.objectId, attribution: base.attribution === 'script' ? 'unmapped' : base.attribution, tenantId: null };
+        : objectTenant !== null
+          ? { ...base, objectId: o.objectId, attribution: 'object', tenantId: objectTenant as TenantId }
+          : installationTenant !== null
+            ? { ...base, objectId: o.objectId, attribution: 'installation', tenantId: installationTenant as TenantId }
+            : { ...base, objectId: o.objectId, attribution: base.attribution === 'script' ? 'unmapped' : base.attribution, tenantId: null };
     }
     add(row, 'do_rows_read', o.rowsRead);
     add(row, 'do_rows_written', o.rowsWritten);
@@ -371,6 +441,55 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     add(row, 'container_disk_gb_s', c.allocatedDisk / GB);
     add(row, 'container_egress_bytes', c.txBytes);
   }
+
+  // The dispatch namespace's script count: one platform row a day, no tenant, no object.
+  if (usage.dispatchScripts !== undefined) {
+    add(
+      { script: DISPATCH_SCRIPTS_SCRIPT, scopeId: null, objectClass: null, objectId: null, attribution: 'platform', tenantId: null, vertical: null, kind: 'live', versionId: null, previewTag: null },
+      'dispatch_scripts',
+      usage.dispatchScripts,
+    );
+  }
+
+  // Dispatch-namespace scripts: one count per (stem, kind), not one row per script, since a namespace
+  // holds thousands of per-version and preview scripts that differ by a ULID alone. The stem and the
+  // kind sit in the row's script (`script-count:<stem>:<kind>`), which is also what keeps the two kinds
+  // on separate keys; who owns it is the stem's own, as for CPU. The list Cloudflare returned
+  // (`wfp_script_days`) and the one the catalog holds (`wfp_catalog_script_days`) take the same path.
+  const countScripts = (list: readonly { script: string }[] | undefined, prefix: string, dimension: CostDimension) => {
+    const stems = new Map<string, { info: ScriptInfo; stem: string; count: number }>();
+    const seen = new Set<string>();
+    for (const { script } of list ?? []) {
+      if (seen.has(script)) continue;
+      seen.add(script);
+      const info = scriptInfoOf(script, dir);
+      const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
+      const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
+      const held = stems.get(key);
+      if (held) held.count += 1;
+      else stems.set(key, { info, stem, count: 1 });
+    }
+    for (const { info, stem, count } of stems.values()) {
+      add(
+        {
+          script: `${prefix}${stem}:${info.kind}`,
+          scopeId: null,
+          objectClass: null,
+          objectId: null,
+          attribution: info.attribution,
+          tenantId: info.tenantId as TenantId | null,
+          vertical: info.vertical,
+          kind: info.kind,
+          versionId: null,
+          previewTag: null,
+        },
+        dimension,
+        count,
+      );
+    }
+  };
+  countScripts(usage.scripts, WFP_SCRIPT_COUNT_PREFIX, 'wfp_script_days');
+  countScripts(usage.catalogScripts, WFP_CATALOG_COUNT_PREFIX, 'wfp_catalog_script_days');
 
   // Observability volume (#3358): a script's log lines and spans. A line on a vertical's script is
   // that installation's (`line`) only when it names a scope the directory holds AND that scope's own
@@ -465,7 +584,43 @@ export function readCostDirectory(sql: RedactionSql, day: string): CostDirectory
   for (const r of sql('SELECT scope_id, tenant_id FROM scopes', []) as { scope_id: string; tenant_id: string }[]) {
     tenantByScope.set(r.scope_id, r.tenant_id);
   }
-  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope };
+  const tenants = new Set<string>();
+  for (const r of sql('SELECT tenant_id FROM tenants', []) as { tenant_id: string }[]) tenants.add(r.tenant_id);
+  const installationTenantByScript = new Map<string, string | null>();
+  for (const r of sql(INSTALLATION_TENANTS_SQL, []) as { script: string; tenant_id: string; tenants: number }[]) {
+    installationTenantByScript.set(r.script, r.tenants === 1 ? r.tenant_id : null);
+  }
+  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope, tenants, installationTenantByScript };
+}
+
+/**
+ * Each script the directory records scopes in, with one of their tenants and how many there are:
+ * the scopes it holds now (their serving ref, or their bound version's own script) and the objects
+ * recorded for scopes in it, which outlive a reaped scope.
+ */
+const INSTALLATION_TENANTS_SQL = `
+  SELECT script, MIN(tenant_id) AS tenant_id, COUNT(DISTINCT tenant_id) AS tenants FROM (
+    SELECT COALESCE(s.serving_ref, vv.deployment_ref) AS script, s.tenant_id
+      FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+    UNION ALL
+    SELECT script, tenant_id FROM _substrat_scope_objects
+  ) WHERE script IS NOT NULL GROUP BY script`;
+
+/**
+ * Attribute the stored `unmapped` rows of non-scope objects by the installation rule
+ * `attributeCostDay` applies to a day it reads, so the days read before the rule reach their tenant
+ * too. Only a row with a known class that holds no scope; one statement, never an `IN` list.
+ */
+function attributeStoredInstallationRows(sql: RedactionSql): void {
+  const classes = [...SCOPE_OBJECT_CLASSES];
+  sql(
+    `UPDATE _substrat_cost_days SET attribution = 'installation', tenant_id = i.tenant_id
+       FROM (${INSTALLATION_TENANTS_SQL}) AS i
+      WHERE _substrat_cost_days.script = i.script AND i.tenants = 1
+        AND _substrat_cost_days.attribution = 'unmapped' AND _substrat_cost_days.object_id <> ''
+        AND _substrat_cost_days.object_class <> '' AND _substrat_cost_days.object_class NOT IN (${classes.map(() => '?').join(', ')})`,
+    classes,
+  );
 }
 
 /** Each script the copy ledger names, with one of its tenants and how many there are. */
@@ -493,7 +648,9 @@ function attributeStoredCopyRows(sql: RedactionSql): void {
 
 /**
  * Record one attempt. A successful read is attributed through the directory, replaces the day's
- * rows in the caller's transaction, and marks the day read. A failed one records only the attempt:
+ * rows in the caller's transaction, and marks the day read. A `catalogOnly` one writes its rows and
+ * leaves the day unread, so its analytics are still asked for; the script count it took stands when
+ * they arrive, being the one taken nearest the day. A failed one records only the attempt:
  * the day's rows and its last successful read stay as they were. The raw day is parsed, and every
  * row it attributes to, before anything is written. Returns how many rows were written.
  */
@@ -517,17 +674,28 @@ export function recordCostDayRows(sql: RedactionSql, input: CostDayReadInput): n
   }
   const usage = cloudflareUsageDay.parse(input.usage);
   if (usage.day !== day) throw new Error(`the usage is for ${usage.day}, not ${day}`);
-  const rows = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
+  // The kept count is written again with the rest: the lake's reader takes a day's rows from its last read.
+  const kept = sql(
+    `SELECT d.script, d.scope_id AS scopeId, d.object_class AS objectClass, d.object_id AS objectId, d.dimension,
+            d.attribution, d.tenant_id AS tenantId, d.vertical, d.kind, d.version_id AS versionId,
+            d.preview_tag AS previewTag, d.quantity, d.lower, d.upper
+       FROM _substrat_cost_days d JOIN _substrat_cost_day_reads r ON r.day = d.day
+      WHERE d.day = ? AND d.dimension = 'wfp_catalog_script_days' AND r.read_at IS NULL`,
+    [day],
+  ) as CostDay[];
+  const attributed = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
+  const rows = kept.length > 0 ? attributed.filter((r) => r.dimension !== 'wfp_catalog_script_days') : attributed;
   sql('DELETE FROM _substrat_cost_days WHERE day = ?', [day]);
-  insertCostRows(sql, day, rows);
+  insertCostRows(sql, day, [...kept, ...rows]);
   attributeStoredCopyRows(sql);
+  attributeStoredInstallationRows(sql);
   sql(
     `INSERT INTO _substrat_cost_day_reads (day, attempted_at, read_at, row_count, error, failing_since, failing_count)
      VALUES (?, ?, ?, ?, NULL, NULL, NULL)
      ON CONFLICT (day) DO UPDATE SET
        attempted_at = excluded.attempted_at, read_at = excluded.read_at, row_count = excluded.row_count,
        error = NULL, failing_since = NULL, failing_count = NULL`,
-    [day, attemptedAt, attemptedAt, rows.length],
+    [day, attemptedAt, input.catalogOnly ? null : attemptedAt, kept.length + rows.length],
   );
   return rows.length;
 }
@@ -626,6 +794,11 @@ export function listCostDayRows(sql: RedactionSql, filter: CostDayFilter = {}): 
     params.push(value);
   }
   pushDayWindow(filter, where, params);
+  if (filter.after !== undefined) {
+    if (filter.after.length !== 6 || filter.after.some((k) => typeof k !== 'string')) throw new Error('after: a cost row key is six strings');
+    where.push('(day, script, scope_id, object_class, object_id, dimension) > (?, ?, ?, ?, ?, ?)');
+    params.push(...filter.after);
+  }
   params.push(Math.min(assertRowLimit('limit', filter.limit ?? COST_ROLLUP_LIMIT_DEFAULT), COST_ROLLUP_LIMIT_MAX));
   const rows = sql(
     `SELECT day, script, scope_id, object_class, object_id, dimension, attribution, tenant_id, vertical, kind, version_id, preview_tag, quantity, lower, upper
@@ -918,7 +1091,7 @@ export function attributeScopeObjectCost(sql: RedactionSql, input: ScopeObjectRe
   sql(
     `UPDATE _substrat_cost_days
         SET attribution = 'scope', scope_id = ?, tenant_id = ?, vertical = ?, kind = ?, version_id = ?, preview_tag = ?
-      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'copy')`,
+      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'copy', 'installation')`,
     [input.scopeId, input.tenantId, input.vertical, input.kind, input.versionId, input.previewTag, input.objectId],
   );
 }

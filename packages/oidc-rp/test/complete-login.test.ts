@@ -7,6 +7,7 @@ import {
   mintSession,
   verifySession,
   verifySessionEnvelope,
+  peekSessionRef,
   USERINFO_TIMEOUT_MS,
   type OidcEnv,
 } from '../src/index.js';
@@ -401,6 +402,56 @@ describe('offline access', () => {
     expect(await verifySessionEnvelope(env, result.session)).toEqual({
       user: { id: 'u-1', email: 'a@example.test', name: 'A', emailVerified: undefined },
       expiresAt: expect.any(String),
+      issuedAt: expect.any(String),
     });
+  });
+});
+
+/** The issuer's own session id, by which a logout token names the session this sign-in came from. */
+describe('the issuer session a sign-in came from', () => {
+  it('is carried by the session, apart from the key of its refresh token', async () => {
+    idTokenClaims = { sub: 'u-1', email: 'a@example.test', name: 'A', sid: 'issuer-s-1' };
+    refreshToken = 'rt-1';
+    const { session, sid } = await login({ keepRefreshToken: true });
+    expect(await verifySessionEnvelope(env, session)).toMatchObject({ sid, issuerSid: 'issuer-s-1' });
+    expect(sid).not.toBe('issuer-s-1');
+  });
+
+  it('gives a session that keeps no refresh token no `sid`', async () => {
+    idTokenClaims = { sub: 'u-1', email: 'a@example.test', name: 'A', sid: 'issuer-s-1' };
+    const envelope = await verifySessionEnvelope(env, (await login()).session);
+    expect(envelope?.issuerSid).toBe('issuer-s-1');
+    expect(envelope).not.toHaveProperty('sid');
+  });
+
+  it.each([undefined, 7, ''])('is left out when the ID token says %j, and the session stands', async (sid) => {
+    idTokenClaims = { sub: 'u-1', email: 'a@example.test', name: 'A', sid };
+    const envelope = await verifySessionEnvelope(env, (await login()).session);
+    expect(envelope?.user.id).toBe('u-1');
+    expect(envelope).not.toHaveProperty('issuerSid');
+  });
+
+  it('is not needed by a cookie minted before it was carried', async () => {
+    const old = await new SignJWT({ email: 'a@example.test' })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject('u-1')
+      .setIssuedAt()
+      .setExpirationTime('7d')
+      .sign(new TextEncoder().encode(env.SESSION_SECRET));
+    expect((await verifySession(env, old))?.id).toBe('u-1');
+    expect(await verifySessionEnvelope(env, old)).not.toHaveProperty('issuerSid');
+  });
+});
+
+/** Read before the key to verify with is known, so it must say exactly what the verified read says. */
+describe('peekSessionRef', () => {
+  it('claims what the envelope then verifies', async () => {
+    const session = await mintSession(env, { id: 'u-1' }, 3600, undefined, 'issuer-s-1');
+    const envelope = (await verifySessionEnvelope(env, session))!;
+    expect(peekSessionRef(session)).toEqual({ sub: envelope.user.id, issuedAt: envelope.issuedAt, issuerSid: 'issuer-s-1' });
+  });
+
+  it.each([undefined, '', 'not-a-token', 'a.b.c'])('reads nothing from %j', (token) => {
+    expect(peekSessionRef(token)).toBeNull();
   });
 });

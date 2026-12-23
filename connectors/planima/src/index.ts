@@ -8,7 +8,7 @@ import {
 } from '@substrat-run/contracts';
 import type { ConnectionContext, FetchLike } from '@substrat-run/kernel';
 import { deadlineFetch } from '@substrat-run/kernel';
-import { PlanimaApi, PlanimaApiError, PLANIMA_API_BASE, planimaSecret, type PlanimaApiConnection } from './api.js';
+import { PlanimaApi, PlanimaApiError, PLANIMA_API_BASE, planimaSecret, type PlanimaApiConnection, type PlanimaFacility } from './api.js';
 import type { PlanimaBindingDoor, PlanimaCallBinding, PlanimaSweepContext } from './connection.js';
 import { BINDING_PREFIX, bindingKey } from './binding.js';
 import {
@@ -21,6 +21,7 @@ import {
   planimaComponentFact,
   planimaFacilityFact,
 } from './plan.js';
+import { WALK_PREFIX, isPassSpent, PlanimaPassSpent, walkIn, walkKey, walkedAt, type FacilityRead, type PlanimaWalk } from './walk.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
 // connector pulls in no platform typings, exactly as `connector-fortnox` does.
@@ -158,6 +159,14 @@ export const PLANIMA_DEFAULT_HORIZON_YEARS = 10;
 
 /** How many action rows ride one `invoke`. */
 const PAGE_SIZE = 500;
+
+/**
+ * How long one sweep call reads before it stops and leaves the rest to the next pass: 8 minutes.
+ * The platform ends a connection's sweep at 10 (`CONNECTOR_SWEEP_MAX_MS`) by refusing its next request,
+ * so this stops short of it, with room for a rate limit being sat out. About 480 requests, or 160
+ * facilities.
+ */
+export const PLANIMA_PASS_MS = 8 * 60_000;
 
 /**
  * What the connector remembers about one scope it syncs into.
@@ -303,6 +312,8 @@ export interface PlanimaConnectorOptions {
    * second scope's requests pile on top of the first's.
    */
   rateWindow?: number[];
+  /** How long one sweep call reads before it stops. Default {@link PLANIMA_PASS_MS}. */
+  passMs?: number;
 }
 
 /**
@@ -411,16 +422,22 @@ export type PlanimaBindingOptions = z.infer<typeof planimaBindingOptions>;
 /**
  * Every scope this connection syncs into, as a `sweep-connection` call carries it (#3377): the
  * contract's binding (where it lands, and its options), where its connection lives, and the state the
- * call carries for it, which is the binding's own row, its cursor included. The platform reads these
+ * call carries for it: the binding's own row, its cursor included, and how far a read of its plan that
+ * did not fit one pass has come. The platform reads these
  * through the connector rather than knowing Planima's keys; tombstones are left out, as everywhere.
  */
 export async function planimaConnectionBindings(state: ConnectionContext['state']): Promise<PlanimaCallBinding[]> {
-  return (await listPlanimaBindings(state)).map((b) => {
+  const bindings = await listPlanimaBindings(state);
+  const walks = new Map(bindings.length === 0 ? [] : (await state.list(WALK_PREFIX)).map((r) => [r.key, r.value]));
+  return bindings.map((b) => {
     const options: PlanimaBindingOptions = { organizationId: b.organizationId, currency: b.currency, window: b.window, horizonYears: b.horizonYears };
     return {
       binding: { scopeId: b.scopeId, operation: b.operation, permission: b.permission, options, declared: options, boundAt: b.boundAt },
       at: { tenantId: b.tenantId, vertical: b.vertical },
-      state: [{ key: bindingKey(b.scopeId), value: b }],
+      state: [
+        { key: bindingKey(b.scopeId), value: b },
+        ...(walks.get(walkKey(b.scopeId)) ? [{ key: walkKey(b.scopeId), value: walks.get(walkKey(b.scopeId)) }] : []),
+      ],
     };
   });
 }
@@ -464,6 +481,7 @@ export function planimaBindingFromCall(
  */
 export async function unbindPlanimaScope(state: ConnectionContext['state'], scopeId: string): Promise<void> {
   await state.put(bindingKey(scopeId), null);
+  if (await state.get(walkKey(scopeId))) await state.put(walkKey(scopeId), null);
 }
 
 /** What one scope's sync did. */
@@ -501,14 +519,40 @@ export function windowFor(binding: PlanimaBinding, nowMs: number): { fromYear: n
 
 /**
  * What one scope's read answers (#3376's shape): the pages to land through the binding's operation,
- * in order, and the cursor to write once every one of them landed. An unchanged plan answers no
- * pages and no cursor.
+ * in order, and the connection state to write once every one of them landed. An unchanged plan answers
+ * no pages.
  */
 export interface PlanimaScopeRead {
   sync: PlanimaSyncResult;
   land: PlanimaPlanPage[];
-  /** Connection-state writes applied only after all of `land` landed: this scope's cursor. */
+  /**
+   * Connection-state writes applied only after all of `land` landed: this scope's cursor, or, for a
+   * read that stopped, how far it came.
+   */
   state: Record<string, unknown>;
+  /** The read stopped before the plan had landed whole; the next pass goes on from `state`. */
+  unfinished?: PlanimaUnfinishedRead;
+  /** The failure that stopped it, when that is what did. What was read before it is kept in `state`. */
+  error?: unknown;
+}
+
+/** How far a plan that does not fit one pass has come. */
+export interface PlanimaUnfinishedRead {
+  scopeId: string;
+  /** Facilities the token sees, how many of them are read, and how many of those landed. */
+  facilities: number;
+  read: number;
+  landed: number;
+}
+
+/** One pass's share of a read, for a caller that keeps what a stopped read answers. */
+export interface PlanimaPass {
+  /** The binding's progress row, as the last pass left it (`planima:walk:<scopeId>`). */
+  row: unknown;
+  /** Whether the pass's share is used up. Asked between requests, once one facility was read. */
+  spent(): boolean;
+  /** The most pages one answer may land. Absent, any number. */
+  maxPages?: number;
 }
 
 /**
@@ -516,15 +560,21 @@ export interface PlanimaScopeRead {
  * operation takes. It lands nothing itself (#3377): the platform invokes each page in the scope as
  * the connection (#97), and writes the cursor only after the last page landed.
  *
- * Idempotent and cheap to re-land on a no-op. The assembled plan is hashed before anything is
+ * Idempotent and cheap to re-land on a no-op. The whole plan is hashed before any page is
  * answered, and an unchanged hash answers `changed: false` with no pages — which matters because a
  * sweep runs on a timer and most passes find a plan nobody has touched.
  *
  * Note what that does NOT save: the provider reads still happen, because Planima offers
  * no collection-level `updated_at` or ETag to ask "has anything changed" cheaply. The
  * skip saves the writes and the events, not the round trips. Being straight about that
- * is what makes the sweep interval a real decision — every pass costs
+ * is what makes the sweep interval a real decision — every read of a plan costs
  * `1 + 3 × facilities` requests against a 10-per-10-second budget.
+ *
+ * With `pass`, a read that uses up its share stops between two facilities and answers how far it came
+ * (`walk.ts` says how it goes on). The pages it answers are always the next ones of ONE sync, in order:
+ * the same `syncId` and `pageCount` as the passes before, and `final` only on the last. A facility found
+ * changed since it was fingerprinted ends that sync unlanded, and the plan's new hash starts another.
+ * Without `pass`, the read is whole or it throws.
  *
  * `ctx` is the connection the platform opened for this sweep: the binding's own connection, or
  * nothing. The platform refuses to open any other (the credential that reads and the identity that
@@ -533,8 +583,12 @@ export interface PlanimaScopeRead {
 export async function readPlanimaScope(
   ctx: Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'>,
   binding: PlanimaBinding,
-  options: PlanimaReadOptions & { window?: { fromYear: number; toYear: number } },
+  options: PlanimaReadOptions & { window?: { fromYear: number; toYear: number }; pass?: PlanimaPass },
 ): Promise<PlanimaScopeRead> {
+  const { pass } = options;
+  /** Facilities read by THIS call. A pass always reads one, however long it takes, so every pass gets further. */
+  const held = new Map<number, FacilityPlan>();
+  const spent = () => held.size > 0 && (pass?.spent() ?? false);
   const api = new PlanimaApi(
     { secret: ctx.secret, fetch: ctx.fetch },
     {
@@ -542,22 +596,35 @@ export async function readPlanimaScope(
       now: options.now,
       sleep: options.sleep,
       rateWindow: options.rateWindow,
+      spent,
     },
   );
 
   const nowMs = options.now?.() ?? Date.now();
   const window = options.window ?? windowFor(binding, nowMs);
   const currency = binding.currency || PLANIMA_DEFAULT_CURRENCY;
+  const { organizationId, boundAt } = binding;
 
-  const facilities = await api.facilities(binding.organizationId ?? undefined);
+  const facilities = await api.facilities(organizationId ?? undefined);
   // Sorted by id before anything else touches them. Planima documents no ordering, so
   // two sweeps could legitimately return the same facilities in a different order — and
   // an unsorted hash would then read as a changed plan and re-land the whole thing.
   // The same reasoning applies to every list below.
   facilities.sort((a, b) => a.id - b.id);
 
-  const plans: FacilityPlan[] = [];
-  for (const facility of facilities) {
+  // What earlier passes read, when they read it through what this one reads through.
+  const row = pass ? walkIn(pass.row) : null;
+  const same = row !== null && row.boundAt === boundAt && row.currency === currency && row.organizationId === organizationId &&
+    row.window.fromYear === window.fromYear && row.window.toYear === window.toYear;
+  const read = new Map<number, FacilityRead>();
+  if (same) {
+    for (const f of facilities) {
+      const before = row.read[String(f.id)];
+      if (before) read.set(f.id, before);
+    }
+  }
+
+  const readFacility = async (facility: PlanimaFacility): Promise<{ plan: FacilityPlan; entry: FacilityRead }> => {
     // Sequential, not `Promise.all`: the client's rate-limit window is a per-instance
     // list, so three concurrent requests would each see an empty window and fire at
     // once. Against a 10-per-10-second budget that is how a sweep of a handful of
@@ -568,7 +635,7 @@ export async function readPlanimaScope(
     buildings.sort((a, b) => a.id - b.id);
     components.sort((a, b) => a.id - b.id);
     actions.sort((a, b) => a.id - b.id);
-    plans.push({
+    const plan: FacilityPlan = {
       facility: facilityFact(facility),
       organization: facility.organization
         ? { id: facility.organization.id, name: facility.organization.name }
@@ -576,119 +643,191 @@ export async function readPlanimaScope(
       buildings: buildings.map(buildingFact),
       components: components.map(componentFact),
       actions: actions.map((a) => actionFactIn(a, facility.id, currency)),
-    });
-  }
+    };
+    const entry: FacilityRead = [
+      // Half a SHA-256: the row carries one per facility, and 128 bits tell two states of one facility apart.
+      (await sha256Hex(JSON.stringify(plan))).slice(0, 32),
+      Math.max(1, Math.ceil(plan.actions.length / PAGE_SIZE)),
+      plan.actions.length,
+    ];
+    held.set(facility.id, plan);
+    read.set(facility.id, entry);
+    return { plan, entry };
+  };
 
-  // The WINDOW and the CURRENCY are part of the sync's identity, not just the rows.
-  //
-  // The window because what lands is the plan filtered to it (Fortnox's lesson, and
-  // sharper here because a rolling window moves by itself every January). The currency
-  // because it is a declared value rather than a read one: re-binding a scope from SEK
-  // to EUR changes every `Money` that lands while leaving every provider row identical,
-  // and a hash over the rows alone would call that no change at all.
-  const contentHash = await sha256Hex(
-    JSON.stringify({ window, currency, organizationId: binding.organizationId, plans }),
-  );
-  const actionCount = plans.reduce((n, p) => n + p.actions.length, 0);
-  const sync = (changed: boolean, pages: number): PlanimaSyncResult => ({
-    scopeId: binding.scopeId,
-    changed,
-    syncId: contentHash,
-    window,
-    facilities: plans.length,
-    actions: actionCount,
-    pages,
-  });
-  if (binding.lastSync?.contentHash === contentHash) return { sync: sync(false, 0), land: [], state: {} };
-
-  // Every page of every facility, counted BEFORE the first is built, because `pageCount`
-  // and `final` are on page 0 and a consumer swapping a plan atomically needs to know
-  // from the first page how many are coming.
-  //
-  // Floored at one: a plan with no facilities still lands a single CLEAR page. Landing
-  // nothing would leave a consumer holding the previous sync's rows for ever, because
-  // it swaps on `final` and no `final` would ever arrive — while the cursor below
-  // recorded the empty plan as synced, so no later sweep would repair it either.
-  const pageCount = Math.max(
-    1,
-    plans.reduce((n, p) => n + Math.max(1, Math.ceil(p.actions.length / PAGE_SIZE)), 0),
-  );
   const connectionId = ctx.connection.id;
   const land: PlanimaPlanPage[] = [];
+  let landing: { syncId: string; next: number } | undefined;
 
-  if (plans.length === 0) {
-    // "This plan is now empty", said explicitly. Every facility deleted, an
-    // organization filter that matches nothing, a token whose access was narrowed —
-    // all of them arrive here, and all of them are a fact the consumer needs.
-    land.push(
-      planimaPlanPage.parse({
-        syncId: contentHash,
-        connectionId,
-        organization: null,
-        facility: null,
-        window,
-        currency,
-        page: 0,
-        pageCount: 1,
-        final: true,
-        facilityHead: false,
-        buildings: [],
-        components: [],
-        actions: [],
-      }),
-    );
-  }
+  const syncOf = (syncId: string, changed: boolean, pages: number): PlanimaSyncResult => ({
+    scopeId: binding.scopeId,
+    changed,
+    syncId,
+    window,
+    facilities: facilities.length,
+    actions: facilities.reduce((n, f) => n + (read.get(f.id)?.[2] ?? 0), 0),
+    pages,
+  });
+  // A binding whose plan has always fit one pass has no progress row, and is written none.
+  const walked = pass?.row === null || pass?.row === undefined ? {} : { [walkKey(binding.scopeId)]: { at: new Date(nowMs).toISOString() } };
 
-  let page = 0;
-  for (const plan of plans) {
-    const facilityPages = Math.max(1, Math.ceil(plan.actions.length / PAGE_SIZE));
-    for (let i = 0; i < facilityPages; i += 1) {
-      land.push(
-        planimaPlanPage.parse({
-          syncId: contentHash,
-          connectionId,
-          organization: plan.organization,
-          facility: plan.facility,
-          window,
-          currency,
-          page,
-          pageCount,
-          final: page === pageCount - 1,
-          facilityHead: i === 0,
-          buildings: i === 0 ? plan.buildings : [],
-          components: i === 0 ? plan.components : [],
-          actions: plan.actions.slice(i * PAGE_SIZE, (i + 1) * PAGE_SIZE),
-        }),
+  try {
+    for (;;) {
+      for (const f of facilities) {
+        if (read.has(f.id)) continue;
+        if (spent()) throw new PlanimaPassSpent();
+        await readFacility(f);
+      }
+
+      // The WINDOW and the CURRENCY are part of the sync's identity, not just the rows.
+      //
+      // The window because what lands is the plan filtered to it (Fortnox's lesson, and
+      // sharper here because a rolling window moves by itself every January). The currency
+      // because it is a declared value rather than a read one: re-binding a scope from SEK
+      // to EUR changes every `Money` that lands while leaving every provider row identical,
+      // and a hash over the rows alone would call that no change at all.
+      const syncId = await sha256Hex(
+        JSON.stringify({ window, currency, organizationId, facilities: facilities.map((f) => [f.id, read.get(f.id)![0]]) }),
       );
-      page += 1;
-    }
-  }
+      if (binding.lastSync?.contentHash === syncId) return { sync: syncOf(syncId, false, 0), land: [], state: walked };
 
-  const synced: PlanimaBinding = {
-    ...binding,
-    lastSync: {
-      syncedAt: new Date(nowMs).toISOString(),
-      contentHash,
-      facilities: plans.length,
-      actions: actionCount,
-    },
-  };
-  // Applied only AFTER every page landed, so a failure mid-way leaves the cursor at the
-  // previous hash and the next sweep retries the whole plan rather than resuming into a
-  // half-written one.
-  return { sync: sync(true, pageCount), land, state: { [bindingKey(binding.scopeId)]: synced } };
+      // Every page of every facility, counted BEFORE the first is built, because `pageCount`
+      // and `final` are on page 0 and a consumer swapping a plan atomically needs to know
+      // from the first page how many are coming.
+      //
+      // Floored at one: a plan with no facilities still lands a single CLEAR page. Landing
+      // nothing would leave a consumer holding the previous sync's rows for ever, because
+      // it swaps on `final` and no `final` would ever arrive — while the cursor below
+      // recorded the empty plan as synced, so no later sweep would repair it either.
+      const pageCount = Math.max(1, facilities.reduce((n, f) => n + read.get(f.id)![1], 0));
+      landing = { syncId, next: same && row.landing?.syncId === syncId ? row.landing.next : 0 };
+
+      if (facilities.length === 0) {
+        // "This plan is now empty", said explicitly. Every facility deleted, an
+        // organization filter that matches nothing, a token whose access was narrowed —
+        // all of them arrive here, and all of them are a fact the consumer needs.
+        land.push(
+          planimaPlanPage.parse({
+            syncId,
+            connectionId,
+            organization: null,
+            facility: null,
+            window,
+            currency,
+            page: 0,
+            pageCount: 1,
+            final: true,
+            facilityHead: false,
+            buildings: [],
+            components: [],
+            actions: [],
+          }),
+        );
+      }
+
+      let page = facilities.slice(0, landing.next).reduce((n, f) => n + read.get(f.id)![1], 0);
+      let changedMeanwhile = false;
+      for (; landing.next < facilities.length; landing.next += 1) {
+        const facility = facilities[landing.next]!;
+        const [hash, facilityPages] = read.get(facility.id)!;
+        if (pass?.maxPages !== undefined && land.length > 0 && land.length + facilityPages > pass.maxPages) throw new PlanimaPassSpent();
+        let plan = held.get(facility.id);
+        if (!plan) {
+          if (spent()) throw new PlanimaPassSpent();
+          const again = await readFacility(facility);
+          if (again.entry[0] !== hash) {
+            changedMeanwhile = true;
+            break;
+          }
+          plan = again.plan;
+        }
+        for (let i = 0; i < facilityPages; i += 1) {
+          land.push(
+            planimaPlanPage.parse({
+              syncId,
+              connectionId,
+              organization: plan.organization,
+              facility: plan.facility,
+              window,
+              currency,
+              page,
+              pageCount,
+              final: page === pageCount - 1,
+              facilityHead: i === 0,
+              buildings: i === 0 ? plan.buildings : [],
+              components: i === 0 ? plan.components : [],
+              actions: plan.actions.slice(i * PAGE_SIZE, (i + 1) * PAGE_SIZE),
+            }),
+          );
+          page += 1;
+        }
+      }
+      if (changedMeanwhile) {
+        // This sync is no longer the plan's, so nothing more of it lands. The facilities after this one
+        // were fingerprinted in the same earlier passes: read them again too, so that one round finds
+        // every change, rather than each landing finding the next.
+        for (const f of facilities.slice(landing.next + 1)) if (!held.has(f.id)) read.delete(f.id);
+        land.length = 0;
+        landing = undefined;
+        continue;
+      }
+
+      const sync = syncOf(syncId, true, pageCount);
+      const synced: PlanimaBinding = {
+        ...binding,
+        lastSync: {
+          syncedAt: new Date(nowMs).toISOString(),
+          contentHash: syncId,
+          facilities: sync.facilities,
+          actions: sync.actions,
+        },
+      };
+      // Applied only AFTER every page landed, so a landing that fails leaves the cursor at the
+      // previous hash, and the next sweep lands the same pages of the same sync again.
+      return { sync, land, state: { [bindingKey(binding.scopeId)]: synced, ...walked } };
+    }
+  } catch (error) {
+    // A read nobody keeps the progress of, or one that got nowhere, is a failure as it always was.
+    if (!pass || held.size === 0) throw error;
+    const progress: PlanimaWalk = {
+      boundAt,
+      window,
+      currency,
+      organizationId,
+      at: new Date(nowMs).toISOString(),
+      facilities: facilities.length,
+      read: Object.fromEntries([...read].map(([id, [hash, pages, actions]]) => [String(id), [hash, pages, actions]])),
+      ...(landing ? { landing } : {}),
+    };
+    return {
+      sync: syncOf(landing?.syncId ?? '', false, land.length),
+      land,
+      state: { [walkKey(binding.scopeId)]: progress },
+      unfinished: { scopeId: binding.scopeId, facilities: facilities.length, read: read.size, landed: landing?.next ?? 0 },
+      ...(isPassSpent(error) ? {} : { error }),
+    };
+  }
 }
 
 /**
- * What one sweep of a connection answers (#3376's shape): per changed scope, the pages and the
- * cursor; the scopes whose plan was unchanged; and the scopes whose read failed. `more` is always
- * false: one call reads every binding's whole plan.
+ * What one sweep of a connection answers (#3376's shape): per scope with something to land or a
+ * progress to keep, the pages and the state that follows them; the scopes whose plan was unchanged;
+ * the scopes whose read stopped with the pass, and the scopes whose read failed. `more` is true when a
+ * plan is still to be read or landed: the next pass goes on with it.
  */
 export interface PlanimaConnectionSweep {
   scopes: { scopeId: string; land: PlanimaPlanPage[]; state: Record<string, unknown>; sync: PlanimaSyncResult }[];
   unchanged: PlanimaSyncResult[];
+  unfinished: PlanimaUnfinishedRead[];
   failed: { scopeId: string; error: string }[];
-  more: false;
+  more: boolean;
+  /**
+   * When several bindings share the token: the progress row of each one this sweep read, as it was
+   * carried, with only its `at` moved. Written BEFORE anything lands, so a binding whose landing is
+   * refused has had its turn too. What it read and landed stays in the scope's own `state`, which
+   * replaces this once its pages landed.
+   */
+  attempted: Record<string, unknown>;
 }
 
 /** What one sweep pass over a connection did, once the platform landed its answer. */
@@ -696,6 +835,8 @@ export interface PlanimaSweepResult {
   found: number;
   synced: PlanimaSyncResult[];
   unchanged: number;
+  /** Plans that did not fit the pass: read or landed in part, and gone on with by the next. */
+  unfinished: PlanimaUnfinishedRead[];
   failed: { scopeId: string; error: string }[];
 }
 
@@ -711,23 +852,50 @@ export interface PlanimaSweepResult {
  * Robust the way a poller must be: an unchanged plan answers nothing to land, and a failure reading
  * one scope is recorded and stepped over rather than sinking the call — one vertical's broken
  * organization filter must not stop another scope's plan syncing.
+ *
+ * Bounded: past `passMs` it stops, and a plan it did not finish answers how far it came
+ * ({@link readPlanimaScope}). The binding that waited longest is read first, so one whose plan takes
+ * several passes, or whose landing is refused every time, does not keep another from being read.
  */
 export async function sweepPlanimaConnection(
   ctx: PlanimaSweepContext,
   options: PlanimaReadOptions & { window?: { fromYear: number; toYear: number } },
 ): Promise<PlanimaConnectionSweep> {
   const rateWindow = options.rateWindow ?? [];
-  const answer: PlanimaConnectionSweep = { scopes: [], unchanged: [], failed: [], more: false };
-  for (const binding of ctx.bindings) {
+  const spent = passClock(options);
+  const row = (b: PlanimaBinding) => ctx.walks?.get(b.scopeId);
+  const answer: PlanimaConnectionSweep = { scopes: [], unchanged: [], unfinished: [], failed: [], more: false, attempted: {} };
+  const waitedLongest = [...ctx.bindings].sort((a, b) => (walkedAt(row(a)) < walkedAt(row(b)) ? -1 : walkedAt(row(a)) > walkedAt(row(b)) ? 1 : 0));
+  for (const [i, binding] of waitedLongest.entries()) {
+    if (i > 0 && spent()) {
+      answer.more = true;
+      break;
+    }
+    if (ctx.bindings.length > 1) {
+      answer.attempted[walkKey(binding.scopeId)] = { ...walkIn(row(binding)), at: new Date(options.now?.() ?? Date.now()).toISOString() };
+    }
     try {
-      const read = await readPlanimaScope(ctx, binding, { ...options, rateWindow });
-      if (read.sync.changed) answer.scopes.push({ scopeId: binding.scopeId, land: read.land, state: read.state, sync: read.sync });
-      else answer.unchanged.push(read.sync);
+      const read = await readPlanimaScope(ctx, binding, { ...options, rateWindow, pass: { row: row(binding), spent } });
+      if (read.sync.changed || Object.keys(read.state).length > 0) answer.scopes.push({ scopeId: binding.scopeId, land: read.land, state: read.state, sync: read.sync });
+      if (read.unfinished) {
+        answer.unfinished.push(read.unfinished);
+        answer.more = true;
+      } else if (!read.sync.changed) answer.unchanged.push(read.sync);
+      if (read.error !== undefined) answer.failed.push({ scopeId: binding.scopeId, error: textOf(read.error) });
     } catch (err) {
-      answer.failed.push({ scopeId: binding.scopeId, error: err instanceof Error ? err.message : String(err) });
+      answer.failed.push({ scopeId: binding.scopeId, error: textOf(err) });
     }
   }
   return answer;
+}
+
+const textOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Whether a sweep call that starts now has used up its share. */
+export function passClock(options: Pick<PlanimaReadOptions, 'now' | 'passMs'>): () => boolean {
+  const now = options.now ?? Date.now;
+  const until = now() + (options.passMs ?? PLANIMA_PASS_MS);
+  return () => now() >= until;
 }
 
 /**
@@ -847,15 +1015,17 @@ async function probeWith(
  */
 export async function planimaConnectionActivity(state: ConnectionContext['state']): Promise<ConnectionActivity> {
   const rows = await state.list(BINDING_PREFIX);
+  const walks = new Map((await state.list(WALK_PREFIX)).map((r) => [r.key, walkIn(r.value)]));
   const entries = rows
     .filter(({ value }) => value !== null && typeof value === 'object')
     .map(({ key, value }) => {
       const b = value as PlanimaBinding;
+      const walk = walks.get(walkKey(b.scopeId));
       return {
         key,
         title: `${b.vertical} — ${b.scopeId}`,
         reference: b.organizationId === null ? null : String(b.organizationId),
-        status: b.lastSync ? 'synced' : 'bound — not yet synced',
+        status: b.lastSync ? 'synced' : walk ? 'reading — not yet synced' : 'bound — not yet synced',
         at: instant.parse(b.lastSync?.syncedAt ?? b.boundAt),
         facts: [
           { label: 'Lands through', value: b.operation },
@@ -870,6 +1040,13 @@ export async function planimaConnectionActivity(state: ConnectionContext['state'
               ? `${b.window.fromYear}–${b.window.toYear} (fixed)`
               : `rolling, +${b.horizonYears} years`,
           },
+          // A plan that takes several passes: how far this read of it has come.
+          ...(walk
+            ? [
+                { label: 'Read so far', value: `${Object.keys(walk.read).length} of ${walk.facilities} facilities` },
+                ...(walk.landing ? [{ label: 'Landed so far', value: `${walk.landing.next} of ${walk.facilities} facilities` }] : []),
+              ]
+            : []),
           ...(b.lastSync
             ? [
                 { label: 'Facilities', value: String(b.lastSync.facilities) },

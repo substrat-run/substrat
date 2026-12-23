@@ -1,5 +1,6 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
+import type { PeerCallCountRow, PeerCallQueuedRow, PeerCallUnnamedRow } from './peer-call-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -59,6 +60,7 @@ import {
 import { authChecksOf } from '@substrat-run/contracts/auth-diagnostics';
 import { AE_DATASET_NAME } from './broker-dataset.js';
 import type { WireCountRow } from './wire-down-channel.js';
+import type { WireFaultPoint } from './wire-faults.js';
 
 export const HTTP_METHOD_PATTERN = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$";
 
@@ -231,6 +233,11 @@ interface CalculationPoint {
 interface Calculation {
   /** The alias the calculation was asked under (D-86 asks two at once and matches them by it). */
   alias?: string;
+  /**
+   * The query's Adaptive Bit Rate level (`result.statistics.abr_level`), copied onto each of its
+   * calculations; above 1 the store answered from a sample whatever each point's `sampleInterval` says.
+   */
+  abrLevel?: number;
   aggregates?: CalculationPoint[];
   series?: Array<{ time?: string; data?: CalculationPoint[] }>;
 }
@@ -379,6 +386,11 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
  */
 const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
 const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
+/**
+ * The `wire` line's fields the faults are grouped by (`wire-faults.ts`). The query admits only the lines
+ * whose outcome is `fault`, each of which names its kind, so `fault` drops no line here.
+ */
+const WIRE_FAULT_GROUPS = ['$metadata.service', 'versionId', 'state', 'fault', 'legacy'] as const;
 const GROUP_PAGE_CAP = 20;
 /** How many times a full span is halved before a single grain is paged instead. */
 const SPLIT_DEPTH_CAP = 6;
@@ -1312,6 +1324,42 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       return { since, until, rows, sampled: estimated, complete: all.complete && withReason.complete };
     },
     /**
+     * RFC wire-signing §8: the `wire` lines whose outcome is a fault, by script, version, state, kind and
+     * legacy credential, per time bucket. ONE query, never split or paged: an answer from a sample or a
+     * full page is marked, and the caller asks for a shorter window.
+     */
+    async wireFaults({ since, until, buckets }) {
+      const calc = await queryCalculation(
+        [
+          { key: 'substrat', operation: 'eq', type: 'string', value: 'wire' },
+          { key: 'outcome', operation: 'eq', type: 'string', value: 'fault' },
+        ],
+        { from: Date.parse(since), to: Date.parse(until) },
+        { groupBys: WIRE_FAULT_GROUPS.map((value) => ({ type: 'string', value })), granularity: buckets, chartType: 'timeseries', limit: GROUP_PAGE },
+      );
+      const points: WireFaultPoint[] = [];
+      // The store's `limit` is a number of groups, however many buckets each is in.
+      const answered = new Set<string>();
+      let estimated = (calc.abrLevel ?? 1) > 1;
+      for (const { time, data } of calc.series ?? []) {
+        const ms = time ? Date.parse(time) : NaN;
+        const at = Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+        for (const d of data ?? []) {
+          answered.add(JSON.stringify(d.groups));
+          const count = countOf(d);
+          if (count === 0) continue;
+          estimated ||= sampled(d);
+          const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+          const text = (key: (typeof WIRE_FAULT_GROUPS)[number]) => {
+            const v = groups.get(key);
+            return typeof v === 'string' && v !== '' ? v : null;
+          };
+          points.push({ at, deploymentRef: text('$metadata.service'), versionId: text('versionId'), state: text('state'), fault: text('fault'), legacy: text('legacy'), count });
+        }
+      }
+      return { points, sampled: estimated, complete: answered.size < GROUP_PAGE };
+    },
+    /**
      * K-58, #3373: for the scripts named, the `wire` lines each one's entry wrote (by the script that
      * wrote them) and the requests the router dispatched to each (its `request` lines, from the
      * router's own scripts only, by the `deploymentRef` they name), over the window. Lines a router
@@ -1406,6 +1454,97 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // A backend that answered a null `deploymentRef` as its own group is read the same way.
       const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
       return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
+    },
+    /**
+     * D-90: the lines a target's door writes on a call another app made (`/internal/vertical-invoke`,
+     * `principalKind: 'vertical'`), counted, never fetched. A group-by drops a line whose field is
+     * null, so each count is its own filter grouped by the same keys, and what no group holds is the
+     * total less what the groups hold: lines naming no calling app (a target built before the field),
+     * and lines naming no target. A queued call (`peerQueued`) names its caller and is counted apart,
+     * out of `calls` and `emitted`, since the switch never refuses one.
+     */
+    async peerCallCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const base: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'invocation' },
+        { key: 'path', operation: 'eq', type: 'string', value: '/internal/vertical-invoke' },
+        { key: 'principalKind', operation: 'eq', type: 'string', value: 'vertical' },
+      ];
+      let estimated = false;
+      let complete = true;
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. */
+      const grouped = async (extra: TelemetryFilter[], by: readonly string[]) => {
+        const calc = await queryCalculation([...base, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, number>();
+        let points = 0;
+        estimated ||= (calc.abrLevel ?? 1) > 1;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+            const values = by.map((k) => text(groups.get(k)));
+            if (values.some((v) => v === null)) continue;
+            const key = values.join('\u0000');
+            counts.set(key, (counts.get(key) ?? 0) + n);
+          }
+        }
+        complete &&= points < GROUP_PAGE;
+        return counts;
+      };
+      const named = ['vertical', 'operation', 'peerCaller'] as const;
+      const isQueued: TelemetryFilter = { key: 'peerQueued', operation: 'eq', type: 'boolean', value: true };
+      const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
+      // A queued line the control plane delivers names no target (a platform call carries none), so
+      // queued calls are counted by operation and caller, and kept out of `untargeted`.
+      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
+        grouped([], named),
+        grouped([isQueued], named),
+        grouped([isQueued], ['operation', 'peerCaller']),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        grouped([wrote], named),
+        grouped([wrote, isQueued], named),
+        grouped([], ['vertical', 'operation']),
+        grouped([], ['principalKind']),
+      ]);
+      const rows: PeerCallCountRow[] = [];
+      const namedByTarget = new Map<string, number>();
+      for (const [key, n] of calls) {
+        const [target, operation, caller] = key.split('\u0000') as [string, string, string];
+        const pair = `${target}\u0000${operation}`;
+        namedByTarget.set(pair, (namedByTarget.get(pair) ?? 0) + n);
+        const sync = n - (queued.get(key) ?? 0);
+        if (sync <= 0) continue;
+        rows.push({
+          target,
+          operation,
+          caller,
+          calls: sync,
+          query: query.get(key) ?? 0,
+          notQuery: notQuery.get(key) ?? 0,
+          emitted: Math.max(0, (emitted.get(key) ?? 0) - (emittedQueued.get(key) ?? 0)),
+        });
+      }
+      const queuedRows: PeerCallQueuedRow[] = [...queuedByCaller].map(([key, n]) => {
+        const [operation, caller] = key.split('\u0000') as [string, string];
+        return { operation, caller, calls: n };
+      });
+      const unnamed: PeerCallUnnamedRow[] = [];
+      let targetedSum = 0;
+      for (const [key, n] of targeted) {
+        targetedSum += n;
+        const rest = n - (namedByTarget.get(key) ?? 0);
+        const [target, operation] = key.split('\u0000') as [string, string];
+        if (rest > 0) unnamed.push({ target, operation, calls: rest });
+      }
+      const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+      // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
+      const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
+      return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), sampled: estimated, complete };
     },
     async serviceMetrics({ hours }) {
       const to = new Date();
@@ -2545,10 +2684,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     const json = JSON.parse(text) as {
       success?: boolean;
       errors?: Array<{ message?: string }>;
-      result?: { calculations?: Calculation[] };
+      result?: { calculations?: Calculation[]; statistics?: { abr_level?: unknown } };
     };
     if (json.success === false) throw telemetryFailure(502, text);
-    return json.result?.calculations ?? [];
+    const abr = json.result?.statistics?.abr_level;
+    const calcs = json.result?.calculations ?? [];
+    if (typeof abr !== 'number') return calcs;
+    // An answer that matched nothing keeps its level too: none in a sample is not none.
+    return calcs.length > 0 ? calcs.map((c) => ({ ...c, abrLevel: abr })) : [{ abrLevel: abr }];
   }
 
   /** A telemetry `events` query returning the raw events, filters passed through. */
@@ -2963,8 +3106,82 @@ const COST_USAGE_PAGES_MAX = 50;
 /** Cloudflare's Durable Object namespace list answers at most this many per page. */
 const NAMESPACE_PAGE = 1000;
 const NAMESPACE_PAGES_MAX = 200;
+/** The dispatch namespace's script list: scripts per page (Cloudflare's ceiling) and the pages one read follows. */
+const SCRIPT_PAGE = 1000;
+const SCRIPT_PAGES_MAX = 50;
+/** A day's script count is read from the namespace as it is now, so only a day this recent gets one. */
+const SCRIPT_COUNT_FRESH_DAYS = 2;
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+
+/**
+ * The names of every script a Workers for Platforms dispatch namespace holds, from Cloudflare's own
+ * list (the cost rollup's per-tenant split and the daily reconciliation against the catalog read it).
+ * Cloudflare pages it by cursor, 1,000 at a time. Needs a token with Workers Scripts Read.
+ */
+export async function listDispatchScripts(opts: {
+  accountId: string;
+  apiToken: string;
+  namespace: string;
+  /** What the list is asked with: a plain `fetch`, or the platform's `globalFetch` (a connector response). */
+  fetch?: (input: string, init: { headers: Record<string, string> }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+}): Promise<string[]> {
+  const send = opts.fetch ?? ((input: string, init: { headers: Record<string, string> }) => fetch(input, init));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let cursor = '';
+  for (let page = 0; page < SCRIPT_PAGES_MAX; page += 1) {
+    const res = await send(
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(opts.namespace)}/scripts?per_page=${SCRIPT_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { headers: { authorization: `Bearer ${opts.apiToken}` } },
+    );
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Cloudflare dispatch namespace script list failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+    const body = JSON.parse(text) as { result?: Array<{ id?: unknown }>; result_info?: { cursor?: unknown } };
+    const rows = body.result ?? [];
+    let added = 0;
+    for (const r of rows) {
+      if (typeof r.id !== 'string' || !r.id || seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r.id);
+      added += 1;
+    }
+    const next = typeof body.result_info?.cursor === 'string' ? body.result_info.cursor : '';
+    // Done on a short page, or one that adds nothing new (a cursor that does not advance).
+    if (rows.length < SCRIPT_PAGE || added === 0 || next === '' || next === cursor) return out;
+    cursor = next;
+  }
+  throw new Error(`Cloudflare dispatch namespace script list holds more than ${SCRIPT_PAGES_MAX} pages`);
+}
+
+/**
+ * {@link listDispatchScripts}, held to Cloudflare's own count of the namespace (`script_count`), read
+ * before and after the list. The list alone cannot tell its end from a page cut short, and a caller that
+ * acts on a name being ABSENT needs to know. Throws unless both counts are there, are over zero, and
+ * equal the names listed; an upload or a delete during the read is refused too, and asked again.
+ */
+export async function listAllDispatchScripts(opts: Parameters<typeof listDispatchScripts>[0]): Promise<string[]> {
+  const send = opts.fetch ?? ((input: string, init: { headers: Record<string, string> }) => fetch(input, init));
+  const counted = async (): Promise<number> => {
+    const res = await send(
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(opts.namespace)}`,
+      { headers: { authorization: `Bearer ${opts.apiToken}` } },
+    );
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Cloudflare dispatch namespace read failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+    const count = (JSON.parse(text) as { result?: { script_count?: unknown } | null }).result?.script_count;
+    if (typeof count !== 'number' || !(count > 0)) throw new Error('Cloudflare gave no script count for the dispatch namespace');
+    return count;
+  };
+  const before = await counted();
+  const names = await listDispatchScripts(opts);
+  const after = await counted();
+  if (names.length !== before || names.length !== after) {
+    throw new Error(`Cloudflare listed ${names.length} scripts and counted ${before} before and ${after} after: the list is not whole, or the namespace is changing`);
+  }
+  return names;
+}
 
 /**
  * The Cloudflare cost rollup's reader (#3316, #3311): one closed UTC day of the billed Workers and
@@ -2975,7 +3192,9 @@ type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
  * - `durableObjectsInvocationsAdaptiveGroups` per (namespace, script): requests, each RPC call and
  *   each alarm, with its 95% interval (sampled);
  * - `durableObjectsPeriodicGroups` per (namespace, object): rows read and written, storage write
- *   units, duration in GB-s (an aggregate, not a sample).
+ *   units, duration in GB-s (an aggregate, not a sample), and the name the object was created with,
+ *   which attributes a tenant's own object in a platform script (`object`). An object's id is
+ *   derived from its name, so asking for it adds no group.
  *
  * And, for a day Cloudflare still keeps container usage for (`CONTAINER_USAGE_RETENTION_DAYS`,
  * far fewer than the other datasets' 90), `containersUsageAdaptiveGroups` per (application,
@@ -3007,6 +3226,13 @@ export function createCloudflareUsageDayReader(opts: {
    * accepts (`Workers Observability Write` or `Observability Write`, per Cloudflare's API reference).
    */
   observabilityVolume?: boolean;
+  /**
+   * The dispatch namespace whose scripts are counted into each day (`dispatchScripts`) and, for a day
+   * read within `SCRIPT_COUNT_FRESH_DAYS` of now, listed per script (`scripts`, the per-tenant split,
+   * `wfp_script_days`). Unset: neither. The list is the namespace as it is now. A failed list leaves the
+   * day without them and never fails the day.
+   */
+  dispatchNamespace?: string;
 }): (day: string) => Promise<CloudflareUsageDay> {
   const now = opts.now ?? Date.now;
   const volumeOf = opts.observabilityVolume
@@ -3077,6 +3303,11 @@ export function createCloudflareUsageDayReader(opts: {
     throw new Error(`Cloudflare Durable Object namespace list holds more than ${NAMESPACE_PAGES_MAX} pages`);
   };
 
+  // The namespace's script names, once per reader.
+  let scriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
+  const listScripts = async (namespace: string): Promise<NonNullable<CloudflareUsageDay['scripts']>> =>
+    (await listDispatchScripts({ accountId: opts.accountId, apiToken: opts.apiToken, namespace, fetch: send })).map((script) => ({ script }));
+
   const num = (v: unknown): number => {
     const n = typeof v === 'number' ? v : Number(v);
     if (!Number.isFinite(n) || n < 0) throw new Error(`Cloudflare GraphQL Analytics answered a figure that is not a count: ${JSON.stringify(v)}`);
@@ -3111,7 +3342,7 @@ export function createCloudflareUsageDayReader(opts: {
     const objects = await pages(
       'durableObjectsPeriodicGroups',
       'objectId',
-      'sum { rowsRead rowsWritten storageWriteUnits duration } dimensions { namespaceId objectId }',
+      'sum { rowsRead rowsWritten storageWriteUnits duration } dimensions { namespaceId objectId name }',
       day,
     );
     // Cloudflare refuses a container read reaching further back than it keeps them, so an older
@@ -3132,11 +3363,21 @@ export function createCloudflareUsageDayReader(opts: {
     if (volume !== null && 'saturated' in volume) {
       console.error(JSON.stringify({ substrat: 'cost-rollup.observability-saturated', day }));
     }
+    const oldestScriptDay = new Date(now() - SCRIPT_COUNT_FRESH_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const scriptsNow = opts.dispatchNamespace
+      ? await (scriptList ??= listScripts(opts.dispatchNamespace)).catch((err: unknown) => {
+          scriptList = undefined;
+          console.warn('cost-rollup: the dispatch script list was not read:', err instanceof Error ? err.message : String(err));
+          return null;
+        })
+      : null;
+    const scripts = scriptsNow !== null && day >= oldestScriptDay ? scriptsNow : null;
     namespaces ??= listNamespaces().catch((err: unknown) => {
       // A failed list is not kept: the next day's read asks again.
       namespaces = undefined;
       throw err;
     });
+    const dispatchScripts = scriptsNow === null ? null : scriptsNow.length;
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
@@ -3153,6 +3394,7 @@ export function createCloudflareUsageDayReader(opts: {
       doObjects: objects.map((r) => ({
         namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
         objectId: String(at(r, 'dimensions', 'objectId') ?? ''),
+        ...(label(at(r, 'dimensions', 'name')) !== null ? { name: label(at(r, 'dimensions', 'name'))! } : {}),
         rowsRead: num(at(r, 'sum', 'rowsRead')),
         rowsWritten: num(at(r, 'sum', 'rowsWritten')),
         storageWriteUnits: num(at(r, 'sum', 'storageWriteUnits')),
@@ -3174,7 +3416,9 @@ export function createCloudflareUsageDayReader(opts: {
               txBytes: num(at(r, 'sum', 'txBytes')),
             })),
           }),
+      ...(scripts === null ? {} : { scripts }),
       ...(volume !== null && 'rows' in volume ? { observability: volume.rows } : {}),
+      ...(dispatchScripts !== null ? { dispatchScripts } : {}),
     });
   };
 }

@@ -1,5 +1,23 @@
 # @substrat-run/oidc-rp
 
+## 0.19.0
+
+### Minor Changes
+
+- 3bf4efa: `verifySessionEnvelope` says when a session was minted, and `peekSessionRef` reads which session a cookie claims to be. `verifyLogoutToken` refuses a token with no `jti`, a `typ` that is not a string, or an `iat` that is not a date.
+
+## 0.18.0
+
+### Minor Changes
+
+- 96a004a: `verifyLogoutToken` checks an issuer's back-channel logout token, and a session carries the issuer's session id as `issuerSid`. Existing sessions stay valid.
+
+## 0.17.0
+
+### Minor Changes
+
+- 5e96143: Signing in again within ten minutes of signing out asks the issuer which account to use (`prompt=select_account`), instead of letting a session further up sign the same person straight back in. Logout sets a `sb_signed_out` cookie the page can read.
+
 ## 0.16.0
 
 ### Minor Changes

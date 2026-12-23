@@ -432,5 +432,124 @@
         }
       }
     }
+  },
+  "uses": {
+    "@notes/notepad@1": {
+      "operations": {
+        "add": {
+          "input": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "author_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author_id",
+              "text",
+              "created_at"
+            ]
+          }
+        },
+        "itemNotes": {
+          "input": {
+            "type": "object",
+            "properties": {
+              "listId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "list_id": {
+                "type": "string"
+              },
+              "author_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "item_id",
+              "list_id",
+              "author_id",
+              "text",
+              "created_at"
+            ]
+          }
+        },
+        "list": {
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "author_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author_id",
+              "text",
+              "created_at"
+            ]
+          }
+        }
+      },
+      "as": "person",
+      "optional": true
+    }
   }
 }

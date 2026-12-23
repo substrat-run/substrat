@@ -39,7 +39,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
 - **Tenants** — `/tenants` (+ `/status`, `/reap`, `/identities`, `/entitlements`): the
   tenant registry, lifecycle, identity links, and per-tenant SKU grants.
 - **Scopes** — `/scopes`, `/tenants/:t/scopes/:s` and its lifecycle verbs (`configure`,
-  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`, `reap`), the
+  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`,
+  `migration-status`, `reap`), the
   read-only data window (`tables`, `tables/:table`, `query`, `export`, `health`, and the
   six event reads over it — `history`, one record's story; `facets`, the outbox narrowed,
   grouped and counted; `cause` and `effects`, one event walked backwards to what started it
@@ -49,7 +50,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   which the scope's outbox is replayed against for the process map — edge counts, instances
   per state, time in state, the longest stuck, the funnel; `operation-series`, a POST carrying
   `(entityType, operation)` pairs and a window of at most seven days, answered with the calls
-  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`. The table, query, health,
+  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`
+  (which answers `501` on a control plane that runs no app modules, the hosted one included,
+  because nothing records the migrations a hosted app has run). The table, query, health,
   denial and event reads (`tables`, `tables/:table`, `query`, `health`, `denials`,
   `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) run one ladder: resolve the
   scope record, then ask the app's own `/internal/*` route when one is bound and the
@@ -65,6 +68,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   that is the call that writes its access-log entry (the app supplies only the bytes
   when one is bound), and `migrations` is schema metadata, read from whichever side holds
   it with no access row at all.
+  `migration-status` asks the app for its journal, under a five second deadline, and compares it
+  with the migration list the running version was pushed with: `{ known: true, applied, total,
+  missing, versionId, version }`, or `{ known: false, reason }` with `no-deployment`,
+  `version-unnamed`, `no-migration-list`, `app-no-answer` or `app-refused`. A scope migrates on
+  its next use, so a missing entry is not by itself a failure, and a full count does not say the
+  scope is healthy. It runs no migration and stores nothing.
   Two routes are forwarded to the scope's own [app host](/reference/vertical-host)
   rather than answered from the directory: `GET …/owner-seat` reads whether the instance's
   owner seat has been claimed, and `POST …/owner-claim` mints the short-lived claim link
@@ -156,7 +165,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   entries: its pages, and the writes caught while it was taken. `POST
   /scopes/:s/backups/:capturedAt/restore` loads one back into the scope, entry by entry, and
   is what a reap's `backupRef` names. With `{ "sourceScopeId" }` it loads a backup of another
-  scope of the tenant instead, so a reaped scope's backup lands in a new scope. `GET /scopes/:s/backups/:capturedAt` returns the whole
+  scope of the tenant instead, so a reaped scope's backup lands in a new scope. Deleting a scope gives every backup of it an
+  `expiresAt` 30 days on, unless it already has a sooner one, and the list shows it; an operator's
+  retention window can delete a backup before that. `GET /scopes/:s/backups/:capturedAt` returns the whole
   dump only for a backup stored in one entry, and answers `413` for one stored in several. Then there is
   `/scopes/:s/subjects/:id/shred`, which redacts the spine payloads and destroys the sealing
   key in one audited, idempotent call — returning **a receipt the DSAR response is written
@@ -182,7 +193,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   the tenant pin: the pin resolves a bare name through the registry row, which a deleted slug no
   longer has. A bare name is read as a slug of its own, and one never registered answers with no
   periods. `501` on a control plane that keeps none.
-- **Roles**, **admin-log**, **ops-failures**, **meters** (`/meters/requests` is the daily request count per tenant, app and scope, kept from the router's sampled datapoints: every count is an estimate, and the answer names which days have been read; `/meters/days` is each tenant's scope and entitlement counts as the first scheduled pass of each day found them, kept, with the record of which days were taken; `/meters/scope-work`, staff only, is the rows each tenant's scope objects ran per UTC day, by origin and by what ran a declared schedule's work, the sweeper's pass on its fixed cadence or the scope's own due alarm, read live from Analytics Engine as estimates over at most 31 days, with each tenant's total and the fixed cadence's share of it; nothing is stored, so the window is what the dataset keeps, and it answers `501` on a control plane with no scope-work dataset named), **model-usage** (meter 3: the lines an app's model host raised as `model-usage` intents, listed and folded per tenant × model, each line priced at read time at the markup schedule's model-calls rate in force for its tenant on its day; `/model-usage/reconciliation` compares each closed UTC day of it with Cloudflare's AI Gateway and Workers AI analytics per tenant, scope and model, as matched, discrepancy, ledger-only or gateway-only, beside the calls nothing attributes), **platform-costs** (`/meters/platform-costs`, staff only: per tenant and per closed UTC day, the attributed Cloudflare cost at list price, the markup and the price side by side, each tenant's five costliest apps and its preview share, and the unattributed residual by why: `unmapped`, `platform`, `unknown`; `?days=` 1–92, default 30, ending `?until=`, default yesterday), **markup-schedule** (staff only: `GET` lists the schedule, the owner's seed beneath the rows staff added, all of it or what can price one `tenantId`; `POST` adds one dated row, a default or an override per tenant, billed dimension and live or preview kind, never editing one, refusing a row that takes effect before today, and recording it in the admin log), and **observability**
+- **Roles**, **admin-log**, **ops-failures**, **meters** (`/meters/requests` is the daily request count per tenant, app and scope, kept from the router's sampled datapoints: every count is an estimate, and the answer names which days have been read; `/meters/cloudflare-costs`, staff only, is the stored daily Cloudflare cost inputs row by row: a window larger than one page answers `truncated` with a `nextCursor`, which is passed back as `cursor` with the same filters until it is `null`, so no row is left behind the page cap; `/meters/days` is each tenant's scope and entitlement counts as the first scheduled pass of each day found them, kept, with the record of which days were taken; `/meters/scope-work`, staff only, is the rows each tenant's scope objects ran per UTC day, by origin and by what ran a declared schedule's work, the sweeper's pass on its fixed cadence or the scope's own due alarm, read live from Analytics Engine as estimates over at most 31 days, with each tenant's total and the fixed cadence's share of it; nothing is stored, so the window is what the dataset keeps, and it answers `501` on a control plane with no scope-work dataset named), **model-usage** (meter 3: the lines an app's model host raised as `model-usage` intents, listed and folded per tenant × model, each line priced at read time at the markup schedule's model-calls rate in force for its tenant on its day; `/model-usage/reconciliation` compares each closed UTC day of it with Cloudflare's AI Gateway and Workers AI analytics per tenant, scope and model, as matched, discrepancy, ledger-only or gateway-only, beside the calls nothing attributes), **platform-costs** (`/meters/platform-costs`, staff only: per tenant and per closed UTC day, the attributed Cloudflare cost at list price, the markup and the price side by side, each tenant's five costliest apps and its preview share, and the unattributed residual by why: `unmapped`, `platform`, `unknown`; `series` cuts each day again by billed dimension and by app, with the dispatch-namespace script cost per day, which the console's cost chart reads; `?days=` 1–92, default 30, ending `?until=`, default yesterday), **markup-schedule** (staff only: `GET` lists the schedule, the owner's seed beneath the rows staff added, all of it or what can price one `tenantId`; `POST` adds one dated row, a default or an override per tenant, billed dimension and live or preview kind, never editing one, refusing a row that takes effect before today, and recording it in the admin log), and **observability**
   (`/observability/logs`, `/observability/metrics`, `/observability/metrics-series` —
   staff-only, script-grain, and `/observability/tenant-metrics`,
   `/observability/tenant-metrics-series`, `/observability/tenant-logs` — the only
@@ -300,6 +311,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   per unit (a connection swept, skipped or failed, a schedule run, a freshness verdict).
   Staff read fleet-wide; a builder's tenant is forced from the principal, the
   `/ops-failures` posture exactly.
+- **Failing syncs** — `/failing-syncs`: the connections and schedules with no success for 24
+  hours while attempted, derived from the sweep record at read time. A tenant credential names its
+  tenant. `kind=connector` or `kind=schedule` reads that kind alone.
 - **Service refs** — `/service-refs`: what a Cloudflare service ref *means* — each owned
   app's serving script and per-version archive scripts, mapped to the signals stamp
   `{vertical, version}` plus the label beside it. A directory read, deliberately outside the
@@ -371,6 +385,25 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `PUT …/peer-bindings`), `no-master` and `no-version`. A `targetScopeId` that is not a live
   install of the master in the tenant is refused `409 conflict`, writing nothing. The tenant's
   own credential only; staff are refused 403.
+- **Contract bindings** — `POST /tenants/:t/scopes/:s/contract-bindings` (D-84, D-89): binds
+  each contract the app's running version uses to one live install that offers it with a
+  fitting shape, written as the scope's peer binding for that install's app and admin-logged.
+  The body names the admin's choice: `{ "host": … }` for a plugin, or `{ "uses": { contract:
+  scopeId } }` for an app; without one, a use binds only where a single install fits. A use
+  declared `optional` never refuses the call: where nothing fits, several do and none was
+  chosen, or its single candidate would contradict another use's install of the same app, a
+  row the app already holds (one whose install is gone included) or the install its people
+  come from, it is left unbound. Anything else the plan refuses, a choice it does not offer,
+  two installs of one app, or a row already held to another install is `409 conflict`, writing
+  nothing; a held row is changed on the peers panel (`PUT …/peer-bindings`). Answers
+  `{ "outcome": "no-uses" }`, or `bound` with each binding, its admin-log write (`null` where
+  the row was already current) and whether the offering install was `seated` now or is
+  `pending` for the sweep. The body may also carry `hostUses`, `[{ scopeId, contract }]`: the
+  other installs' optional uses the tenant's install review (`GET /tenants/:t/install-review`,
+  its `hostUses`) showed this install alone fitting. Each still so is bound as that install's
+  row, audited and removable on its peers panel; one that no longer is answered `left`; the
+  answer's `hostUses` gives each line's outcome. The tenant's own credential only. Staff backfill the rows of
+  installs made before this route with `POST /contract-bindings/backfill`, a dry run by default.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
   *mutations*, the K-24 access log staff *reads*, and this one the operations that were

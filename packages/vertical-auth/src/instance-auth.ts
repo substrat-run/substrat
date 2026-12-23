@@ -7,7 +7,9 @@ import {
   type DelegationChannel,
   type EnvVarSpec,
 } from '@substrat-run/contracts';
+import { SESSION_COOKIE, peekSessionRef, readCookie, type SessionRef } from '@substrat-run/oidc-rp';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
+import { identityEndedSessions, type EndedSessions } from './ended-sessions.js';
 import { oidcAuthProvider, type DelegationOption } from './oidc.js';
 import { oidcRpAuthProvider } from './oidc-rp-provider.js';
 import type { IdentityStub } from './identity-do.js';
@@ -95,13 +97,23 @@ export interface InstanceAuth {
  * `env.OIDC_ISSUER` is the same string for every tenant no matter what any of them saved.
  */
 export async function instanceAuthFor(opts: {
-  /** The tenant's identity DO stub. */
-  directory: Pick<IdentityStub, 'authWiring'>;
+  /**
+   * The tenant's identity DO stub. A stand-in that answers no `endedBy` keeps no record of ended
+   * sessions, and its instance takes no logout from the issuer.
+   */
+  directory: {
+    authWiring(scopeId: string, session?: SessionRef): Promise<{ config: Record<string, string>; sessionSecret: string; endedBy?: string[] }>;
+  } & Partial<Pick<IdentityStub, 'recordLogout' | 'sessionEndedBy'>>;
   scopeId: string;
   /** The vertical's declared env spec (`CALLOUT_ENV`, `TICKET0_ENV`, …). */
   envSpec: EnvVarSpec[];
   /** The worker's own environment — the binding layer under the delivered map. */
   env: Record<string, unknown>;
+  /**
+   * The request's headers, when this is for one. Whether its session has ended is then answered in
+   * the same hop; without them, a session that resolves costs one more to ask.
+   */
+  headers?: Headers;
   /** Accept delegated bearers from these actors (#1824) — see `InstanceDelegation`. */
   delegation?: InstanceDelegation;
   /** Keep each session's refresh token, to act for the person at a plugin (#3161) — see `OidcRpConfig.refreshStore`. */
@@ -109,7 +121,14 @@ export async function instanceAuthFor(opts: {
   /** `false`: keep nothing new, while logout still deletes a kept row — see `OidcRpConfig.keepRefreshTokens`. */
   keepRefreshTokens?: false;
 }): Promise<InstanceAuth> {
-  const wiring = await opts.directory.authWiring(opts.scopeId);
+  const { directory } = opts;
+  const session = opts.headers ? sessionClaimed(opts.headers) : null;
+  const wiring = await directory.authWiring(opts.scopeId, ...(session ? [session] : []));
+  const { recordLogout, sessionEndedBy } = directory;
+  const endedSessions =
+    wiring.endedBy && recordLogout && sessionEndedBy
+      ? identityEndedSessions(directory as Pick<IdentityStub, 'recordLogout' | 'sessionEndedBy'>, session ? { session, endedBy: wiring.endedBy } : undefined)
+      : undefined;
   const identity = parseAuthChoice(wiring.config[AUTH_CONFIG_KEY]);
   const settings = resolveScopedEnvSpec(opts.envSpec, opts.env, wiring.config).values;
   return {
@@ -127,11 +146,21 @@ export async function instanceAuthFor(opts: {
         ...(opts.delegation ? { delegation: resolveDelegation(opts.delegation, { identity, config: wiring.config }) } : {}),
         ...(opts.refreshStore ? { refreshStore: opts.refreshStore } : {}),
         ...(opts.keepRefreshTokens === false ? { keepRefreshTokens: false as const } : {}),
+        ...(endedSessions ? { endedSessions } : {}),
         platformBaseDomains: parsePlatformBaseDomains(
           typeof opts.env.PLATFORM_BASE_DOMAINS === 'string' ? opts.env.PLATFORM_BASE_DOMAINS : undefined,
         ),
       }),
   };
+}
+
+/** The session a request's cookie claims to be. A cookie that cannot be read claims none, and is refused where it is verified. */
+function sessionClaimed(headers: Headers): SessionRef | null {
+  try {
+    return peekSessionRef(readCookie(headers.get('cookie'), SESSION_COOKIE));
+  } catch {
+    return null;
+  }
 }
 
 /** What a delegation's actor list may be read from (#1824): this scope's delivered configuration. */
@@ -295,6 +324,8 @@ export function selectAuthProvider(opts: {
   refreshStore?: RefreshStore;
   /** `false`: keep nothing new, while logout still deletes a kept row (`OidcRpConfig.keepRefreshTokens`). */
   keepRefreshTokens?: false;
+  /** What the issuer has ended (`OidcRpConfig.endedSessions`). Applies to the delivered choice only, as above. */
+  endedSessions?: EndedSessions;
   platformBaseDomains?: readonly string[];
 }): AuthProvider {
   const { identity, settings } = opts;
@@ -322,6 +353,7 @@ export function selectAuthProvider(opts: {
       ...(opts.delegation ? { delegation: opts.delegation } : {}),
       ...(opts.refreshStore ? { refreshStore: opts.refreshStore } : {}),
       ...(opts.keepRefreshTokens === false ? { keepRefreshTokens: false as const } : {}),
+      ...(opts.endedSessions ? { endedSessions: opts.endedSessions } : {}),
       platformBaseDomains: opts.platformBaseDomains,
     });
   }

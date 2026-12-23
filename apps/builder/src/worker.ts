@@ -6,12 +6,7 @@
  * 1. OIDC (via @substrat-run/oidc-rp) + ACCESS: platform staff
  *    (`staff_actor` in the CP's auth D1, read-only here — builder-studio.md
  *    §1.1) or membership in ANY team (resolved by the identity-tenants lookup
- *    below). The studio is open to every team: the `builder` entitlement
- *    (builder-plane.md §7) used to gate it and is deliberately no longer read
- *    here — the console can still grant it, and per-team spending limits are
- *    what will narrow access next. Access follows the team, never a
- *    platform-side email list, and holding it grants nothing on the control
- *    plane. A per-member `builder:use` role is the planned narrowing (§15).
+ *    below). For non-staff the dashboard also checks current app-management access.
  * 2. Team membership (builder-studio.md §14): every studio URL and API call is
  *    scoped to a TEAM (= tenant, dashboard-teams.md), and each team gets its
  *    own BuilderAgent DO — `idFromName(tenantId)`, mirroring the per-tenant
@@ -38,7 +33,7 @@ import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
-import { acceptInterrupted, BUILD_ID_HEADER, interruptionOf, isBuildId, ulid } from './build-log.js';
+import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
 import { pruneLegacySnapshots } from './build-snapshots.js';
 import { BUILDER_TOOLCHAIN } from './toolchain-version.js';
 import { heldFilesAnswer } from './held-files.js';
@@ -62,6 +57,7 @@ import {
 } from './studio-preview.js';
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
+import { allowed, STUDIO_DENIED, type StudioAccessEnv } from './studio-access.js';
 import { studioPlaneClient, teamsFor, type Team } from './teams.js';
 import { scopeStudio, type ScopeStudioDeps } from './scope-studio.js';
 import { studioAgentName } from './scope-workspace.js';
@@ -72,9 +68,11 @@ import {
 	completeLogin,
 	FLOW_COOKIE,
 	FLOW_MAXAGE,
+	keepsSignedOutMarker,
 	mountOidcRoutes,
 	safePath,
 	SESSION_COOKIE,
+	SIGNED_OUT_COOKIE,
 	verifySession,
 	type OidcEnv,
 	type SessionUser,
@@ -109,7 +107,7 @@ export { Sandbox } from '@cloudflare/sandbox';
 // conversation (src/record.ts). The module list is src/studio.ts's.
 export const ScopeDO = defineScopeDO(STUDIO_MODULES, {});
 
-export interface Env extends OidcEnv, StaffEnv {
+export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv {
 	BUILDER_AGENT: DurableObjectNamespace;
 	/** The studio's own kernel scope (#646) — usage metering and the conversation record live here. */
 	SCOPE: DurableObjectNamespace;
@@ -259,10 +257,12 @@ app.all('/internal/*', async (c) => {
 	const acceptScopeBuild = c.req.method === 'POST' && path === '/internal/scope-builds';
 	const acceptBuild = acceptScopeBuild || (c.req.method === 'POST' && path === '/internal/builds');
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
-	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
+	const projectRepository = ['GET', 'PUT', 'POST'].includes(c.req.method) && path === '/internal/project-repository';
 	// D-94: the scope a workspace was for is reaped, so everything in it goes. Asked first whether anything runs there.
 	const reapedWorkspace = (c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/workspace';
-	if (path !== '/internal/build' && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// A waited-for build that keeps its place is published or ended (#4443).
+	const buildOver = c.req.method === 'POST' && path === '/internal/build-over';
+	if (path !== '/internal/build' && !buildOver && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
 	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
@@ -276,7 +276,8 @@ app.all('/internal/*', async (c) => {
 	const request = new Request(url, c.req.raw);
 	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {
-		const acceptId = ulid();
+		// The control plane's own id when the push's credential names the build (D-66), else a new one.
+		const acceptId = buildIdFrom(c.req.header(BUILD_ID_HEADER) ?? null);
 		request.headers.set(BUILD_ID_HEADER, acceptId);
 		try {
 			return await agent.fetch(request);
@@ -380,7 +381,11 @@ app.get('/api/auth/tenant/:tenantId/scope/:scopeId/login', async (c) => {
 		console.error('studio.tenant_sign_in.unavailable', { ...target, reason: reasonOf(error) });
 		return c.html(deniedPage('This place cannot sign in to the studio with its own sign-in.'), 404);
 	}
-	const { location, flow } = await beginLogin(tenantOidcEnv(c.env, held), origin, { returnTo: safePath(c.req.query('returnTo')) });
+	const { location, flow } = await beginLogin(tenantOidcEnv(c.env, held), origin, {
+		returnTo: safePath(c.req.query('returnTo')),
+		// Right after a sign-out the issuer is asked which account, as `/api/auth/login` does.
+		signedOut: getCookie(c, SIGNED_OUT_COOKIE) !== undefined,
+	});
 	setCookie(c, FLOW_COOKIE, flow, flowCookie(origin, FLOW_MAXAGE));
 	setCookie(c, TENANT_FLOW_COOKIE, await mintTenantFlow(c.env, target, flow), flowCookie(origin, TENANT_FLOW_MAXAGE));
 	return c.redirect(location);
@@ -401,6 +406,7 @@ app.get('/api/auth/callback', async (c, next) => {
 	const flow = getCookie(c, FLOW_COOKIE);
 	deleteCookie(c, FLOW_COOKIE, { path: '/' });
 	deleteCookie(c, TENANT_FLOW_COOKIE, { path: '/' });
+	if (getCookie(c, SIGNED_OUT_COOKIE) !== undefined && !keepsSignedOutMarker(url)) deleteCookie(c, SIGNED_OUT_COOKIE, { path: '/' });
 	let held: HeldSignIn | undefined;
 	try {
 		held = await heldSignInOf(c.env, target);
@@ -497,15 +503,20 @@ app.use('*', async (c, next) => {
 	}
 	const { staff, refused } = await staffAccessOf(c.env, user);
 	// Staff are decided by the one D1 read above — no directory walk on their
-	// asset requests. Only a non-staff user needs teams AT THE GATE (their access
-	// IS their memberships); the walk is deferred for staff until a route that
+	// asset requests. Only non-staff need teams at the gate; the walk is deferred for staff until a route that
 	// actually needs teams (usableTeams below).
 	let usable: Team[] | null = null;
 	if (!staff) {
-		usable = await teamsFor(c.env, user.id);
+		const memberships = await teamsFor(c.env, user.id);
+		usable = memberships;
+		// Filter the picker and page loads. Team API calls check just the addressed team below.
+		if (c.req.path === '/api/me' || c.req.header('accept')?.includes('text/html')) {
+			const verdicts = await Promise.all(memberships.map((t) => allowed(c.env, t.id, user.id)));
+			usable = memberships.filter((_, i) => verdicts[i]);
+		}
 		if (usable.length === 0) {
 			// Same split as the 401 above: a page for browsers, JSON for API callers.
-			const detail = deniedDetail(user, refused);
+			const detail = memberships.length ? STUDIO_DENIED : deniedDetail(user, refused);
 			if (c.req.header('accept')?.includes('text/html')) {
 				return c.html(deniedPage(detail), 403);
 			}
@@ -570,13 +581,17 @@ app.all('/api/*', async (c) => {
 	const teams = await usableTeams(c);
 	const team = teams.find((t) => t.id === selected);
 	if (!team) return refuse(403, `not a member of team '${selected}'`);
+	const user = c.get('user' as never) as SessionUser;
+	const staff = c.get('staff' as never) as boolean;
+	if (!staff && !(await allowed(c.env, team.id, user.id))) return refuse(403, STUDIO_DENIED);
 	const id = c.env.BUILDER_AGENT.idFromName(team.id);
 	const headers = new Headers(c.req.raw.headers);
 	headers.set(TENANT_HEADER, team.id);
 	headers.set('x-substrat-tenant-slug', team.slug);
 	// Who is acting, for the conversation record (record.ts). Always overwritten,
 	// so a browser cannot name somebody else.
-	headers.set('x-substrat-actor', (c.get('user' as never) as SessionUser).id);
+	headers.set('x-substrat-actor', user.id);
+	headers.set('x-substrat-studio-staff', staff ? '1' : '0');
 	headers.delete('x-service-token');
 	// Names a scope's own builder, which a team's request never is (scope-studio.ts).
 	headers.delete(BUILT_FOR_SCOPE_HEADER);

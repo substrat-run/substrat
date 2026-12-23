@@ -456,6 +456,8 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
   io: FirstPartyConnectionIo,
   connector: {
     bindings(state: FirstPartyConnectionState): Promise<readonly FirstPartyConnectionBinding[]>;
+    /** The pass's scopes nothing can land in (#4141): their bindings are not carried. */
+    inactiveScopes?: ReadonlySet<string>;
     /** The deployment's configuration, carried in each call. */
     config: Record<string, string>;
     serve(request: ConnectorScriptCallRequest, io: FirstPartyConnectionSweepIo): Promise<ConnectorCallResponse>;
@@ -464,7 +466,7 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
   },
 ): Promise<{ found: number; results: R[]; landed: string[]; failed: { scopeId: string; error: string }[] }> {
   const door = firstPartyConnectionDoor(host, id, provider, io);
-  const bindings = await connector.bindings(door.state);
+  const bindings = (await connector.bindings(door.state)).filter((b) => !connector.inactiveScopes?.has(b.binding.scopeId));
   const results: R[] = [];
   const landed: string[] = [];
   const failed: { scopeId: string; error: string }[] = [];
@@ -670,11 +672,14 @@ export async function sweepFirstPartyScopes<R = unknown>(
   connector: Omit<FirstPartyScopeSweeper, 'binding'> & {
     /** The scopes the connection's own records bind. */
     scopes(state: FirstPartyConnectionState): Promise<readonly string[]>;
+    /** The pass's scopes nothing can land in (#4141): passed by, unopened and unread. */
+    inactiveScopes?: ReadonlySet<string>;
     binding(state: FirstPartyConnectionState, scopeId: string): Promise<FirstPartyScopeBinding | null>;
   },
 ): Promise<{ found: number; results: R[]; failed: { scopeId: string; error: string }[] }> {
   const out: { found: number; results: R[]; failed: { scopeId: string; error: string }[] } = { found: 0, results: [], failed: [] };
   for (const scopeId of await connector.scopes(door.state)) {
+    if (connector.inactiveScopes?.has(scopeId)) continue;
     out.found += 1;
     try {
       const swept = await sweepFirstPartyScopeThrough(door, provider, scopeId, {

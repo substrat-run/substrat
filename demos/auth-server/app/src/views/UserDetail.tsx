@@ -456,6 +456,9 @@ function MergePanel({ userId, email, onChanged }: { userId: string; email: strin
 
 /* ---- where they are signed in ---- */
 
+const REVOKE_ALL_WARNING =
+  'End all of this person’s sessions here, and the access apps hold for them? Apps can get nothing new for them until they sign in again, which they can do at once. Your own apps on the platform are told to sign them out too; one that could not be told, and any other app, may stay open until its own session ends.';
+
 function SessionsPanel({ userId }: { userId: string }) {
   const [sessions, setSessions] = useState<AdminSession[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -491,15 +494,21 @@ function SessionsPanel({ userId }: { userId: string }) {
     <section className="panel">
       <div className="panel-head">
         <h2>Sessions</h2>
-        {sessions && sessions.length > 0 && (
-          <button className="btn danger" disabled={busy} onClick={() => act(() => revokeUserSessions(userId))}>
-            Revoke all
-          </button>
-        )}
+        {/* Offered with no session listed too: an app's access outlives the session it came from. */}
+        <button
+          className="btn danger"
+          disabled={busy}
+          onClick={() => {
+            if (!window.confirm(REVOKE_ALL_WARNING)) return;
+            void act(() => revokeUserSessions(userId));
+          }}
+        >
+          Revoke all sessions and app access
+        </button>
       </div>
       {err && <p className="error">{err}</p>}
       {sessions === null && !err && <p className="muted">Loading their sessions…</p>}
-      {sessions?.length === 0 && <p className="muted">Not signed in anywhere.</p>}
+      {sessions?.length === 0 && <p className="muted">Not signed in anywhere. Apps may still have access from an earlier sign-in.</p>}
       {sessions && sessions.length > 0 && (
         <table className="grid">
           <thead>

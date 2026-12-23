@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -195,6 +195,14 @@ describe("a store's own WooCommerce shop lands in that store alone (#3201)", () 
   afterEach(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads no shop for a scope nothing can land in (#4141)', async () => {
+    const connA = await connect(a, shopA);
+    const read = vi.fn(fetch);
+    const sweeper = keyedSweeper({ provider: 'woocommerce', serve: (request, io) => runWooCommerceCall(request, io) });
+    expect(await sweeper(host, connA, { fetch: read, of: { tenantId: t }, inactiveScopes: new Set([a]) })).toMatchObject({ found: 0, failed: [] });
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("delivers each store only its own shop's products and orders, and revoking one stops only that store's sync", async () => {

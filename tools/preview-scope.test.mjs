@@ -170,7 +170,7 @@ test('a closed PR is reaped when it was ever labelled preview, and when that can
 
 // Every PR starts the deploy workflows, so what keeps one cheap is in the files themselves.
 test('a pull request reaches the build queue or a secret only behind the judge', () => {
-  for (const file of ['.github/workflows/meridian-deploy.yml', '.github/workflows/start-deploy.yml', '.github/workflows/substrat-deploy.yml']) {
+  for (const file of ['.github/workflows/start-deploy.yml', '.github/workflows/substrat-deploy.yml']) {
     const [trigger, jobsText] = readFileSync(file, 'utf8').split('\njobs:\n');
     assert.doesNotMatch(trigger.slice(trigger.indexOf('\n  pull_request:\n')), /^\s+paths(-ignore)?:/m, `${file}: a paths filter restates the closure`);
     // [name, body without comments] per job.
@@ -204,9 +204,10 @@ test('inUpload agrees with the CLI snapshot of every deployed vertical', async (
   const members = listed.filter((m) => m.path !== root).map((m) => ({ name: m.name, dir: m.path.slice(root.length + 1) }));
   const manifestOf = (d) => JSON.parse(readFileSync(`${d}/package.json`, 'utf8'));
   const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256e6 }).split('\0').filter(Boolean);
-  for (const vertical of ['demos/meridian', 'demos/start', 'demos/ticket0']) {
+  for (const vertical of ['demos/start', 'demos/ticket0']) {
     await t.test(vertical, () => {
-      const uploaded = new Set(collectSourceSnapshot(vertical).files.map((f) => f.path));
+      // Only the paths are read, so every file is named by content: the whole tree has no size limit.
+      const uploaded = new Set(collectSourceSnapshot(vertical, { has: () => true }).files.map((f) => f.path));
       const dirs = closureDirs(vertical, members, manifestOf);
       const missed = [...uploaded].filter((p) => !inUpload(p, vertical, dirs));
       assert.deepEqual(missed, [], 'uploaded by the CLI, judged outside the closure');

@@ -110,6 +110,26 @@ describe('kindOf', () => {
       expect(kindOf(col)).toBeUndefined();
     }
   });
+
+  // Two KNOWN GAPS, pinned so they cannot go quiet (a removed demo's masked round trip held
+  // them until it went). Each `it.fails` turns red the day its gap is fixed: then make it an
+  // `it` and fold it into the case above that it belongs to.
+  //
+  // The absence engine keys its rows on an `EntityRef` stored as `subject_type` /
+  // `subject_id` plus `data_subject_id`. The free-text pattern matches `subject` (meant for
+  // an email's subject line), so all three become `[masked]` and a copy's ledger points at
+  // no one. Ids are not PII and must survive verbatim.
+  it.fails('leaves an engine ref stored as `subject_*` alone (`subject` heuristic gap)', () => {
+    for (const col of ['subject_type', 'subject_id', 'data_subject_id']) {
+      expect(kindOf(col)).toBeUndefined();
+    }
+  });
+
+  // A national identifier stored as `national_id` (a crypto-shred target in an HR schema)
+  // passes through verbatim: the heuristic names only `ssn` and `personnummer`.
+  it.fails('redacts a national id stored as `national_id` (heuristic gap)', () => {
+    expect(kindOf('national_id')).toBe('redact');
+  });
 });
 
 describe('a masked dump', () => {

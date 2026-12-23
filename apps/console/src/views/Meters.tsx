@@ -13,6 +13,8 @@ import type { TableColumn } from '../components';
 import { tenantTone } from '../lib/fleet';
 import type { Api } from '../lib/api';
 import { EXCLUSION_LABEL, gaugeView } from '../lib/storage';
+import { CostAnomalies } from './CostAnomalies';
+import { CostChart } from './CostChart';
 import { PlatformCosts } from './PlatformCosts';
 
 /**
@@ -268,6 +270,9 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
         />
       </div>
 
+      {/* #3316 — cost and billing per day, above the tables that hold the same figures. */}
+      <CostChart api={api} tenants={tenants} onOpenTenant={onOpenTenant} />
+
       {/* Meter 2 — entitlement flags ARE the SKUs (master-plan §9). */}
       <Card
         title="Per-engine licensing (meter 2)"
@@ -300,6 +305,9 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
 
       {/* #3316 — Cloudflare cost per tenant and day, with the markup and price beside it, and the residual. */}
       <PlatformCosts api={api} tenants={tenants} onOpenTenant={onOpenTenant} />
+
+      {/* #3316 — a Durable Object class's rows read and written per day, flagged against the day before. */}
+      <CostAnomalies api={api} />
 
       {/* Meter 1, per tenant — the base fee is per tenant AND per active scope. */}
       <Card

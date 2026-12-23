@@ -73,13 +73,13 @@ Field by field:
 | `events.exports` / `events.consumes[].from` | which events may leave this app, and which other app an import comes from | [cross-app delivery](/concepts/cross-vertical) |
 | `peers` | calling apps, their allowed operations and granted permissions | the peer door and provisioning ([peer permissions](/concepts/permissions#another-app-of-the-same-tenant-peers)) |
 | `liveTargets` | entity types a change feed may announce, and the read key for each | permission-checked [live updates](/concepts/reads#live-updates) |
-| `migrations` | journal location and `compatibleFrom` — the oldest schema this code tolerates (the skew window) | migration runner |
+| `migrations` | journal location and `compatibleFrom` — the oldest schema this code says it tolerates (the skew window) | review; nothing checks the code against `compatibleFrom` |
 | `attachmentTargets` | entity types that accept attachments (documents, comments), and which permission gates reading them | kernel attachment services |
 | `entityRelations` | parent edges (`workorder → facility`) that permission flows along | the [permission evaluator](/concepts/permissions) |
 | `entitlementKey` | the SKU flag that gates loading this module for a tenant | entitlements / billing |
 | `ownerGrants` | permissions a fresh install's owner holds on day one (marketplace install); scope-provisioning apps only | dashboard install, registry |
 | `entitlements` | the full entitlement set an install grants (own + composed); absent ⇒ derive from `entitlementKey` | entitlements, registry |
-| `provides` / `requires` | named capabilities this app offers (`oidc-issuer`) or delegates to — wired tenant-side via the connection store | capability wiring, registry |
+| `provides` / `requires` | named capabilities this app offers or delegates to, such as a connector (`scrive`), wired tenant-side via the connection store. The sign-in issuer is written in `package.json` as `substrat.offers` / `substrat.uses: ["@substrat/oidc-issuer@1"]`, which push carries here as `oidc-issuer`; writing `oidc-issuer` directly still works, with a warning | capability wiring, registry |
 | `envSpec` | declared environment variables (label, description, placeholder, `required`, `secret`) a deployment must provide | host/console config forms — carried on the registry (see below) |
 | `guards` | manifest-declared operation pre-conditions: a named predicate the kernel runs inside the operation's transaction, before the handler (a throw blocks it) | kernel |
 | `schedules` | recurring work — operations the platform invokes on every live scope of this app, on a cadence, under a system actor (a date-triggered business rule) | the platform sweep ([recurring work](#recurring-work-schedules)) |
@@ -288,7 +288,10 @@ Semantics:
   migrates when it wakes.
 - **Skew is a normal state.** With thousands of scopes, some will run the old schema for
   a window. `compatibleFrom` declares the oldest schema version the module's code
-  tolerates; a reconciliation sweep wakes stragglers before the window closes.
+  tolerates. It is a declaration only: nothing reads it, and no check refuses a
+  destructive migration shipped before the window has closed. Expand first and contract in
+  a later release; that is yours to hold. The platform does not record which scopes of a
+  hosted app have migrated, so nothing tells you that the window has closed either.
 - **Migrations are a human checkpoint.** They're deliberately plain SQL so review is
   review, not archaeology.
 

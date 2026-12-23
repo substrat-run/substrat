@@ -17,7 +17,7 @@ import {
   type TenantId,
   type Vertical,
 } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 /**
  * HARNESS ONLY — these mounts are this test's stand-in for the separate deployments an app
@@ -32,15 +32,14 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
  * is always a scope on its own deployment.
  *
  * What keeps that distinction from eroding is where these imports are declared, not this
- * comment: `demo-meridian` and `engine-absence` are **devDependencies**, which never reach
- * the worker bundle, and `test/no-embedded-verticals.test.ts` asserts both that they stay
- * there and that no worker source imports a `…/module` at all. So the harness may mount a
- * vertical; the privileged deployment may not.
+ * comment: `engine-absence` and `engine-protocol` stand in for an app's modules, and
+ * `engine-absence` is a **devDependency**, which never reaches the worker bundle;
+ * `test/no-embedded-verticals.test.ts` asserts that it stays there and that no worker source
+ * imports a `…/module` at all. So the harness may mount an app's modules; the privileged
+ * deployment may not.
  */
 import { protocolModule, PROTOCOL_PERM } from '@substrat-run/engine-protocol';
-import { absenceModule } from '@substrat-run/engine-absence';
-import { meridianModule } from '@substrat-run/demo-meridian/module';
-import { HR_PERM } from '@substrat-run/demo-meridian/manifest';
+import { absenceModule, PERM as ABSENCE_PERM } from '@substrat-run/engine-absence';
 import {
   MODULES,
   provisionDashboard,
@@ -88,7 +87,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     for (const m of MODULES) host.registerModule(m); // the dashboard vertical
     // The verticals an app can run, registered in-process so this host can stand in
     // for their separate deployments. Test-only: see the harness note above.
-    for (const m of [protocolModule, absenceModule, meridianModule]) {
+    for (const m of [protocolModule, absenceModule]) {
       host.registerModule(m);
     }
     staff = platformActorId.parse(ulid());
@@ -360,7 +359,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const extScope = scopeId.parse(ulid());
     const ext = await createApp(host, {
       node: acme, appScopeId: extScope, verticalSlug: 'meridian', name: 'People',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
       controlPlane: happyCp(),
       appAuth: { source: 'external', issuer: 'https://auth.example.com', clientId: 'cid', clientSecret: 'cs' },
     });
@@ -383,7 +382,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const registrations: Array<{ issuer: string; appName: string; redirectUri: string }> = [];
     const srv = await createApp(host, {
       node: acme, appScopeId: asScope, verticalSlug: 'meridian', name: 'People Two',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
       controlPlane: happyCp(),
       appAuth: { source: 'auth-server', issuer: 'https://auth-acme.global.substrat.run' },
       registerOidcClient: async (issuer, input) => {
@@ -416,7 +415,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       const before = configured.length;
       const typed = await createApp(host, {
         node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: `Typed ${marker || 'outside'}`,
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: happyCp(),
         appAuth: { source: 'external', issuer, clientId: 'cid' },
         teamIssuers,
@@ -433,7 +432,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await expect(
       createApp(host, {
         node: acme, appScopeId: failScope, verticalSlug: 'meridian', name: 'Broken Auth',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: failingDelivery as unknown as Parameters<typeof createApp>[1]['controlPlane'],
         appAuth: { source: 'external', issuer: 'https://auth.example.com', clientId: 'cid' },
       }),
@@ -480,7 +479,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const install = (appScopeId: string, controlPlane: Parameters<typeof createApp>[1]['controlPlane'], auth: Parameters<typeof createApp>[1]['appAuth']) =>
       createApp(host, {
         node: acme, appScopeId: scopeId.parse(appScopeId), verticalSlug: 'meridian', name: `App ${appScopeId.slice(-4)}`,
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane, appAuth: auth,
         registerOidcClient: async () => ({ clientId: 'minted-id', clientSecret: 'minted-secret' }),
       });
@@ -533,7 +532,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const appScopeId = scopeId.parse(ulid());
     await createApp(host, {
       node: acme, appScopeId, verticalSlug: 'meridian', name: 'People',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
     });
     const configured: Array<{ scopeId: string; entries: Array<{ key: string; value: string }> }> = [];
     const archived: string[] = [];
@@ -569,7 +568,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const second = scopeId.parse(ulid());
     await createApp(host, {
       node: acme, appScopeId: second, verticalSlug: 'meridian', name: 'People Two',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
     });
     await expect(
       deprovisionApp(host, { node: acme, appScopeId: second, controlPlane: cp(true), mcpIssuerScopeId: issuerScope }),
@@ -600,7 +599,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
 
     const app = await createApp(host, {
       node: acme, appScopeId: appScope, verticalSlug: 'meridian', name: 'Issuer',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
       controlPlane: cp,
       appConfig: [
         { key: 'ADMIN_EMAIL', value: 'ops@acme.com', secret: false },
@@ -662,7 +661,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       const { cp, calls } = planeAnswering(acme.tenantId, async () => ({ ownerAddressReserved: true }));
       const app = await createApp(host, {
         node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: 'Reserved',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: cp, ownerEmail: 'installer@acme.com',
       });
       expect(calls).toEqual([{ ownerEmail: 'installer@acme.com' }]);
@@ -676,7 +675,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       );
       const app = await createApp(host, {
         node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: 'Window',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: cp, ownerEmail: 'installer@acme.com',
       });
       expect(calls).toEqual([{ ownerEmail: 'installer@acme.com' }, {}]);
@@ -686,7 +685,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       await expect(
         createApp(host, {
           node: acme, appScopeId: scopeId.parse(ulid()), verticalSlug: 'meridian', name: 'Refused',
-          appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+          appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
           controlPlane: refused.cp, ownerEmail: 'installer@acme.com',
         }),
       ).rejects.toThrow('secrets differ');
@@ -704,7 +703,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await expect(
       createApp(host, {
         node: acme, appScopeId: appScope, verticalSlug: 'meridian', name: 'Broken',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: failingCp,
         appConfig: [{ key: 'ADMIN_EMAIL', value: 'ops@acme.com', secret: false }],
       }),
@@ -777,7 +776,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const wakingScope = scopeId.parse(ulid());
     const app = await createApp(host, {
       node: acme, appScopeId: wakingScope, verticalSlug: 'meridian', name: 'Waking',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
       controlPlane: cpWith(() => (++attempts < 3 ? coldStart() : Promise.resolve())),
       appAuth, configureRetryDelaysMs: [0, 0],
     });
@@ -790,7 +789,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await expect(
       createApp(host, {
         node: acme, appScopeId: deadScope, verticalSlug: 'meridian', name: 'Dead',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: cpWith(coldStart), appAuth, configureRetryDelaysMs: [0],
       }),
     ).rejects.toThrow(/deployment did not answer .*Worker threw exception.*install it again/s);
@@ -805,7 +804,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await expect(
       createApp(host, {
         node: acme, appScopeId: refusedScope, verticalSlug: 'meridian', name: 'Refused',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: cpWith(() => {
           refusals++;
           return Promise.reject(new ControlPlaneError(501, 'no live-config support'));
@@ -833,7 +832,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const appScope = scopeId.parse(ulid());
     await createApp(host, {
       node: acme, appScopeId: appScope, verticalSlug: 'meridian', name: 'People',
-      appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
       controlPlane: cp,
       appAuth: { source: 'external', issuer: 'https://auth.example.com', clientId: 'cid', clientSecret: 'super-secret' },
     });
@@ -882,7 +881,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await expect(
       createApp(host, {
         node: acme, appScopeId: failScope, verticalSlug: 'meridian', name: 'CRM',
-        appEntitlements: ['meridian'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: cp,
         appAuth: { source: 'external', issuer: 'https://auth.example.com', clientId: 'cid' },
       }),
@@ -894,6 +893,63 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(detail).toContain('no live-config support');
     expect(detail).toContain('Builtin');
     expect(detail).toContain('/internal/configure');
+  });
+
+  it.each(['auth-server', 'acme/auth-server'])('keeps %s settings sealed through retry and resume until confirmed', async (verticalSlug) => {
+    const node = await bootstrap('issuer-retry');
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    const scope = scopeId.parse(ulid());
+    const installBox = webCryptoSecretBox('test', crypto.getRandomValues(new Uint8Array(32)));
+    const config = { ADMIN_EMAIL: 'admin@acme.test', ADMIN_PASSWORD: 'initial-credentials', ALLOW_SIGNUP: 'true' };
+    const seen: unknown[] = [];
+    const cp = {
+      tenantId: node.tenantId,
+      ensureTenant: async () => {}, grantEntitlement: async () => {}, provisionScope: async () => {},
+      assertNothingBoundTo: async () => {}, activateScope: async () => {}, listChannels: async () => [],
+      bindHostname: async () => {}, setHostnameStatus: async () => {},
+      provisionInstance: async (_slug: string, input: { config: unknown }) => {
+        seen.push(input.config);
+        if (seen.length === 4 || seen.length === 7) return {};
+        return { result: { administratorReady: [1, 5].includes(seen.length) ? 'false' : 'true' } };
+      },
+    } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const common = { node, verticalSlug, issuer: true, name: 'Issuer', controlPlane: cp, installBox };
+    await expect(createApp(host, { ...common, appScopeId: scope,
+      appConfig: Object.entries(config).map(([key, value]) => ({ key, value, secret: key === 'ADMIN_PASSWORD' })),
+    })).rejects.toThrow('did not confirm');
+    expect((await allApps(dash))[0]?.status).toBe('failed');
+    const pending = (appScopeId: string) => dash.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+    const { sealed } = await pending(scope);
+    expect(sealed).toBeTruthy();
+    expect(sealed).not.toContain(config.ADMIN_PASSWORD);
+    expect((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: scope })).map((entry) => entry.key)).toEqual(['ADMIN_EMAIL', 'ALLOW_SIGNUP']);
+    await dash.invoke('dashboard/set-app-env', {
+      appScopeId: scope, modelKeys: [], entries: [{ key: 'ALLOW_SIGNUP', value: 'false' }],
+    });
+    const fresh = scopeId.parse(ulid());
+    expect((await retryApp(host, { ...common, failedScopeId: scope, newScopeId: fresh })).status).toBe('active');
+    expect((await pending(scope)).sealed).toBeNull();
+    expect((await pending(fresh)).sealed).toBeNull();
+
+    const stuck = scopeId.parse(ulid());
+    const saved = JSON.parse(await installBox.open(JSON.parse(sealed!)));
+    const sealedInstall = JSON.stringify(await installBox.seal(JSON.stringify({ ...saved, scope: stuck })));
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug, name: common.name, sealedInstall });
+    expect((await resumeApp(host, { ...common, appScopeId: stuck })).status).toBe('active');
+    expect((await pending(stuck)).sealed).toBeNull();
+    expect(seen).toEqual([config, { ...config, ALLOW_SIGNUP: 'false' }, undefined]);
+
+    const older = scopeId.parse(ulid());
+    await expect(createApp(host, { ...common, appScopeId: older,
+      appConfig: Object.entries(config).map(([key, value]) => ({ key, value, secret: key === 'ADMIN_PASSWORD' })),
+    })).rejects.toThrow('Update the issuer');
+    expect((await allApps(dash)).find((a) => a.app_scope_id === older)?.status).toBe('provisioning');
+    await dash.invoke('dashboard/delete-app-env', { appScopeId: older, key: 'ALLOW_SIGNUP' });
+    expect((await resumeApp(host, { ...common, appScopeId: older })).status).toBe('active');
+    expect(seen.slice(3)).toEqual([config, undefined, { ADMIN_EMAIL: config.ADMIN_EMAIL, ADMIN_PASSWORD: config.ADMIN_PASSWORD }]);
+
+    const unrelated = scopeId.parse(ulid());
+    expect((await createApp(host, { ...common, issuer: false, verticalSlug: 'other/auth-server', appScopeId: unrelated })).status).toBe('active');
   });
 
   it('retrying a failed app tears down the failed attempt and provisions a fresh, active one', async () => {
@@ -910,8 +966,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
         appScopeId: failScopeId,
         verticalSlug: 'meridian',
         name: 'People',
-        appEntitlements: ['meridian', 'protocol'],
-        appOwnerGrants: [HR_PERM.absenceConfigure] as PermissionKey[],
+        appEntitlements: ['absence', 'protocol'],
+        appOwnerGrants: [ABSENCE_PERM.configure] as PermissionKey[],
         controlPlane: failingCp,
       }),
     ).rejects.toThrow('boom');
@@ -925,8 +981,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       newScopeId: scopeId.parse(ulid()),
       verticalSlug: 'meridian',
       name: 'People',
-      appEntitlements: ['meridian', 'protocol'],
-      appOwnerGrants: [HR_PERM.absenceConfigure, HR_PERM.absenceRead, HR_PERM.employeeManage] as PermissionKey[],
+      appEntitlements: ['absence', 'protocol'],
+      appOwnerGrants: [ABSENCE_PERM.configure, ABSENCE_PERM.read, ABSENCE_PERM.approve] as PermissionKey[],
     });
     expect(retried.status).toBe('active');
     expect(retried.vertical_slug).toBe('meridian');
@@ -937,11 +993,11 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(apps[0]!.app_scope_id).toBe(retried.app_scope_id);
     expect(apps[0]!.status).toBe('active');
 
-    // ...and the fresh scope is LIVE — a real HR op resolves for the owner.
+    // ...and the fresh scope is LIVE — a real app op resolves for the owner.
     const appScope = await host.getScope(acme.principal, acme.tenantId, scopeId.parse(retried.app_scope_id));
-    await appScope.invoke('hr/define-leave-type', { key: 'vacation', label: 'Vacation', kind: 'vacation', annualDays: '25' });
-    // `hr/list-leave-types` pages (#811/#891): the kernel-side shape is `Page<T>`.
-    expect((await appScope.invoke<Page<unknown>>('hr/list-leave-types', {})).entries).toHaveLength(1);
+    await appScope.invoke('absence/configure-leave-type', { key: 'vacation' });
+    // `absence/list-leave-types` pages (#811/#891): the kernel-side shape is `Page<T>`.
+    expect((await appScope.invoke<Page<unknown>>('absence/list-leave-types', {})).entries).toHaveLength(1);
   });
 
   it('records the install as durable steps (#424): each stage done, in sequence order', async () => {
@@ -999,7 +1055,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       const asked: Array<[string, string | undefined]> = [];
       const app = await createApp(host, {
         node: acme, appScopeId, verticalSlug: 'meridian', name: `People ${appScopeId}`,
-        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(binding, asked),
+        appEntitlements: ['absence'], appOwnerGrants: [], controlPlane: stubCp(binding, asked),
         ...(chosen ? { peopleMaster: chosen } : {}),
       });
       expect(app.status).toBe('active');
@@ -1016,7 +1072,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck' });
     const asked: Array<[string, string | undefined]> = [];
     const resumed = await resumeApp(host, {
-      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck', appEntitlements: ['meridian'],
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck', appEntitlements: ['absence'],
       appOwnerGrants: [], controlPlane: stubCp({ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, asked),
       peopleMaster: master,
     });
@@ -1065,7 +1121,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       const asked: Array<[string, unknown]> = [];
       const app = await createApp(host, {
         node: acme, appScopeId, verticalSlug: 'meridian', name: `Contracts ${appScopeId}`,
-        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(answer, asked),
+        appEntitlements: ['absence'], appOwnerGrants: [], controlPlane: stubCp(answer, asked),
         ...(choice ? { contracts: choice } : {}),
       });
       expect(app.status).toBe('active');
@@ -1082,7 +1138,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck' });
     const asked: Array<[string, unknown]> = [];
     const resumed = await resumeApp(host, {
-      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck', appEntitlements: ['meridian'],
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck', appEntitlements: ['absence'],
       appOwnerGrants: [], controlPlane: stubCp(bound, asked), contracts: { host: offering },
     });
     expect(resumed.status).toBe('active');
@@ -1407,7 +1463,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect((await appScope.invoke<Page<unknown>>('protocol/list-templates', {})).entries).toHaveLength(1);
   });
 
-  it('an owner installs Meridian from the catalog — a live HR scope the owner can set up from empty', async () => {
+  it('an owner installs an app from the catalog — a live scope the owner can set up from empty', async () => {
     const acme = await bootstrap('acme-hr');
     const appScopeId = scopeId.parse(ulid());
 
@@ -1416,36 +1472,38 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       appScopeId,
       verticalSlug: 'meridian',
       name: 'People',
-      // Meridian's SKU is the HR domain module + protocol (onboarding).
-      appEntitlements: ['meridian', 'protocol'],
-      // The hr-admin subset the fresh-instance owner needs to set the org up.
-      appOwnerGrants: [HR_PERM.absenceConfigure, HR_PERM.employeeManage, HR_PERM.absenceRead] as PermissionKey[],
+      // The app's SKU: the absence engine + protocol (onboarding).
+      appEntitlements: ['absence', 'protocol'],
+      // The admin subset the fresh-instance owner needs to set the org up.
+      appOwnerGrants: [ABSENCE_PERM.configure, ABSENCE_PERM.approve, ABSENCE_PERM.read] as PermissionKey[],
     });
     expect(app.status).toBe('active');
     expect(app.vertical_slug).toBe('meridian');
     expect(app.hostname).toBe('people.global.substrat.run');
     expect(await scopeIds(acme.tenantId)).toContain(appScopeId);
 
-    // It's a LIVE scope running the Meridian bundle, EMPTY on install (no seed). The
-    // owner sets it up from zero: define a leave type, then create the first employee —
+    // It's a LIVE scope running the app's modules, EMPTY on install (no seed). The owner
+    // sets it up from zero: define a leave type, then record the first entry against it —
     // the first-run path a freshly-installed instance offers.
     const appScope = await host.getScope(acme.principal, acme.tenantId, appScopeId);
-    await appScope.invoke('hr/define-leave-type', { key: 'vacation', label: 'Vacation', kind: 'vacation', annualDays: '25' });
-    // `hr/list-leave-types` pages (#811/#891): the kernel-side shape is `Page<T>`.
-    expect((await appScope.invoke<Page<unknown>>('hr/list-leave-types', {})).entries).toHaveLength(1);
-    const employee = await appScope.invoke<{ id: string }>('hr/create-employee', { number: 'E-001', name: 'Alex Meridian' });
-    expect(employee.id).toBeTruthy();
-    expect((await appScope.invoke<Page<unknown>>('hr/roster', {})).entries).toHaveLength(1);
+    await appScope.invoke('absence/configure-leave-type', { key: 'vacation' });
+    // `absence/list-leave-types` pages (#811/#891): the kernel-side shape is `Page<T>`.
+    expect((await appScope.invoke<Page<unknown>>('absence/list-leave-types', {})).entries).toHaveLength(1);
+    const employee = ulid();
+    await appScope.invoke('absence/record-entry', {
+      subject: { ref: { entityType: 'employee', entityId: employee }, dataSubjectId: employee },
+      leaveTypeKey: 'vacation', entryKind: 'accrual', delta: '25', effectiveDate: '2026-01-01',
+    });
 
     // The Data tab reads THIS app's own database (§5.4 admin-query RPC). After the
-    // writes above, its tables are live: Meridian's own tables carry rows and the
+    // writes above, its tables are live: the app's own tables carry rows and the
     // `_substrat_*` spine is present and flagged system. This is the exact path the
     // dashboard's /api/teams/:teamId/apps/:scopeId/tables route drives (host.admin, STAFF actor).
     const tables = await host.admin.listScopeTables(staff, acme.tenantId, appScopeId);
     expect(tables.length).toBeGreaterThan(0);
     expect(tables.some((t) => t.name.startsWith('_substrat') && t.system)).toBe(true);
     expect(tables.some((t) => !t.system && t.rowCount > 0)).toBe(true);
-    // A row-bearing Meridian table pages back with columns + positional rows.
+    // A row-bearing app table pages back with columns + positional rows.
     const populated = tables.find((t) => !t.system && t.rowCount > 0)!;
     const page = await host.admin.readScopeTable(staff, acme.tenantId, appScopeId, {
       table: populated.name,
@@ -1492,8 +1550,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       appScopeId,
       verticalSlug: 'meridian',
       name: 'Acme',
-      appEntitlements: ['meridian', 'protocol'],
-      appOwnerGrants: [HR_PERM.employeeManage] as PermissionKey[],
+      appEntitlements: ['absence', 'protocol'],
+      appOwnerGrants: [ABSENCE_PERM.approve] as PermissionKey[],
     });
     expect(app.status).toBe('active');
     // The clean hostname fronts the primary `app` surface, exactly as before.
@@ -1541,7 +1599,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await expect(
       createApp(host, {
         node: acme, appScopeId: failScope, verticalSlug: 'meridian', name: 'HR',
-        appEntitlements: ['meridian', 'protocol'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+        appEntitlements: ['absence', 'protocol'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
         controlPlane: failingCp,
       }),
     ).rejects.toThrow('no deployment is bound');
@@ -1573,7 +1631,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const appScopeId = scopeId.parse(ulid());
     await createApp(host, {
       node: acme, appScopeId, verticalSlug: 'meridian', name: 'People',
-      appEntitlements: ['meridian', 'protocol'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence', 'protocol'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
     });
     await host.admin.bindScopeVersion(staff, acme.tenantId, appScopeId, v9);
     expect((await host.admin.getScopeRecord(staff, acme.tenantId, appScopeId))?.verticalVersionId).toBe(v9);
@@ -1616,7 +1674,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const appScopeId = scopeId.parse(ulid());
     await createApp(host, {
       node: acme, appScopeId, verticalSlug: 'meridian', name: 'People',
-      appEntitlements: ['meridian', 'protocol'], appOwnerGrants: [HR_PERM.absenceRead] as PermissionKey[],
+      appEntitlements: ['absence', 'protocol'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
     });
     await host.admin.bindScopeVersion(staff, acme.tenantId, appScopeId, exporting);
     const deskScope = scopeId.parse(ulid());
@@ -1774,6 +1832,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
   /** The reads of a tenant's narrowed control plane, answered by the real directory in `host`. */
   const planeOf = (tenant: TenantId) =>
     ({
+      deploymentSnapshots: async () => null,
       listVerticals: async () => (await host.admin.listVerticals(staff)).filter((v) => v.ownerTenant === tenant),
       listVersions: (slug: string) => host.admin.listVersions(staff, slug),
       listChannels: (slug: string) => host.admin.listChannels(staff, slug),

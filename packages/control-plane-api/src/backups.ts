@@ -30,6 +30,7 @@
  * is why the export route's masking default does not apply here.
  */
 
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type {
   DirectoryBackup,
   DirectoryCopyByReference,
@@ -119,13 +120,63 @@ export interface ScopeBackupStore {
   /**
    * `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`).
    * `expiresAt` (K-79): when the store deletes this copy, filed before its first entry is stored, so
-   * even a copy that never finished goes then. Without it the copy is kept.
+   * even a copy that never finished goes then. Without it the copy is kept while its scope lives.
    */
   begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string }): ScopeBackupWriter;
   /** Every backup held for one scope, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
   /** One backup, by its capture time. Null when no such copy is held. */
   get(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<StoredScopeBackup | null>;
+  /**
+   * Give every copy held for one scope an end (K-84): the scope is being deleted, and no copy of it is
+   * kept for good. It reaches a copy that never finished too. A copy whose own end is sooner keeps it,
+   * so a delete that is retried moves none of them. Throws when any end could not be filed.
+   */
+  endAll(input: { tenantId: string; scopeId: string; expiresAt: string }): Promise<void>;
+}
+
+/** How long the copies of a deleted scope are kept (K-84): the 30 days a promote's safety copy gets (K-79). */
+export const DELETED_SCOPE_BACKUP_TTL_MS = 30 * 86_400_000;
+
+/**
+ * End the copies of a scope that is gone, or going (K-84). Nothing without a store.
+ */
+export async function endBackupsOfDeletedScope(
+  store: Pick<ScopeBackupStore, 'endAll'> | undefined,
+  tenantId: string,
+  scopeId: string,
+  expiresAt = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString(),
+): Promise<void> {
+  await store?.endAll({ tenantId, scopeId, expiresAt });
+}
+
+/**
+ * Take a scope out of the directory with its copies ended (K-84). Every path that ends a scope does it
+ * here, once the deployment holding the scope's storage has wiped it. (A co-located host wipes inside
+ * `remove`, so there a wipe that fails leaves the ends filed, and the delete is to be asked for again.)
+ *
+ * The ends are filed on both sides of `remove`. Before: a bucket that fails leaves the scope there to
+ * be asked for again. After: a backup taken meanwhile may have been stored since the first pass, and
+ * have found the scope still there when it looked. One stored after `remove` finds it gone, and
+ * ends itself. The scope is gone by then, so a second pass that fails says that the delete took effect.
+ */
+export async function removeScopeEndingBackups<T>(
+  store: Pick<ScopeBackupStore, 'endAll'> | undefined,
+  tenantId: string,
+  scopeId: string,
+  remove: () => Promise<T>,
+): Promise<T> {
+  const expiresAt = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString();
+  await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt);
+  const removed = await remove();
+  await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt).catch((e: unknown) => {
+    throw new ControlPlaneError(
+      502,
+      `scope ${scopeId} was deleted, but a backup stored during the delete may have been left without an end ` +
+        `(${e instanceof Error ? e.message : String(e)}). Do not delete it again: ask for a backup of it, which is refused and files the end`,
+    );
+  });
+  return removed;
 }
 
 /**

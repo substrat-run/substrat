@@ -1,5 +1,17 @@
 # @substrat-run/connector-scrive
 
+## 0.24.1
+
+### Patch Changes
+
+- 278aeee: A connector sweep no longer reads a provider for an app that is archived or otherwise not active; it starts again by itself once the app is active.
+
+## 0.24.0
+
+### Minor Changes
+
+- 2149658: A failed `reconcile` answers its status and who refused, as every other Scrive call does, instead of throwing. `runScriveCall` and `scriveReturnCalls` no longer take `rethrow`.
+
 ## 0.23.0
 
 ### Minor Changes

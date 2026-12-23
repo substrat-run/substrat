@@ -17,8 +17,10 @@ import {
   type RouteTarget,
 } from '@substrat-run/contracts';
 import {
+  peerCallKvKey,
   readModelPeerCallLookup,
   readModelPeerCallRead,
+  PERSON_PEER_MEMORY_TTL_MS,
   readModelRouteRead,
   readModelRouteReader,
   type PeerCallKey,
@@ -396,7 +398,8 @@ export interface PeerCallTargetRowLike {
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
   };
-  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
+  /** `master-unbound` (K-63): the target is the caller's people master, not bound as one (`readPeerCallTarget`). */
+  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
   count: number;
   target: {
     scope_id: string;
@@ -420,6 +423,8 @@ export interface PeerCallTargetRowLike {
   asks?: 'person';
   /** D-96: the registry says one owner holds the caller's app and the target's. A directory from before never says it. */
   oneOwner?: true;
+  /** D-96: the publisher found the caller in the target's people binding. */
+  boundHost?: true;
 }
 
 /**
@@ -470,6 +475,7 @@ export type PeerCallDecision =
        * the call, never from the caller; absent, such a call to an app that owns its people reads.
        */
       oneOwner?: true;
+      boundHost?: true;
     }
   | {
       /**
@@ -513,7 +519,7 @@ export interface PeerReadModelOptions {
   /** Module-scope, shared across requests: it holds plain data only. */
   cache: RouteMemoryCache;
   mode: Exclude<RouteReadModelMode, 'off'>;
-  /** `compare` runs its read model half here, off the call's path. */
+  /** `compare` checks the read model here. A person's cold miss asks for publication here. */
   waitUntil?: (promise: Promise<unknown>) => void;
   /** `compare`'s report of each comparison, agreements included. Defaults to one JSON log line. */
   report?: (comparison: PeerReadModelComparison) => void;
@@ -640,7 +646,7 @@ export function createPeerCallResolver(
    * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
    */
   opts?: { recorded?: boolean },
-): (caller: PeerCaller, target: string, scopeId?: string) => Promise<PeerCallDecision> {
+): (caller: PeerCaller, target: string, scopeId?: string, personCall?: boolean) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
   // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
   const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string }): Promise<PeerCallTargetRowLike> => {
@@ -657,7 +663,8 @@ export function createPeerCallResolver(
     });
   };
   const read = peerCallRead(directory, readModel);
-  return async (caller, target, scopeId) => {
+  const readPerson = readModel && readModelPeerCallLookup({ ...readModel, memoryTtlMs: PERSON_PEER_MEMORY_TTL_MS }, 'person:');
+  return async (caller, target, scopeId, personCall) => {
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
@@ -669,6 +676,34 @@ export function createPeerCallResolver(
       };
     }
     const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
+    // D-96: only published routing facts can authorize a person call. Keep their short memory
+    // lifetime separate from the regular peer cache, which can also contain directory answers.
+    if (personCall === true) {
+      const missKey = `person-miss:${peerCallKvKey(key)}`;
+      const now = readModel?.now ?? Date.now;
+      const answer = readModel?.cache.get(missKey, now()) ? undefined : await readPerson?.(key).catch(() => undefined);
+      if (!answer || answer.row === 'miss') {
+        if (answer?.row === 'miss' && readModel) {
+          // Recheck after the KV read so concurrent misses schedule at most one publication.
+          const at = now();
+          if (!readModel.cache.get(missKey, at)) {
+            readModel.cache.set(missKey, true, at + PERSON_PEER_MEMORY_TTL_MS);
+            readModel.waitUntil?.(Promise.resolve().then(() => directory(true)(key)).catch(() => undefined));
+          }
+        }
+        return { outcome: 'refused', code: 'unavailable', message: `no published peer route is available for a person's call to '${target}'` };
+      }
+      const decision = peerCallDecisionOf(caller, target, answer.row, scopeId, false, true);
+      try {
+        (readModel?.observe ?? logPeerOnRead)({
+          mode: 'on', key, source: answer.fromKv ? 'kv' : 'memory', outcome: decision.outcome,
+          at: new Date(now()).toISOString(),
+        });
+      } catch {
+        // Telemetry must never fail a call.
+      }
+      return decision;
+    }
     // D-96 (#3436): naming the install whose call it serves, of the app that made it. Asked of the
     // directory alone and never published: the answer is this call's, and the read model's key has no
     // place for it. Any other call reads as it always did. The app is matched by the peer spelling rule:
@@ -827,7 +862,7 @@ function recordingOf(raw: string | undefined): PeerRecording | null {
 }
 
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
-function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike, named?: string, serving = false): PeerCallDecision {
+function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike, named?: string, serving = false, personCall = false): PeerCallDecision {
   if (row.caller.state === 'unknown') {
     return {
       outcome: 'refused',
@@ -851,6 +886,17 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   // are one tenant). Judged on the clock here, so the hold lapses at its instant with no write.
   if (isServingHeld(row.caller.heldUntil, Date.now())) {
     return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
+  }
+  // K-63: a directory enforcing the people binding (`PEOPLE_MASTER_BINDING=enforce`) answers a call to the
+  // caller's people master this way when the tenant has not bound which install that is. Before the
+  // named-scope guard, so a call naming its master's scope is told what it lacks, not that no such scope exists.
+  if (row.outcome === 'master-unbound') {
+    return {
+      outcome: 'refused',
+      code: 'conflict',
+      message: `'${caller.vertical}' takes its people from '${target}', and this tenant has not bound which install of it; ` +
+        "choose its people master on this app's peers panel",
+    };
   }
   // D-96: the scope the call named, or one refusal. Judged on the target the row holds, not on the row's
   // own word: a directory from before `scopeId` ignores it and answers the scope a call by name reaches.
@@ -918,6 +964,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
     ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
     ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
+    ...(personCall && row.boundHost === true ? { boundHost: true as const } : {}),
   };
 }
 

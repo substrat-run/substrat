@@ -30,6 +30,7 @@ import {
 import { Page } from '../components/layout';
 import { card, HonestyBanner, MonoTag, PageTitle, Pill, type PillKind , SweepStrip } from '../components/ui';
 import { relativeTime, untilTime } from '../lib/format';
+import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
@@ -59,6 +60,10 @@ function Monogram({ text, size = 36 }: { text: string; size?: number }) {
 
 /** One line of connection health — last success, or the last error when unhealthy. */
 function HealthLine({ conn }: { conn: ConnectionView }) {
+  if (conn.failing) {
+    const reconnect = conn.status === 'expired' ? 'Credential expired; reconnect it. ' : '';
+    return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{reconnect}{failingText(conn.failing)}</div>;
+  }
   if (conn.status === 'error' && conn.lastError) {
     return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>Last error {conn.lastErrorAt ? relativeTime(conn.lastErrorAt) : ''}: {conn.lastError}</div>;
   }
@@ -68,6 +73,15 @@ function HealthLine({ conn }: { conn: ConnectionView }) {
   return <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>Connected {relativeTime(conn.createdAt)} — not used yet</div>;
 }
 
+
+/** The failing-sync read did not happen, so no connection's lack of a mark means anything. */
+function SyncUnchecked() {
+  return (
+    <div style={{ ...card, padding: 12, fontSize: 12.5, color: 'var(--status-warning-fg)' }}>
+      Whether any sync has been failing could not be checked just now.
+    </div>
+  );
+}
 
 /** A label/value line — the shape both a probe's account detail and an activity row use. */
 function Facts({ facts }: { facts: ConnectionFact[] }) {
@@ -741,7 +755,7 @@ function ConnectDialog({
   const [target, setTarget] = useState<string>(scopeId ?? pickTarget?.[0]?.scopeId ?? '');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  /** The provider rejected these credentials — distinct from "the save failed". */
+  /** The credential's check did not pass — distinct from "the save failed". */
   const [refusal, setRefusal] = useState<{ message: string; probe?: ConnectionProbeView } | null>(null);
   /** The PLATFORM can't store a credential here (503) — nothing to do with what was typed. */
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -837,7 +851,7 @@ function ConnectDialog({
       await teamApi(teamId).connectAppIntegration({ scopeId: target, provider: provider.provider, secret });
       onDone();
     } catch (e) {
-      // A 422 is the provider itself refusing the credential — nothing was stored, so the
+      // A 422 is the credential's check not passing — nothing was stored, so the
       // dialog stays open with what was typed and says which field to look at. The old
       // behaviour (store, close, call it Connected) is what let a bad key sit until the
       // first signing request failed.
@@ -905,13 +919,14 @@ function ConnectDialog({
           </div>
         </div>
 
-        {/* The provider's refusal, in its own words. Nothing was written, so this is a
-            correction prompt rather than an error report — and on a rotation it is the
-            reason the live credential is still intact. */}
+        {/* Why the check did not pass, in the words of whoever refused: the provider, or the
+            platform when it did not send the request (#4846), so the heading blames
+            neither. Nothing was written, so this is a correction prompt rather than an error report
+            — and on a rotation it is the reason the live credential is still intact. */}
         {refusal && (
           <div style={{ ...card, padding: 12, display: 'flex', flexDirection: 'column', gap: 6, borderColor: 'var(--status-danger-fg)' }}>
             <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>
-              {provider.name} rejected these credentials — nothing was saved.
+              The check with {provider.name} did not pass — nothing was saved.
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{refusal.message}</div>
             {refusal.probe && refusal.probe.facts.length > 0 && <Facts facts={refusal.probe.facts} />}
@@ -1327,6 +1342,7 @@ function FleetRows({
           <div style={{ flex: '1 1 200px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
               <Pill kind={STATUS[c.status].kind}>{STATUS[c.status].label}</Pill>
+              {c.failing && <Pill kind="danger">Sync failing</Pill>}
               <span style={{ color: 'var(--text-primary)' }}>{c.label}</span>
               {c.externalAccountRef && <MonoTag>{c.externalAccountRef}</MonoTag>}
               {c.ownerScopeId && <Pill kind="info">This app's own</Pill>}
@@ -1354,6 +1370,7 @@ function FleetRows({
 /** The per-app Settings → Integrations tab. */
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppIntegration[] | null>(null);
+  const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ provider: AppIntegration; rotate: boolean; held?: string[]; stored?: Record<string, string> } | null>(null);
   const [detail, setDetail] = useState<{ provider: AppIntegration; connection: ConnectionView } | null>(null);
@@ -1377,7 +1394,12 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
     setErr(null);
     teamApi(teamId)
       .getAppIntegrations({ scopeId: app.app_scope_id })
-      .then((v) => live && setView((v as unknown as AppIntegrationsView).providers))
+      .then((v) => {
+        if (!live) return;
+        const read = v as unknown as AppIntegrationsView;
+        setUnchecked(!!read.syncCheckFailed);
+        setView(read.providers);
+      })
       .catch((e) => live && setErr(isApiError(e) ? e.message : String(e)));
     return () => {
       live = false;
@@ -1424,6 +1446,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
         secret, which is enough to recognise a credential and not enough to use one; replacing it means rotating.
         Disconnecting is permanent, and reconnecting creates a new connection.
       </HonestyBanner>
+      {unchecked && <SyncUnchecked />}
       {chooseErr && <div style={{ ...card, padding: 12, fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{chooseErr}</div>}
       {view.length === 0 && (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>
@@ -1435,7 +1458,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
           if (p.multiAccount) {
             const n = p.connections.length;
             const unit = fleetUnit(p);
-            const unhealthy = p.connections.filter((c) => c.status !== 'active').length;
+            const unhealthy = p.connections.filter((c) => c.status !== 'active' || c.failing).length;
             const s: { kind: PillKind; label: string } =
               n === 0
                 ? { kind: 'neutral', label: 'Not connected' }
@@ -1477,7 +1500,9 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
               </div>
             );
           }
-          const s = p.connection ? STATUS[p.connection.status] : { kind: 'neutral' as PillKind, label: 'Not connected' };
+          const s = p.connection && syncOnly(p.connection)
+            ? { kind: 'danger' as PillKind, label: 'Sync failing' }
+            : p.connection ? STATUS[p.connection.status] : { kind: 'neutral' as PillKind, label: 'Not connected' };
           return (
             <div key={p.provider} style={{ ...card, padding: 16, display: 'flex', gap: 12, alignItems: 'flex-start' }}>
               <Monogram text={p.monogram} />
@@ -1586,6 +1611,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
 /** The account-level Integrations page: every provider, every connection, every app that can connect one. */
 export function Integrations({ teamId }: { teamId: string }) {
   const [view, setView] = useState<AccountIntegration[] | null>(null);
+  const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [dialog, setDialog] = useState<AccountIntegration | null>(null);
   /**
@@ -1649,7 +1675,11 @@ export function Integrations({ teamId }: { teamId: string }) {
     setErr(null);
     api
       .integrations(teamId)
-      .then((v) => live && setView(v.providers))
+      .then((v) => {
+        if (!live) return;
+        setUnchecked(!!v.syncCheckFailed);
+        setView(v.providers);
+      })
       .catch((e) => live && setErr(isApiError(e) ? e.message : String(e)));
     return () => {
       live = false;
@@ -1663,6 +1693,7 @@ export function Integrations({ teamId }: { teamId: string }) {
         subtitle="Connections your apps can use. Credentials are stored sealed; a secret is never shown again, only recognised by its last four characters."
       />
       {err && <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load integrations — {err}</div>}
+      {unchecked && <SyncUnchecked />}
       {!err && !view && <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading integrations…</div>}
       {view && (
         <div className="m-stack" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>
@@ -1684,6 +1715,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                     <div key={c.id} style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingTop: 4 }}>
                       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
                         <Pill kind={STATUS[c.status].kind}>{STATUS[c.status].label}</Pill>
+                        {c.failing && <Pill kind="danger">Sync failing</Pill>}
                         <span style={{ color: 'var(--text-primary)' }}>{c.label}</span>
                         <span style={{ color: 'var(--text-tertiary)' }}>
                           used by {c.apps.length > 0 ? c.apps.map((a) => a.name).join(', ') : c.vertical}

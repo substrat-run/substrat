@@ -198,6 +198,8 @@ export interface InvocationLogLine extends AuthRecording {
    * request. The batch itself is a `200` whatever its reads answered, so a refused read shows here.
    */
   reads?: readonly ReadLine[];
+  /** #4841: what a request to the MCP endpoint asked for. Omitted on every other request. */
+  mcp?: McpLine;
   /**
    * #2192: the outbound `fetch` calls the request made, recorded by the platform's entry
    * (`vertical-host`'s outbound recorder). Omitted when there were none. Each entry is a
@@ -229,6 +231,12 @@ export interface InvocationLogLine extends AuthRecording {
    * under its own tenant. A `ctx.log` line joins it through its `invocationId`.
    */
   traceId?: string;
+  /** D-90: written only on an app's synchronous call into another app ({@link InvocationLineFields}). */
+  peerCaller?: string;
+  /** D-90: written only beside `peerCaller`, where the target can say. */
+  peerQuery?: boolean;
+  /** D-90: `true` beside `peerCaller` when the call came queued (K-81), which may write. */
+  peerQueued?: boolean;
   /*
    * #1901: the async line's own fields. Present only when `kind` is, and written by
    * `asyncInvocationLine` (`async-invocation-log.ts`) — ids, names, counts and codes only,
@@ -331,6 +339,8 @@ export interface InvocationLineFields extends AuthRecording {
   storeCallsDropped?: number;
   /** #4361: written only for a batched read. */
   reads?: readonly ReadLine[];
+  /** #4841: written only for a request to the MCP endpoint. */
+  mcp?: McpLine;
   /** #2192: outbound calls the request made. Omitted when there were none. */
   outboundCalls?: readonly OutboundCallLine[];
   /** #2192: written only when calls past the cap were dropped. */
@@ -341,6 +351,22 @@ export interface InvocationLineFields extends AuthRecording {
   parentScopeId?: string;
   /** #3368: written only when there is one. */
   traceId?: string;
+  /**
+   * D-90: on a call one app made into another as itself (never for a person), the calling app, so
+   * a read can name which app makes the call.
+   */
+  peerCaller?: string;
+  /**
+   * D-90: beside `peerCaller`, whether the operation is a declared query in the target (`GET`, or
+   * `query: true`), as its own door judges it whatever `PEER_CALLS_QUERY_ONLY` says. Absent where the
+   * target cannot say; `false` is a call that switch would refuse once the target is rebuilt.
+   */
+  peerQuery?: boolean;
+  /**
+   * D-90: beside `peerCaller`, `true` when the call came queued (K-81). A queued call may write, so
+   * it carries no `peerQuery` and a read counts it apart from the synchronous calls.
+   */
+  peerQueued?: boolean;
   async?: Pick<
     InvocationLogLine,
     'outcome' | 'eventType' | 'eventId' | 'attempt' | 'dueAt' | 'latenessMs' | 'suppressed' | 'suppressedBy'
@@ -383,6 +409,7 @@ export function invocationLine(f: InvocationLineFields): InvocationLogLine {
     ...(f.storeCalls && f.storeCalls.length > 0 ? { storeCalls: f.storeCalls } : {}),
     ...(f.storeCallsDropped ? { storeCallsDropped: f.storeCallsDropped } : {}),
     ...(f.reads?.length ? { reads: f.reads } : {}),
+    ...(f.mcp ? { mcp: f.mcp } : {}),
     ...(f.outboundCalls && f.outboundCalls.length > 0 ? { outboundCalls: f.outboundCalls } : {}),
     ...(f.outboundCallsDropped ? { outboundCallsDropped: f.outboundCallsDropped } : {}),
     ...(f.authChecks?.length ? { authChecks: f.authChecks } : {}),
@@ -391,8 +418,24 @@ export function invocationLine(f: InvocationLineFields): InvocationLogLine {
       ? { parentInvocationId: f.parentInvocationId, ...(f.parentScopeId ? { parentScopeId: f.parentScopeId } : {}) }
       : {}),
     ...(f.traceId ? { traceId: f.traceId } : {}),
+    ...(f.peerCaller
+      ? { peerCaller: f.peerCaller, ...(f.peerQueued ? { peerQueued: true } : f.peerQuery !== undefined ? { peerQuery: f.peerQuery } : {}) }
+      : {}),
     ...(f.async ?? {}),
   };
+}
+
+/**
+ * An MCP request on an invocation line (#4841): names from the protocol and a code, never what the
+ * request carried.
+ */
+export interface McpLine {
+  /** The `MCP-Protocol-Version` header: a revision's date, `other` for anything else, `null` when not sent. */
+  readonly protocolVersion: string | null;
+  /** The JSON-RPC method (the first, of a batch), or `other` when it is not shaped like one. */
+  readonly method: string;
+  /** The JSON-RPC error answered (the last, of a batch). `null` when there was none. */
+  errorCode: number | null;
 }
 
 /** One read of a batch on an invocation line (#4361). Never its input or its answer. */

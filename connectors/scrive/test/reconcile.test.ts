@@ -195,6 +195,14 @@ describe('scrive connector — return path (record signatures back)', () => {
 
   const detail = (instanceId: string) => stub.invoke<ReturnType<typeof getProtocol>>('protocol/get', { instanceId });
 
+  it('reads Scrive for no dispatch whose scope nothing can land in (#4141)', async () => {
+    await issue();
+    const read = vi.fn(scrive.fetch);
+    const swept = await sweepOn(host, connId, { fetch: read, baseUrl: BASE, inactiveScopes: new Set([s]) });
+    expect(swept).toMatchObject({ found: 1, skipped: 1, polled: 0, failed: [] });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('records both signatures once the provider closes the document', async () => {
     await grantRecordSignature();
     const { instanceId, requestIds, docId } = await issue();
@@ -485,7 +493,8 @@ describe('scrive connector — return path (record signatures back)', () => {
 
     // getConnectorScope admits the connection (right tenant, right vertical), but
     // record-signature's own permission check fails closed without the grant.
-    await expect(reconcile(instanceId)).rejects.toThrow();
+    // Answered, and rebuilt by the return door with whose refusal it was (#3377): ours, never Scrive's.
+    await expect(reconcile(instanceId)).rejects.toMatchObject({ name: 'ConnectorCallFailed', origin: 'platform', status: 403 });
     expect((await detail(instanceId)).signatures).toHaveLength(0);
   });
 
@@ -546,6 +555,7 @@ describe('scrive connector — return path (record signatures back)', () => {
       return url.endsWith(`/documents/${a.docId}/get`) ? new Response('unavailable', { status: 503 }) : scrive.fetch(input, init);
     };
     const swept = await sweepOn(host, connId, { fetch: failingA, baseUrl: BASE });
+    await expect(reconcileOn(host, connId, a.instanceId, { fetch: failingA, baseUrl: BASE })).rejects.toMatchObject({ name: 'ConnectorCallFailed', origin: 'provider', status: 503 });
     expect(swept).toMatchObject({ polled: 1, completed: [b.instanceId], failed: [{ instanceId: a.instanceId, error: expect.stringContaining('503') }] });
     expect((await detail(a.instanceId)).instance.status).toBe('pending_signature');
     expect((await detail(b.instanceId)).instance.status).toBe('signed');

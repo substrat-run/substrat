@@ -19,6 +19,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ScopeSeatResult,
   ConnectionNamedBy,
   ConnectionOfTenant,
   ServingCheckClaim,
@@ -41,6 +42,7 @@ export type {
   OpsFailureInput,
   KeptCopyResolution,
   ScopeScriptCopy,
+  StoredChannelMove,
   ScopeCopyRole,
   ScopeCopyMoveConfirmation,
   IssueFilter,
@@ -57,6 +59,8 @@ export type {
   ScopeAttachments,
   ScopedSql,
   ScopeFilter,
+  FleetScopeFilter,
+  FleetScopePage,
   ScopeHost,
   TenantFilter,
   ScopeListing,
@@ -92,6 +96,7 @@ export {
 } from './attachment-bytes.js';
 export {
   backoffAt,
+  EXECUTOR_OWED_LIMIT,
   globalFetch,
   fetchLikeOf,
   resolveRetryPolicy,
@@ -100,6 +105,7 @@ export {
   type ConnectorRequestInit,
   type ConnectorResponse,
   type ExecutorDeadLetter,
+  type ExecutorOwed,
   type ExecutorRetryPolicy,
   type FetchLike,
   type ScopedConnectorConnection,
@@ -117,7 +123,9 @@ export {
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
+export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileManaging } from './managed-tenants.js';
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
+export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
@@ -291,11 +299,29 @@ export {
   type TransitionTally,
 } from './transition-notes.js';
 export {
+  appDeclarations,
+  appDeclarationsOf,
+  APP_DECLARATIONS_FORMAT,
+  declaredApp,
+  declaredModuleRegistration,
+  moduleDeclaration,
+  moduleDeclarationOf,
+  MODULE_DECLARATION_FORMAT,
+  type AppDeclarations,
+  type DeclaredApp,
+  type JobFacts,
+  type ModuleDeclaration,
+  type ProvisionData,
+} from './module-declaration.js';
+export {
   assertBoundOperations,
+  boundOperationFactsOf,
   checkHeldOperationsOf,
+  declaredOperations,
   operationsFor,
   sharedReadChecksOf,
   undeclaredOperations,
+  type BoundOperationFacts,
   type BoundOperations,
   type HandlerMap,
 } from './module-operations.js';
@@ -377,6 +403,7 @@ export { actorOf, asPrincipal, unknownRoleError } from './permission-checker.js'
 export type { Holdings, PermissionChecker } from './permission-checker.js';
 export {
   ancestorsWithin,
+  byCheckedNode,
   createTupleEvaluator,
   grantedEntitiesForContext,
   memberAddedAudit,
@@ -685,6 +712,7 @@ export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export {
+  copyServicePrincipal,
   personaPrincipal,
   seatWorld,
   seatWorldWith,
@@ -809,12 +837,24 @@ export {
   type FindingChange,
   type FindingObservation,
 } from './findings.js';
+export {
+  SUPPORT_GRANTS_DDL,
+  SUPPORT_GRANT_LIVE_MAX,
+  appOwnerIn,
+  assertSupportGrantWindow,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type AppOwnerOf,
+  type SupportGrantAudit,
+} from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';
-export { applyScopeRoleChange, changeScopeRole, revokeScopeRoles, scopeRoleHolders, type Atomically, type RoleBound, type ScopeRoleHolder } from './scope-role-admin.js';
+export { applyScopeRoleChange, changeScopeRole, revokeScopeRoles, scopeRoleHolders, type Atomically, type RecordRoleChange, type RoleBound, type ScopeRoleHolder } from './scope-role-admin.js';
 export {
   assertModuleDeclared,
   noteDeclaredKeys,
@@ -855,6 +895,7 @@ export {
   type OutboxSubscriber,
   type PruneDrainedEventsInput,
 } from './outbox-prune.js';
+export { pruneSweepReports, SWEEP_REPORT_PRUNE_BATCH } from './sweep-report-prune.js';
 export {
   advanceMarks,
   BROKER_HELD_RETENTION_MS,
@@ -865,6 +906,8 @@ export {
   HANDOFF_RETRY_MS,
   handoffQueries,
   messagesOf,
+  NEWEST_EVENT_SQL,
+  pastUnowedEvents,
   retryAfter,
   runDeliveryPass,
   senderDeliveryOf,
@@ -898,7 +941,12 @@ export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';
 export { BROKER_TIMING, DeliveryFailure } from './delivery-policy.js';
 export type { BrokerTiming, DeliveryPolicy, DeliveryPolicyInput, FailureClass } from './delivery-policy.js';
 // #3691: the event contract, built at run time too, for the reference a vertical's `/api/docs` serves.
-export { declaredPayloadsOf, deliveryContractOf } from './delivery-contract.js';
+export {
+  declaredPayloadsOf,
+  deliveryContractOf,
+  type ModulePayloads,
+  type StatedPayload,
+} from './delivery-contract.js';
 export type { ContractManifest, DeclaredPayloads } from './delivery-contract.js';
 // #3474: what a delivery broker reports — a point per step, and its state on change.
 export {
@@ -912,16 +960,12 @@ export {
   traceIdOf,
 } from './broker-telemetry.js';
 export type { BrokerOutcome, BrokerPoint, BrokerStateReport, BrokerStep, BrokerTelemetrySink } from './broker-telemetry.js';
-// #3471 (A5): the broker in shadow beside the drain, the comparison, and the live switch.
+// #3471 (A5), K-74: the modes a scope hands off under, and the live receiver.
 export {
-  COMPARISON_PER_SCOPE,
-  COMPARISON_SAMPLE,
-  COMPARISON_SCOPES,
-  compareDeliveries,
-  compareKind,
-  comparisonSince,
   DELIVERY_HANDOFF_ENV,
   DELIVERY_MODES,
+  deliveryModeOf,
+  eventsOwed,
   intentStateOf,
   intentStateQuery,
   isDeliveryMode,
@@ -929,29 +973,15 @@ export {
   LIVE_SETTLE_WAITS_MS,
   liveIntentReceiver,
   receiversFor,
-  SHADOW_GRACE_MS,
-  SHADOW_RECEIVER,
-  SHADOW_RETENTION_MS,
-  ShadowRecorder,
-  witnessesOf,
-  witnessQueries,
-} from './broker-shadow.js';
+  ShadowLeftovers,
+} from './broker-modes.js';
 export type {
-  ComparisonFilter,
-  DeliveryComparison,
   DeliveryMode,
-  DeliveryWitness,
   DriveAnswer,
   HandOffOptions,
   IntentState,
-  KindComparison,
-  LatencyStats,
   LiveIntentReceiverDeps,
-  ShadowRecord,
-  ShadowScope,
-  UnreadScope,
-  WitnessReader,
-} from './broker-shadow.js';
+} from './broker-modes.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
   eventLakeStateOf,
@@ -1014,9 +1044,35 @@ export {
   isWireNonceWrite,
   type WireNonceClaim,
 } from './wire-nonce.js';
-export { isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, writeLifecycle } from './scope-lifecycle.js';
+export { ALLOWANCE_PAUSE_REASON, allowancePauseWriteRefusal, backgroundPauseRefusal, isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, pausedSql, pausedUntilAt, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, unknownScopeRefusal, writeLifecycle } from './scope-lifecycle.js';
 export { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, type KeptCopy, carriedAwayDump, dumpMetaValue, isCopyMarkInsert, isWriteStatement, metaValueIn, type CarriedAway, type LoadMarker } from './carried-copy.js';
 export { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, dumpRowsInsert, isSpineTable, loadDirectoryDump, spineColumnAdditions, type DirectoryDumpRows, type KernelColumnsOf } from './spine-restore.js';
+// K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
+export {
+  SCOPE_ADMIN_LOG_TABLE,
+  SCOPE_MEMBERSHIP_DDL,
+  SCOPE_MEMBERSHIP_FENCES_TABLE,
+  applyScopeMembershipIn,
+  fencedOut,
+  raiseScopeMembershipFence,
+  recordScopeAdmin,
+  recordScopeMembership,
+  scopeMembershipFence,
+  scopeMembershipStateIn,
+  scopeMembershipTakenIn,
+  scopeRoleTupleOf,
+  isTenantRoleTuple,
+  withoutTenantRoles,
+} from './scope-membership.js';
+export type {
+  ScopeAdminRow,
+  ScopeMembershipChange,
+  ScopeMembershipIo,
+  ScopeMembershipResult,
+  ScopeMembershipState,
+  ScopeMembershipWrite,
+  ScopeRoleWriter,
+} from './scope-membership.js';
 export {
   SYSTEM_SWITCH_OFF_QUERY,
   SWITCH_FENCES_DDL,
@@ -1072,6 +1128,7 @@ export {
   switchRecordsOf,
   switchSubjectOf,
   switchSupersededMessage,
+  switchedOffByOf,
   switchedOffOf,
   switchesBackfillSqlOf,
   switchesDdlOf,
@@ -1133,6 +1190,7 @@ export {
   splitManifestMigrations,
   splitVersionMigrationsBatch,
   versionMigrationsOf,
+  recordedStoreClasses,
   versionMigrationsExtractedOf,
   recordVersionMigrationsExtracted,
   versionsAwaitSplit,
@@ -1148,6 +1206,9 @@ export {
 } from './vertical-scope-stores.js';
 export {
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
+  type WireDownChannelRecord,
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
@@ -1195,8 +1256,55 @@ export {
 } from './store-driver-releases.js';
 export type { SplitManifest } from './version-migrations.js';
 export {
+  OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_HOLD_SWEEP,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
+} from './outside-connector-hold.js';
+export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
+export {
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  type StoreDriverAttestationRecord,
+  type StoreDriverGoodRolloutRecord,
+} from './store-driver-deploy-record.js';
+export {
+  WIRE_WALK_PASSES_DDL,
+  WIRE_WALK_PASSES_READ_MAX,
+  readWireWalkPasses,
+  type WireWalkPassRecord,
+} from './wire-walk-passes-record.js';
+export {
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  type PassReceiptPriorRecord,
+  type ReconcileMark,
+} from './pass-receipt-record.js';
+export {
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  readStudioAdmission,
+  type StudioAdmissionRecord,
+} from './studio-admission-record.js';
+export {
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  OUTSIDE_CONNECTOR_RELEASE_READ_MAX,
+  readOutsideConnectorReleases,
+  type OutsideConnectorReleaseFilter,
+  type OutsideConnectorReleaseRecord,
+} from './outside-connector-release-record.js';
+export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
+export {
+  admitImport,
   admitPeer,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
+  boundContractsOfApp,
   boundMarker,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
@@ -1207,8 +1315,12 @@ export {
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
+  delegationThroughBindings,
   contractsToInstalls,
   peerBindingOf,
+  peopleColumnAfter,
+  peopleMasterAppIn,
+  peopleMasterUnbound,
   seatedContractsOf,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
@@ -1275,9 +1387,11 @@ export {
 // #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
+// The same rule over scope rows already read (a list, not a directory): what an adoption of an install keys on (#4599).
+export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1450,6 +1564,9 @@ export {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   jobSystemKeysOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
 } from './job-start.js';
 // D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover or when an erasure or a copy
 // settles its run, egress counted — announced as job.pass-ended.
@@ -1466,6 +1583,7 @@ export type {
   JobStartInput,
   JobStarted,
   JobVerbs,
+  ProcessDelegation,
 } from './job-start.js';
 export {
   ENTITY_HELD,
@@ -1481,8 +1599,6 @@ export {
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_NO_STARTER_NOTE,
-  PROCESS_RESUME_BINDING,
-  PROCESS_RESUME_ON,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
   PROCESS_UNDO_NOT_APPLIED_NOTE,
@@ -1493,9 +1609,12 @@ export {
   assertProcessUnchanged,
   holdTermsOf,
   holdingRunOf,
+  isAppStarter,
   processDeadlineOf,
   processDueBy,
   processPassHolds,
+  processStarterOf,
+  processStarterSubject,
   processStepRefusal,
   refuseHeldEntity,
   survivingChanges,
@@ -1564,6 +1683,7 @@ export {
   registryImportCandidates,
   crossVerticalHealth,
   NO_BINDING,
+  CONNECTOR_SWEEP_SCOPES_INACTIVE,
 } from './platform-sweep.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {
@@ -1578,6 +1698,8 @@ export {
   tenantReapDueAt,
 } from './owned-reaps.js';
 export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
+// The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
+export { releaseScopeHostnames } from './release-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.
@@ -1647,7 +1769,7 @@ export type {
 export { isPrimaryScope, isPrimaryScopeRow, INERT_SCOPE_REASON, runningVersionOf } from './scope-identity.js';
 export type { ServingPointer } from './scope-identity.js';
 // K-69: the provision reconcile's one rule, for the batched pass, the on-wake reconcile and the count.
-export { provisionReconcileTarget, reconcileProgressOf } from './provision-reconcile.js';
+export { entitlementsOfTenants, provisionReconcileTarget, reconcileProgressOf, seatedEntitlementsOf } from './provision-reconcile.js';
 export type { ProvisionReconcileTarget, ReconcileScopeFields } from './provision-reconcile.js';
 export { opsFailureReferenceWhere, withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 export { landingRefusalSaid } from './landing-refusal.js';
@@ -1669,6 +1791,7 @@ export {
   promoteRaceRefusal,
   servingRaceRefusal,
   autoAdmittedProdRefusal,
+  bundlePrunedMoveRefusal,
   listedPromoteRefusal,
   rebindReviewDigest,
   assertRebindReviewCurrent,
@@ -1782,6 +1905,7 @@ export {
   ATTACHMENT_BYTES_SQL,
   SCOPE_STORAGE_DDL,
   STORAGE_GAUGE_RETENTION_MONTHS,
+  STORAGE_GAUGE_PRUNE_BATCH,
   forgetScopeStorage,
   listScopeAttachmentStorageRows,
   retireScopeStorage,
@@ -1797,7 +1921,7 @@ export {
   type ScopeStorageReadingInput,
   STORAGE_HISTORY_LIMIT_MAX,
 } from './storage-gauge.js';
-export { BILLING_ROLLUP_RETENTION_MONTHS } from './billing-retention.js';
+export { BILLING_ROLLUP_RETENTION_MONTHS, billingRollupHorizon } from './billing-retention.js';
 export {
   REQUEST_ROLLUP_DDL,
   REQUEST_ROLLUP_LIMIT_DEFAULT,
@@ -1824,6 +1948,8 @@ export {
   COST_ROLLUP_LIMIT_MAX,
   attributeCostDay,
   listCostDayRows,
+  costDayKeyOf,
+  costDayKeyAfter,
   costDayOfRow,
   costDayTotaller,
   type CostDayRow,
@@ -1843,6 +1969,7 @@ export {
   type CostContainersInput,
   type CostContainersResult,
   type CostDayFilter,
+  type CostDayKey,
   type CostDayTotal,
   type CostDayTotals,
   type CostDayTotalsFilter,
@@ -1872,6 +1999,15 @@ export {
   listMeterDayTakeRows,
   pruneMeterDayRows,
   recordMeterDayRows,
+  recordWokenMeterDayRows,
+  recordPassMeterDayRow,
+  pruneTenantMeterDayRows,
+  compareMeterDayRows,
+  METER_DAY_COMPARE_MAX_DAYS,
+  type WokenMeterDayResult,
+  type MeterDaySums,
+  type MeterDayComparison,
+  type MeterDayComparisonReading,
   type MeterDayFilter,
   type MeterDayTakeFilter,
   type MeterDayTakeInput,
@@ -1939,10 +2075,14 @@ export {
   exportDue,
   exportReadPlan,
   planExportBatch,
+  bindingReleases,
+  keysStillNeeded,
+  stampReleased,
   withheldNote,
   CrossVerticalRegistry,
   type ExportRow,
   type RegisteredImport,
+  type RegisteredUse,
 } from './vertical-events.js';
 export { attributedView, type ConsumerDelivery, type HostAttribution } from './attribution.js';
 export {
@@ -1957,12 +2097,26 @@ export {
   MEMBERSHIP_EXECUTOR_ID,
   MEMBERSHIP_REMOVAL_SKEW_MS,
   membershipEntity,
+  membershipCopiesOwed,
+  membershipCopyExecutorId,
   membershipRemoveExecutorId,
   memberRemoveRequestedPayload,
   registerMembershipExecutor,
   type MemberRemoveRequestedPayload,
   type MembershipExecutorOptions,
 } from './membership-executor.js';
+// K-82: the rollback copy of a scope's own roles into its tenant's directory.
+export {
+  copyIsLater,
+  MEMBERSHIP_COPIES_DDL,
+  MEMBERSHIP_COPIES_TABLE,
+  MEMBERSHIP_COPY_POSITION_SQL,
+  membershipCopyPlan,
+  RECORD_MEMBERSHIP_COPY_SQL,
+  tenantRoleKeyOf,
+  type MembershipCopy,
+  type MembershipCopyResult,
+} from './membership-copy.js';
 export {
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
@@ -1981,6 +2135,7 @@ export {
   directoryLakeWindowStart,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   parseDirectoryLakeCapture,
   pruneDirectoryLakeWindow,
@@ -1991,8 +2146,15 @@ export {
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
+  type DirectoryLakeArchiveState,
+  type DirectoryLakeArchivePage,
+  type DirectoryLakeArchiveWalk,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeBackfillReadOptions,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeCensusReadOptions,
+  type DirectoryLakeCensusRow,
+  type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -2001,10 +2163,31 @@ export {
   type DirectoryLakeSink,
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
+  type DirectoryLakeWindows,
+  type DirectoryOutboxReadOptions,
 } from './directory-lake.js';
+// K-70: the admin log's whole archive in the lake, sealed per owner (`DIRECTORY_LAKE_ADMIN_ARCHIVE`).
+export {
+  ADMIN_ARCHIVE_KEYS_DDL,
+  DIRECTORY_LAKE_ARCHIVED,
+  DIRECTORY_LAKE_ARCHIVE_VERSION,
+  adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
+  isAdminArchiveOwner,
+  sealAdminArchive,
+  verifyAdminArchive,
+  type AdminArchiveCandidate,
+  type AdminArchiveKeyRecords,
+  type AdminArchiveOpenItem,
+  type AdminArchiveSealItem,
+  type AdminArchiveUnverified,
+  type AdminArchiveVerification,
+  type DirectoryLakeArchiveCell,
+} from './directory-lake-archive.js';
 // K-68: the staff team list, read from the registry (owner decision 2026-12-10).
 export {
   REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_COLUMNS,
   REGISTRY_TENANTS_PAGE_MAX,
   REGISTRY_TENANT_DELETED,
   applyRegistryTenantSummaryIn,
@@ -2063,7 +2246,15 @@ export {
   type SettleInput,
 } from './directory-crossing.js';
 // K-73 (amends K-24; #3326): the platform's bookkeeping reads, one access-log row per pass.
-export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSummaryResult } from './access-summary.js';
+export {
+  ACCESS_SUMMARY_METHOD,
+  AccessSummary,
+  AccessSummarySlot,
+  openAccessSummary,
+  type AccessSummaryKeeper,
+  type AccessSummaryResult,
+  type KeptAccessSummary,
+} from './access-summary.js';
 // K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
 export {
   createPipelinesEventSink,
@@ -2075,4 +2266,12 @@ export {
   type EventRowShape,
   type PipelineColumn,
 } from './pipelines-sink.js';
+export { deploymentPage, type DeploymentPage, type DeploymentSnapshot } from './deployment-page.js';
 export { versionSummary } from './version-summary.js';
+export {
+  STORAGE_SAMPLE_DATASETS,
+  pruneDirectoryScopeStorageRows,
+  pruneTenantScopeStorageRows,
+  type TenantStoragePruneRefusal,
+  type TenantStoragePruneResult,
+} from './storage-prune-on-wake.js';

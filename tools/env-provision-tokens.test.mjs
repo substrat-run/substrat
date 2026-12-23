@@ -242,3 +242,19 @@ test('every KV namespace the platform workers bind has a title and an id variabl
   const waited = /const CI_DEPLOY_VARIABLES = \[([^\]]*)\]/.exec(script)[1];
   for (const key of Object.values(titles).flat()) assert.ok(waited.includes(`'${key}'`), key);
 });
+
+// #4245: a mint domain the environment's router does not route is a name only another environment's
+// router receives. The test environment minted under production's domain that way.
+test('every environment mints platform hostnames under a domain its own router routes', () => {
+  const config = (app) => parseJsonc(readFileSync(join(REPO, `apps/${app}/wrangler.jsonc`), 'utf8'));
+  const blocks = (top) => [['prod', top], ...Object.entries(top.env ?? {})];
+  const routers = Object.fromEntries(blocks(config('router')));
+  for (const app of ['control-plane', 'dashboard']) {
+    for (const [env, block] of blocks(config(app))) {
+      const domain = block.vars?.PLATFORM_HOSTNAME_DOMAIN;
+      assert.ok(domain, `${app} ${env} states no PLATFORM_HOSTNAME_DOMAIN`);
+      const routed = (routers[env]?.routes ?? []).map((r) => r.pattern);
+      assert.ok(routed.includes(`*.global.${domain}/*`), `${app} ${env} mints under global.${domain}; its router routes ${routed.join(', ')}`);
+    }
+  }
+});

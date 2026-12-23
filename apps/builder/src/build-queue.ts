@@ -41,6 +41,13 @@ export class BuildLifetimeExpired extends SourceBuildError {
 	}
 }
 
+/** A command that ran for all the time it may: the build's own doing, so it is not started again. */
+export class CommandTimedOut extends SourceBuildError {
+	constructor() {
+		super(`a command of the build ran past its ${BUILD_COMMAND_TIMEOUT_MS / 60_000}-minute limit`);
+	}
+}
+
 /** The timeout one command gets: the per-command cap, or what is left of the build's lifetime. */
 export function commandBudget(deadline: number, now: number): number {
 	const left = deadline - now;

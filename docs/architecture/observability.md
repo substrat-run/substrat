@@ -928,9 +928,9 @@ The binding shares the app's script, so the app's own code can write to that str
 is the decision to accept that, and the PR that sets it is where the decision is made. The counts'
 `SUBSTRAT_BROKER_LAKE` has no setting yet and stays unbound.
 
-Proving the pilot, one controlled event from commit to the lake, is
-[broker-lake-pilot.md](broker-lake-pilot.md): its preconditions, the read-only check
-(`scripts/lake-pilot-check.mjs`), pass and fail, and rollback.
+Proving the pilot, one controlled event from commit to the lake, was
+[broker-lake-pilot.md](broker-lake-pilot.md), now a record: the pilot is signed off, and its
+read-only check is removed.
 
 ## 5. What each audience gets, in build order
 
@@ -974,6 +974,13 @@ Live tail is a cheap follow-on to 2 (the API has first-class endpoints for it).
    dataset per page view, so the pricing page is now a live cost question rather than a
    pre-build one.
 
+
+## MCP requests
+
+The invocation line of a request to an MCP endpoint carries `mcp`: the `protocolVersion` it named
+in its header, the JSON-RPC `method`, and the `errorCode` answered, if any (#4841). A refusal can
+then be told apart from a client probing for a version. The first two are the client's own words, so
+a value not shaped like a revision's date or a method name is written as `other`.
 
 ## Authentication diagnostics
 

@@ -14,15 +14,24 @@ import {
   type ScopeId,
   type SweepRunEntry,
   type TenantId,
+  connectionId,
+  connectionProvider,
+  connectionStatus,
+  instant,
+  tenantId as tenantIdSchema,
+  z,
 } from '@substrat-run/contracts';
 import {
   DIRECTORY_LAKE_DATASETS,
   DIRECTORY_LAKE_DATASET_NAMES,
+  DIRECTORY_LAKE_ARCHIVED,
   DIRECTORY_LAKE_PROJECTED,
+  DIRECTORY_LAKE_WINDOW_DAYS,
   directoryLakeWindowStart,
   ulidFloor,
   type AuditLogFilter,
   type DirectoryLakeDataset,
+  type DirectoryLakeWindows,
   type HostAdmin,
   type ModelUsageFilter,
   type OpsFailureFilter,
@@ -53,7 +62,10 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * (`ops_failures:on,model_usage:compare`), and one it does not name is `off`.
  *
  * A data set whose lake row is a projection (the admin log, #3481) is read as `compare` under `on`:
- * its lake copy is not the whole row, so it never answers for the directory.
+ * its lake copy is not the whole row, so it never answers for the directory. Once the admin log is
+ * windowed (`DirectoryHistoryDeps.windows` names it, which only an allowed prune does,
+ * `prunableDirectoryDatasets`), the rows before its window are no longer in the directory, and `on`
+ * reads them from the lake: each as its projection, the whole row being in the sealed archive.
  *
  * **Isolation**, as `lake-gateway.ts` holds it for events: no caller supplies SQL; every value is a
  * literal from `LAKE_LITERAL`'s alphabet or refused; the data set and, for a tenant's read, the
@@ -211,11 +223,21 @@ export async function queryDirectoryLake(
   filter: DirectoryLakeFilter,
 ): Promise<{ records: DirectoryLakeRecord[]; more: boolean }> {
   const answered = await engine.query(compileDirectoryLakeQuery(dataset, filter));
-  const latest = new Map<string, { at: number; seq: number; raw: Record<string, unknown> }>();
-  const keys: string[] = [];
   for (const raw of answered) {
     if (raw['dataset'] !== dataset) throw new DirectoryLakeMismatchError(`data set ${dataset}`);
     if (filter.tenantId !== undefined && raw['tenant_id'] !== filter.tenantId) throw new DirectoryLakeMismatchError(`tenant ${filter.tenantId}`);
+  }
+  return latestVersions(answered, filter.limit);
+}
+
+/**
+ * One version per key of a page the engine answered (asked for twice the page and one more): the latest
+ * by `captured_at` then `seq`, in the engine's order, at most `limit`.
+ */
+function latestVersions(answered: readonly Record<string, unknown>[], limit: number): { records: DirectoryLakeRecord[]; more: boolean } {
+  const latest = new Map<string, { at: number; seq: number; raw: Record<string, unknown> }>();
+  const keys: string[] = [];
+  for (const raw of answered) {
     const key = String(raw['row_key']);
     const at = capturedMs(raw['captured_at']);
     const seq = num(raw['seq']);
@@ -225,14 +247,109 @@ export async function queryDirectoryLake(
   }
   // The engine's order is kept; the last key may have versions past the page, so it is dropped
   // when the answer was full, and the page ends before it.
-  const full = answered.length > filter.limit * 2;
+  const full = answered.length > limit * 2;
   const usable = full ? keys.slice(0, -1) : keys;
-  const records = usable.slice(0, filter.limit).map((key) => {
+  const records = usable.slice(0, limit).map((key) => {
     const { raw, at: capturedMs, seq } = latest.get(key)!;
     const row = typeof raw['row'] === 'string' ? (JSON.parse(raw['row']) as Record<string, unknown>) : (raw['row'] as Record<string, unknown>);
     return { rowKey: key, capturedMs, seq, row };
   });
-  return { records, more: full || usable.length > filter.limit };
+  return { records, more: full || usable.length > limit };
+}
+
+// ── the fleet's connections (K-68 step 3f, part B3) ──────────────────────────────────────────────
+
+/**
+ * The data set the tenant objects send their connections as (`directory-connections-lake.ts` in the
+ * Cloudflare adapter): not one the directory's outbox captures, so not a `DirectoryLakeDataset`. Each
+ * version is a connection's allow-listed columns, or a tombstone (`deleted: true`) once its row is gone.
+ */
+export const CONNECTIONS_LAKE_DATASET = 'connections';
+
+/**
+ * One page of every tenant's connections as SQL, the latest version of each. Unlike `compileDirectoryLakeQuery` it names no
+ * tenant: the fleet's list is the one read that spans them, so it is compiled for this data set only.
+ * Every value is a literal from the lake's alphabet, and the data set is the first conjunct.
+ */
+export function compileFleetConnectionsLakeQuery(filter: { cursor?: string; limit: number }): string {
+  if (!Number.isInteger(filter.limit) || filter.limit < 1) throw new Error('directory lake: limit must be a positive integer');
+  const where = [`dataset = ${literal(CONNECTIONS_LAKE_DATASET)}`];
+  if (filter.cursor !== undefined) where.push(`row_key > ${literal(filter.cursor)}`);
+  // Only each connection's latest version is answered: a busy one sends a version every interval, so a
+  // walk over versions would grow with time rather than with connections. The engine ranks them.
+  const latest = `SELECT ${COLUMNS.join(', ')}, ROW_NUMBER() OVER (PARTITION BY row_key ORDER BY captured_at DESC, seq DESC) AS version_rank ` +
+    `FROM ${DIRECTORY_LAKE_TABLE} WHERE ${where.join(' AND ')}`;
+  return `SELECT ${COLUMNS.join(', ')} FROM (${latest}) AS latest WHERE version_rank = 1 ORDER BY row_key ASC LIMIT ${filter.limit * 2 + 1}`;
+}
+
+/** A connection as the lake holds it: the columns its tenant object sends, no more. */
+const connectionLakeRow = z.object({
+  id: connectionId,
+  tenant_id: tenantIdSchema,
+  vertical: z.string().min(1),
+  provider: connectionProvider,
+  status: connectionStatus,
+  last_ok_at: instant.nullable(),
+  last_error_at: instant.nullable(),
+  expires_at: instant.nullable(),
+  created_at: instant,
+  revoked_at: instant.nullable(),
+  owner_scope_id: z.string().nullable(),
+});
+export type ConnectionLakeRow = z.infer<typeof connectionLakeRow>;
+
+/** How many keys one step of the fleet walk asks for, and how many steps it may take before it refuses. */
+export const FLEET_CONNECTIONS_LAKE_PAGE = 500;
+export const FLEET_CONNECTIONS_LAKE_PAGES = 40;
+
+/** What the fleet's connections read from the lake answers. */
+export interface FleetConnectionsLakeRead {
+  /** The latest version of each connection that is neither removed nor revoked, by id. */
+  connections: ConnectionLakeRow[];
+  /**
+   * The newest `captured_at` among the versions read (removed and revoked ones too), or null when the
+   * lake held none. Each row is its tenant object's as of its own capture, and an object sends a change
+   * within an interval (four minutes) of it, so this says how far the feed has reached, not that every
+   * row was true then.
+   */
+  asOf: string | null;
+}
+
+/**
+ * Every tenant's connections from the lake, walked by connection id to the end. Refused whole when the
+ * engine answers a row of another data set, or a row naming another key or tenant than its envelope;
+ * and past `pages` steps, rather than answering part of the fleet as all of it.
+ */
+export async function readFleetConnectionsLake(
+  engine: LakeQueryEngine,
+  scan: { page: number; pages: number } = { page: FLEET_CONNECTIONS_LAKE_PAGE, pages: FLEET_CONNECTIONS_LAKE_PAGES },
+): Promise<FleetConnectionsLakeRead> {
+  const connections: ConnectionLakeRow[] = [];
+  let newest = -1;
+  let cursor: string | undefined;
+  for (let i = 0; i < scan.pages; i++) {
+    const answered = await engine.query(compileFleetConnectionsLakeQuery({ limit: scan.page, ...(cursor !== undefined ? { cursor } : {}) }));
+    for (const raw of answered) {
+      if (raw['dataset'] !== CONNECTIONS_LAKE_DATASET) throw new DirectoryLakeMismatchError(`data set ${CONNECTIONS_LAKE_DATASET}`);
+      const row = (typeof raw['row'] === 'string' ? JSON.parse(raw['row']) : raw['row']) as Record<string, unknown> | null;
+      if (row?.['id'] !== raw['row_key'] || row?.['tenant_id'] !== raw['tenant_id']) throw new DirectoryLakeMismatchError(`connection ${String(raw['row_key'])}`);
+    }
+    const { records, more } = latestVersions(answered, scan.page);
+    for (const r of records) {
+      newest = Math.max(newest, r.capturedMs);
+      if (r.row['deleted'] === true) continue;
+      const row = connectionLakeRow.parse(r.row);
+      if (row.revoked_at === null) connections.push(row);
+    }
+    // A full answer of one key's versions alone leaves nothing usable: the walk cannot pass that key, so it
+    // is refused (the route then reads the copy) rather than ended there with the rest of the fleet missing.
+    if (more && records.length === 0) {
+      throw new Error(`directory lake: connection ${String(answered[0]?.['row_key'])} has more versions than one step reads (${scan.page * 2 + 1}); the read is refused rather than cut`);
+    }
+    if (!more) return { connections, asOf: newest < 0 ? null : new Date(newest).toISOString() };
+    cursor = records[records.length - 1]!.rowKey;
+  }
+  throw new Error(`directory lake: the fleet's connections run past ${scan.pages * scan.page} keys; the read is refused rather than cut`);
 }
 
 /** An admin-log row as the directory stores it (snake_case, JSON columns as text), as an entry. */
@@ -264,6 +381,12 @@ export interface DirectoryHistoryDeps {
   report?: (line: Record<string, unknown>) => void;
   /** The lake scan's bound; `DIRECTORY_LAKE_SCAN_PAGE` rows a step, `DIRECTORY_LAKE_SCAN_PAGES` steps. */
   scan?: { page: number; pages: number };
+  /**
+   * The data sets pruned to a window of their own (the admin log's, K-70), in days: the read splits
+   * there, as the prune does. A projected data set named here is read `on` under `on`, since the
+   * directory no longer holds its rows before the window.
+   */
+  windows?: DirectoryLakeWindows;
 }
 
 /** The name #3405 shipped, kept for its callers. */
@@ -402,12 +525,13 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   // #3481: a projected data set's lake row is not the whole row (`DIRECTORY_LAKE_PROJECTED`), so the
   // lake never answers for it. `on` reads it as `compare`: the directory answers, and the lake is
   // still checked for holding every row.
-  const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset);
+  const own = deps.windows?.[spec.dataset];
+  const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset) && own === undefined;
   const wanted = directoryLakeReadsFor(deps.mode, spec.dataset);
   const mode = wanted === 'on' && projected ? 'compare' : wanted;
   const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
   if (mode === 'off' || !lake) return whole();
-  const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs);
+  const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs, own);
   if (filter.since !== undefined && filter.since >= ws) return whole();
   const order = filter.order ?? spec.defaultOrder;
 
@@ -566,7 +690,7 @@ export function modelUsageEntryOfLakeRow(row: Record<string, unknown>): ModelUsa
     model: row['model'], provider: row['provider'], modelId: row['model_id'], reported: row['reported'] === 1 || row['reported'] === true,
     inputTokens: row['input_tokens'], outputTokens: row['output_tokens'], cachedInputTokens: row['cached_input_tokens'],
     cacheWriteTokens: row['cache_write_tokens'], listUsd: row['list_usd'] ?? null, at: row['at'], elapsedMs: row['elapsed_ms'],
-    unit: row['unit'] ?? null, quantity: row['quantity'] ?? null,
+    unit: row['unit'] ?? null, quantity: row['quantity'] ?? null, listUsdPer1TUnits: row['list_usd_per_1t_units'] ?? null,
   });
 }
 
@@ -647,9 +771,10 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  *
  * Not listed, and why:
  * - `admin_log`: its lake row is a projection that leaves out the free text and the external ids in
- *   `before` and `after` (#3481), so the directory keeps the whole record and is never pruned to its
- *   window on the strength of the lake. Its history reads go through this file all the same, and
- *   `on` reads it as `compare`.
+ *   `before` and `after` (#3481), so the directory keeps the whole record until the lake holds it
+ *   whole too, in the admin archive (K-70, the owner's decision of 2026-12-08). It is allowed on its own
+ *   terms (`prunableDirectoryDatasets`'s `adminLog`). Its history reads go through this file all the
+ *   same, and `on` reads it as `compare` until its window is allowed.
  * - `access_log`: windowed on its lake copy instead (`DIRECTORY_LAKE_WINDOWED_ON_COPY`).
  */
 export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
@@ -675,23 +800,70 @@ export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
 export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = ['access_log'];
 
 /**
+ * The decisions that read the admin log as their own record, not as history: each asks for the newest
+ * row of an action, or walks every row, with no `since` the window would keep. A pruned row changes
+ * what they decide, and none of them reads through `readDirectoryHistory`, so `DIRECTORY_LAKE_READS`
+ * does not reach them. While any is listed the admin log is not pruned, whatever the switches say
+ * (`prunableDirectoryDatasets`). A reader leaves the list when what it decides from has a record of its
+ * own that no window prunes, written in the same unit as its admin row.
+ *
+ * Moved to a record of their own: the down channel the newest applied fleet walk gave
+ * (`wireDownChannel`, `_substrat_wire_down_channel`), and an outside connector release's upload and
+ * approval (`outsideConnectorReleases`, `outside_connector_releases`), and whether a reaped scope was
+ * ever let into the studio (`studioAdmission`, `scope_studio_admissions`), and a store driver's deploy
+ * attestation and good rollout (`storeDriverAttestation`, `storeDriverGoodRollout`), and the fleet walk's
+ * passes the last confirming walk is judged from (`wireWalkPasses`, `wire_walk_passes`), and the row
+ * before each provision receipt (`passReceiptPrior`, `pass_receipt_priors` and `scope_reconcile_marks`),
+ * and who switched a module's system or peer authority off, which the status read takes from the switch
+ * records (`switchedOffByOf`).
+ *
+ * Retired rather than moved: the copy-ledger backfill (`POST /scope-copies/backfill`, #1722), which
+ * found the scripts a scope lived in before the copy ledger existed from its provisioning, binding and
+ * serving rows. The route and its walk are gone; an environment where it has not walked the whole log
+ * runs it from an earlier release before its window is switched on (`directory-lake-archive.md`).
+ *
+ * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
+ * wire's down channel counts, the audited-change feed and the outcome settle it drives) are not listed:
+ * the directory keeps those rows. Nor are the one-time backfills that built a table from the admin log
+ * when the table was created (the membership fences, the system and peer switch records).
+ */
+export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [];
+
+/**
  * Of the data sets the prune switch lists, those that may be pruned now: the access log, windowed on
  * its lake copy (`DIRECTORY_LAKE_WINDOWED_ON_COPY`), and those whose history is read from the lake
  * (`DIRECTORY_LAKE_HISTORY_READ`) while reads are `on`. The rest are refused with the reason, so a
  * switch set ahead of its reader prunes nothing a console still needs. `spelledAll` says the switch
  * read `all` rather than a list: a data set windowed on its copy is then refused, since only a
  * switch that names it says its census was read.
+ *
+ * The admin log (K-70) is allowed only when all of these hold, and refused with the first that does not:
+ * the switch names it (`all` does not, as for the access log: its census is read first); its whole
+ * archive is on (`adminLog.archive`); its window has been chosen (`adminLog.windowDays`, which has no
+ * default); and its reads are `on`, so a staff read of its history turns to the lake for the rows the
+ * prune takes. And it stays refused while any decision reads it as its own record
+ * (`ADMIN_LOG_RECORD_READERS`, empty today; the check stays for the next one). The kernel then still refuses it (`not-archived`)
+ * until the archive's own backfill has walked every admin row the lake held only as a projection.
  */
 export function prunableDirectoryDatasets(
   wanted: readonly DirectoryLakeDataset[],
   setting: DirectoryLakeReadsSetting,
   spelledAll = false,
+  adminLog: { archive: boolean; windowDays: number | null } = { archive: false, windowDays: null },
 ): { allowed: DirectoryLakeDataset[]; refused: { dataset: DirectoryLakeDataset; reason: string }[] } {
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
     const reads = directoryLakeReadsFor(setting, dataset);
-    if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
+    if (dataset === DIRECTORY_LAKE_ARCHIVED) {
+      if (spelledAll) refused.push({ dataset, reason: 'the admin log is pruned only when the switch names it, after its census; all does not' });
+      else if (!adminLog.archive) refused.push({ dataset, reason: 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)' });
+      else if (adminLog.windowDays === null) refused.push({ dataset, reason: 'no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)' });
+      else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads} for it, not on` });
+      else if (ADMIN_LOG_RECORD_READERS.length > 0) {
+        refused.push({ dataset, reason: `decisions still read it as their own record: ${ADMIN_LOG_RECORD_READERS.map((r) => r.reader).join('; ')}` });
+      } else allowed.push(dataset);
+    } else if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
       if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
       else allowed.push(dataset);
     }
@@ -702,4 +874,21 @@ export function prunableDirectoryDatasets(
     else allowed.push(dataset);
   }
   return { allowed, refused };
+}
+
+/**
+ * The admin log's window, as the environment spells it (`DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`): unset,
+ * empty or `off` is no window, so nothing of the admin log is pruned. Otherwise a whole number of days,
+ * at least the window every other data set keeps (`DIRECTORY_LAKE_WINDOW_DAYS`) and at most ten years.
+ * The owner chose 13 months (2026-12-21, K-70), set as 397 days, the longest 13 calendar months can be;
+ * anything outside the bounds is refused, so a typo cannot read as a window.
+ */
+export function parseDirectoryLakeAdminWindow(value: string | undefined): number | null {
+  const v = (value ?? '').trim();
+  if (v === '' || v === 'off') return null;
+  const days = /^[0-9]+$/.test(v) ? Number(v) : NaN;
+  if (!Number.isSafeInteger(days) || days < DIRECTORY_LAKE_WINDOW_DAYS || days > 3650) {
+    throw new Error(`directory lake: the admin window is a whole number of days from ${DIRECTORY_LAKE_WINDOW_DAYS} to 3650, or off; got ${v}`);
+  }
+  return days;
 }

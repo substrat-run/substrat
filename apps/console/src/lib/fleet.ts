@@ -1,4 +1,5 @@
-import { AUTO_ADMISSION_NOTE } from '@substrat-run/contracts';
+import { AUTO_ADMISSION_NOTE, PLATFORM_BUILD_ADMISSION_NOTE } from '@substrat-run/contracts';
+import { SCOPE_MIGRATION_UNKNOWN_REASONS, type ScopeMigrationStatus } from '@substrat-run/control-plane-api/browser';
 import type { EntitlementGrant, HostnameBinding, Scope, ScopeStatus, Tenant, TenantId, VerticalVersion } from '@substrat-run/contracts';
 import type { RequestState } from '@substrat-run/ui';
 
@@ -80,15 +81,21 @@ export function tenantTone(status: Tenant['status']): BadgeTone {
  * Rendering the bare `admitted` badge therefore told an operator the version was vouched
  * for while the platform disagreed: List failed, and nothing on the page said why. Show
  * what is true, not what is stored.
+ *
+ * Owner decision 2026-12-21: with bundle admission enforced, a release the platform built from
+ * a source revision lands `admitted` carrying {@link PLATFORM_BUILD_ADMISSION_NOTE}. It may be
+ * listed and serve a listed app's prod, but nobody has read it either: staff review a listed app
+ * at its listing, here, so it must not wear the badge of a staff vouch. `platform-built`.
  */
-export type EffectiveAdmission = VerticalVersion['admission'] | 'auto-admitted';
+export type EffectiveAdmission = VerticalVersion['admission'] | 'auto-admitted' | 'platform-built';
 
 export function effectiveAdmission(
   v: Pick<VerticalVersion, 'admission' | 'admissionNote'>,
 ): EffectiveAdmission {
-  return v.admission === 'admitted' && v.admissionNote === AUTO_ADMISSION_NOTE
-    ? 'auto-admitted'
-    : v.admission;
+  if (v.admission !== 'admitted') return v.admission;
+  if (v.admissionNote === AUTO_ADMISSION_NOTE) return 'auto-admitted';
+  if (v.admissionNote === PLATFORM_BUILD_ADMISSION_NOTE) return 'platform-built';
+  return 'admitted';
 }
 
 /**
@@ -99,7 +106,8 @@ export function effectiveAdmission(
  * present when it works and absent when it would be a no-op.
  */
 export function awaitingStaffVouch(v: Pick<VerticalVersion, 'admission' | 'admissionNote'>): boolean {
-  return effectiveAdmission(v) === 'auto-admitted';
+  const a = effectiveAdmission(v);
+  return a === 'auto-admitted' || a === 'platform-built';
 }
 
 /**
@@ -112,6 +120,7 @@ export function admissionTone(a: EffectiveAdmission): BadgeTone {
     case 'admitted':
       return 'success';
     case 'auto-admitted':
+    case 'platform-built':
       return 'info';
     case 'rejected':
       return 'danger';
@@ -121,7 +130,9 @@ export function admissionTone(a: EffectiveAdmission): BadgeTone {
 }
 
 export function admissionLabel(a: EffectiveAdmission): string {
-  return a === 'auto-admitted' ? 'Auto-admitted' : a[0]!.toUpperCase() + a.slice(1);
+  if (a === 'auto-admitted') return 'Auto-admitted';
+  if (a === 'platform-built') return 'Platform-built';
+  return a[0]!.toUpperCase() + a.slice(1);
 }
 
 /** `{tenant.slug}/{scope.slug}` — the console's handle. Scope slugs are unique per tenant, not per fleet. */
@@ -254,4 +265,36 @@ export function availableActions(
     case 'suspended-via-tenant':
       return [];
   }
+}
+
+/** What the scope page knows of the question it asked: nothing yet, no answer at all, or an answer. */
+export type MigrationReading = ScopeMigrationStatus | 'loading' | 'unanswered';
+
+/**
+ * What the scope page says about migrations. A measured answer wins; without one, a count the
+ * directory holds is shown (only a host that runs the app's modules records one), and '0' there is
+ * no record, so it is never shown. `reading` is null for a scope that was not asked.
+ */
+export function migrationSummary(
+  recorded: string,
+  reading: MigrationReading | null,
+): {
+  row: { label: string; value: string } | null;
+  missing: { moduleId: string; version: string }[];
+  /** Why the row says unknown. */
+  unknown: string | null;
+} {
+  const none = { missing: [], unknown: null };
+  if (typeof reading === 'object' && reading?.known) {
+    const version = reading.version ? ` · ${reading.version}` : '';
+    return { row: { label: 'Migrations', value: `${reading.applied} of ${reading.total} applied${version}` }, missing: reading.missing, unknown: null };
+  }
+  if (recorded !== '0') return { ...none, row: { label: 'Schema', value: recorded } };
+  if (reading === null) return { ...none, row: null };
+  if (reading === 'loading') return { ...none, row: { label: 'Migrations', value: 'Asking the app…' } };
+  return {
+    missing: [],
+    row: { label: 'Migrations', value: 'Unknown' },
+    unknown: reading === 'unanswered' ? 'the control plane did not answer' : SCOPE_MIGRATION_UNKNOWN_REASONS[reading.reason],
+  };
 }

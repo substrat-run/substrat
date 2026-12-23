@@ -236,6 +236,39 @@ describe('deriveTrafficSeries (#1236) — the chart series and its markers', () 
     expect(series.markers[0]!.at < series.markers[1]!.at).toBe(true);
   });
 
+  it('says prod’s history is the app’s only while the app runs what prod was last moved to', () => {
+    const releases = releasesOf();
+    const series = (runningVersionId: string | null) =>
+      deriveTrafficSeries({ hours: 72, now, releases, prodHistory: history(), runningVersionId, buckets: [] });
+    expect(series(V2).runsProdHead).toBe(true);
+    // Something else than prod's newest, or unread: no claim, and the go-lives are still marked.
+    for (const other of [V1, null]) {
+      expect(series(other).runsProdHead).toBe(false);
+      expect(series(other).markers).toEqual(series(V2).markers);
+    }
+  });
+
+  it('names the version that was already live when the window opened', () => {
+    const prodHistory = [
+      { versionId: V2, at: '2026-09-08T11:00:00.000Z' },
+      { versionId: V1, at: '2026-09-02T09:00:00.000Z' },
+      { versionId: V2, at: '2026-09-01T09:00:00.000Z' },
+    ];
+    const releases = releasesOf();
+    const series = deriveTrafficSeries({ hours: 6, now, releases, prodHistory, runningVersionId: V2, buckets: [] });
+    // The latest promotion before the window, not the first one in the history.
+    expect(series.liveAtStart).toEqual({ versionId: V1, version: releases.find((r) => r.versionId === V1)!.version });
+    // Nothing had gone live before a window that predates every promotion.
+    const early = { since: '2026-08-01T00:00:00.000Z', until: '2026-08-02T00:00:00.000Z' };
+    expect(deriveTrafficSeries({ hours: 24, now, window: early, releases, prodHistory, runningVersionId: V2, buckets: [] })).not.toHaveProperty('liveAtStart');
+    // An app that runs something else than prod's newest, or whose version could not be read, is
+    // told no version.
+    for (const runningVersionId of [V1, null]) {
+      const other = deriveTrafficSeries({ hours: 6, now, releases, prodHistory, runningVersionId, buckets: [] });
+      expect(other).not.toHaveProperty('liveAtStart');
+    }
+  });
+
   it('draws EVERY go-live of a rolled-back version, not just the newest one', () => {
     // v2 live at 08:00, rolled back to v1 at 09:00, v2 again at 10:00 — three lines.
     // `ReleaseRow.wentLiveAt` collapses to the newest instant per version, so reading
@@ -256,6 +289,15 @@ describe('deriveTrafficSeries (#1236) — the chart series and its markers', () 
       '0.0.1@2026-09-08T09:00:00.000Z',
       '0.0.2@2026-09-08T10:00:00.000Z',
     ]);
+  });
+
+  it('keeps two promotions of the same instant in the order they were made', () => {
+    // Channel history is newest first: V1 was promoted after V2, within the same millisecond.
+    const at = '2026-09-08T09:00:00.000Z';
+    const prodHistory = [{ versionId: V1, at }, { versionId: V2, at }];
+    const series = deriveTrafficSeries({ hours: 6, now, releases: releasesOf(), prodHistory, buckets: [] });
+    // The last marker is what a chart reads as live from then on.
+    expect(series.markers.filter((m) => m.kind === 'went-live').map((m) => m.versionId)).toEqual([V2, V1]);
   });
 
   it('still draws a go-live whose version the registry no longer lists', () => {

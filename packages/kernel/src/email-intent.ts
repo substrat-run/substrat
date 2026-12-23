@@ -1,10 +1,13 @@
 import {
+  DELIVER_LOGOUT_KIND,
   EMAIL_CLEARABLE_FIELDS,
   EMAIL_CLEARED_FIELDS,
   MAIL_IN_ADDRESS_KIND,
   SEND_EMAIL_KIND,
+  clearedLogoutRequest,
   domainEvent,
   eventId,
+  logoutTargetOf,
   platformOutcomeEvent,
   sendEmailRequest,
   type PlatformOutcomeEvent,
@@ -212,17 +215,35 @@ export function clearedMailInPayload(payload: string, at: string, reason: EmailC
   return JSON.stringify({ ...kept, [CLEARED_EMAIL_MARKER]: { reason, at, fields: ['allowlist'] } });
 }
 
+/**
+ * A back-channel logout's payload with only the app it was for, or null when already cleared. No flag
+ * asks for it: the signed token has no reader once the request settles. Built up from the scope id,
+ * never cut down from what was written, so a token under any other name, the mark's included, goes too.
+ */
+function clearedLogoutPayload(payload: string, at: string, reason: EmailClearReason): string | null {
+  let ask: unknown;
+  try {
+    ask = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (clearedLogoutRequest.safeParse(ask).success) return null;
+  return JSON.stringify({ ...logoutTargetOf(ask), [CLEARED_EMAIL_MARKER]: { reason, at, fields: ['logoutToken'] } });
+}
+
 /** The intent kinds a settle clears (#3568, #3374): their payloads hold what must not stay at rest. */
-const CLEARED_KINDS = [SEND_EMAIL_KIND, MAIL_IN_ADDRESS_KIND] as const;
+const CLEARED_KINDS = [SEND_EMAIL_KIND, MAIL_IN_ADDRESS_KIND, DELIVER_LOGOUT_KIND] as const;
 
 /**
  * An intent's payload as a settle (or a broker handoff) leaves it, or null when it stays as it is.
  * Pure, by kind: a send-email that asked loses its message (`clearedEmailPayload`), a mail-in address
- * request its allowlist (`clearedMailInPayload`); every other kind is kept whole.
+ * request its allowlist (`clearedMailInPayload`), a back-channel logout its token; every other kind is
+ * kept whole.
  */
 export function clearedIntentPayload(kind: unknown, payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
   if (kind === SEND_EMAIL_KIND) return clearedEmailPayload(payload, at, reason);
   if (kind === MAIL_IN_ADDRESS_KIND) return clearedMailInPayload(payload, at, reason);
+  if (kind === DELIVER_LOGOUT_KIND) return clearedLogoutPayload(payload, at, reason);
   return null;
 }
 

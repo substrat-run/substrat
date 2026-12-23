@@ -16,10 +16,11 @@
  *
  * `version2-preflight` is the wire's alone (K-66, #3372): the readiness report's pages, saved one file
  * each in the order they were read, folded by `wireVersion2Preflight` into one fail-closed answer to
- * whether the router may be set to sign version 2. It reads only the files it is named: no network,
- * no setting, no key. Exit 0 recommends activating, 1 holds (each reason printed), 2 is a misuse.
- * With `--mcp-line` it answers for the router's `MCP_LINE_CALLER` instead (#4159): the same fold over
- * the report's `mcpLineCaller` blockers, which hold every version 2 blocker too.
+ * whether a router and control plane that sign only version 2 (W9) may be deployed. It reads only the
+ * files it is named: no network, no setting, no key. Exit 0 recommends the deploy, 1 holds (each reason
+ * printed), 2 is a misuse. With `--mcp-line` it answers for the MCP line's caller row instead (#4159),
+ * which such a router names on every line delivery: the same fold over the report's `mcpLineCaller`
+ * blockers, which hold every version 2 blocker too.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -62,9 +63,9 @@ export function version2Preflight(args: readonly string[], io: GenerateIo): numb
     io.stdout.write(
       gate === 'mcpLineCaller'
         ? `activate: ${answer.pages} page(s), ${answer.scripts} script(s), every one admitting the MCP line's caller row, confirmed by the walk begun ${answer.confirmedAt}.\n` +
-            'As of the records: set MCP_LINE_CALLER on the router only right after this, with WIRE_SIGN_VERSION=2 already on.\n'
+            'As of the records: deploy a router that names the MCP line caller (W9) only right after this.\n'
         : `activate: ${answer.pages} page(s), ${answer.scripts} script(s), every one verifying version 2, confirmed by the walk begun ${answer.confirmedAt}.\n` +
-            'As of the records: set WIRE_SIGN_VERSION=2 on the router only right after this, and with WIRE_SIGN on.\n',
+            'As of the records: deploy a router and control plane that sign only version 2 (W9) only right after this.\n',
     );
     return 0;
   }

@@ -83,6 +83,25 @@ describe('foldModelUsage', () => {
     expect(s.marginPercent).toBe(20);
   });
 
+  it('prices rated unit lines by their summed quantity per rate, and leaves a line with no rate at its recorded price (#4724)', () => {
+    const whisper = { model: 'cloudflare:@cf/openai/whisper', inputTokens: 0, outputTokens: 0, unit: 'audio-byte' as const, quantity: 1_000 };
+    const many = (count: number, over: Parameters<typeof entry>[0]) => Array.from({ length: count }, () => entry({ ...whisper, ...over }));
+    const reviews = scopeId.parse('01JZ0000000000000000RVW001');
+    const review = { tenant: t1, scope: reviews, vertical: '@substrat-run/demo-ticket0', version: '0.1.0', operation: 'o' };
+    const before = many(1_000, { listUsd: '0' }); // recorded before the rate was: 1 MB at $0, and it stays $0
+    const lines = [
+      ...before,
+      ...many(960, { listUsd: '0', listUsdPer1TUnits: '468.75' }),
+      ...many(960, { listUsd: '0.000001', listUsdPer1TUnits: '937.5' }), // the card's rate moved: each line keeps its own
+      ...many(960, { listUsd: '0', listUsdPer1TUnits: '468.75', attribution: review }),
+    ];
+    expect(foldModelUsage(before, window).totals).toMatchObject({ calls: 1_000, listUsd: '0', billedUsd: '0' });
+    const s = foldModelUsage(lines, { ...window, zeroRatedScopes: [reviews] });
+    const money = { listUsd: '0.0018', billedUsd: '0.00162', zeroRatedUsd: '0.00054' };
+    expect(s.rows).toMatchObject([{ calls: 3_880, unpriced: 0, ...money }]);
+    expect(s.totals).toMatchObject({ calls: 3_880, unpriced: 0, ...money });
+  });
+
   it('counts an unpriced call beside the money, never inside it', () => {
     const s = foldModelUsage([entry({ listUsd: '1' }), entry({ listUsd: null })], window);
     expect(s.rows[0]).toMatchObject({ calls: 2, unpriced: 1, listUsd: '1', billedUsd: '1.2' });

@@ -14,9 +14,9 @@
  * sent bare.
  *
  * The resolver is the control plane's `CredentialResolverCalls` entrypoint (control-plane-api's
- * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; no environment binds it
- * here yet. The scheme is the connector field's own `injectAs`. Pending, and not here: the gate in
- * front of this worker (Track B), and the write-only door that sets a credential from inside an app.
+ * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; every environment binds it
+ * here as `CREDENTIALS` (wrangler.jsonc). The scheme is the connector field's own `injectAs`. Never on a call through the egress
+ * gate (`fenceGatedCall`): its tenant is a claim until broker RFC §6.4 holds.
  */
 import {
   CREDENTIAL_REF_HEADER,
@@ -49,7 +49,7 @@ export interface InjectionCaller {
 }
 
 /** The caller the resolver is asked with: the dispatch's scope, else the one connection or typed credential it was made for. */
-function resolutionCallerOf(caller: InjectionCaller | undefined): CredentialResolutionCaller | null {
+export function resolutionCallerOf(caller: InjectionCaller | undefined): CredentialResolutionCaller | null {
   if (!caller?.slug || !caller.tenant) return null;
   const app = { vertical: caller.slug, tenantId: caller.tenant };
   if (caller.scope) return { ...app, scopeId: caller.scope };
@@ -76,7 +76,7 @@ export async function inject(
   request: Request,
   hostname: string,
   reference: string,
-  caller: InjectionCaller | undefined,
+  asking: CredentialResolutionCaller | null,
   env: InjectionEnv,
 ): Promise<Injection> {
   const ref = parseCredentialRef(reference);
@@ -96,7 +96,6 @@ export async function inject(
       detail: 'credential injection is not available in this environment: the egress worker has no CREDENTIALS binding to a credential resolver (#3476)',
     };
   }
-  const asking = resolutionCallerOf(caller);
   if (asking === null) {
     return {
       ok: false,

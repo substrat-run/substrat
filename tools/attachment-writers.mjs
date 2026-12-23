@@ -93,13 +93,18 @@ export const COMPUTED_TARGETS = {
   'packages/kernel/src/derived-handlers.ts': { sites: 1, reason: "writes a module's own declared table through ctx.sql, which refuses every _substrat_* target (#954)" },
   'packages/kernel/src/entity-state.ts': { sites: 1, reason: "a constant naming the kernel's entity-state moves table" },
   'packages/kernel/src/table-ownership.ts': { sites: 1, reason: "a constant naming the kernel's table-ownership table" },
+  'packages/kernel/src/meter-days.ts': { sites: 1, reason: "one tenant's daily meter reading, into _substrat_meter_days or _substrat_meter_days_woken: billing rows in the control plane, never a scope's" },
   'packages/kernel/src/system-switch-record.ts': { sites: 2, reason: "the kill switch's own record tables" },
   'packages/kernel/src/module-erasure.ts': { sites: 2, reason: "an FTS5 'secure-delete' control row on a search index" },
   'packages/kernel/src/search-index.ts': { sites: 5, reason: 'FTS5 index control rows and the triggers that keep a search index in step' },
   'packages/adapter-cloudflare/src/control-plane-do.ts':
     { sites: 4, reason: "a directory copy's snapshot (#2868) and a paged restore's stage (#3494): their own tables and numbered row tables, in the control plane, which holds no scope's attachments" },
+  'packages/adapter-cloudflare/src/capture-cut-sql.ts':
+    { sites: 2, reason: "a busy copy's cut: the changed rows set aside into the copy's own numbered _substrat_capture_cut_* tables, which only the copy reads and which end with it" },
+  'packages/adapter-cloudflare/src/app-install-index.ts':
+    { sites: 5, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants and its copy of the directory's scope rows) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
-    { sites: 5, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) and its claims-due list, in the control plane, which holds no scope's attachments" },
+    { sites: 6, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) its claims-due list and the row that says staff stopped it, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-apply.ts':
     { sites: 1, reason: "K-68 step 3b: a directory row copied into the registry or a tenant directory object, which hold no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-backfill.ts':

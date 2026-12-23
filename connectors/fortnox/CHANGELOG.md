@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.17.0
+
+### Minor Changes
+
+- eef773d: A Fortnox supplier invoice the connector cannot read no longer stops the ones after it: it is set aside, named with its field in the failed sync, and tried again each pass until it lands.
+
 ## 0.16.3
 
 ### Patch Changes

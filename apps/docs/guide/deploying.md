@@ -331,7 +331,7 @@ mountPlatformSurface(app, {
 
 Mounting it is what satisfies the contract — the routes cannot drift out of sync or ship
 without the error envelope, because there is only one copy. `create-substrat` scaffolds this
-call for you; the demos (`demos/meridian`, `demos/manyfold`) are worked reference
+call for you; the demos (`demos/ticket0`, `demos/manyfold`) are worked reference
 implementations.
 
 The last two hooks are the **owner seat** rule. At provision the platform mints a principal for
@@ -398,6 +398,21 @@ That is the shape the generated merge-to-main workflow uses: a private app's pus
 already admitted, so `--promote prod` succeeds immediately and the merge *is* the deploy. (A
 listed app's push lands pending instead, and the `--promote prod` in the same run is
 refused, naming the staff gate.)
+
+### A warning about startup memory {#startup-memory}
+
+The platform measures how much memory your app's code still holds once it is loaded, before its first
+request. Over 60 MB, the push prints a warning, because Cloudflare may refuse an app that takes too
+much processor time to start (error 10021). It is only a warning: the version is published. Build
+large schemas and tables on first use instead of at import, and bundle one copy of each library.
+
+The bundle the push builds, and the one measured, is minified. Function and class names are kept, so a
+stack trace still names where it came from. A hand-authored `wrangler.jsonc` with `minify: false`
+turns it off.
+
+The number is the JavaScript heap left after garbage collection. It leaves out what the app allocates
+and lets go of while it loads, and the bytes in an `ArrayBuffer`. So a push without the warning does
+not promise a fast start, and the number is not the app's total memory.
 
 ### The `<workspace>/` prefix
 
@@ -550,14 +565,41 @@ the new declarations.
     …
 ```
 
+### An app that takes too long to start {#slow-start}
+
+Cloudflare limits the processor time an app may use before its first request, and refuses a version
+over the limit with error 10021. The time varies a little between uploads, so an app close to the
+limit can pass the push and be refused when it is released. A release to prod then tries the upload
+up to two more times, after 2 and 5 seconds. If all are refused, the release stops, says so, and what
+was running still runs. Nothing else in the release runs twice.
+
+To start faster, build large schemas and tables on first use instead of at import, and bundle one
+copy of each library.
+
 ### A release that changes the database is copied for first {#copy-before-the-release}
 
 When a version changes the database of a private app, the platform copies each of the app's installs
 before it serves the new code. The order is: every check a promote has, the copies, then the release.
 A version that only changes code is released without a copy.
 
+If the connection drops during a promotion, its outcome is unknown. The CLI reports the version
+the channel currently names and, if different, the version serving traffic. Another release may have
+superseded yours. Check again with `substrat versions <app>` before deciding what to do.
+
+People can go on using the app while it is copied. The copy holds the data as it was at one moment.
+
 If a copy cannot be taken, the promote is refused and **nothing has changed**: the old version is
-still running. Run the same promote again, or release the version without a copy:
+still running. The refusal says why, and what to do.
+
+The version that is **running** reads the copy, not the one you release. An app built on
+`@substrat-run/adapter-cloudflare` 0.278.0 or older can be refused while it is busy, if a table has a
+unique index on an expression such as `COALESCE(room, '')`, or if it rewrites thousands of rows every
+second. Rebuild it on a later version with no change to the database and release that first. When the
+platform reads the same migrations from both versions, that release needs no copy, and the next one
+can be copied while the app is used. If the platform holds no migration list for one of them, it
+copies for the rebuild too.
+
+You can also run the same promote again at a quieter time, or release the version without a copy:
 
 ```bash
 substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c… --without-copy
@@ -573,7 +615,11 @@ stay in a region gets its copy as a [snapshot](/concepts/snapshots) in that regi
 
 The migration digest covers the app's Durable-Object classes and every SQL migration the host
 would run, with its declared moves and discards, so a change to any of them is refused until you
-acknowledge it, from the CLI, the API and the dashboard alike. The control plane derives that digest
+acknowledge it, from the CLI, the API and the dashboard alike. A class change shows no SQL, so the
+review names each class the version adds or removes. **A Durable-Object class cannot be taken back
+once it has been served**: it stays on the app with what it stores, even when a later version stops
+declaring it. When one of the two versions did not record its classes, the review says they are not
+known. The control plane derives that digest
 itself, from the migrations the push declares in its manifest, which it stores and the review shows,
 and the store classes in the manifest. A push whose own digest is not that one is refused before
 anything is uploaded, so the digest a promote compares, the stored migrations and the migrations the
@@ -593,7 +639,7 @@ The diffs you read are computed against the version prod points at **when you re
 someone else promotes in between, the promote you then acknowledge would apply a different diff
 from the one you were shown. So an acknowledgement names the review it answers: the refusal prints
 a `--review` token (the version prod pointed at, and a digest of the stored migrations, declared
-moves and discards and digests the review was computed from), and you re-run with it:
+moves and discards, store classes and digests the review was computed from), and you re-run with it:
 
 ```text
 to acknowledge exactly what is shown above, re-run with the --ack-* flags it needs and --review 01J…:5f3c…
@@ -797,6 +843,47 @@ from configuration is not found, a module loaded with `require()` is not followe
 read is named in a `note:`. A URL literal that something is appended to (`'https://api.partner-co.com' + path`)
 is printed as a `note:` too, since its host may continue, and is not judged; a clean run does not prove
 every call is declared.
+
+### Reading an address a person supplies
+
+An import reads an address you cannot declare, because only the person knows it. Declare a **public
+read**, with the most bytes one file may carry (100 MiB when you write `true`, and at most 2 GiB):
+
+```json
+"substrat": { "publicRead": { "maxBytes": 2147483648 } }
+```
+
+The platform also enables public reads per app on the hosted service; until it has enabled yours, each
+is refused with a 403. Then read the address from your worker with `publicReadLine`:
+
+```ts
+import { publicReadLine } from '@substrat-run/contracts';
+
+const res = await fetch(...publicReadLine(url, { headers: { range: 'bytes=0-' } }));
+// `x-substrat-egress` is on the platform's own answers: `refused`, or `failed` when the host gave none.
+if (!res.ok) throw new Error(`the file was not read: ${res.status} ${res.headers.get('x-substrat-egress') ?? ''}`);
+```
+
+| | |
+|---|---|
+| **What is sent** | A `GET` or `HEAD` without a body, over https, to a public host by name. `authorization`, `cookie` and the platform's own headers are dropped |
+| **Redirects** | Followed by the platform, at most five, each https and judged by the same rule before it is sent |
+| **One read** | Cut off at your `maxBytes`, and at ten minutes from its first request to its last byte |
+| **One day** | 10,000 requests and 10 GiB for each tenant of your app, from 00:00 UTC; a redirect counts as a request. Past it, a 429 with `retry-after` |
+| **Reads at once** | A running read counts at its `maxBytes` until it ends, so with 2 GiB at most five run together |
+| **`Content-Length`** | Kept when the host sends the body unencoded, which the platform asks for. A body that ends short of it fails the read |
+
+Two things to know before you build an import on it:
+
+- **Read from your app's worker, not from a job or a schedule.** Those run inside a Durable Object, whose
+  requests the platform's exit does not see. The line's address resolves nowhere else, so such a read
+  fails and nothing is sent.
+- **Use the line, not `fetch(url)`.** A plain `fetch` to a host you declare is an ordinary declared
+  request: none of the limits above apply. It also puts the address, with any signature in it, in your
+  app's traces. Never log the address or store it. The platform's own errors name the host alone.
+
+A public read moves bytes to your app. What you may store is a separate limit: see
+[attachments](/concepts/attachments).
 
 If you never connect the GitHub App — you own your CI, you are not on GitHub-hosted runners, or
 you want the release-train shape instead of merge-deploys-prod — generate the same file locally:

@@ -1,4 +1,5 @@
 import type { PlatformActorId, Scope, ScopeId, Tenant, TenantId } from '@substrat-run/contracts';
+import { assertReapLeavesNoneManaged } from './managed-tenants.js';
 import type { HostAdmin } from './scope-host.js';
 
 /**
@@ -100,6 +101,8 @@ export function isTenantReapDue(t: Pick<Tenant, 'status' | 'deletingAt'>, days: 
  * STRICT: `reapTenant` clears the tenant's directory, so a scope this loop stepped over would never
  * have its storage reaped and would lose the rows that find it. A row that does not parse fails the
  * reap instead, and the tenant waits for the row to be fixed.
+ *
+ * A tenant that still manages one that is not deleted is refused before the first scope is touched.
  */
 export async function reapTenantThroughScopes(
   admin: HostAdmin,
@@ -108,6 +111,7 @@ export async function reapTenantThroughScopes(
   reapOneScope: (tenantId: TenantId, scopeId: ScopeId) => Promise<void>,
   opts?: { deletingBy?: string },
 ): Promise<void> {
+  await assertReapLeavesNoneManaged(admin, actor, tenantId);
   const scopes = await admin.listScopes(actor, { tenantId });
   for (const listed of scopes) {
     if (listed.status === 'reaped') continue;

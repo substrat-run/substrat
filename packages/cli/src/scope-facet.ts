@@ -73,11 +73,20 @@ export async function bundleScopeFacet(dirArg: string): Promise<string> {
     throw new CannotRun(`renderScopeFacet refused substrat.permissions (${provision}): ${e instanceof Error ? e.message : String(e)}`);
   }
 
+  return bundleFacet(dir, source, 'substrat-scope-facet.ts', (first) =>
+    `the scope facet does not bundle from ${dir}: ${first}\n` +
+    '  Remedy: depend on @substrat-run/adapter-cloudflare at a release that exports defineScopeFacet, ' +
+    'and keep the provision module bundleable for a worker.',
+  );
+}
+
+/** `source` bundled into one ES module, resolved from the vertical at `dir`: what the loader is handed. */
+async function bundleFacet(dir: string, source: string, sourcefile: string, refusal: (first: string) => string): Promise<string> {
   try {
     const result = await build({
       // Written beside the vertical's package.json, so every import resolves where the vertical
       // resolves it: its own adapter-cloudflare and kernel, and its own modules.
-      stdin: { contents: source, resolveDir: dir, sourcefile: 'substrat-scope-facet.ts', loader: 'ts' },
+      stdin: { contents: source, resolveDir: dir, sourcefile, loader: 'ts' },
       absWorkingDir: dir,
       bundle: true,
       minify: true,
@@ -93,10 +102,53 @@ export async function bundleScopeFacet(dirArg: string): Promise<string> {
     return result.outputFiles[0]!.text;
   } catch (e) {
     const first = (e as { errors?: { text?: string }[] }).errors?.[0]?.text ?? (e instanceof Error ? e.message : String(e));
+    throw new CannotRun(refusal(first));
+  }
+}
+
+/** A module the declaration names, as the facet module at the vertical's root imports it. */
+function ownModule(dir: string, field: string, file: unknown): string {
+  if (typeof file !== 'string' || !/\.ts$/.test(file) || file.startsWith('/') || file.includes('..') || !existsSync(join(dir, file))) {
+    throw new CannotRun(`substrat.entry.${field} names ${String(file)}; name a .ts file inside the app`);
+  }
+  return `./${file.split('\\').join('/').replace(/\.ts$/, '.js')}`;
+}
+
+/**
+ * Render and bundle the routes facet of the vertical at `dir` (25d, alternative A, scope-facets.md §9):
+ * its `substrat.entry.routes` module mounted over the door handle, and its `substrat.entry.door`
+ * module's hooks, as `renderRoutesFacet` writes them. Returns the bundle's text: what a release
+ * carries as the platform's `substrat-routes-facet.txt`, and a local run binds as `ROUTES_FACET`.
+ *
+ * The routes and door modules are bundled from the vertical, with the versions it pins, as the scope
+ * facet is; the entry, which no longer imports the routes module, is not in it.
+ */
+export async function bundleRoutesFacet(dirArg: string): Promise<string> {
+  const dir = resolve(dirArg);
+  const pkgPath = join(dir, 'package.json');
+  if (!existsSync(pkgPath)) throw new CannotRun(`no package.json under ${dir}`);
+  const s = (
+    JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { name?: string; slug?: string; entry?: { routes?: unknown; door?: unknown } } }
+  ).substrat ?? {};
+  const routes = ownModule(dir, 'routes', s.entry?.routes);
+  const door = s.entry?.door === undefined ? undefined : ownModule(dir, 'door', s.entry.door);
+
+  const { emit, version } = await pinnedModelEmit(dir);
+  if (typeof emit.renderRoutesFacet !== 'function') {
     throw new CannotRun(
-      `the scope facet does not bundle from ${dir}: ${first}\n` +
-        '  Remedy: depend on @substrat-run/adapter-cloudflare at a release that exports defineScopeFacet, ' +
-        'and keep the provision module bundleable for a worker.',
+      `@substrat-run/model-emit${version ? ` ${version}` : ''} has no renderRoutesFacet.\n` +
+        "  Remedy: upgrade it to a release that runs an app's routes in their facet.",
     );
   }
+  let source: string;
+  try {
+    source = emit.renderRoutesFacet({ name: s.name ?? s.slug ?? 'vertical', routes, ...(door !== undefined ? { door } : {}) });
+  } catch (e) {
+    throw new CannotRun(`renderRoutesFacet refused substrat.entry: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return bundleFacet(dir, source, 'substrat-routes-facet.ts', (first) =>
+    `the routes facet does not bundle from ${dir}: ${first}\n` +
+    '  Remedy: depend on @substrat-run/adapter-cloudflare and @substrat-run/vertical-host at releases that serve the routes facet, ' +
+    'and keep the routes and door modules bundleable for a worker.',
+  );
 }

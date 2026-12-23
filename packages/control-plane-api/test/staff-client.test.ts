@@ -25,7 +25,7 @@ interface Seen {
   init: RequestInit;
 }
 
-function spy(respond: () => Response = () => Response.json({ ok: true })) {
+function spy(respond: () => Response = () => Response.json({ ok: true, rows: [], nextCursor: null })) {
   const seen: Seen[] = [];
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     seen.push({
@@ -52,6 +52,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   setTenantStatus: [(c) => c.setTenantStatus(T as never, 'suspended' as never), 'PATCH', `/tenants/${T}/status`, { status: 'suspended' }],
   reapTenant: [(c) => c.reapTenant(T as never), 'POST', `/tenants/${T}/reap`],
   platformRuntime: [(c) => c.platformRuntime(), 'GET', '/platform/runtime'],
+  platformRetention: [(c) => c.platformRetention(), 'GET', '/platform/retention'],
   doNamespaces: [(c) => c.doNamespaces('my script'), 'GET', '/platform/do-namespaces?script=my+script'],
   tenantStores: [(c) => c.tenantStores(T as never), 'GET', `/tenants/${T}/stores`],
   listEntitlements: [(c) => c.listEntitlements(T as never), 'GET', `/tenants/${T}/entitlements`],
@@ -69,7 +70,9 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
     'GET',
     `/meters/cloudflare-costs?tenantId=${T}&attribution=unmapped&since=2026-09-01`,
   ],
+  readAllCloudflareCosts: [(c) => c.readAllCloudflareCosts({ since: '2026-09-01' }), 'GET', '/meters/cloudflare-costs?since=2026-09-01'],
   readPlatformCosts: [(c) => c.readPlatformCosts({ days: 7, until: '2026-11-20' }), 'GET', '/meters/platform-costs?days=7&until=2026-11-20'],
+  readCostAnomalies: [(c) => c.readCostAnomalies({ days: 8, until: '2026-11-20' }), 'GET', '/meters/cost-anomalies?days=8&until=2026-11-20'],
   readMailQuota: [(c) => c.readMailQuota(), 'GET', '/mail-quota'],
   readStaleScopes: [
     (c) => c.readStaleScopes({ tenantId: T as never, finding: 'no-expiry', limit: 5 }),
@@ -86,6 +89,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   migrationProgress: [(c) => c.migrationProgress('todo'), 'GET', '/fleet/migrations?vertical=todo'],
   getScope: [(c) => c.getScope(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}`],
   scopeHealth: [(c) => c.scopeHealth(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/health`],
+  scopeMigrationStatus: [(c) => c.scopeMigrationStatus(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/migration-status`],
   denialSummary: [(c) => c.denialSummary(T as never, S as never, { actor: 'a' } as never), 'GET', `/tenants/${T}/scopes/${S}/denials/summary?actor=a`],
   listDenials: [(c) => c.listDenials(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/denials`],
   listCapabilities: [(c) => c.listCapabilities(T as never, S as never, { includeRevoked: true, limit: 5 }), 'GET', `/tenants/${T}/scopes/${S}/capabilities?includeRevoked=true&limit=5`],
@@ -117,7 +121,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   rebindScopeVertical: [(c) => c.rebindScopeVertical(T as never, S as never, 'v', { ackMigrations: true }), 'POST', `/tenants/${T}/scopes/${S}/rebind-vertical`, { vertical: 'v', ackMigrations: true }],
   rebindReview: [(c) => c.rebindReview(T as never, S as never, 'acme/x'), 'GET', `/tenants/${T}/scopes/${S}/rebind-review?vertical=acme%2Fx`],
   listScopeBackups: [(c) => c.listScopeBackups(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/backups`],
-  backupScope: [(c) => c.backupScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/backups`],
+  backupScope: [(c) => c.backupScope(T as never, S as never, '2026-12-11T10:00:00.000Z'), 'POST', `/tenants/${T}/scopes/${S}/backups`, { capturedAt: '2026-12-11T10:00:00.000Z' }],
   listDirectoryBackups: [(c) => c.listDirectoryBackups(), 'GET', '/directory/backups'],
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],
@@ -132,6 +136,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   adminLog: [(c) => c.adminLog({ action: ['tenant.create', 'scope.reap'] as never, actor: 'x' }), 'GET', '/admin-log?action=tenant.create&action=scope.reap&actor=x'],
   listOpsFailures: [(c) => c.listOpsFailures({ reference: 'r1' }), 'GET', '/ops-failures?reference=r1'],
   listSweepRuns: [(c) => c.listSweepRuns({ kind: 'connection' as never, outcome: 'failed' }), 'GET', '/sweep-runs?kind=connection&outcome=failed'],
+  listFailingSyncs: [(c) => c.listFailingSyncs({ tenantId: T as never }), 'GET', `/failing-syncs?tenantId=${T}`],
   listBuilderTurns: [(c) => c.listBuilderTurns({ troubled: true, redGate: 'model-emit' }), 'GET', '/builder-turns?troubled=true&redGate=model-emit'],
   getBuilderTurn: [(c) => c.getBuilderTurn('a/b'), 'GET', '/builder-turns/a%2Fb'],
   getBuilderBuild: [(c) => c.getBuilderBuild('a/b', 'c/d'), 'GET', '/builder-builds/a%2Fb/c%2Fd'],
@@ -177,6 +182,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   recentLogsRead: [(c) => c.recentLogsRead({ service: 's', limit: 10 }), 'GET', '/observability/logs?service=s&limit=10'],
   verticalEgress: [(c) => c.verticalEgress('v', { hours: 24 }), 'GET', '/verticals/v/egress?hours=24'],
   platformRequestBacklog: [(c) => c.platformRequestBacklog(), 'GET', '/platform-requests/backlog'],
+  assistantStatus: [(c) => c.assistantStatus(), 'GET', '/assistant/status'],
+  askAssistant: [(c) => c.askAssistant([{ role: 'user', text: 'Why?' }]), 'POST', '/assistant/ask', { messages: [{ role: 'user', text: 'Why?' }], timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }],
 };
 
 describe('ControlPlaneStaffClient — the wire', () => {
@@ -196,6 +203,21 @@ describe('ControlPlaneStaffClient — the wire', () => {
     expect(seen[0]!.method).toBe(method);
     expect(seen[0]!.url).toBe(`${BASE}${path}`);
     expect(seen[0]!.body).toEqual(body);
+  });
+
+  it('walks a cost window page by page with the cursor each page hands on, and returns every row (#3316)', async () => {
+    const pages = [
+      { rows: [{ n: 1 }, { n: 2 }], truncated: true, nextCursor: 'c1', days: [] },
+      { rows: [{ n: 3 }], truncated: false, nextCursor: null, days: [] },
+    ];
+    const { seen, fetch } = spy(() => Response.json(pages.shift()));
+    const all = await make(fetch).readAllCloudflareCosts({ since: '2026-12-11', limit: 2 });
+    expect(seen.map((s) => s.url)).toEqual([
+      `${BASE}/meters/cloudflare-costs?since=2026-12-11&limit=2`,
+      `${BASE}/meters/cloudflare-costs?since=2026-12-11&limit=2&cursor=c1`,
+    ]);
+    expect(all.rows).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    expect(all).toMatchObject({ truncated: false, nextCursor: null });
   });
 
   it('sends the one-argument no-body calls with no body at all, not "null"', async () => {

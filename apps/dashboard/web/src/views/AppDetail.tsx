@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
-import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
+import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
@@ -187,6 +187,8 @@ export function AppDetail({
   onPromote?: (versionId: string) => Promise<void>;
 }) {
   const meta = verticalMeta(app.vertical_slug);
+  const steps = useLive(app.status === 'provisioning' ? reads.getAppInstallSteps({ scopeId: app.app_scope_id }) : undefined);
+  const attention = steps.data?.find((step) => step.status === 'failed')?.last_error;
   const statusKind = app.status === 'provisioning' ? 'info' : app.status === 'failed' ? 'danger' : 'success';
   const statusLabel = app.status === 'provisioning' ? 'Provisioning' : app.status === 'failed' ? 'Failed' : 'Active';
   const [main, sub] = resolveTab(tab).split('/');
@@ -283,6 +285,11 @@ export function AppDetail({
         onEnvironment={(name) => onEnvironment?.(name)}
       />
 
+      {attention && <div role="alert">Installation needs attention. {attention}</div>}
+      {app.status === 'failed' && (
+        <div role="alert">Installation needs attention. Check the provision step in Activity before retrying.</div>
+      )}
+
       <Tabs
         tabs={APP_TABS.map((t) => ({ value: t.value, label: t.label, ...(t.count !== undefined ? { count: t.count } : {}) }))}
         value={main}
@@ -309,6 +316,7 @@ export function AppDetail({
           onSection={(s) => onTab(s === 'general' ? 'settings' : `settings/${s}`)}
           onDeleted={onDeleted}
           authServers={authServers}
+          canManageApp={canManageApp}
         />
       )}
     </Page>
@@ -1967,6 +1975,13 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
                 <span style={{ color: 'var(--text-secondary)' }}>{scopeTypeNote(tc)}</span>
               </div>
             ))}
+            {diff!.connectorChanges.map((cc) => (
+              <div key={cc.provider} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Pill kind="warning">connector</Pill>
+                <MonoTag>{cc.provider}</MonoTag>
+                <span style={{ color: 'var(--text-secondary)' }}>{connectorNote(cc)}</span>
+              </div>
+            ))}
           </div>
         ) : (
           <div style={{ ...card, padding: '12px 16px', fontSize: 12.5, color: 'var(--text-secondary)' }}>
@@ -3426,7 +3441,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 /** Sentinel option: reveal a free-text field for a surface the vertical didn't declare. */
 const OTHER_SURFACE = '__other__';
 
-function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow; authServers: AppRow[] }) {
+export function AppDomains({ teamId, app, authServers, canManageApp }: { teamId: string; app: AppRow; authServers: AppRow[]; canManageApp: boolean }) {
   const [view, setView] = useState<AppHostnamesView | null>(null);
   // The issuer the app signs in at when it is NOT one of the team's Auth Servers (#2904): the
   // platform registers a team Auth Server's callbacks itself, and cannot reach anyone else's.
@@ -3532,11 +3547,12 @@ function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow;
 
   // Re-poll a custom domain's issuance — a `failed` create is retried, a `verifying`
   // row re-checks DNS + cert state (same seam as the account-level Domains page).
+  // Someone who may not manage apps reads the list again instead; the route refuses them the re-poll.
   const checkAgain = async (hostname: string) => {
     if (DEV_MOCK) return;
     setChecking(hostname);
     try {
-      await teamApi(teamId).verifyDomain({ hostname });
+      if (canManageApp) await teamApi(teamId).verifyDomain({ hostname });
       setNonce((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
@@ -3588,7 +3604,7 @@ function AppDomains({ teamId, app, authServers }: { teamId: string; app: AppRow;
                       onClick={busy ? undefined : () => void checkAgain(h.hostname)}
                       style={{ fontSize: 12, color: 'var(--text-brand)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1 }}
                     >
-                      {busy ? 'Checking…' : 'Check again'}
+                      {busy ? 'Checking…' : canManageApp ? 'Check again' : 'Refresh'}
                     </span>
                   )}
                 </span>
@@ -3773,13 +3789,13 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: () => void; authServers: AppRow[] }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: () => void; authServers: AppRow[]; canManageApp: boolean }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Tabs tabs={SETTINGS_SECTIONS} value={section} onChange={onSection} />
       {section === 'general' && <GeneralSettings teamId={teamId} app={app} onDeleted={onDeleted} authServers={authServers} />}
       {section === 'environment' && <EnvVars teamId={teamId} app={app} />}
-      {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} />}
+      {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} canManageApp={canManageApp} />}
       {section === 'integrations' && <AppIntegrations teamId={teamId} app={app} />}
       {section === 'members' && <AppMembers teamId={teamId} app={app} />}
       {section === 'permissions' && <><EmailSenderPermission key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><AppPermissions teamId={teamId} app={app} /></>}
@@ -4130,7 +4146,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--status-danger-fg)' }}>Danger zone</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5, flex: 1 }}>
-            Deleting {app.name} takes {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'its hostname'} offline and deletes its data, test copies included. The audit history is retained.
+            Deleting {app.name} takes {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'its hostname'} offline and deletes its data, test copies included. Its backups are deleted within 30 days. The audit history is retained.
           </div>
           <Button variant="danger" onClick={() => setOpen(true)}>Delete app</Button>
         </div>
@@ -4146,10 +4162,13 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
-            This cannot be undone. The moment you confirm:
+            You cannot undo this. The moment you confirm:
             <div>→ {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'the app hostname'} goes dark</div>
             <div>→ members lose access to this app</div>
             <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
+            <div style={{ marginTop: 8 }}>
+              What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
+            </div>
           </div>
           <Input label="Type the app name to confirm" placeholder={app.name} mono value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </div>

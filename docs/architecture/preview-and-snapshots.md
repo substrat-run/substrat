@@ -84,18 +84,27 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   capture under the stage's id, and from that turn the source logs which rows it writes. Once
   every page is staged, the copy reads those rows as they are now in change batches and stages
   each one after the pages, until a final batch is read in the same turn as the log ran empty. The
-  copy is true at that batch's moment, and the carry's later fences count from it. The final batch
+  copy is true at that batch's moment, and the carry's later fences count from it. A source that
+  writes faster than a batch carries (2,000 rows or 4 MiB) would never run its log empty, so after
+  ten batches it sets the changed rows aside in one turn, a **cut**, and answers the batches left
+  from there. The copy is then true at the cut's moment, whatever is written after it. The cut is
+  the longest turn a copy takes in the source: about 0.4 s for 57 MiB of changed rows on a laptop,
+  against at most 21 ms for a page. It uses that much storage until the copy ends. The final batch
   ends the capture. A copy that stops before it gets there (failed, cancelled, superseded or
   restarted) ends its capture beside the stage it discards, and a capture nobody reads expires.
 
   A copy falls back to a quiet moment when the source cannot capture: an older deployment, one
   that does not echo `captured` on its page (its capture is ended anyway), or a table with a
-  unique expression index, which no row trigger can key (the capture's opening is refused). It
+  unique index whose text it cannot read (the capture's opening is refused). Up to
+  adapter-cloudflare 0.278.0 every unique index on an expression was such a table, and there was no
+  cut. The source's half runs in the app's own code, so an app gets both when it is rebuilt. It
   also falls back when the destination cannot stage a change batch. At a quiet moment the pages
   are one consistent read only while the source's write revision stays where the first page read
   it. A copy is started again, and refused after three attempts, when the revision moves under a
   quiet-moment copy, or when a catch-up loses its capture (it expired, a migration moved the
-  schema, a load replaced the store) or reads 50 batches without a final one.
+  schema, a load replaced the store) or reads 50 batches
+  that each found the source written again. A cut's batches do not count, so a cut of any size is read to its end. The refusal names
+  which of these it was and what to do.
 
   A preview's copy that needs more than one page runs as a job (#2450, step 2):
   - The request reads and stages the first page and records the move in the copy ledger as
@@ -475,7 +484,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   |---|---|
   | The platform-intent drain | Each intent is settled `failed`, attributed to the platform, with `INERT_SCOPE_REASON`, and no handler runs: connector deliveries, provision-sibling, archive-scope, provision-tenant, set-entitlements, peer-invoke (a named environment's, while `ENVIRONMENT_QUEUED_PEER_CALLS` is on, reaches its pair through the router instead, see above). The drain decides from the scope's kind and lineage itself, and lands no ops-failure row for it. |
   | Executors and connectors in process (both adapters; the emitting call's tail and `drainDue`) | Each delivery is journaled terminal with the same reason (`ExecutorDrainReport.inert`), and no handler runs. A host with a directory asks it. A CP-less hosted app has none, so it asks the scope's own storage: every copy is loaded as a restore, and the platform flags each restore onto a scope its directory says is not primary, a preview's (a clean-room preview's restore of nothing included) and a snapshot's too. The store records that classification (`_substrat_copy_origin.is_copy`, #2009). It is apart from #1686's copied-events mark: a load into another scope id moves the mark and classifies nothing, so one install's backup restored onto another install is still an install there, whose own effects run while the work it copied never does. A row written before #2009 held both facts at once and still reads as a copy. A copy made before every copy carried that row holds none, so the control plane marks it: every carry onto a scope its directory says is not primary asks the app to stamp the row (preview reuse is such a carry), and `POST /scopes/mark-copies` (staff only, paged, resumable, admin-logged as `markScopeCopy`, with a dry run; `pnpm scopes:mark-copies` walks it) stamps the rest, suspended and archived ones included. Activate, unsuspend and unarchive stamp a copy before it comes back to life, and refuse when a hosted copy's marker cannot be written. A hosted copy whose deployment does not resolve is failed work; a co-located one is skipped, since its host reads the directory. Every marker request carries the directory's classification of the scope, and the app refuses to mark one classified primary. A mistaken mark on an install is cleared, one scope at a time, by `POST /tenants/:t/scopes/:s/clear-copy-mark` (staff only, logged as `clearScopeCopyMark`). That is refused for a scope the directory calls a copy. It clears the classification only and keeps the copied-events mark, so it also corrects an install restored from another scope's backup before #2009, and that backup's work still never runs there. A CP-less host's connectors are routed onto the intent drain above in any case. |
-  | The app egress worker | Every third-party subrequest is refused 403, even to a host the version declares and even on an unenforced pre-#303 manifest. Model calls to a third-party provider are such subrequests. Another app on the platform answers only reads (GET, HEAD, OPTIONS); a write to it is refused the same way. The copy's own addresses (every hostname of its scope: its other surfaces and its custom domains) are treated as the primary would treat them: platform-base loopback is allowed without a declaration, and an external custom domain still requires one. The relay still answers. Everything a copy is allowed leaves with `redirect: 'manual'`: a redirect the egress worker followed would be its own, unpoliced subrequest, so the 3xx goes back to the copy's code, and its next request meets the rule again. Another app's custom domain is outside the platform's base domains, and egress cannot tell it from a third party without a lookup, so a copy's request there is refused like a third party's, reads included: the conservative side of the rule. The directory's route read decides `primary` and lists the scope's active hostnames (at most `ROUTE_SCOPE_HOSTNAMES_MAX`, read through `hostnames_scope`), and the router carries both, with the dispatched hostname, on the dispatch. A router that predates the field sends none, which passes as before: fail-open for that skew window only. |
+  | The app egress worker | Every third-party subrequest is refused 403, even to a host the version declares and even on an unenforced pre-#303 manifest. Model calls to a third-party provider are such subrequests. Another app on the platform answers only reads (GET, HEAD, OPTIONS); a write to it is refused the same way. The copy's own addresses (every hostname of its scope: its other surfaces and its custom domains) are treated as the primary would treat them: platform-base loopback is allowed without a declaration, and an external custom domain still requires one. The relay still answers. Everything a copy is allowed leaves with `redirect: 'manual'`: a redirect the egress worker followed would be its own, unpoliced subrequest, so the 3xx goes back to the copy's code, and its next request meets the rule again. Another app's custom domain is outside the platform's base domains, and egress cannot tell it from a third party without a lookup, so a copy's request there is refused like a third party's, reads included: the conservative side of the rule. The directory's route read decides `primary` and lists the scope's active hostnames (at most `ROUTE_SCOPE_HOSTNAMES_MAX`, read through `hostnames_scope`), and the router carries both, with the dispatched hostname, on the dispatch. A router that predates the field sends none, which passes as before: fail-open for that skew window only. A call through the egress gate (D-91, `fenceGatedCall`) carries no `primary`, since one script can serve an install and its copies, so the fence refuses every such call as `inert`, an install's included, until the call can show where it comes from. |
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less app's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-app producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
@@ -714,6 +723,16 @@ call, with only what the connector makes without one (a certificate's keypair), 
 started. The choice is refused unless the control plane has
 `ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
 A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
+
+An app's **service accounts** (#4322) are recorded in its deployment's directory, role to principal,
+while their role seats are in the scope's data. A preview's deployment therefore holds the seats and
+starts with no record. After the settings carry, on a fork and on every later push, the control plane
+reads the source's record (`POST /internal/service-accounts`: principals alone, never a setting) and hands it
+to the preview's deployment (`/internal/service-accounts/carry`), which refuses a scope its own
+storage does not call a copy. The seat is provisioning's (`seatCopyScopeRole`), so a role revoked at
+the source stays revoked. Only a role the source has no account for is minted, derived from the scope
+and the role so every push finds the same one. A source that cannot answer gives the preview none, and
+the push's notes name the missing roles. A clean-room preview has no source, so all of its accounts are minted.
 
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A

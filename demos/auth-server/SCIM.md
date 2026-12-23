@@ -148,7 +148,8 @@ can check that they are the same person.
 - **`active: false`** blocks the account and ends every session it has, along with the access and
   refresh tokens the issuer stored for it. JWT access tokens are never stored, so one already
   issued lives out its hour; nothing new can be minted for a blocked account.
-- **`active: true`** lifts a block set over SCIM. A block an administrator set stays, and is
+- **`active: true`** lifts a block set over SCIM. The person signs in again: no session or token from
+  before the block comes back. A block an administrator set stays, and is
   refused with `400 mutability`.
 - **`DELETE`** removes the account, everything it signs in with, and its sessions and tokens.
 
@@ -157,10 +158,13 @@ can check that they are the same person.
 **Not part of SCIM.** SCIM has no dry run, so this server adds one: `?dryRun=true` on
 `POST /Users`, `PATCH /Users/{id}`, `DELETE /Users/{id}` and `POST /Bulk`.
 
-- **How it runs.** The request runs for real inside a database transaction, which is then rolled
-  back. The answer is the real run's own, status codes included. Within one Bulk request, later
-  operations see what earlier ones would have written: two operations creating the same address
-  report the second as a conflict, exactly as the real run will.
+- **How it runs.** Every operation is checked exactly as the real run checks it, against the
+  stored people and against what the earlier operations of the same request would have written,
+  which the server keeps in memory instead of writing. The answer is the real run's own, status
+  codes included. Within one Bulk request, later operations see what earlier ones would have
+  written: two operations creating the same address report the second as a conflict, exactly as
+  the real run will, and a `PATCH` of `bulkId:<id>` finds the person a dry-run `POST` would have
+  created.
 - **What it returns.**
   - Every dry-run response carries the header `Substrat-Dry-Run: true`.
   - A would-be-created person comes back without `id` or `meta.location`, because the real run

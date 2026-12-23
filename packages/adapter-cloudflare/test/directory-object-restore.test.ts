@@ -12,8 +12,9 @@ import { insertOf, NOW } from './directory-split-fixture.js';
  * epoch. The export is the real one, written to a bucket in memory and read back from it. A fresh object
  * is one at another address here, since a test cannot empty the tenant's own without restarting it.
  */
+/** The object reading its `global` tenant's exports from `bucket`, and no other jurisdiction's. */
 const reading = (stub: DurableObjectStub<TenantDirectoryDO>, bucket: ExportReader) =>
-  runInDurableObject(stub, (instance) => void Object.assign(instance, { exportReader: bucket }));
+  runInDurableObject(stub, (instance) => void Object.assign(instance, { exportReader: (j: string) => (j === 'global' ? bucket : null) }));
 
 const freshObject = () => env.TENANT_DIRECTORY.get(env.TENANT_DIRECTORY.idFromName(`fresh-${ulid()}`)) as DurableObjectStub<TenantDirectoryDO>;
 
@@ -121,6 +122,44 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
     await runInDurableObject(fresh, (_i, state) => void state.storage.sql.exec('DELETE FROM directory_mirror_owed'));
     // An empty column this object no longer has loses nothing.
     expect(await restore(await edited('1004', withColumn(null)))()).toMatchObject({ rows: { tenants: 1 } });
+  });
+
+  // K-69 step 6: the storage gauge's samples became lake data sets, which no new export carries (D-78). An
+  // export written before that holds them, and it still restores whole.
+  it('loads the storage samples inside retention that an export from before they left for the lake still holds', async () => {
+    const { tenantId, scopeId, bucket, source, key } = await aTenantExported();
+    // Inside retention whenever the test runs.
+    const today = new Date().toISOString().slice(0, 10);
+    const sample = await runInDurableObject(source, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, ?, 42, ?)`, scopeId, tenantId, today, NOW);
+      const row = sql.exec(`SELECT * FROM _substrat_scope_storage WHERE scope_id = ?`, scopeId).toArray()[0]!;
+      return { columns: Object.keys(row), values: Object.values(row) };
+    });
+    const body = JSON.parse(await new Response((await bucket.get(key))!.pipeThrough(new DecompressionStream('gzip'))).text()) as {
+      tables: { name: string; columns: string[]; rows: unknown[][] }[];
+    };
+    expect(body.tables.map((t) => t.name)).not.toContain('_substrat_scope_storage');
+    // One sample past retention, which the directory may have pruned since: a restore never brings it back.
+    const expired = sample.values.map((v, at) => (sample.columns[at] === 'day' ? '2000-01-01' : v));
+    body.tables.push({ name: '_substrat_scope_storage', columns: sample.columns, rows: [sample.values, expired] });
+    const older = key.replace(/\d+\.json/, '2001.json');
+    bucket.bodies.set(older, await new Response(new Blob([JSON.stringify(body)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+
+    const fresh = freshObject();
+    await reading(fresh, bucket);
+    // Samples the object holds would be replaced, so a restore without force refuses them as it does any held row.
+    await runInDurableObject(fresh, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, '2026-01-03', 7, ?)`, scopeId, tenantId, NOW);
+    });
+    await expect(() => fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [] })).rejects.toThrow(
+      /holds rows \(_substrat_scope_storage\)/,
+    );
+    const out = await fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [], force: true });
+    expect(out).toMatchObject({ rows: { _substrat_scope_storage: 1 } });
+    await runInDurableObject(fresh, (_i, state) => {
+      expect(state.storage.sql.exec('SELECT day, bytes FROM _substrat_scope_storage WHERE scope_id = ?', scopeId).toArray()).toEqual([{ day: today, bytes: 42 }]);
+    });
   });
 
   it('the directory audits a restore before it acts, and refuses the registry, an unknown tenant and one cut over, also with force', async () => {

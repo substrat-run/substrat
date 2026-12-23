@@ -78,13 +78,14 @@ describe('a directory DO whose _substrat_connections predates owner_scope_id and
     await warmControlPlane(env.CONTROL_PLANE);
   });
 
-  it('constructs, gains the column and the owner-keyed index, and keeps its row', async () => {
+  it('constructs, gains the columns and the owner-keyed index, and keeps its row', async () => {
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`connections-precolumn-${ulid()}`));
     const legacy = ulid();
     const seen = await runInDurableObject(stub, (_instance, state) => {
       const sql = state.storage.sql;
       sql.exec('DROP INDEX _substrat_connections_live_account');
       sql.exec('ALTER TABLE _substrat_connections DROP COLUMN owner_scope_id');
+      sql.exec('ALTER TABLE _substrat_connections DROP COLUMN release_digest');
       sql.exec(
         `INSERT INTO _substrat_connections (id, tenant_id, vertical, provider, label, status, scopes, created_by, created_at)
          VALUES (?, ?, 'acme-crm', 'planima', 'planima', 'active', '[]', 'staff', '2026-01-01T00:00:00.000Z')`,
@@ -94,10 +95,10 @@ describe('a directory DO whose _substrat_connections predates owner_scope_id and
       new ControlPlaneDO(state, env);
       const table = (sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '_substrat_connections'").one() as { sql: string }).sql;
       const index = (sql.exec("SELECT sql FROM sqlite_master WHERE name = '_substrat_connections_live_account'").toArray()[0] as { sql: string } | undefined)?.sql;
-      return { table, index, rows: sql.exec('SELECT id, owner_scope_id FROM _substrat_connections').toArray() };
+      return { table, index, rows: sql.exec('SELECT id, owner_scope_id, release_digest FROM _substrat_connections').toArray() };
     });
     expect(seen.table).toMatch(/owner_scope_id/);
     expect(seen.index).toContain("COALESCE(owner_scope_id, '')");
-    expect(seen.rows).toEqual([{ id: legacy, owner_scope_id: null }]);
+    expect(seen.rows).toEqual([{ id: legacy, owner_scope_id: null, release_digest: null }]);
   });
 });

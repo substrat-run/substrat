@@ -1,6 +1,6 @@
 /**
- * The tenant's own row (`tenants`: its name, its status, and D-88's serving hold with the check's
- * bookkeeping) and what its apps are bound to (`peer_bindings`), as the units both stores run: the one
+ * The tenant's own row (`tenants`: its name, its status, and D-88's serving hold and background pause
+ * with the check's bookkeeping) and what its apps are bound to (`peer_bindings`), as the units both stores run: the one
  * directory (`ControlPlaneDO`) and, for a tenant whose directory reads are cut over (K-68 step 3e,
  * `directory-cutover.ts`), the tenant's own `TenantDirectoryDO`. The eighteenth family.
  *
@@ -14,10 +14,12 @@ import {
   contractBindingsToIn,
   contractListOf,
   contractsColumnAfter,
+  peopleColumnAfter,
   environmentPeerResolutionIn,
   isBoundPeerTarget,
   isPrimaryScopeRow,
   peerBindingFor,
+  peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
   peerVerticalSpellings,
@@ -53,25 +55,33 @@ export const writeTenantNameIn = (store: TouchStore, tenantId: string, name: str
 export const writeServingHoldIn = (store: TouchStore, tenantId: string, until: string | null): boolean =>
   writeRow(store, tenantId, 'serving_held_until = ?', ' AND serving_held_until IS NOT ?', until, tenantId, until);
 
+export const writeBackgroundPauseIn = (store: TouchStore, tenantId: string, until: string | null): boolean =>
+  writeRow(store, tenantId, 'background_paused_until = ?', ' AND background_paused_until IS NOT ?', until, tenantId, until);
+
 export const writeServingNoticeIn = (store: TouchStore, payer: string, notice: string): boolean =>
   writeRow(store, payer, 'serving_notice = ?', ' AND serving_notice IS NOT ?', notice, payer, notice);
 
 export interface ServingCheck {
   notice: string | null;
   heldUntil: string | null;
+  /** D-88's background pause. Absent from a tenant object built before the column. */
+  pausedUntil?: string | null;
 }
 
 /** Claim the payer's serving check unless it ran after `notBefore`; what its row says then, or null. */
 export function claimServingCheckIn(store: TouchStore, payer: string, at: string, notBefore: string): ServingCheck | null {
   if (!writeRow(store, payer, 'serving_checked_at = ?', ' AND (serving_checked_at IS NULL OR serving_checked_at <= ?)', at, payer, notBefore)) return null;
-  return store.sql.exec('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?', payer).one() as unknown as ServingCheck;
+  return store.sql.exec(
+    'SELECT serving_notice AS notice, serving_held_until AS heldUntil, background_paused_until AS pausedUntil FROM tenants WHERE tenant_id = ?', payer,
+  ).one() as unknown as ServingCheck;
 }
 
 /** The rows of one caller a binding's write drops and the one it puts (`setPeerBinding`, judged by the directory). */
 export interface PeerBindingWrite {
   callerScopeId: string;
   drop: readonly string[];
-  put: { vertical: string; targetScopeId: string; contracts: string | null } | null;
+  /** `people` (K-63): 1 where the row records the target as the caller's people master. Absent from a write made before it: none. */
+  put: { vertical: string; targetScopeId: string; contracts: string | null; people?: 1 | null } | null;
 }
 
 export function writePeerBindingIn(store: TouchStore, tenantId: string, write: PeerBindingWrite): void {
@@ -80,11 +90,16 @@ export function writePeerBindingIn(store: TouchStore, tenantId: string, write: P
       store.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, write.callerScopeId, vertical);
     }
     if (!write.put) return;
+    // A new choice replaces only the old marker, never the other app's contracts.
+    if (write.put.people === 1) store.sql.exec(
+      'UPDATE peer_bindings SET people = NULL WHERE tenant_id = ? AND caller_scope_id = ? AND vertical <> ? AND people = 1',
+      tenantId, write.callerScopeId, write.put.vertical,
+    );
     store.sql.exec(
-      `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
-       VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-       DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts`,
-      tenantId, write.callerScopeId, write.put.vertical, write.put.targetScopeId, write.put.contracts,
+      `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts, people)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+       DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts, people = excluded.people`,
+      tenantId, write.callerScopeId, write.put.vertical, write.put.targetScopeId, write.put.contracts, write.put.people ?? null,
     );
   });
 }
@@ -102,6 +117,8 @@ export type TenantRowOp =
   | { kind: 'name'; name: string; audit: CutoverAdminEntry | null }
   /** `audit` is written whether or not this row changed: one of the payer's others may have. */
   | { kind: 'hold'; until: string | null; audit: CutoverAdminEntry | null }
+  /** D-88's background pause, as `hold`. */
+  | { kind: 'pause'; until: string | null; audit: CutoverAdminEntry | null }
   | { kind: 'check'; at: string; notBefore: string }
   | { kind: 'notice'; notice: string }
   | { kind: 'peer'; write: PeerBindingWrite };
@@ -118,6 +135,11 @@ export function runTenantRowOp(store: TenantRowStore, tenantId: string, op: Tena
     }
     case 'hold': {
       const written = writeServingHoldIn(store, tenantId, op.until);
+      if (op.audit) store.admin(op.audit);
+      return { row: written };
+    }
+    case 'pause': {
+      const written = writeBackgroundPauseIn(store, tenantId, op.until);
       if (op.audit) store.admin(op.audit);
       return { row: written };
     }
@@ -187,9 +209,9 @@ export function peerCandidatesIn(sql: SqlStorage, tenant: PeerTenant, vertical: 
 /** The caller's rows, as they are held. */
 export function peerBindingsIn(sql: SqlStorage, tenantId: string, callerScopeId: string) {
   return sql.exec(
-    'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+    'SELECT vertical, target_scope_id, invalidated, contracts, people FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
     tenantId, callerScopeId,
-  ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+  ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null; people: number | null }[];
 }
 
 /** The caller's rows, as the kernel's name rule reads them. */
@@ -210,12 +232,16 @@ export function resolvePeerInstanceIn(sql: SqlStorage, kernelSql: SwitchSql, ten
 /** The caller's row for the app `vertical` names, under whichever of the app's names it stands. */
 export function peerBindingOfIn(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, vertical: string) {
   const row = peerBindingFor(heldPeerBindingsIn(sql, tenant.id, callerScopeId), peerCandidatesIn(sql, tenant, vertical), tenant, vertical);
-  return row ? { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts } : null;
+  return row ? { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts, people: row.people } : null;
 }
 
 /** The endpoint checks, and the rows the write drops and puts; no `write` for a refusal or where nothing changes. */
 export function judgePeerBindingIn(
   sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null, keepHeld: boolean,
+  /** K-63: record the target as the caller's people master (true), take it off (false), or keep the row's (absent). */
+  people?: boolean,
+  /** Change only the live row already naming `targetScopeId`; refuse (`conflict`) when it went. */
+  expectHeld = false,
 ): PeerBindingJudgment {
   const refused = (code: 'not_found' | 'conflict', message: string) => ({ answer: { ok: false as const, code, message } });
   const caller = sql.exec(
@@ -225,23 +251,33 @@ export function judgePeerBindingIn(
     return refused('not_found', 'calling app is not a live primary scope in this tenant');
   }
   const scopes = peerCandidatesIn(sql, tenant, vertical);
-  const write = peerBindingWrite(heldPeerBindingsIn(sql, tenant.id, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
+  const rows = heldPeerBindingsIn(sql, tenant.id, callerScopeId);
+  const write = peerBindingWrite(rows, scopes, tenant, vertical, targetScopeId as ScopeId | null);
   // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
   const held = contractsColumnAfter(contracts, write.held?.contracts);
+  const previous = write.held?.target_scope_id ?? null;
+  if (expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
+    return refused('conflict', peerBindingGoneMessage);
+  }
+  // Backfill cannot replace a choice made under another spelling after the planning read.
+  if (people && (keepHeld || expectHeld) && rows.some((row) => row.people === 1 && row !== write.held)) {
+    return refused('conflict', peerBindingGoneMessage);
+  }
+  // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
+  const peopleHeld = peopleColumnAfter(people, write.held?.people);
   if (targetScopeId !== null) {
     // The rule a call resolves the binding by, with the contracts the row will hold, so none is
     // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
     const target = scopes.find((s) => s.id === targetScopeId);
-    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
+    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !peopleHeld && contractListOf(held).length > 0)) {
       return refused('not_found', 'target is not a live primary instance of this app in this tenant');
     }
   }
-  const previous = write.held?.target_scope_id ?? null;
   if (keepHeld && previous !== null && previous !== targetScopeId) {
     return refused('conflict', peerBindingHeldMessage(previous));
   }
-  const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
-  const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held } : null;
+  const changed = write.changed || (targetScopeId !== null && (held !== (write.held?.contracts ?? null) || peopleHeld !== (write.held?.people === 1 ? 1 : null)));
+  const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held, people: peopleHeld } : null;
   // A contract binding moved: what the old target and the new one last delivered names another list.
   const rearm = changed && (held !== null || !!write.held?.contracts) ? [previous, targetScopeId] : undefined;
   return {
@@ -256,7 +292,7 @@ export type PeerRead =
   | { kind: 'resolve'; callerScopeId: string; vertical: string }
   | { kind: 'binding'; callerScopeId: string; vertical: string }
   | { kind: 'bindings'; callerScopeId: string }
-  | { kind: 'judge'; callerScopeId: string; vertical: string; targetScopeId: string | null; contracts: string | null; keepHeld: boolean }
+  | { kind: 'judge'; callerScopeId: string; vertical: string; targetScopeId: string | null; contracts: string | null; keepHeld: boolean; people?: boolean; expectHeld?: boolean }
   | { kind: 'vertical'; vertical: string }
   | { kind: 'contractsTo'; targetScopeId: string };
 
@@ -272,7 +308,7 @@ export function runPeerRead(sql: SqlStorage, kernelSql: SwitchSql, tenantId: str
     case 'bindings':
       return peerBindingsIn(sql, tenantId, q.callerScopeId);
     case 'judge':
-      return judgePeerBindingIn(sql, peerTenantIn(sql, tenantId), q.callerScopeId, q.vertical, q.targetScopeId, q.contracts, q.keepHeld);
+      return judgePeerBindingIn(sql, peerTenantIn(sql, tenantId), q.callerScopeId, q.vertical, q.targetScopeId, q.contracts, q.keepHeld, q.people, q.expectHeld === true);
     case 'vertical': {
       // As `resolveVerticalInstance` asks it: by the name as written, no slug spelling.
       const tenant: PeerTenant = { id: tenantId as TenantId, slug: null };

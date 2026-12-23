@@ -14,10 +14,13 @@
  * So this reads the heap a bundle's module scope leaves allocated, which is steady across runs
  * and machines (35.6 MB locally, 35.7 MB in CI), and refuses one over its budget.
  *
- * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config;
- * `substrat push` builds a vertical the same way, and the ids `tools/wrangler-config.mjs` fills in
- * do not change the code). It is imported in a fresh Node process, each `cloudflare:*` import
- * answered by a stub (`tools/worker-startup.hooks.mjs`).
+ * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config; the
+ * ids `tools/wrangler-config.mjs` fills in do not change the code). The control plane deploys
+ * minified (#4442); the dashboard and the router do not, so they are measured unminified, and their
+ * numbers are not comparable with the one `substrat push` reports for a vertical, which it minifies
+ * (#4929). It is imported in a fresh Node process, each
+ * `cloudflare:*` import answered by a stub (`packages/cli/src/startup-heap.ts`, which a platform
+ * build measures a pushed app with too).
  *
  * Measured, module-scope heap (and `wrangler check startup`, workerd, local, busy CPU):
  *   dashboard  0.261 (deployed) 83 MB, 0.262 (refused) 84 MB (300-390 ms) -> zod 4.6, one zod: 36 MB (135-160 ms)
@@ -29,48 +32,39 @@
  *   pnpm lint:worker-startup
  *   node tools/worker-startup.mjs --bundle path/to/worker.js    judge one bundle already built
  *
+ * The heap above leaves out the script's own text on some Node versions (24 does; 22 does not), and
+ * workerd keeps that text for as long as the isolate lives. So it is judged on its own, for a worker
+ * that names a `scriptBudgetMB`: one byte a character, or two for every character once the script
+ * holds a single one above U+00FF. Measured in workerd, the control plane's heap after its first
+ * request was 36.2 MB unminified and 26.8 MB minified, and 21.4 MB once the script was also free of
+ * such characters (#4442). Minifying drops the comments and esbuild escapes the string literals;
+ * a regular expression literal is kept as written, so write `\\uXXXX` in one.
+ *
  * Needs the build: the bundles read the workspace packages' `dist`.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from 'node:fs';
-import { register } from 'node:module';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { measureStartupHeapMB } from '../packages/cli/dist/startup-heap.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * The workers judged, each with what its module scope may leave on the heap, in MB: the platform
- * workers that build the most schemas, and the vertical with the biggest bundle. `assets` is the
+ * workers that build the most schemas. (A pushed vertical is measured when it is built for a push,
+ * with the same `startup-heap.ts`; the meridian demo that stood here is removed.) `assets` is the
  * directory the config names, relative to `dir` (null for a worker with none).
  */
 export const WORKERS = [
   { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
-  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 60 },
+  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 60, scriptBudgetMB: 8 },
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },
-  { dir: 'demos/meridian', assets: 'app/dist', budgetMB: 60 },
 ];
 const RUNS = 3;
-
-/**
- * In the child: import the bundle and print the heap its module scope left allocated, in MB.
- * Everything it needs afterwards is taken BEFORE the import: a bundle built with `nodejs_compat`
- * installs its own `process` and `console` on the global, and output through those goes nowhere.
- */
-async function measure(bundle) {
-  register('./worker-startup.hooks.mjs', import.meta.url);
-  const gc = globalThis.gc;
-  const heapUsed = process.memoryUsage.bind(process);
-  gc();
-  const before = heapUsed().heapUsed;
-  await import(pathToFileURL(bundle).href);
-  gc();
-  const after = heapUsed().heapUsed;
-  writeSync(1, `${JSON.stringify({ heapMB: (after - before) / 1048576 })}\n`);
-}
 
 /** The bundle `wrangler deploy` would upload for the worker in `dir`, written under `out`. */
 function bundleOf({ dir, assets }, out) {
@@ -86,14 +80,26 @@ function bundleOf({ dir, assets }, out) {
 }
 
 /** The median of `RUNS` measurements, each in its own process so none inherits another's heap. */
-export function startupHeapMB(bundle) {
+export async function startupHeapMB(bundle) {
   const runs = [];
-  for (let i = 0; i < RUNS; i++) {
-    const out = execFileSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), '--measure', bundle], { stdio: ['ignore', 'pipe', 'inherit'] });
-    runs.push(JSON.parse(out.toString().trim().split('\n').pop()).heapMB);
-  }
+  // Longer than a push waits: a gate on a busy runner must answer, and nobody is waiting on it.
+  for (let i = 0; i < RUNS; i++) runs.push(await measureStartupHeapMB(bundle, { timeoutMs: 60_000 }));
   return runs.sort((a, b) => a - b)[Math.floor(runs.length / 2)];
 }
+
+/** What V8 holds of a script's text, and the first character that doubles it, with where it is. */
+export function scriptText(source) {
+  const wide = /[^\u0000-\u00ff]/.exec(source);
+  return {
+    mb: (source.length * (wide ? 2 : 1)) / 2 ** 20,
+    wide: wide && `U+${wide[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} in ${JSON.stringify(source.slice(Math.max(0, wide.index - 60), wide.index + 20))}`,
+  };
+}
+
+const SCRIPT_ADVICE =
+  'The script is kept minified (`"minify": true` in its wrangler config) and free of characters above\n' +
+  'U+00FF, either of which about doubles it. Write such a character in a regular expression as\n' +
+  '`\\uXXXX`, or find what made the bundle grow.';
 
 const ADVICE =
   'Cloudflare refuses a Worker whose startup takes too much CPU (validation 10021), and what the\n' +
@@ -104,7 +110,6 @@ const ADVICE =
 async function main() {
   const argv = process.argv.slice(2);
   const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-  if (argv.includes('--measure')) return measure(at('--measure'));
 
   const one = at('--bundle');
   if (one) {
@@ -113,15 +118,22 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    console.log(`worker-startup: ${one}: module scope leaves ${startupHeapMB(one).toFixed(1)} MB on the heap`);
+    console.log(`worker-startup: ${one}: module scope leaves ${(await startupHeapMB(one)).toFixed(1)} MB on the heap`);
     return;
   }
 
   const over = [];
+  const scriptsOver = [];
   for (const worker of WORKERS) {
     const scratch = mkdtempSync(join(tmpdir(), 'worker-startup-'));
     try {
-      const mb = startupHeapMB(bundleOf(worker, scratch));
+      const bundle = bundleOf(worker, scratch);
+      const mb = await startupHeapMB(bundle);
+      const script = scriptText(readFileSync(bundle, 'utf8'));
+      const budget = worker.scriptBudgetMB;
+      const held = `${worker.dir}: the script's text takes ${script.mb.toFixed(1)} MB${budget ? ` (budget ${budget} MB)` : ''}`;
+      console.log(`worker-startup: ${held}`);
+      if (budget && script.mb > budget) scriptsOver.push(script.wide ? `${held}\n    ${script.wide}` : held);
       const said = `${worker.dir}: module scope leaves ${mb.toFixed(1)} MB on the heap (budget ${worker.budgetMB} MB)`;
       console.log(`worker-startup: ${said}`);
       if (mb > worker.budgetMB) over.push(said);
@@ -131,6 +143,10 @@ async function main() {
   }
   if (over.length) {
     console.error(`\nworker-startup: over budget:\n  ${over.join('\n  ')}\n\n${ADVICE}`);
+    process.exitCode = 1;
+  }
+  if (scriptsOver.length) {
+    console.error(`\nworker-startup: script over budget:\n  ${scriptsOver.join('\n  ')}\n\n${SCRIPT_ADVICE}`);
     process.exitCode = 1;
   }
 }

@@ -21,6 +21,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * The one-time fleet repair of legacy preview pins over HTTP (#1724):
@@ -81,6 +82,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
         calls.push(`export ${ref} ${sid}`);
         return { tables: storeOf(ref).get(sid) ?? [], loadStamp: null };
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         calls.push(`restore ${ref} ${sid}`);
         if (failRestoreInto === ref) throw new ControlPlaneError(503, `storage blip in ${ref}`);
@@ -562,6 +564,29 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
       expect(await host.admin.auditLog(staff, { action: 'resolveKeptCopy', scopeId: scopeId.parse(sid) })).toEqual([]);
       // Leave no pinned preview for the passes the next tests count.
       await host.admin.setScopeServingRef(staff, t, scopeId.parse(sid), null);
+    });
+
+    it("an export of a kept copy shows no mail's text, masked or full", async () => {
+      const journal: ScopeDumpTable = {
+        name: '_substrat_platform_requests', ddl: '', columns: ['id', 'kind', 'payload'],
+        rows: [['i1', 'send-email', '{"to":"ada@example.com","text":"s3cr3t"}']],
+      };
+      const holding = {
+        ...deployment(SERVING),
+        keptCopy: async () => ({}),
+        exportScope: async () => [journal],
+        exportScopeStamped: async () => ({ tables: [journal], loadStamp: null }),
+      } as unknown as VerticalClient;
+      const keptApp = createControlPlaneApi({
+        ...baseOptions(), authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: async () => holding,
+      });
+      for (const full of ['false', 'true']) {
+        const res = await keptApp.request(`/tenants/${t}/scopes/${prod}/kept-copy/export?script=${SERVING}&full=${full}`, { headers: asStaff });
+        const text = await res.text();
+        expect(res.status, text).toBe(200);
+        expect(text).toContain('send-email');
+        expect(text).not.toContain('s3cr3t');
+      }
     });
 
     // A ledger can name a version script retired since: the dispatch namespace then answers "Worker not

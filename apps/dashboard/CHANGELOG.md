@@ -1,5 +1,419 @@
 # @substrat-run/dashboard
 
+## 0.57.11
+
+### Patch Changes
+
+- 7f0b956: A staff support session can no longer give or revoke support access, read or act on findings, read lake events, copy or export an app's data, or change hostnames on the app's own hostname routes as the member: the control plane would have recorded it as the member's own.
+- 53ad063: A staff support session can no longer restore or rewind an app, export a person's data, handle undelivered messages or change an app's version as the member: the control plane would have recorded the act as the member's own.
+- 3e1fdd1: A connector sweep or a schedule with no success for 24 hours while it was attempted now shows in the console and, for a connection, on the integration in the dashboard (`GET /failing-syncs`).
+- 8439de7: Adding and removing a team domain asks for the permission to manage apps, as an app's own hostname routes do.
+- Updated dependencies [278aeee]
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [df25a54]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [eef773d]
+- Updated dependencies [8a13764]
+- Updated dependencies [2192b57]
+- Updated dependencies [c8375c3]
+- Updated dependencies [ead517d]
+- Updated dependencies [2d94f66]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/kernel@0.284.0
+  - @substrat-run/control-plane-api@0.284.0
+  - @substrat-run/contracts@0.275.0
+  - @substrat-run/adapter-cloudflare@0.284.0
+  - @substrat-run/connector-fortnox@0.17.0
+  - @substrat-run/vertical-host@0.284.0
+  - @substrat-run/model-providers@0.7.0
+
+## 0.57.10
+
+### Patch Changes
+
+- bdae967: An app that mounts its own sign-in can take back-channel logout: `receiveBackchannelLogout`, `sessionHasEnded` and the `EndedSessionsDO` store. A logout that could not be recorded is answered 503. The dashboard uses them, so a session ended at its issuer ends there too.
+- 67b6d53: A team that manages other tenants can no longer be deleted or reaped while any of them is not deleted; the refusal names them. No tenant can be created or un-deleted under a deleted manager.
+- 443afe8: A scope no longer keeps its own sweep reports for good. A report that has landed on the platform is deleted from the scope after seven days, a bounded batch at a time. Every other platform request is kept as before.
+- Updated dependencies [bdae967]
+  - @substrat-run/vertical-auth@0.52.0
+
+## 0.57.9
+
+### Patch Changes
+
+- 65fe18a: A scope's pending platform requests are read by a partial index, so a scope with a long history of settled ones no longer scans it on every drain, request and sweep report. Existing scopes get the index on their next wake.
+- Updated dependencies [51c846e]
+- Updated dependencies [65fe18a]
+- Updated dependencies [2a1959f]
+- Updated dependencies [0c27348]
+  - @substrat-run/control-plane-api@0.283.0
+  - @substrat-run/adapter-cloudflare@0.283.0
+  - @substrat-run/kernel@0.283.0
+  - @substrat-run/vertical-host@0.283.0
+
+## 0.57.8
+
+### Patch Changes
+
+- 43f2245: The marketplace no longer offers "Documents": nothing served it, so installing it always failed.
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+- c5cb46d: Deleting a team in the dashboard now deletes its tenant on the platform too, and is retried until it has. `POST /tenants/:tenantId/delete` is new; a deleted tenant's credentials can no longer publish, and it is not charged for later months.
+- Updated dependencies [c5b7951]
+- Updated dependencies [9c5d997]
+- Updated dependencies [c5cb46d]
+  - @substrat-run/control-plane-api@0.282.0
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/kernel@0.282.0
+  - @substrat-run/control-plane-client@0.22.0
+  - @substrat-run/adapter-cloudflare@0.282.0
+  - @substrat-run/vertical-host@0.282.0
+
+## 0.57.7
+
+### Patch Changes
+
+- 026fd42: The backups of a deleted app are deleted 30 days after the delete, and the delete dialog says so. `ScopeBackupStore` gains `endAll`, which a custom store must implement.
+- Updated dependencies [026fd42]
+- Updated dependencies [ce328f6]
+- Updated dependencies [1b1c0b2]
+  - @substrat-run/control-plane-api@0.281.0
+  - @substrat-run/kernel@0.281.0
+  - @substrat-run/adapter-cloudflare@0.281.0
+  - @substrat-run/vertical-host@0.281.0
+
+## 0.57.6
+
+### Patch Changes
+
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+  - @substrat-run/control-plane-api@0.280.0
+  - @substrat-run/kernel@0.280.0
+  - @substrat-run/adapter-cloudflare@0.280.0
+  - @substrat-run/vertical-host@0.280.0
+
+## 0.57.5
+
+### Patch Changes
+
+- Updated dependencies [3bf4efa]
+- Updated dependencies [3bf4efa]
+- Updated dependencies [36d51d9]
+  - @substrat-run/vertical-host@0.279.0
+  - @substrat-run/oidc-rp@0.19.0
+  - @substrat-run/adapter-cloudflare@0.279.0
+  - @substrat-run/control-plane-api@0.279.0
+  - @substrat-run/kernel@0.279.0
+
+## 0.57.4
+
+### Patch Changes
+
+- Updated dependencies [435f2ce]
+- Updated dependencies [c580b71]
+- Updated dependencies [96a004a]
+  - @substrat-run/adapter-cloudflare@0.278.0
+  - @substrat-run/contracts@0.272.0
+  - @substrat-run/kernel@0.278.0
+  - @substrat-run/oidc-rp@0.18.0
+  - @substrat-run/control-plane-api@0.278.0
+  - @substrat-run/vertical-host@0.278.0
+
+## 0.57.3
+
+### Patch Changes
+
+- Updated dependencies [79e4d4a]
+- Updated dependencies [ca03b79]
+- Updated dependencies [8658819]
+  - @substrat-run/adapter-cloudflare@0.277.0
+  - @substrat-run/kernel@0.277.0
+  - @substrat-run/contracts@0.271.0
+  - @substrat-run/control-plane-api@0.277.0
+  - @substrat-run/vertical-host@0.277.0
+
+## 0.57.2
+
+### Patch Changes
+
+- 1c1f8b2: The install catalog marks a plugin (D-84): a push whose model declares `plugin: true` records `plugin` on the app's registry row, and the tenant plane's `listCatalog` carries it. Behind `PLUGIN_CATALOG_HOST_FILTER=on` on the dashboard, off by default, a team's New-app catalog lists a plugin only where an active install offers every contract it uses, as the install preflight plans it.
+- Updated dependencies [63567b2]
+- Updated dependencies [da1c432]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+  - @substrat-run/control-plane-api@0.276.0
+  - @substrat-run/kernel@0.276.0
+  - @substrat-run/adapter-cloudflare@0.276.0
+  - @substrat-run/vertical-host@0.276.0
+
+## 0.57.1
+
+### Patch Changes
+
+- 4e16fa6: A retention for version archive scripts, switched off: with `ARCHIVE_SCRIPT_RETENTION=delete` the control plane's scheduled pass deletes a bounded number of archive scripts per pass that nothing runs or names (`archiveScriptDeleteRefusal`): never one production, an earlier major, a live scope, an environment or an unfinished copy uses, none younger than 14 days, and none of the last five versions a channel was promoted to. `report` logs what it would delete. The version is kept and marked `bundlePrunedAt` (`HostAdmin.markVersionBundlePruned`, a directory column on both hosts, audited as `pruneVersionBundle`; the directory refuses a bind onto a marked version, and `HostAdmin.clearVersionBundlePruned` takes a mark back when a hold read after it still needs the script, audited as `unpruneVersionBundle`), and a promote, backout, serve, bind or preview of it is refused with a 409 that asks for a push. A push whose registration fails now deletes the script it uploaded unless a version records it.
+- Updated dependencies [4e16fa6]
+- Updated dependencies [7c81c11]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+  - @substrat-run/kernel@0.275.0
+  - @substrat-run/adapter-cloudflare@0.275.0
+  - @substrat-run/control-plane-api@0.275.0
+  - @substrat-run/vertical-host@0.275.0
+
+## 0.57.0
+
+### Minor Changes
+
+- df42c04: A platform build has a page in the dashboard, and its check runs on GitHub link to it (#2957). It shows the steps, how long each took and how the build ended, and follows a build that is still running. What the build printed is shown to people who can manage the team's apps. The control plane answers it at `GET /tenants/:tenantId/builds/:buildId`.
+- ba1b9f8: The card that connects a GitHub repository has a setting for building pushes on Substrat. The team owner turns it on or off for the branch Substrat builds the app from. The card says so when there is no such branch, and when the environment does not build pushes yet.
+- 3a5d040: The team owner can move an app that Substrat builds from a hosted repository to its connected GitHub repository (#2953, D-66), from the card the repository is set up with. Code that is only in the hosted repository is not copied, studio chats keep their conversations, and a chat with unmerged work stops the move until it is merged or removed. `PUT /tenants/:tenantId/verticals/:slug/repository` takes `replaces`, the id of the hosted project to move, and answers `repointed`.
+
+### Patch Changes
+
+- e9c85d9: D-88's hard cap at the free allowance, switched off: with `BILLING_ALLOWANCE_PAUSE=on` (`billingAllowancePause`), a team with no card on file whose month reaches its allowance has its background work paused until a card is added, staff clear it or the month turns. `HostAdmin.setBackgroundPause` writes `tenants.background_paused_until` onto every tenant the payer pays for (a directory column on both hosts), and a tenant provisioned under a paused team is paused too. The control plane's connector sweeps, its scheduled runs and inbound mail delivery skip a paused tenant and leave the work due (`backgroundPauseReader`); mail is still accepted and kept. The owners are mailed once (`pause`), and the allowance read carries `backgroundPause`. Apps keep serving and nothing is deleted.
+- 1dd8609: Billing shows a team's background pause (D-88): when the control plane reports `backgroundPause` on the allowance read, a notice says that background work and new builds are paused, that apps still answer reads and nothing is deleted, until when, and that adding a card lifts it. Nothing shows when it is not paused or the plane does not report it.
+- 49fc167: A push to a connected GitHub repository starts its build with a credential for that one commit (D-66). The control plane mints it at `POST /build-tokens` for the platform's own services only; it names the team, the app, the commit, the version and the build's id, lasts ten minutes, and reaches nothing but `POST /verticals/:slug/builds`. Used again it answers with the same build, and so does a redelivery after a lost answer: the caller names the build, and the builder accepts an id once. Building on push stays switched off.
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [ac2a81c]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [759f984]
+- Updated dependencies [9519812]
+- Updated dependencies [78e4587]
+- Updated dependencies [0abc9ce]
+- Updated dependencies [9da0245]
+- Updated dependencies [649ae2c]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [0789a64]
+- Updated dependencies [36b724a]
+- Updated dependencies [ef46290]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [69fd2d9]
+- Updated dependencies [61d6764]
+- Updated dependencies [3a5d040]
+- Updated dependencies [3a60c61]
+- Updated dependencies [8e67635]
+- Updated dependencies [62b9d50]
+- Updated dependencies [2c3aed4]
+- Updated dependencies [1ae03c8]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+  - @substrat-run/kernel@0.274.0
+  - @substrat-run/adapter-cloudflare@0.274.0
+  - @substrat-run/control-plane-api@0.274.0
+  - @substrat-run/vertical-host@0.274.0
+
+## 0.56.0
+
+### Minor Changes
+
+- 595b1d3: The traffic charts show which version ran when as one band instead of a line per push and release; the traffic read answers the version already live when the window opens (`liveAtStart`).
+
+### Patch Changes
+
+- 729169f: The dashboard has a Logs link on each app row and on the traffic card, for exactly the period shown; the menu's Logs opens the app you looked at last.
+- 51beb9f: A connector call that fails because the platform refused its request says so, instead of reporting the provider's 403, and a failed check of a typed credential no longer blames the provider.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [14310fa]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [263da43]
+- Updated dependencies [3426f20]
+- Updated dependencies [b7bc80f]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [d73b88c]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/control-plane-api@0.273.0
+  - @substrat-run/kernel@0.273.0
+  - @substrat-run/vertical-host@0.273.0
+  - @substrat-run/adapter-cloudflare@0.273.0
+  - @substrat-run/control-plane-client@0.21.0
+
+## 0.55.1
+
+### Patch Changes
+
+- fb7a9c9: The dashboard's first-run page names the account you are signed in as and offers "Use another account": it signs out at the auth server too, then shows the account chooser instead of signing the same account back in.
+- 2a966c9: Signing out ends on a "You're signed out" page with a "Sign in again" button, instead of starting a new sign-in that could bring the same account straight back.
+- Updated dependencies [9d2744b]
+- Updated dependencies [5e96143]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+- Updated dependencies [8910b8a]
+- Updated dependencies [90c9910]
+- Updated dependencies [e2b13c0]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/control-plane-api@0.272.0
+  - @substrat-run/oidc-rp@0.17.0
+  - @substrat-run/kernel@0.272.0
+  - @substrat-run/adapter-cloudflare@0.272.0
+  - @substrat-run/vertical-host@0.272.0
+
+## 0.55.0
+
+### Minor Changes
+
+- 988f36d: Support grants on the dashboard (D-92 Q3): owners and admins give, list and revoke a time-bound trace read for one app's developer, and that developer team's members read a trace under one.
+
+### Patch Changes
+
+- 562b4d0: An install that alone offers what another install uses optionally (D-89) is bound for that use: the install preflight and the install review list each such use with how it calls (as the person, with personal data), the dashboard's install form shows them, and the install made on the form writes each as the using install's peer binding, audited and removable on its peers panel. A use another install fits too is left for the peers panel. A use the form showed and the install could not bind fails the install's contracts step, naming each host and contract.
+- fc97662: Bind first-administrator setup to the installing account and validate initial credentials at delivery.
+- Updated dependencies [cfb8a60]
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [25c9817]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [03e79cf]
+- Updated dependencies [df0a1a8]
+- Updated dependencies [4e9ab92]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [26f948f]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [562b4d0]
+- Updated dependencies [fc97662]
+- Updated dependencies [8be9e6c]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [1dc4f66]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [db4701d]
+- Updated dependencies [057af4c]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [931b667]
+- Updated dependencies [fce5762]
+- Updated dependencies [d945ccc]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [42b4be5]
+- Updated dependencies [a3d9941]
+- Updated dependencies [aae44b9]
+- Updated dependencies [243c029]
+- Updated dependencies [3bcad30]
+  - @substrat-run/adapter-cloudflare@0.271.0
+  - @substrat-run/contracts@0.265.0
+  - @substrat-run/kernel@0.271.0
+  - @substrat-run/control-plane-api@0.271.0
+  - @substrat-run/vertical-host@0.271.0
+
+## 0.54.8
+
+### Patch Changes
+
+- Updated dependencies [05217cb]
+- Updated dependencies [fd59c8d]
+- Updated dependencies [805cfb9]
+- Updated dependencies [c29549e]
+- Updated dependencies [dc88b71]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [dd39c5c]
+- Updated dependencies [d6aa6cf]
+- Updated dependencies [3816de8]
+- Updated dependencies [f3c7c0c]
+- Updated dependencies [c1051f3]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [be75456]
+- Updated dependencies [7f597c6]
+- Updated dependencies [119f85d]
+- Updated dependencies [4a254e8]
+- Updated dependencies [9a80216]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [ffc1fae]
+- Updated dependencies [72f95ec]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [cbe21a1]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+- Updated dependencies [7c65f7d]
+- Updated dependencies [dc88b71]
+  - @substrat-run/kernel@0.270.0
+  - @substrat-run/contracts@0.264.0
+  - @substrat-run/adapter-cloudflare@0.270.0
+  - @substrat-run/control-plane-api@0.270.0
+  - @substrat-run/vertical-host@0.270.0
+
+## 0.54.7
+
+### Patch Changes
+
+- 39fbd5d: `substrat install <slug>` installs an app the workspace owns at its prod version, and `substrat update <slug|scopeId>` moves an install to the current prod version, with no visit to the dashboard. Both require the signed-in person to have permission to manage apps in the selected workspace. A resumed binding reports an unknown owner-seat reservation. An install that needs a choice the workspace leaves open is refused, naming the flag that makes it; an update that would break another install's imports is refused with the listing, unless `--ack-export-break`. Running `substrat install` again finishes an install an earlier attempt left part way. Installs made this way appear in the dashboard's Apps list once they finish. The kernel exports the home-scope rule over scope rows already read (`homeScopeAmong`, `isHomeScopeCandidate`).
+- 99d1d55: A promote refused because its safety copy failed asks, in the promote dialog, whether to release it without a copy (K-79).
+- Updated dependencies [e7fa814]
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [c978bdd]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/adapter-cloudflare@0.269.0
+  - @substrat-run/control-plane-client@0.20.0
+  - @substrat-run/control-plane-api@0.269.0
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+  - @substrat-run/vertical-host@0.269.0
+
+## 0.54.6
+
+### Patch Changes
+
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 59d7da9: Report each deployment's hosted, connected or missing project repository with a single metadata read per workspace page.
+- cf98a7e: Expose a private service binding to check current app management access for a verified Studio user.
+- 2bc6243: `substrat whoami` prints each workspace's dashboard address, read from the dashboard's new team `about` route, since the dashboard addresses a team by a slug of its own. The dashboard's install page takes `?app=<slug>` and opens on that app's Configure step.
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/adapter-cloudflare@0.268.0
+  - @substrat-run/control-plane-api@0.268.0
+  - @substrat-run/contracts@0.262.0
+  - @substrat-run/vertical-host@0.268.0
+
 ## 0.54.5
 
 ### Patch Changes

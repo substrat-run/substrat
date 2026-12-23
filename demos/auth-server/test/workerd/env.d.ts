@@ -3,6 +3,8 @@
 declare namespace Cloudflare {
   interface Env {
     AUTH: DurableObjectNamespace;
+    /** K-71: a shared issuer's partitions (`AuthPartitionDO`, `src/auth-do.ts`). */
+    AUTH_PARTITION: DurableObjectNamespace<import('../../src/auth-do.js').AuthPartitionDO>;
     /** The delivery broker the uploader supplies (#3695), bound by `tools/workerd-as-uploaded.mjs`. */
     SUBSTRAT_DELIVERY_BROKER: DurableObjectNamespace;
     SUBSTRAT_ISSUER_MAIL_BROKER: {
@@ -13,4 +15,10 @@ declare namespace Cloudflare {
     PLATFORM_SECRET: string;
     ROUTER_SECRET: string;
   }
+}
+
+// The platform's entry as `tools/workerd-as-uploaded.mjs` writes it: this suite's main module.
+declare module '*/substrat-platform-entry.js' {
+  const worker: { fetch(request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> };
+  export default worker;
 }

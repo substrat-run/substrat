@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, orgId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
+import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
 const shared = vi.hoisted(() => ({
   host: null as unknown,
@@ -63,7 +64,8 @@ beforeEach(async () => {
   planeFetch = vi.fn(async () => new Response('unavailable', { status: 503 }));
   env = {
     SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret',
-    CONTROL_PLANE_SVC: { fetch: planeFetch }, CP_SERVICE_TOKEN: 'test-service-token',
+    CONTROL_PLANE_SVC: { fetch: planeFetch }, CP_SERVICE_TOKEN: SERVICE_TOKEN,
+    SWEEPER: { idFromName: (n: string) => n, get: () => ({ noteScope: async () => ({ scopes: 1 }), forgetScope: async () => ({ scopes: 0 }) }) },
   };
 });
 
@@ -95,11 +97,14 @@ describe('Settings delete on the team path (#2170)', () => {
   it('a second tab changing the cookie cannot change which team is deleted', async () => {
     const a = await team('owner', 'Team A');
     const b = await team('owner', 'Team B');
+    const plane = tenantPlane(host, staff);
+    planeFetch.mockImplementation(async (url: string | URL, init?: RequestInit) => plane.request(new URL(String(url)).pathname.replace(/^\/api/, ''), init));
     const res = await deleteTeam(b.tenant, 'Team B', 'owner', a.tenant);
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await res.json()).toEqual({ deleted: true });
-    expect((await host.admin.getTenant(staff, b.tenant))?.status).toBe('deleting');
-    expect((await host.admin.getTenant(staff, a.tenant))?.status).not.toBe('deleting');
+    // The tenant's own end is the executor's (`team-deletion.test.ts`), which this host does not mount.
+    expect(await host.admin.listIdentityLinks(staff, b.tenant)).toEqual([]);
+    expect(await host.admin.listIdentityLinks(staff, a.tenant)).toHaveLength(1);
     expect(res.headers.get('set-cookie')).toMatch(/sb_team=;/);
   });
 

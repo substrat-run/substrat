@@ -81,8 +81,9 @@ import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './out
 import { contractsToInstalls, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
-import { provisionReconcileTarget } from './provision-reconcile.js';
+import { entitlementsOfTenants, provisionReconcileTarget } from './provision-reconcile.js';
 import { mapBounded, message } from './map-bounded.js';
+import { backgroundPauseReader } from './background-pause.js';
 import { runningImportsOf } from './export-break.js';
 import { ORPHAN_SWEEP_DRY_RUN_WINDOW_MS, type OrphanSweepReport } from './attachment-sweep.js';
 import { LandingPass, binderOf, type ConnectionLandingOptionsInput } from './connection-landings.js';
@@ -105,8 +106,17 @@ declare const clearTimeout: (handle: unknown) => void;
  * sweeper }` to the registry, and a provider with no entry is simply skipped.
  */
 export interface ConnectorSweeper {
-  /** `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it. */
-  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike; of?: ConnectionOfTenant }): Promise<unknown>;
+  /**
+   * `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it.
+   * `inactiveScopes` (#4141): scopes of that tenant that are not active, so nothing can land there. A
+   * sweeper reads nothing from its provider for them and reports nothing about them; what it holds for
+   * them stays, and is swept again once the scope is active.
+   */
+  (
+    host: ScopeHost,
+    connectionId: ConnectionId,
+    opts: { fetch: FetchLike; of?: ConnectionOfTenant; inactiveScopes?: ReadonlySet<string> },
+  ): Promise<unknown>;
 }
 
 /**
@@ -195,6 +205,13 @@ function tenantSentence(provider: string, f: SweepFailure): string {
 
 /** `n noun`, with the noun's plural when `n` is not one. */
 const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+/** The text of the one sweep row a connection gets when no scope it lands in is active (#4141). */
+export const CONNECTOR_SWEEP_SCOPES_INACTIVE =
+  'nothing was polled: every app this connection lands in is archived or otherwise not active; it is polled again once one is active';
+
+/** Every scope status in which nothing can land. */
+const NOT_ACTIVE_STATUSES: ScopeStatus[] = scopeStatus.options.filter((status) => status !== 'active');
 
 /** The text a connection's sweep row carries when a poll found no binding to sweep. */
 export const NO_BINDING = 'connection has no binding: nothing was polled for any scope';
@@ -815,6 +832,11 @@ export interface PlatformSweepReport {
   /** Platform-intent drain outcomes summed across scopes (platform-intents.md). */
   platformRequestTotals: PlatformRequestDrainTotals;
   /**
+   * Scopes whose drain threw `ScopeNotHeld` (#4140): a standing condition, so not in `errors`, and
+   * nothing of theirs is in `platformRequestTotals`. Each is still asked on every pass.
+   */
+  platformRequestNotHeld?: { tenantId: TenantId; scopeId: ScopeId }[];
+  /**
    * WHERE `platformRequestTotals.unsettleable` stands (#1637): one entry per scope whose queue
    * holds a row nothing can settle — ABSENT when no scope's does. Like `eventDrain.skipped`, a
    * standing condition, so it is reported on every pass and never an `errors` entry.
@@ -830,11 +852,11 @@ export interface PlatformSweepReport {
    */
   provisionReconcile: ProvisionReconcileReport | null;
   /**
-   * The migration-reconciliation phase's report (§5.3, #49), or null when the
-   * phase was disabled or the host predates `migrateScope`. Note null vs a
-   * report saying "everything migrated" are different facts — the first is
-   * "nobody looked", which is exactly the unfalsifiable state the sweep exists
-   * to end.
+   * The migration-reconciliation phase's report (§5.3, #49), or null when there
+   * are no figures: the phase was disabled, the host predates `migrateScope`, or
+   * the host's frontier is 0 (the phase still retries recorded failures then).
+   * Note null vs a report saying "everything migrated" are different facts — the
+   * first says nothing about the fleet, and must not be read as the second.
    */
   migrations: MigrationSweepReport | null;
   /**
@@ -1038,8 +1060,9 @@ export class StorageReadUnsupported extends Error {
 
 /**
  * What a delegated event read throws when the scope's deployment says it does not hold the scope
- * (#2544). Standing, like `StorageReadUnsupported`: the drain counts it in `EventDrainReport.notHeld`
- * and keeps it out of `report.errors`. Recognised by its flag, not `instanceof`, for the same reason.
+ * (#2544), and what the platform-intent drain throws for the same standing condition (#4140).
+ * Standing, like `StorageReadUnsupported`: the event drain counts it in `EventDrainReport.notHeld`,
+ * the intent drain in `platformRequestNotHeld`, and both keep it out of `report.errors`. Recognised by its flag, not `instanceof`, for the same reason.
  */
 export class ScopeNotHeld extends Error {
   readonly notHeld = true as const;
@@ -1244,6 +1267,16 @@ export interface ScopeObjectsSweepReport {
 export interface CostRollupSweepOptions {
   /** One UTC day of raw usage. A throw fails the day; a read that could only answer part of it must throw. */
   read: (day: string) => Promise<CloudflareUsageDay>;
+  /**
+   * `read` answers the catalog's script count alone, with no analytics to ask. Each day is then
+   * counted once and left unread, so a later pass that can read the analytics still takes it.
+   */
+  catalogOnly?: boolean;
+  /**
+   * The catalog's script count of a day alone, asked when `read` fails: the count needs no analytics,
+   * and what only the directory's present state names cannot be counted once the day is old.
+   */
+  count?: (day: string) => Promise<CloudflareUsageDay>;
   /** The most days read in one pass. Default `COST_ROLLUP_DAYS_PER_PASS`. `0` pauses reading; the prune still runs. */
   batch?: number;
   /** 1 to `COST_ROLLUP_MAX_LOOKBACK_DAYS`. Default `COST_ROLLUP_LOOKBACK_DAYS`. */
@@ -1280,6 +1313,8 @@ export type CostRollupSweepReport = Omit<RequestRollupSweepReport, 'saturated' |
  * the day, records the failure, and the next pass of the same day tries again: there is no outside
  * budget to spare, and the earlier in the day the snapshot is, the closer it is to the day's start.
  * A day no pass managed to take keeps its failed record and no rows; a later day cannot take it.
+ * A later pass of a day already taken asks only for rows still outstanding: those of tenants whose
+ * readings another store takes (the hosted directory's cut-over tenants, K-68 step 3e).
  */
 export interface MeterSnapshotSweepOptions {
   /**
@@ -1333,7 +1368,7 @@ export interface MeterSnapshotSweepReport {
   day: string | null;
   /** Whether this pass took the day's snapshot. False on every later pass of the day. */
   taken: boolean;
-  /** The tenant rows this pass's snapshot wrote. */
+  /** The tenant rows this pass wrote: its snapshot's, or those still outstanding on a day already taken. */
   tenants: number;
   /** Whether this pass's attempt failed (0 or 1), and whether that failure repeated the attempt before it. */
   failed: number;
@@ -1501,8 +1536,9 @@ export interface EventDrainReport {
    * Active scopes whose deployment answered that it does not hold them (#2544): nothing to read, and
    * nothing a retry changes. ABSENT when none did. A standing condition, so not an `errors` entry
    * (the digest would mail it on every tick); said in the log line on every pass it lasts.
+   * `expiringFork` marks a fork that carries an expiry, as the pass listed it: its condition ends there.
    */
-  notHeld?: { tenantId: TenantId; scopeId: ScopeId }[];
+  notHeld?: { tenantId: TenantId; scopeId: ScopeId; expiringFork?: true }[];
   /** Outbox rows the pass pruned once retention ran out (#1334). ABSENT when none were. */
   pruned?: number;
   /**
@@ -2084,7 +2120,10 @@ async function runPlatformSweepPass(
     });
 
     const progress = migrationProgress(frontier, [...after.values()], { flagThreshold });
-    report.migrations = { ...progress, attempted, repaired, deferred, noops };
+    // A frontier of 0 (the hosted control plane, which runs no modules) reads every scope with no
+    // recorded failure as migrated, so there are no figures to report. Recorded failures are still
+    // retried above: a host whose modules declare only derived migrations has a frontier of 0 too.
+    if (frontier.total > 0) report.migrations = { ...progress, attempted, repaired, deferred, noops };
     // From the shadow fleet, not `progress.stragglers` — that list is capped.
     for (const s of after.values()) {
       if (scopeMigrationState(s, frontier) === 'failed') failedThisPass.add(s.id);
@@ -2147,6 +2186,10 @@ async function runPlatformSweepPass(
         }
         tallyPlatformDrain(report, s, r);
       } catch (err) {
+        if (isNotHeld(err)) {
+          (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
+          return;
+        }
         report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
       }
     });
@@ -2189,6 +2232,7 @@ async function runPlatformSweepPass(
     );
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
     const contractsTo = await contractsToInstalls(host.admin, options.actor);
+    const entitlementsOf = await entitlementsOfTenants(host.admin, options.actor);
     const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
@@ -2197,7 +2241,12 @@ async function runPlatformSweepPass(
       // the progress count: no running version ⇒ nothing to target; a null receipt is "unknown",
       // never "up to date"; and a receipt whose retirements (#2185) or bound shapes (#2184) were
       // not reported for the version it runs is behind too, as is one whose contract bindings moved.
-      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null, contractsTo && (contractsTo.get(s.id) ?? []));
+      const due = provisionReconcileTarget(
+        s,
+        s.vertical ? serving.get(s.vertical) : null,
+        contractsTo && (contractsTo.get(s.id) ?? []),
+        entitlementsOf && (entitlementsOf.get(s.tenantId) ?? []),
+      );
       if (!due) continue;
       // #3540: an install of the one vertical left to the wake, behind on a receipt that names a
       // version, is the wake's: counted here, never reconciled here.
@@ -2282,8 +2331,15 @@ async function runPlatformSweepPass(
       // kind is a copy or a throwaway; firing its schedules would run real recurring side
       // effects off it. Lineage alone (`forkedFrom === null`) let a clean-room preview through.
       const scopes = (await listScopes({ status: 'active' })).filter(isPrimaryScope);
+      // D-88: a scope of a tenant whose background work is paused runs nothing this pass. Its
+      // schedules are not marked, so what is due stays due and runs once the pause ends.
+      const paused = backgroundPauseReader(host.admin, options.actor, 'schedules');
       await mapBounded(scopes, concurrency, async (s) => {
         if (failedThisPass.has(s.id)) return;
+        if (await paused(s.tenantId)) {
+          schedules.paused = (schedules.paused ?? 0) + 1;
+          return;
+        }
         let touched = false;
         let platformRequests = 0;
         // #2517: the requests this scope's purge runs enqueued so far in the tick, across modules —
@@ -2634,7 +2690,8 @@ async function runPlatformSweepPass(
         }
       } catch (err) {
         if (isNotHeld(err)) {
-          (report.eventDrain!.notHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
+          const expiringFork = s.forkedFrom != null && s.expiresAt != null;
+          (report.eventDrain!.notHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id, ...(expiringFork ? { expiringFork } : {}) });
           return;
         }
         // One scope's failure never sinks the sweep, and never stamps: a throw
@@ -4170,6 +4227,8 @@ async function sweepCostRollup(
     if (batch > 0) {
       const reads = await admin.listCostRollupDays!(actor);
       let previous = previousAttempt(reads);
+      // Counted already, from the catalog alone: without analytics there is nothing more to ask it.
+      const counted = new Set(rollup.catalogOnly ? reads.filter((r) => r.readAt === null && r.error === null).map((r) => r.day) : []);
       const due = requestRollupDueDays({
         nowMs,
         reads,
@@ -4177,14 +4236,14 @@ async function sweepCostRollup(
         settleMs: rollup.settleMs ?? COST_ROLLUP_SETTLE_MS,
         retryMs: rollup.retryMs ?? COST_ROLLUP_RETRY_MS,
         horizon: billingRollupHorizon(nowMs, months),
-      });
+      }).filter((day) => !counted.has(day));
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;
       for (const day of take) {
         try {
           const usage = await withinDeadline(rollup.read(day), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the cost rollup read');
-          out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage })).recorded;
+          out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage, ...(rollup.catalogOnly ? { catalogOnly: true } : {}) })).recorded;
           out.read += 1;
           previous = NO_ATTEMPT;
           if (rollup.onRecorded) {
@@ -4200,6 +4259,20 @@ async function sweepCostRollup(
           out.streak = run;
           if (repeated) out.repeated += 1;
           else report.errors.push({ kind: 'cost-rollup', id: day, error });
+          // This day, and the two newest due, which the directory's present state still speaks for.
+          // Never an earlier one: a day this pass has read would lose its analytics. Each is stamped
+          // with the failure's instant, so the failed day, first in day order, stays the last attempt.
+          if (rollup.count) {
+            for (const counting of new Set([day, ...due.slice(-2).filter((d) => d > day)])) {
+              if (reads.some((r) => r.day === counting && r.rows !== null)) continue;
+              try {
+                const usage = await withinDeadline(rollup.count(counting), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the catalog script count');
+                out.recorded += (await admin.recordCostDay!(actor, { day: counting, attemptedAt, usage, catalogOnly: true })).recorded;
+              } catch {
+                // The day's failure is recorded below, and the count is asked for again with it.
+              }
+            }
+          }
           await admin
             .recordCostDay!(actor, { day, attemptedAt, error, failingSince: run.since, failingCount: run.failures })
             .catch(() => undefined);
@@ -4223,7 +4296,7 @@ const DAY_MS = 86_400_000;
 
 /**
  * One pass of the meter-snapshot phase (#2501): take the snapshot of the UTC day the pass runs in,
- * unless the day already has one, then prune past retention. A failed attempt writes nothing of the
+ * or the rows still outstanding when the day already has one, then prune past retention. A failed attempt writes nothing of the
  * day and is recorded, and the next pass of the day tries again. A failure that repeats the attempt
  * before it, across days too, is a standing one: reported when its run began, and not again until
  * a snapshot is taken.
@@ -4244,10 +4317,24 @@ async function sweepMeterSnapshot(
     // The attempt before this pass is today's, or yesterday's when today has none: one a day at the
     // least while the phase runs, so two days hold it.
     const takes = await admin.listMeterDayTakes!(actor, { since: utcDayOf(Date.parse(at) - DAY_MS), until: day });
-    // A day already taken is not tried again, so a later pass of the day can never report a failure
-    // about a snapshot that stands. The directory checks again inside its own transaction, which is
-    // what settles two passes racing for the same day.
-    if (!takes.some((t) => t.day === day && t.takenAt !== null)) {
+    // The directory checks again inside its own transaction, which is what settles two passes racing
+    // for the same day.
+    if (takes.some((t) => t.day === day && t.takenAt !== null)) {
+      // The day stands, but a hosted directory may still be owed rows by tenants whose readings are
+      // their own objects' (K-68 step 3e): one that did not answer the pass that took the day, or was
+      // past its page. Any other host writes nothing here. A failure is logged and never reported or
+      // recorded, since the snapshot stands; the next pass of the day asks again.
+      try {
+        const late = await withinDeadline(
+          admin.recordMeterDay!(actor, { at }),
+          snapshot.timeoutMs ?? METER_SNAPSHOT_TIMEOUT_MS,
+          'the meter snapshot’s outstanding rows',
+        );
+        out.tenants = late.tenants;
+      } catch (err) {
+        console.error(`platform sweep: the outstanding meter rows of ${day} could not be asked for: ${message(err)}`);
+      }
+    } else {
       try {
         const taken = await withinDeadline(
           admin.recordMeterDay!(actor, { at }),
@@ -4504,6 +4591,10 @@ async function sweepOrphanAttachmentWindow(
 /** The `error` of a paused connection's `skipped` row (#3324). */
 export const CONNECTOR_SWEEP_PAUSED = 'paused by an operator: this connection is not swept until the pause is lifted';
 
+/** The `error` of a `skipped` row for a connection whose tenant's background work is paused (D-88). */
+export const CONNECTOR_SWEEP_ALLOWANCE_PAUSED =
+  "paused: the team's month reached its free allowance with no card on file; swept again once a card is added or the month turns";
+
 /**
  * How long a connection whose sweep the pass died in is waited out (#3324): `baseDelayMs` after the
  * first, doubling with each attempt in a row that did not finish, never more than `maxDelayMs`.
@@ -4636,7 +4727,18 @@ async function sweepConnections(
     maxDelayMs: options.connectorCrashBackoff?.maxDelayMs ?? CONNECTOR_CRASH_BACKOFF.maxDelayMs,
   };
   const connections = options.connections ?? (await host.admin.listConnections(options.actor, {}));
+  const paused = backgroundPauseReader(host.admin, options.actor, 'connector-sweep', () => new Date(clock()));
   const landings = options.connectionLandings ? new LandingPass(host, options.actor, options.connectionLandings, concurrency, listScopes) : null;
+  // #4141: each tenant's scopes nothing can land in, read once a pass.
+  const inactiveByTenant = new Map<TenantId, Promise<ReadonlySet<string>>>();
+  const inactiveScopesOf = (tenantId: TenantId): Promise<ReadonlySet<string>> => {
+    let found = inactiveByTenant.get(tenantId);
+    if (!found) {
+      found = listScopes({ tenantId, status: NOT_ACTIVE_STATUSES }).then((scopes) => new Set<string>(scopes.map((s) => s.id)));
+      inactiveByTenant.set(tenantId, found);
+    }
+    return found;
+  };
   await mapBounded(connections, concurrency, async (c) => {
     // #1232: the connection's durable sweep record. A connection row carries no
     // scope (a connection spans scopes by construction) and no version.
@@ -4664,6 +4766,14 @@ async function sweepConnections(
       report.connectionsPaused += 1;
       report.connectionsSkipped += 1;
       record('skipped', { error: CONNECTOR_SWEEP_PAUSED });
+      return;
+    }
+    // D-88: the tenant's background work is paused at its allowance. Recorded, as an operator's pause
+    // is, and nothing noted as an attempt: the connection is swept on the first pass after the pause
+    // ends, a card lifting it included, so no next attempt is promised for the pause's end.
+    if (await paused(c.tenantId)) {
+      report.connectionsSkipped += 1;
+      record('skipped', { error: CONNECTOR_SWEEP_ALLOWANCE_PAUSED });
       return;
     }
     // #3530 step 6: a scope's own connection is swept only while that scope may make effects through
@@ -4698,6 +4808,7 @@ async function sweepConnections(
     }
     // #3324: a sweep the pass died in left its attempt and no outcome. Waited out, exponentially and
     // capped, rather than run again on the next pass: run on every pass, it was every pass that died.
+    let openAttempt = false;
     if (options.recordSweepAttempt) {
       let crashed: CrashedAttempts | null;
       try {
@@ -4709,6 +4820,7 @@ async function sweepConnections(
         return;
       }
       if (crashed) {
+        openAttempt = true;
         const retryAt = Date.parse(backoffAt(crashed.streak, crashBackoff, new Date(crashed.lastAt)));
         const said = `the last ${counted(crashed.streak, 'sweep')} of connection ${c.id} did not finish: the pass running ${crashed.streak === 1 ? 'it' : 'them'} ended first`;
         if (clock() < retryAt) {
@@ -4784,6 +4896,35 @@ async function sweepConnections(
     };
     const landingSaid = landingFailed.length > 0 ? [`${counted(landingFailed.length, 'declared landing')} could not be granted or bound`] : [];
     const landingFailures: SweepFailure[] = landingFailed.map((f) => ({ ...f, landing: true }));
+    // #4141: nothing can land in a scope that is not active, so nothing is read for it. Judged on every
+    // pass from the directory alone, so a restored scope is polled again with no other step, and after
+    // the landings, which may just have bound an active one. A scope this cannot read is left to the
+    // sweeper, which fails it as before.
+    let inactive: ReadonlySet<string> = new Set();
+    try {
+      inactive = await inactiveScopesOf(c.tenantId);
+      if (inactive.size > 0) {
+        const binder = options.connectionLandings ? binderOf(options.connectionLandings, c) : undefined;
+        const bound = [...(c.ownerScopeId ? [c.ownerScopeId] : []), ...(binder ? (await binder.list(host, c)).map((b) => b.scopeId) : [])];
+        if (bound.length > 0 && bound.every((id) => inactive.has(id))) {
+          if (landingFailed.length > 0) {
+            fail(landingSaid, landingFailures);
+          } else {
+            // Said once: a standing condition is one row, not one a pass. Any other outcome since
+            // (a restored scope, then archived again) says it afresh. So does an attempt left with no
+            // outcome: this row closes it, and it would be filed as retried on every pass otherwise.
+            const [latest] = await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 });
+            if (openAttempt || latest?.outcome !== 'skipped' || latest.error !== CONNECTOR_SWEEP_SCOPES_INACTIVE) {
+              record('skipped', { error: CONNECTOR_SWEEP_SCOPES_INACTIVE });
+            }
+          }
+          report.connectionsSkipped += 1;
+          return;
+        }
+      }
+    } catch (err) {
+      report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}` });
+    }
     const everyMinutes = options.sweepEveryMinutes?.[c.provider];
     if (everyMinutes) {
       try {
@@ -4837,6 +4978,7 @@ async function sweepConnections(
       result = await sweeper(host, c.id, {
         fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
         of: { tenantId: c.tenantId },
+        ...(inactive.size > 0 ? { inactiveScopes: inactive } : {}),
       });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.

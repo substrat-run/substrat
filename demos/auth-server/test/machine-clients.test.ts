@@ -390,6 +390,7 @@ describe('editing a machine client', () => {
     for (const body of [
       { redirect_uris: [RP_REDIRECT] },
       { post_logout_redirect_uris: [] },
+      { backchannel_logout_uri: 'https://app.example.com/logout' },
       { skip_consent: true },
       { enable_end_session: true },
       { metadata: { signIn: { password: true } } },

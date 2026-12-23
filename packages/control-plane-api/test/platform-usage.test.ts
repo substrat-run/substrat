@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, scopeId, tenantId, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, wfpScriptFeeOf, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { foldStaffPlatformCosts, foldTenantPlatformUsage } from '../src/platform-usage.js';
 
 /**
  * Platform usage, priced (#3316): the tenant's reading (price only) and staff's (cost, markup,
@@ -59,8 +60,15 @@ beforeAll(async () => {
       { namespaceId: 'ns', objectId: hex('b'), rowsRead: 0, rowsWritten: 3_000_000, storageWriteUnits: 0, duration: 0 },
       { namespaceId: 'ns', objectId: hex('c'), rowsRead: 0, rowsWritten: 1_000_000, storageWriteUnits: 0, duration: 0 },
       { namespaceId: 'ns', objectId: hex('d'), rowsRead: 0, rowsWritten: 500_000, storageWriteUnits: 0, duration: 0 },
+      // C's own directory object, in the platform's script: attributed to C for staff, billed to nobody.
+      { namespaceId: 'ns-dir', objectId: hex('e'), name: `tenant:${C}`, rowsRead: 0, rowsWritten: 4_000_000, storageWriteUnits: 0, duration: 0 },
     ],
-    namespaces: [],
+    namespaces: [{ id: 'ns-dir', script: 'substrat-control-plane', class: 'TenantDirectoryDO' }],
+    // Cloudflare's count is the basis, and the plan includes 1,000 scripts: 1,010 leave ten to pay for.
+    // The catalog's is only compared with it.
+    scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
+    catalogScripts: Array.from({ length: 1_002 }, (_, i) => ({ script: `stray-app-${i}` })),
+    dispatchScripts: 1_010,
   };
   expect((await app.request('/meters/cloudflare-costs/days', { method: 'POST', headers: asStaff, body: JSON.stringify(usage) })).status).toBe(201);
   const at = `${READ}T06:00:00.000Z`;
@@ -122,6 +130,7 @@ describe('/tenants/:tenantId/platform-usage (#3316)', () => {
   it('tells a window the rollup has not read from one the team used nothing in', async () => {
     const notRead = await (await app.request(`/tenants/${A}/platform-usage?days=1&until=${UNREAD}`, { headers: asTenant })).json();
     expect(notRead).toMatchObject({ state: 'not-read', readDays: 0, wouldCostUsd: '0' });
+    // C's directory object is attributed to C, but is no usage C is billed for.
     const res = await app.request(`/tenants/${C}/platform-usage?${window}`, { headers: asStaff });
     expect(await res.json()).toMatchObject({ state: 'empty', readDays: 1, wouldCostUsd: '0', apps: [] });
   });
@@ -138,7 +147,16 @@ describe('/meters/platform-costs (#3316)', () => {
     const res = await app.request(`/meters/platform-costs?${window}`, { headers: asStaff });
     expect(res.status, await res.clone().text()).toBe(200);
     const body = await res.json();
-    expect(body.totals).toEqual({ costUsd: '6.5', markupUsd: '3.5', priceUsd: '10', previewCostUsd: '3', residualCostUsd: '0.52' });
+    // The platform's object for C costs 4 at list price: attributed, and in no price or markup.
+    expect(body.totals).toEqual({
+      costUsd: '10.5',
+      markupUsd: '3.5',
+      priceUsd: '10',
+      previewCostUsd: '3',
+      residualCostUsd: '0.52',
+      byAttribution: [{ attribution: 'scope', costUsd: '6.5' }, { attribution: 'object', costUsd: '4' }],
+      unbilledCostUsd: '4',
+    });
     expect(body.tenants).toEqual([
       {
         tenantId: A,
@@ -146,9 +164,12 @@ describe('/meters/platform-costs (#3316)', () => {
         markupUsd: '2.5',
         priceUsd: '8',
         previewCostUsd: '3',
+        byAttribution: [{ attribution: 'scope', costUsd: '5.5' }],
+        unbilledCostUsd: '0',
         topVerticals: [{ vertical: 'acme/crm', costUsd: '5.5', markupUsd: '2.5', priceUsd: '8', previewCostUsd: '3' }],
         days: [{ day: READ, costUsd: '5.5', markupUsd: '2.5', priceUsd: '8', previewCostUsd: '3' }],
       },
+      expect.objectContaining({ tenantId: C, costUsd: '4', markupUsd: '0', priceUsd: '0', unbilledCostUsd: '4', byAttribution: [{ attribution: 'object', costUsd: '4' }] }),
       expect.objectContaining({ tenantId: B, costUsd: '1', markupUsd: '1', priceUsd: '2', previewCostUsd: '0' }),
     ]);
     // An object no scope owns, and the router's own CPU: a cost with no tenant and no price.
@@ -159,8 +180,80 @@ describe('/meters/platform-costs (#3316)', () => {
       unknown: '0.5',
       days: [{ day: READ, costUsd: '0.52', unmapped: '0', platform: '0.02', unknown: '0.5' }],
     });
+    // Scripts in the dispatch namespace have a list price and no tenant price: shown, charged to no one.
+    // 1,010 scripts leave ten to pay for, charged once on the day whatever the grouping.
+    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_script_days', costUsd: wfpScriptFeeOf(1_010, READ) }]);
+    expect(body.unbilled.tenants).toEqual([{ tenantId: null, costUsd: body.unbilled.costUsd }]);
+    // Cloudflare's count, the catalog's beside it, and the day's fee on what is over the plan.
+    expect(body.scripts).toEqual({ included: 1_000, days: [{ day: READ, catalog: 1_002, cloudflare: 1_010, feeUsd: wfpScriptFeeOf(1_010, READ) }] });
+    expect(body.totals.priceUsd).toBe('10');
+    // The chart's cuts by dimension and by app each add up to the day's cost and price (attributed + residual); only billed lines carry a price.
+    const [day] = body.series.days;
+    const total = (rows: { costUsd: string; priceUsd: string }[], k: 'costUsd' | 'priceUsd') => rows.reduce((n, r) => n + Number(r[k]), 0);
+    for (const rows of [day.byDimension, day.byVertical]) {
+      expect(total(rows, 'costUsd')).toBeCloseTo(11.02, 6);
+      expect(total(rows, 'priceUsd')).toBeCloseTo(10, 6);
+    }
+    expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_script_days', tenantId: null, costUsd: wfpScriptFeeOf(1_010, READ) }]);
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
+  });
+});
+
+describe("the script fee, on Cloudflare's count", () => {
+  const day = '2026-12-22';
+  type Totals = Parameters<typeof foldStaffPlatformCosts>[0]['costs']['totals'];
+  const row = (dimension: Totals[number]['dimension'], quantity: number, tenant: string | null = null): Totals[number] =>
+    ({ day, tenantId: tenant as Totals[number]['tenantId'], attribution: tenant ? 'scope' : 'platform', vertical: null, kind: 'live', dimension, quantity: String(quantity) });
+  const inputs = (totals: Totals, read = true): Parameters<typeof foldStaffPlatformCosts>[0] => ({
+    since: day,
+    until: day,
+    readAt: '2026-12-23T06:00:00.000Z',
+    reads: read ? [{ day, attemptedAt: '2026-12-23T03:00:00.000Z', readAt: '2026-12-23T03:00:00.000Z', rows: totals.length, error: null, failingSince: null, failingCount: null }] : [],
+    costs: { totals, scopes: [] },
+    requests: { rows: [], truncated: false },
+    storage: { rows: [], truncated: false },
+    schedule: [{ id: 'default', tenantId: null, dimension: null, kind: null, effectiveFrom: '2026-01-01', percent: 100, reason: 'the default', setAt: '2026-01-01T00:00:00.000Z', setBy: 'staff' }],
+  });
+
+  it('prices a stored day that also holds a far higher catalog count on Cloudflare\'s, shared over the holders its list named', () => {
+    const out = foldStaffPlatformCosts(inputs([row('wfp_catalog_script_days', 7_651, A), row('dispatch_scripts', 1_285), row('wfp_script_days', 985, A), row('wfp_script_days', 300, B)]));
+    // 285 over the plan at $0.02 a month of 31 days.
+    expect(out.scripts?.days).toEqual([{ day, catalog: 7_651, cloudflare: 1_285, feeUsd: '0.183871' }]);
+    expect(out.unbilled?.costUsd).toBe('0.183871');
+    expect(out.unbilled?.byDimension).toEqual([{ dimension: 'wfp_script_days', costUsd: '0.183871' }]);
+    expect(out.unbilled?.tenants.map((t) => t.tenantId)).toEqual([A, B]);
+    expect(out.series?.unbilled).toHaveLength(2);
+  });
+
+  it("never prices the catalog's count: a day without Cloudflare's shows it and has no fee", () => {
+    for (const read of [true, false]) {
+      const out = foldStaffPlatformCosts(inputs([row('wfp_catalog_script_days', 7_651, A)], read));
+      expect(out.scripts?.days).toEqual([{ day, catalog: 7_651, cloudflare: null, feeUsd: null }]);
+      expect(out.unbilled).toEqual({ costUsd: '0', byDimension: [], tenants: [] });
+    }
+  });
+
+  it('lists a read day that has neither count, so the missing one shows', () => {
+    expect(foldStaffPlatformCosts(inputs([])).scripts?.days).toEqual([{ day, catalog: null, cloudflare: null, feeUsd: null }]);
+    expect(foldStaffPlatformCosts(inputs([], false)).scripts?.days).toEqual([]);
+  });
+
+  it("shares a fee of a few micro-dollars with no holder's share below zero", () => {
+    // One script over the plan on a 31-day month: each share rounded on its own would leave the last below zero.
+    const out = foldStaffPlatformCosts(inputs([row('dispatch_scripts', 1_001), row('wfp_script_days', 996, A), ...Array.from({ length: 5 }, () => row('wfp_script_days', 1, tenantId.parse(ulid())))]));
+    expect(out.unbilled!.costUsd).toBe(wfpScriptFeeOf(1_001, day));
+    expect(out.unbilled!.tenants.filter((t) => t.costUsd.startsWith('-'))).toEqual([]);
+  });
+
+  it("is in no price: a tenant's reading and the staff prices are byte-identical with and without script rows", () => {
+    const usage = [row('do_rows_written', 2_000_000, A), row('worker_cpu_us', 7_000_000_001, B)];
+    const scripts = [row('wfp_catalog_script_days', 7_651, A), row('dispatch_scripts', 1_285), row('wfp_script_days', 1_285, A)];
+    const [without, withRows] = [inputs(usage), inputs([...usage, ...scripts])];
+    for (const t of [A, B]) expect(JSON.stringify(foldTenantPlatformUsage(withRows, t))).toBe(JSON.stringify(foldTenantPlatformUsage(without, t)));
+    const [x, y] = [foldStaffPlatformCosts(withRows), foldStaffPlatformCosts(without)];
+    expect(JSON.stringify([x.totals, x.tenants, x.series!.days])).toBe(JSON.stringify([y.totals, y.tenants, y.series!.days]));
+    expect(x.totals.priceUsd).toBe('4.28');
   });
 });
 

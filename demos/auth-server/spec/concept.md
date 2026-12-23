@@ -13,7 +13,15 @@ application at — inside Substrat or outside it. It is Better Auth, configured 
   `/oauth2/authorize`, `/oauth2/token`, `/oauth2/userinfo`, introspection, revocation,
   end-session, consent, and the client registry (with optional dynamic registration).
 - **`admin`** — user management (list / create / ban / role / impersonate) and the `admin`
-  role the dashboard gates on.
+  role the dashboard gates on. A ban ends every session of that person and every token applications
+  got for them, and no grant gives them a new one while it lasts. Lifting it, or a timed one running
+  out, lets them sign in again and brings nothing back. Revoking all of a person's sessions ends the
+  same things and blocks nothing: they can sign in again at once. Revoking one session ends that
+  session, and leaves refresh tokens with `offline_access`. Whichever way a session ends, the
+  tenant's own apps on the platform are told and end theirs: the ones opened from that session, with
+  any of the person's that name no issuer session, or all of the person's when the person is shut out.
+  A session that expired by itself tells nobody, and an app that could not be reached keeps
+  its session until that expires. Many ended at once are told in turn; none is dropped for want of room.
 
 This was Better Auth's in-core `oidcProvider` until 1.7 removed it (deprecated since 1.6).
 The replacement is a different plugin rather than a rename, and four of its differences are
@@ -53,6 +61,8 @@ OIDC as relying parties (`@substrat-run/oidc-rp`), and this server can be their 
    verification) send through `@substrat-run/adapter-email` — `CloudflareEmailTransport` in
    production (a `send_email` binding), the in-memory mock in dev/tests. The Node dev server
    prints each reset link to the terminal so the flow is clickable without a sending domain.
+   A completed reset ends every session of that person and every token applications got for them;
+   an unused, expired or refused one ends nothing.
    Hosted, the mail is a `send-email` intent the platform's drain sends (`email-intent.ts`).
    **Or the organisation's own Microsoft 365** (`email-provider.ts`), set up by the issuer's
    administrator on the console's Branding page, as Auth0's email provider is set up in Auth0:
@@ -639,3 +649,17 @@ pnpm --filter @substrat-run/demo-auth-server test      # scenario
 
 Seeded dev admin: `admin@auth.test` / `admin-demo-pass`. Demo relying party:
 `client_id=substrat-demo-rp`, redirect `http://localhost:5279/callback`.
+
+## First administrator
+
+On a hosted install, enter **Admin email** and **Admin password** together. The password
+must be 8–128 characters. If setup is pending after installation or an update, sign in
+to the dashboard with the account that installed the app. If that person has left, the current
+owner can finish setup. Open **Settings → Environment**,
+enter both values and save. Use an unused email address. Refresh the issuer and sign in.
+Saving settings again does not change an existing administrator’s password.
+
+For local development, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` before starting the Node
+demo with `pnpm dev`. Its sample defaults are for local development only. For a standalone
+Worker, configure `ADMIN_EMAIL` as a Worker variable and `ADMIN_PASSWORD` as a Worker
+secret before first use. Both values must be present on the same deployment.

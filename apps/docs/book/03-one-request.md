@@ -240,11 +240,12 @@ throw here propagates out; there is no degraded mode.
 **Lazy migration.** `migrateAndRecord(scopeId)` asks the scope to bring itself to the
 current migration frontier. Migrations are not run at deploy time across the fleet; each
 scope migrates **on wake**, inside its own serialization domain, the first time anyone
-touches it after a version change. If it throws, the coordinator makes a best-effort
-attempt to record *why* into the directory — and then rethrows the original error, on
+touches it after a version change. If it throws, a coordinator that holds the directory
+makes a best-effort attempt to record *why* in it — and then rethrows the original error, on
 purpose, because a broken recorder must not replace a diagnosable migration failure with a
-confusing one. A scope whose migration failed fails closed and serves nothing, which is
-what stops it from rendering as healthy in the console.
+confusing one. A scope whose migration failed fails closed and serves nothing. A deployed
+app's coordinator holds no directory, so there nothing is recorded and the error is all
+there is.
 
 Only then is the stub minted. **Holding the stub is the authorization to talk to that
 scope** — but it is not the authorization to do anything in particular, and the scope

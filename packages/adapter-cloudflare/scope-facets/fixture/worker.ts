@@ -17,6 +17,7 @@ import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
 import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
+import { routesDispatch } from './routes-isolate.js';
 
 export interface FixtureEnv extends ScopeSupervisorEnv {
   /** The inert facet bundle (`facet.ts`, bundled), as text. */
@@ -50,18 +51,24 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   TWO_CLASS_BROKER: DurableObjectNamespace;
   /** The same, with the move switch off. */
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
+  /** The same, switch on, whose wake copies one small page of a move and pauses (`ObjectScopePagedDO`). */
+  OBJECT_SCOPE_PAGED: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
+  /** 25d A: the app's routes facet (`routes-facet.ts`, bundled), as text. */
+  ROUTES_FACET_BUNDLE: string;
   TYPED_SCOPE: DurableObjectNamespace;
   TYPED_OBJECT_SCOPE: DurableObjectNamespace;
   /** #4361 row 9: the fixture app supervised with signals for reads on (`SignalsScopeDO`). */
   SIGNALS_SCOPE: DurableObjectNamespace;
+  /** The fixture app under a pre-arm no test outlasts (`HeldScopeDO`). */
+  HELD_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
 export const FIXTURE_PREARM_MS = 400;
 
-export const ScopeDO = defineScopeSupervisorDO({
+const fixtureScope = {
   code: (env) => ({
     mainModule: 'facet.js',
     modules: { 'facet.js': (env as FixtureEnv).FACET_BUNDLE },
@@ -69,8 +76,21 @@ export const ScopeDO = defineScopeSupervisorDO({
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: 'facets-fixture',
-  prearmMs: FIXTURE_PREARM_MS,
   forward: ['probe', 'hold', 'claimTenant', 'facetAdmits'],
+} satisfies Parameters<typeof defineScopeSupervisorDO>[0];
+
+export const ScopeDO = defineScopeSupervisorDO({ ...fixtureScope, prearmMs: FIXTURE_PREARM_MS });
+
+/**
+ * The same scope for a suite that reads the alarm between steps: its pre-arm is one no test outlasts,
+ * so the alarm fires only when a test runs it, however slow the runner. With `FIXTURE_PREARM_MS` a
+ * stalled step let it fire by itself, between a test's read and what the read was taken to mean.
+ */
+export const HELD_PREARM_MS = 60_000;
+export const HeldScopeDO = defineScopeSupervisorDO({
+  ...fixtureScope,
+  prearmMs: HELD_PREARM_MS,
+  forward: [...fixtureScope.forward, 'holdUntilReleased', 'release'],
 });
 
 export class ScratchDO extends DurableObject {}
@@ -122,6 +142,17 @@ export const TypedScopeDO = defineScopeSupervisorDO({
 export class TypedObjectScopeDO extends defineScopeDO(MODULES, {}, { permissions: typedPermissions }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.TYPED_SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * Row 27 step 4: the object form whose wake has no copy budget and 512-byte pages, so each wake copies
+ * one page of a registered move and pauses: the fixture's two notes stand for a scope too large for
+ * one wake.
+ */
+export class ObjectScopePagedDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { budgetMs: 0, maxBytes: 512 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
 }
 
@@ -310,9 +341,15 @@ export class ScopeWorkScopeDO extends ScopeWorkBase {
 /** The broker the supervised scope hands off to: one per (tenant, app), holding what it is given. */
 export const FacetBrokerDO = defineDeliveryBrokerDO();
 
-/** The host the suite and the sweeper share: CP-less, over the supervised scopes, the facet's modules. */
-export function platformHost(scope: DurableObjectNamespace): CloudflareScopeHost {
-  const host = new CloudflareScopeHost({ scope, permissions: platformPermissions });
+/**
+ * The host the suite and the sweeper share: CP-less, over the supervised scopes, the facet's modules.
+ * `scopeStores` declares the stores a suite records (the signed delete's wipe).
+ */
+export function platformHost(
+  scope: DurableObjectNamespace,
+  scopeStores?: ConstructorParameters<typeof CloudflareScopeHost>[0]['scopeStores'],
+): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, permissions: platformPermissions, ...(scopeStores ? { scopeStores } : {}) });
   for (const m of PLATFORM_MODULES) host.registerModule(m);
   return host;
 }
@@ -324,9 +361,10 @@ export const FacetSweeperDO = defineScopeSweeperDO<FixtureEnv>({
 });
 
 /**
- * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`), and checks
- * a peer call's envelope there before its facet runs it: both switches on, the router's public key
- * and its own audience, as an upload would give the script. Its broker
+ * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`), checks
+ * a peer call's envelope there before its facet runs it, and holds the control plane's calls to its
+ * signature: the three switches on, the router's and the platform's public keys and its own audience,
+ * as an upload would give the script. Its broker
  * records what it is handed, so the suite sees exactly what an admitted relay delivered. The key pair
  * is minted by the suite's config for each run; nothing here is a key.
  */
@@ -337,6 +375,9 @@ export interface SignedRelayEnv extends FixtureEnv {
   SIGNED_RELAY_ROUTER_PUBLIC: string;
   /** Its private key, which the suite signs with as the router would. */
   SIGNED_RELAY_ROUTER_PRIVATE: string;
+  /** #3466, Track B row 25: the control plane's public key for this run, and its private one. */
+  SIGNED_PLATFORM_PUBLIC: string;
+  SIGNED_PLATFORM_PRIVATE: string;
 }
 
 /** The deployment's own dispatch name, which every admitted envelope's `aud` names. */
@@ -349,7 +390,9 @@ export class SignedRelayScopeDO extends PlatformScopeDO {
       FACET_BROKER: env.SIGNED_RELAY_BROKER,
       SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
       SUBSTRAT_SUPERVISOR_SIGNED_PEER: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on',
       SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
+      SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
       SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
     } as FixtureEnv);
   }
@@ -367,8 +410,14 @@ export class SignedRelayBrokerDO extends defineDeliveryBrokerDO() {
   }
 }
 
-/** No routes: the suite reaches the scope through the host, the way the platform does. */
-export default {};
+/**
+ * The suite reaches the scope through the host, the way the platform does. The one route is 25d's
+ * dispatcher (`routes-isolate.ts`): the platform's main module in front of an app's loaded routes.
+ */
+export default {
+  fetch: (request: Request, env: FixtureEnv, ctx: ExecutionContext) => routesDispatch(request, env, ctx),
+};
+export { DoorHandle, LiveDoor } from './routes-isolate.js';
 
 /**
  * #3476, owner decision 2026-12-08: the facet's exit to the gate, exported under the name the

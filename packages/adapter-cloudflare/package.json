@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/adapter-cloudflare",
-  "version": "0.267.0",
+  "version": "0.284.0",
   "description": "Cloudflare Durable-Object scope host (D-14): DO-per-scope, real kernel semantics on Workers",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -28,6 +28,14 @@
     "./delivery-broker": {
       "types": "./dist/delivery-broker-do.d.ts",
       "default": "./dist/delivery-broker-do.js"
+    },
+    "./routes-facet": {
+      "types": "./dist/routes-live.d.ts",
+      "default": "./dist/routes-live.js"
+    },
+    "./egress-gate": {
+      "types": "./dist/egress-gate.d.ts",
+      "default": "./dist/egress-gate.js"
     }
   },
   "files": [
@@ -61,7 +69,7 @@
     "@substrat-run/vertical-auth": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "hono": "catalog:",
-    "superjson": "2.2.6",
+    "superjson": "2.2.7",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"

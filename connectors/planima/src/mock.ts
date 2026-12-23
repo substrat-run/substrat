@@ -54,8 +54,8 @@ export interface MockFacility {
   zip_code?: string | null;
   region?: string | null;
   tags?: string[];
-  residential_area?: number | null;
-  non_residential_area?: number | null;
+  residential_area?: number | string | null;
+  non_residential_area?: number | string | null;
   year_of_construction?: number | null;
   description?: string | null;
 }
@@ -78,7 +78,7 @@ export interface MockComponent {
   component?: string | null;
   category?: string | null;
   type?: string | null;
-  amount?: number | null;
+  amount?: number | string | null;
   unit?: string | null;
 }
 
@@ -88,22 +88,22 @@ export interface MockAction {
   facility_id: number;
   year: number;
   status: string;
-  amount?: number | null;
+  amount?: number | string | null;
   unit?: string | null;
-  unit_price?: number | null;
-  total_price?: number | null;
-  total_price_incl_vat?: number | null;
+  unit_price?: number | string | null;
+  total_price?: number | string | null;
+  total_price_incl_vat?: number | string | null;
   description?: string | null;
-  investment_rate?: number | null;
-  vat_rate?: number | null;
+  investment_rate?: number | string | null;
+  vat_rate?: number | string | null;
   category?: string | null;
   location?: string | null;
   building?: string | null;
   building_id?: number | null;
   component_id?: number | null;
   is_energy_saving?: boolean;
-  co2_equivalent?: number | null;
-  final_cost?: number | null;
+  co2_equivalent?: number | string | null;
+  final_cost?: number | string | null;
   tags?: string[];
   project_id?: number | null;
 }

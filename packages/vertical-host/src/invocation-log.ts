@@ -80,6 +80,7 @@ import {
   STORE_CALL_LOG_CAP,
   STORE_CALL_SINK_KEY,
   tallyStoreCall,
+  type McpLine,
   type OutputFieldsReport,
   type ReadLine,
   type StoreCallSinkSlot,
@@ -125,6 +126,8 @@ export interface InvocationRecord extends StoreCallTally, OutboundRecording, Aut
   emitted?: EmittedReport;
   /** #4361: what each read of a batch came to. Written by `POST <base>/reads` alone. */
   reads?: readonly ReadLine[];
+  /** #4841: what an MCP request asked for. Written by the MCP endpoint alone. */
+  mcp?: McpLine;
   /** #2762: the `ctx.log` lines the operation call wrote — `InvokeOptions.onLogLines`. */
   logLines?: number;
   /**
@@ -695,6 +698,7 @@ function writeLineOrThrow<Env>(stamp: InvocationStamp, done: Finished<Env>, opti
     ...(record.storeCalls && record.storeCalls.length > 0 ? { storeCalls: record.storeCalls } : {}),
     ...(record.storeCallsDropped ? { storeCallsDropped: record.storeCallsDropped } : {}),
     ...(record.reads ? { reads: record.reads } : {}),
+    ...(record.mcp ? { mcp: record.mcp } : {}),
     ...(record.outboundCalls && record.outboundCalls.length > 0 ? { outboundCalls: record.outboundCalls } : {}),
     ...(record.outboundCallsDropped ? { outboundCallsDropped: record.outboundCallsDropped } : {}),
     ...(record.authChecks?.length ? { authChecks: record.authChecks } : {}),
@@ -727,6 +731,14 @@ export interface PlatformCallLine {
   logLines?: number;
   /** #3368: the `traceparent` the call arrived with: its trace id goes on the line, if it is one. */
   traceparent?: string | undefined;
+  /**
+   * D-90: on a synchronous call made as the calling app (never for a person, never queued), that
+   * app, and whether this app declares the operation a query. A read of the lines names, from them,
+   * the deployed apps whose calls the query-only switch would refuse.
+   */
+  peerCaller?: string | undefined;
+  peerQuery?: boolean | undefined;
+  peerQueued?: boolean | undefined;
   started: number;
 }
 
@@ -765,6 +777,7 @@ export function writePlatformCallLine(call: PlatformCallLine): void {
           versionId: versionIdOf(call.env),
           ...(parent ? { parentInvocationId: parent, ...(parentScope ? { parentScopeId: parentScope } : {}) } : {}),
           ...(traceId ? { traceId } : {}),
+          ...(call.peerCaller ? { peerCaller: call.peerCaller, ...(call.peerQueued ? { peerQueued: true } : {}), ...(call.peerQuery !== undefined ? { peerQuery: call.peerQuery } : {}) } : {}),
         }),
       ),
     );

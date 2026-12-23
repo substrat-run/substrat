@@ -65,18 +65,6 @@ export async function setupState(): Promise<IssuerState> {
   // boundary-lint-end R14
 }
 
-/** Create the first administrator (only possible while there are no users). */
-export async function createFirstAdmin(body: { email: string; password: string; name: string }): Promise<void> {
-  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
-  const res = await fetch('/api/setup', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  // boundary-lint-end R14
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'setup failed');
-}
-
 /**
  * The current session (subject + role), or null for nobody signed in.
  *
@@ -283,7 +271,7 @@ export async function removeUser(userId: string): Promise<void> {
 
 /** What both Remove buttons ask before they call `removeUser` — one sentence, so they cannot drift. */
 export const removeUserWarning = (email: string): string =>
-  `Delete ${email}? Their sessions here end at once, and the tokens and consent every app holds from this issuer are revoked; an API that checks its tokens itself may accept one until it expires. Their sign-in methods are deleted. An app keeps its own session and whatever it stored under their user id. This cannot be undone.`;
+  `Delete ${email}? Their sessions here end at once, and the tokens and consent every app holds from this issuer are revoked; an API that checks its tokens itself may accept one until it expires. Their sign-in methods are deleted. Your own apps on the platform are told to sign them out too; one that could not be told, and any other app, may keep its session until it ends. Apps keep whatever they stored under their user id. This cannot be undone.`;
 
 /* ---- one person: what the user-detail screen at /users/:id reads and does ---- */
 
@@ -396,6 +384,7 @@ export async function revokeUserSession(sessionToken: string): Promise<void> {
   if (error) throw new Error(error.message ?? 'could not revoke that session');
 }
 
+/** End every session of a person, and every token applications hold for them. They can sign in again at once. */
 export async function revokeUserSessions(userId: string): Promise<void> {
   const { error } = await authClient.admin.revokeUserSessions({ userId });
   if (error) throw new Error(error.message ?? 'could not revoke their sessions');
@@ -1004,6 +993,8 @@ export interface RegisteredClient {
   enable_end_session?: boolean;
   /** Where it may be sent afterwards — a separate list from `redirect_uris`. */
   post_logout_redirect_uris?: string[];
+  /** Where the issuer posts a logout token when a session signed in from here ends. */
+  backchannel_logout_uri?: string;
   user_id?: string;
   client_id_issued_at?: number;
   metadata?: Record<string, unknown>;
@@ -1016,6 +1007,8 @@ export interface RegisteredClient {
    * has is the theme and the sign-in methods THIS screen is drawn with.
    */
   builtin?: boolean;
+  /** Nobody can sign in here: its sign-in policy accepts no method this issuer offers now. */
+  no_sign_in_method?: boolean;
 }
 
 /** The editable half of a relying party — what the new/edit form collects. */
@@ -1028,6 +1021,8 @@ export interface ClientDraft {
   skip_consent: boolean;
   enable_end_session: boolean;
   post_logout_redirect_uris: string[];
+  /** `null` clears it on an edit; a new application leaves it out instead. */
+  backchannel_logout_uri?: string | null;
   disabled: boolean;
 }
 

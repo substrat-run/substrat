@@ -35,8 +35,9 @@ const DATASETS: Record<string, { key: string; rows: Row[] }> = {
   },
   durableObjectsPeriodicGroups: {
     key: 'objectId',
+    // An unnamed object answers its name as an empty string, or not at all.
     rows: ['c', 'a', 'b'].map((c) => ({
-      dimensions: { namespaceId: 'ns-1', objectId: c.repeat(64) },
+      dimensions: { namespaceId: 'ns-1', objectId: c.repeat(64), ...(c === 'a' ? { name: 'tenant:01JZ0000000000000000TEN001' } : c === 'b' ? { name: '' } : {}) },
       sum: { rowsRead: 1, rowsWritten: 2, storageWriteUnits: 0, duration: 0.5 },
     })),
   },
@@ -69,13 +70,26 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
     },
   });
 
-function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response } = {}) {
+/** The dispatch namespace's script list, in pages of the size asked, by cursor. */
+const SCRIPT_NAMES = ['tenant-a-crm', 'tenant-a-crm-01kq0000000000000000000v01', 'substrat-router'];
+
+function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.includes('/telemetry/query')) {
       const ask = JSON.parse(String(init?.body)) as TelemetryAsk;
       calls.push(`telemetry:${ask.parameters.datasets[0]}`);
       return opts.telemetry ? opts.telemetry(ask) : telemetryAnswer([]);
+    }
+    if (url.includes('/workers/dispatch/namespaces/')) {
+      const u = new URL(url);
+      const from = Number(u.searchParams.get('cursor') ?? 0);
+      const size = Number(u.searchParams.get('per_page'));
+      calls.push(`scripts@${from}`);
+      if (opts.dispatch) return opts.dispatch();
+      const page = SCRIPT_NAMES.slice(from, from + size);
+      const next = from + size < SCRIPT_NAMES.length ? String(from + size) : undefined;
+      return Response.json({ result: page.map((id) => ({ id })), result_info: next ? { cursor: next } : {} });
     }
     if (url.includes('/durable_objects/namespaces')) {
       calls.push('namespaces');
@@ -110,7 +124,7 @@ describe('the cost rollup reader', () => {
       { script: 'substrat-router', cpuTimeUs: 99 },
       { script: 'tenant-a-crm', cpuTimeUs: 1500, lower: 1400.5, upper: 1599.5 },
     ]);
-    expect(day.doObjects.map((o) => o.objectId[0])).toEqual(['a', 'b', 'c']);
+    expect(day.doObjects.map((o) => `${o.objectId[0]} ${o.name ?? '-'}`)).toEqual(['a tenant:01JZ0000000000000000TEN001', 'b -', 'c -']);
     expect(day.namespaces).toEqual([{ id: 'ns-1', script: 'tenant-a-crm', class: 'ScopeDO' }]);
     await read('2026-11-19');
     // Three objects in pages of two: a second page after `b`. One namespace list for both days.
@@ -121,6 +135,25 @@ describe('the cost rollup reader', () => {
       'durableObjectsPeriodicGroups>b',
     ]);
     expect(cf.calls.filter((c) => c === 'namespaces')).toHaveLength(1);
+  });
+
+  it("lists the dispatch namespace's scripts by cursor for a day still current, counts them for every day, and leaves a failed list out rather than failing the day (wfp_script_days)", async () => {
+    const cf = cloudflare();
+    const read = (c: ReturnType<typeof cloudflare>, day: string, dispatchNamespace?: string) =>
+      createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: c.fetch, now: NOW, ...(dispatchNamespace ? { dispatchNamespace } : {}) })(day);
+    const current = await read(cf, '2026-11-20', 'ns-d');
+    expect(current.scripts?.map((s) => s.script)).toEqual(SCRIPT_NAMES);
+    expect(current.dispatchScripts).toBe(3);
+    // A day older than the list is current for carries the count, not the names: today's list says nothing of it.
+    const old = await read(cf, '2026-11-10', 'ns-d');
+    expect(old.scripts).toBeUndefined();
+    expect(old.dispatchScripts).toBe(3);
+    // A list Cloudflare refuses leaves the day without either, and does not fail it.
+    const failing = await read(cloudflare({ dispatch: () => new Response('no', { status: 403 }) }), '2026-11-20', 'ns-d');
+    expect([failing.scripts, failing.dispatchScripts]).toEqual([undefined, undefined]);
+    const none = cloudflare();
+    expect((await read(none, '2026-11-20')).dispatchScripts).toBeUndefined();
+    expect(none.calls.some((c) => c.startsWith('scripts@'))).toBe(false);
   });
 
   it('reads a day older than Cloudflare keeps container usage without it, rather than having the day refused (#3316)', async () => {
@@ -221,6 +254,19 @@ describe('/meters/cloudflare-costs (#3316)', () => {
       'substrat-router worker_cpu_us platform 99 null',
     ]);
     expect(body.days).toMatchObject([{ day: '2026-08-24', rows: 3 }]);
+    // A page of one row is continued from its last row until the window is whole: nothing is skipped or repeated.
+    const walked: string[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 5; pages++) {
+      const page = await app.request(`/meters/cloudflare-costs?since=2026-08-24&until=2026-08-24&limit=1${cursor ? `&cursor=${cursor}` : ''}`, { headers: asStaff });
+      const read = (await page.json()) as { rows: { script: string; dimension: string }[]; truncated: boolean; nextCursor: string | null };
+      walked.push(...read.rows.map((r) => `${r.script} ${r.dimension}`));
+      expect(read.truncated).toBe(read.nextCursor !== null);
+      if (!(cursor = read.nextCursor)) break;
+    }
+    expect(walked).toEqual(body.rows.map((r) => `${r.script} ${r.dimension}`));
+    expect(cursor).toBeNull();
+    expect((await app.request('/meters/cloudflare-costs?cursor=not-one', { headers: asStaff })).status).toBe(400);
     const unmapped = await app.request('/meters/cloudflare-costs?since=2026-08-24&until=2026-08-24&attribution=platform', { headers: asStaff });
     expect(((await unmapped.json()) as { rows: unknown[] }).rows).toHaveLength(1);
     expect((await app.request('/meters/cloudflare-costs')).status).toBe(401);

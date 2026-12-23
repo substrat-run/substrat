@@ -71,22 +71,28 @@ const noDuplicates = <T>(items: readonly T[]): boolean => new Set(items).size ==
  * name admits nothing (the door answers `not_found`, as for any caller), and `lint:permissions`
  * reports it.
  */
-export const peerSpec = z.object({
-  vertical: verticalSlug,
-  operations: z
-    .array(z.string().min(1))
-    .max(PEER_OPERATIONS_MAX)
-    .refine(noDuplicates, { message: 'a peer lists each operation at most once' }),
-  permissions: z
-    .array(permissionKey)
-    .min(1, {
-      message:
-        'a peer holds at least one key — an entry that grants nothing declares nothing (a receive-only ' +
-        'peer names the key its deliveries are gated by)',
-    })
-    .max(PEER_PERMISSIONS_MAX)
-    .refine(noDuplicates, { message: 'a peer lists each permission at most once' }),
-});
+export const peerSpec = z
+  .object({
+    vertical: verticalSlug,
+    operations: z
+      .array(z.string().min(1))
+      .max(PEER_OPERATIONS_MAX)
+      .refine(noDuplicates, { message: 'a peer lists each operation at most once' }),
+    permissions: z
+      .array(permissionKey)
+      .max(PEER_PERMISSIONS_MAX)
+      .refine(noDuplicates, { message: 'a peer lists each permission at most once' }),
+  })
+  // A peer holds at least one key, except a NAME-ONLY entry (no operation, no key, D-89): it grants
+  // nothing and admits no call, and only keeps the app's name here, so a caller pushed pinned to its
+  // tenant (`<tenantSlug>/<slug>`) is still read as `<slug>`, the name its bound markers and its
+  // switch-off were recorded under. An entry with operations and no key could only ever be refused.
+  .refine((p) => p.permissions.length > 0 || p.operations.length === 0, {
+    message:
+      'a peer allowlisted for operations holds at least one key (a receive-only peer names the key its ' +
+      'deliveries are gated by; a name-only entry names no operation and no key)',
+    path: ['permissions'],
+  });
 export type PeerSpec = z.infer<typeof peerSpec>;
 
 /**
@@ -98,7 +104,12 @@ export type PeerSpec = z.infer<typeof peerSpec>;
  * it, and a widened offer shows in the permission diff of the pull request that widens it.
  *
  * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
- * An offer that serves events only admits no call, so it carries no entry.
+ *
+ * `events` is the exported event types that are members of the contract (D-89, row 14 step 2). A
+ * read releases one of them to an install bound for the contract only when this list, which the
+ * scope's running code declares, names it: the directory says which member a type is, but a marker
+ * can outlive the offer, and the scope may not run the version the directory read. An offer that
+ * serves events only names no operation, so it admits no call.
  *
  * `copied` is the event types that carry an offered entity on (K-75). The module manifest holds each to
  * the entity as its ordering key, so a receiver that asks for order gets one entity's events in order.
@@ -107,7 +118,6 @@ export const offerSpec = z.object({
   contract: z.string().min(1),
   operations: z
     .array(z.string().min(1))
-    .min(1, { message: 'an offer entry names at least one operation' })
     .max(PEER_OPERATIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each operation at most once' }),
   permissions: z
@@ -115,8 +125,42 @@ export const offerSpec = z.object({
     .max(PEER_PERMISSIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
   copied: z.array(eventType).min(1).optional(),
+  events: z.array(eventType).min(1).optional(),
+  /**
+   * D-89 (row 14 step 3-3): per operation this offer serves, the output fields that are a person's
+   * data, which a bound install whose use does not receive personal data is answered without.
+   * `paged`: the answer is a page, and the fields are each entry's.
+   */
+  personal: z
+    .array(z.object({ operation: z.string().min(1), fields: z.array(z.string().min(1)).min(1), paged: z.literal(true).optional() }).strict())
+    .optional(),
+}).refine((o) => o.operations.length > 0 || (o.events?.length ?? 0) > 0, {
+  message: 'an offer entry names at least one operation or event',
+  path: ['operations'],
+}).refine((o) => (o.personal ?? []).every((p) => o.operations.includes(p.operation)), {
+  message: 'an offer names personal fields only of an operation it serves',
+  path: ['personal'],
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
+
+/** Whom a call through a use is made as (D-89 Q3): the app itself, or the person signed in to it. */
+export const USE_ACTS_AS = ['app', 'person'] as const;
+
+/**
+ * One contract a module uses (D-89 Q3), as a module manifest's `uses` entry, derived from the model
+ * by `usesDeclaredBy` with the defaults written out: whom a call through it is made as, and whether
+ * the fields the offer marks as a person's data reach this app. PERMISSIONS.md renders every one, so
+ * a use widened to act as the person, or to receive personal data, shows in the permission diff.
+ * `contract` is held to the canonical spelling by the module manifest, as an offer's is.
+ */
+export const useSpec = z
+  .object({
+    contract: z.string().min(1),
+    as: z.enum(USE_ACTS_AS),
+    personalData: z.boolean(),
+  })
+  .strict();
+export type UseSpec = z.infer<typeof useSpec>;
 
 /** One instance of a vertical, as the directory resolves it for a tenant. */
 export const verticalInstance = z.object({ tenantId, scopeId, vertical: verticalSlug });
@@ -177,6 +221,13 @@ export const peerBinding = z.object({
    * people binding, which admits by the target's `peers` declaration instead.
    */
   contracts: z.array(z.string().min(1)).optional(),
+  /**
+   * K-63: the tenant bound this install as the caller's people master, by the install's people step,
+   * a person's pick on the peers panel, or the backfill. Absent on any other binding, and on a master's
+   * binding written before the record existed. A router switched to enforce it
+   * (`PEOPLE_MASTER_BINDING=enforce`) refuses a dependent's call to its master without it.
+   */
+  people: z.literal(true).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
 
@@ -192,6 +243,19 @@ export const contractBindingTo = z.object({
   /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
   tenantSlug: z.string().min(1).optional(),
   contracts: z.array(z.string().min(1)).min(1),
+  /**
+   * D-89 (row 14 step 3-3): of `contracts`, those the caller's running version uses with personal data.
+   * The target marks each beside its bound marker; an offered operation's personal fields reach a bound
+   * caller only for a contract marked so. Absent from an older platform: none is.
+   */
+  personal: z.array(z.string().min(1)).optional(),
+  /**
+   * D-89 part C: of `contracts`, those the caller's running version uses as the person signed in to it
+   * (`as: 'person'`). The target marks each beside its bound marker (`bound-person:`), and its offered
+   * keys then reach the caller only on a person's call through it, never on the app's own. Absent from
+   * an older platform: none is, and the install holds the keys as itself, as before.
+   */
+  person: z.array(z.string().min(1)).optional(),
 });
 
 /** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */

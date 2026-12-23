@@ -1479,6 +1479,14 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(await host.admin.listHostnames(staff, { scopeId: scopeId.parse(newScope) })).toEqual([]);
   });
 
+  it('refuses a staff-only key in config before the tenant is created (K-71)', async () => {
+    const refusedTenant = ulid();
+    const payload = { ...payloadFor(refusedTenant, ulid()), config: { 'substrat:partitions': '256' } };
+    const outcome = await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload }));
+    expect(outcome).toMatchObject({ status: 'failed', error: "'substrat:partitions' is set by staff only", failure: { code: 'validation_failed' } });
+    expect(await host.admin.getTenant(staff, tenantId.parse(refusedTenant))).toBeUndefined();
+  });
+
   it('refuses a provisioner already PAYER_ANCESTORS_MAX levels deep, and lets one a level higher provision (D-80)', async () => {
     // manager → l1 → l2 → l3: l3 has three ancestors, l2 two.
     const chain = [managerTenant];
@@ -2689,10 +2697,10 @@ describe('drainScopePlatformRequests — the pending read names the delivery mod
       platformSecret: 'secret',
     });
     const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'auth-server', versionId: null, scope: INSTALL, lifecycle: LIVE } as never;
-    await drainScopePlatformRequests(client, { ...(ctx as object), broker: { mode: 'shadow', environment: 'staging' } } as never, {});
+    await drainScopePlatformRequests(client, { ...(ctx as object), broker: { mode: 'live', environment: 'staging' } } as never, {});
     await drainScopePlatformRequests(client, ctx, {});
     const [told, silent] = urls.map((u) => new URL(u, 'http://vertical').searchParams);
-    expect([told!.get('broker'), told!.get('brokerEnvironment')]).toEqual(['shadow', 'staging']);
+    expect([told!.get('broker'), told!.get('brokerEnvironment')]).toEqual(['live', 'staging']);
     expect([silent!.has('broker'), silent!.has('brokerEnvironment')]).toEqual([false, false]);
   });
 });

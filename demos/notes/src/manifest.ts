@@ -3,13 +3,15 @@
  */
 import {
   listsDeclaredBy,
+  offersDeclaredBy,
   manifestEntities,
   manifestOperations,
   moduleManifest,
   peersDeclaredBy,
   permissionKey,
+  usesDeclaredBy,
 } from '@substrat-run/contracts';
-import { notesEntities, notesOperations } from '../spec/model.js';
+import { notesContracts, notesEntities, notesOperations } from '../spec/model.js';
 
 export const NOTES_PERM = {
   noteRead: permissionKey.parse('note:read'),
@@ -53,5 +55,11 @@ export const notesManifest = moduleManifest.parse({
   // admission, so the operator's peer switch stops it. Allowlisted for nothing: Todo calls here
   // only for a person, never as itself.
   ...peersDeclaredBy(notesOperations, { todo: { operations: [], permissions: [NOTES_PERM.todoPeerAdmit] } }),
+  // D-89 Q3: the contracts it uses from the app it is bound to, as the app and without personal
+  // data, read off the model so PERMISSIONS.md shows whom each use acts as.
+  ...usesDeclaredBy(notesContracts),
+  // D-89 part C: the contract it offers, the notepad. The install a tenant binds here for it (Todo's,
+  // whose use is as the person) reads and writes with its keys only for the person signed in there.
+  ...offersDeclaredBy(notesOperations, notesContracts),
   entitlementKey: 'notes',
 });

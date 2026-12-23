@@ -13,16 +13,16 @@ const OLD = '2026-09-01T00:00:00.000Z';
 const verdict = { dataset: 'access_log', cut: '', capturing: true, backfilledAt: OLD, queuedBeforeCut: false, refused: null } as const;
 
 /** The lake's directory table, holding `keys` of `dataset`, each `versions` times. */
-function lakeOf(dataset: string, keys: string[], versions = 1, others: [string, string][] = []) {
+function lakeOf(dataset: string, keys: string[], versions = 1, others: [string, string][] = [], rowOf: (key: string) => string = () => '{}') {
   const db = new DatabaseSync(':memory:');
-  db.exec(`ATTACH ':memory:' AS kernel; CREATE TABLE kernel.directory (dataset TEXT, row_key TEXT)`);
-  const insert = db.prepare('INSERT INTO kernel.directory VALUES (?, ?)');
-  for (const k of keys) for (let v = 0; v < versions; v++) insert.run(dataset, k);
-  for (const [d, k] of others) insert.run(d, k);
+  db.exec(`ATTACH ':memory:' AS kernel; CREATE TABLE kernel.directory (dataset TEXT, row_key TEXT, row TEXT)`);
+  const insert = db.prepare('INSERT INTO kernel.directory VALUES (?, ?, ?)');
+  for (const k of keys) for (let v = 0; v < versions; v++) insert.run(dataset, k, rowOf(k));
+  for (const [d, k] of others) insert.run(d, k, '{}');
   return { query: async (sql: string) => db.prepare(sql).all() as Record<string, unknown>[] };
 }
 
-function adminOf(rows: { rowKey: string; at: string }[]) {
+function adminOf(rows: DirectoryLakeCensusPage['rows']) {
   const reads: DelegatedReadRecord[] = [];
   const asked: unknown[][] = [];
   const admin = {
@@ -31,6 +31,9 @@ function adminOf(rows: { rowKey: string; at: string }[]) {
       return { dataset: 'access_log', verdict: { ...verdict, cut: args[2] as string }, rows, next: rows.length ? 7 : null, done: true };
     },
     recordDelegatedRead: async (_a: PlatformActorId, r: DelegatedReadRecord) => void reads.push(r),
+    // A stand-in for the directory's key: key `k` "opens" a cell to its ciphertext, any other key to nothing.
+    openAdminArchive: async (_a: PlatformActorId, items: { keyId: string; ciphertext: string }[]) =>
+      items.map((i) => (i.keyId === 'k' ? i.ciphertext : null)),
   } as unknown as HostAdmin;
   return { admin, reads, asked };
 }
@@ -48,6 +51,32 @@ describe('the directory lake census (K-70, #3481)', () => {
     expect(result).toMatchObject({ dataset: 'access_log', checked: 3, missing: [{ rowKey: KEYS[1], at: OLD }], next: 7, done: true });
     expect(result.verdict.cut).toBe(cut);
     expect(reads).toEqual([{ method: 'lakeDirectory', tenantId: null, scopeId: null, params: { dataset: 'access_log', until: cut, after: 0, limit: 200 }, resultCount: 2 }]);
+
+    // A data set pruned to a window of its own (the admin log's, K-70) is counted at that window.
+    await censusDirectoryLake({ admin, actor, lake, nowMs: NOW, windows: { admin_log: 90 } }, { dataset: 'admin_log', after: 0, limit: 10 });
+    expect(asked[1]).toEqual(['admin_log', '2026-09-10T12:00:00.000Z', 0, 10, { whole: true }]);
+  });
+
+  it('proves the admin log to the row: each held row\'s sealed copy must open to the directory\'s own row', async () => {
+    const [a, b, c, d] = ['01JADMIN000000000000000001', '01JADMIN000000000000000002', '01JADMIN000000000000000003', '01JADMIN000000000000000004'];
+    const whole = (id: string) => JSON.stringify({ id, action: 'linkIdentity', after: `{"externalId":"sub-of-${id}"}` });
+    const { admin } = adminOf([a, b, c, d].map((rowKey, i) => ({ seq: i + 1, rowKey, at: OLD, tenantId: 'T1', whole: whole(rowKey) })));
+    const sealed = (plain: string) => ({ version: 1, owner: 'tenant:T1', keyId: 'k', ciphertext: plain });
+    const lake = lakeOf('admin_log', [a!, b!, c!], 1, [], (key) => JSON.stringify({
+      id: key,
+      // a: sealed whole; b: its projection only; c: a sealed copy of another row.
+      ...(key === a ? { _archive: sealed(whole(a)) } : key === c ? { _archive: sealed(whole(a!)) } : {}),
+    }));
+    const result = await censusDirectoryLake({ admin, actor, lake, nowMs: NOW }, { dataset: 'admin_log', after: 0, limit: 10 });
+    expect(result).toMatchObject({
+      checked: 4,
+      missing: [{ rowKey: d, at: OLD }],
+      unarchived: [{ rowKey: b, at: OLD, reason: 'no-archive' }, { rowKey: c, at: OLD, reason: 'differs' }],
+    });
+    // A host that cannot open the archive cannot prove the admin log, so its census refuses.
+    const { openAdminArchive: _gone, ...closed } = admin as unknown as Record<string, unknown>;
+    await expect(censusDirectoryLake({ admin: closed as unknown as HostAdmin, actor, lake, nowMs: NOW }, { dataset: 'admin_log', after: 0, limit: 10 }))
+      .rejects.toMatchObject({ reason: 'unsupported' });
   });
 
   it('asks for a key of several columns as the lake holds it, and names the one it does not hold', async () => {

@@ -1,11 +1,19 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DomainRow } from '../src/lib/api';
+import type { AppRow, DomainRow } from '../src/lib/api';
+import { AppDomains } from '../src/views/AppDetail';
 import { Domains } from '../src/views/Domains';
 
 // The team client the view reaches through `teamApi(teamId)`; the wire is the worker suite's.
-const client = vi.hoisted(() => ({ listDomains: vi.fn(), listApps: vi.fn() }));
+const client = vi.hoisted(() => ({
+  listDomains: vi.fn(),
+  listApps: vi.fn(),
+  verifyDomain: vi.fn(),
+  removeDomain: vi.fn(),
+  listAppHostnames: vi.fn(),
+  getAppAuth: vi.fn(),
+}));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lib/api')>()),
   teamApi: () => client,
@@ -16,6 +24,8 @@ vi.mock('../src/lib/api', async (importOriginal) => ({
  * asks for. A newer plane can name one this page does not know: it is shown as the plane named
  * it, and the rest of the list still renders.
  */
+
+const NO_SERVERS: AppRow[] = [];
 
 const domain = (over: Partial<DomainRow>): DomainRow => ({
   hostname: 'shop.acme.example',
@@ -54,7 +64,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
       ],
       nextCursor: null,
     });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
@@ -69,6 +79,60 @@ describe('Domains: values from a newer plane (#2401)', () => {
     expect(container.textContent).toContain('_x.shop.acme.example');
   });
 
+  it.each([true, false])('draws add and remove only for someone who may manage apps (%s)', async (canManage) => {
+    client.listDomains.mockResolvedValue({ entries: [domain({})], nextCursor: null });
+    await act(async () => root.render(<Domains teamId="T" canManage={canManage} />));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(container.textContent).toContain('shop.acme.example');
+    expect([...container.querySelectorAll('wa-button')].some((b) => b.textContent?.trim() === 'Add domain')).toBe(canManage);
+    expect(container.querySelector('wa-button[aria-label="Remove domain"]') !== null).toBe(canManage);
+  });
+
+  const settle = () => act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  const control = (label: string) => [...container.querySelectorAll('span')].find((s) => s.textContent === label && s.style.cursor === 'pointer');
+
+  it.each([
+    { canManage: true, label: 'Check again', other: 'Refresh', polls: 1 },
+    { canManage: false, label: 'Refresh', other: 'Check again', polls: 0 },
+  ])('"$label" with canManage $canManage: re-polls $polls times and reads the list again', async ({ canManage, label, other, polls }) => {
+    client.listDomains.mockResolvedValue({ entries: [domain({})], nextCursor: null });
+    client.verifyDomain.mockResolvedValue({});
+    await act(async () => root.render(<Domains teamId="T" canManage={canManage} />));
+    await settle();
+    expect(control(other)).toBeUndefined();
+    await act(async () => control(label)!.click());
+    await settle();
+    expect(client.verifyDomain).toHaveBeenCalledTimes(polls);
+    expect(client.listDomains).toHaveBeenCalledTimes(2);
+
+    // The app's own Domains tab makes the same split.
+    client.verifyDomain.mockClear();
+    client.getAppAuth.mockResolvedValue({ auth: null });
+    client.listAppHostnames.mockResolvedValue({ bindings: [{ ...domain({}), canonical: false }], surfaces: [], defaultHostname: 'shop.global.substrat.run' });
+    await act(async () => root.render(<AppDomains teamId="T" app={{ app_scope_id: 'S1' } as AppRow} authServers={NO_SERVERS} canManageApp={canManage} />));
+    await settle();
+    expect(control(other)).toBeUndefined();
+    await act(async () => control(label)!.click());
+    await settle();
+    expect(client.verifyDomain).toHaveBeenCalledTimes(polls);
+    expect(client.listAppHostnames).toHaveBeenCalledTimes(2);
+  });
+
+  it('says why a removal was refused, and keeps the row', async () => {
+    client.listDomains.mockResolvedValue({ entries: [domain({})], nextCursor: null });
+    client.removeDomain.mockRejectedValue(new Error('that is the default hostname'));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
+    await settle();
+    await act(async () => container.querySelector<HTMLElement>('wa-button[aria-label="Remove domain"]')!.click());
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('that is the default hostname');
+    expect(container.textContent).toContain('shop.acme.example');
+  });
+
   const rowOf = (hostname: string) =>
     [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === hostname && d.style.display === 'grid');
 
@@ -77,7 +141,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
       entries: [domain({ status: 'quarantined' }), domain({ hostname: 'ok.acme.example', status: 'active' })],
       nextCursor: null,
     });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
@@ -90,7 +154,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
       entries: [domain({ status: 'constructor', validationRecords: [{ type: 'toString', name: '_y.shop.acme.example', value: 'v', status: null }] })],
       nextCursor: null,
     });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });

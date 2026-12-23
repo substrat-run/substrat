@@ -10,6 +10,8 @@ import { heldManifest } from './held-manifest.js';
 import {
   blobStoreBindingName,
   platformActorId,
+  SCOPE_PROMPTS_BINDING,
+  SCOPE_PROMPTS_ENTRYPOINT,
   tenantId,
   scopeId,
   substratError,
@@ -18,6 +20,7 @@ import {
 import {
   createWfpBindingsPatcher,
   DEV_ACTOR_HEADER,
+  StoreAttachRefused,
   UNSAFE_devPlatformActorAuth,
   VerticalClient,
   stableDeploymentRefFor,
@@ -680,6 +683,25 @@ describe('createWfpBindingsPatcher', () => {
     );
     await patcher()('authy', [{ type: 'd1', name: 'AUTH_DB__01T', id: 'db-1' }]);
     expect(calls).toEqual(['GET']);
+  });
+
+  it('writes nothing to a script whose read shows a door without its props, and refuses the attach; with nothing missing it stays a no-op', async () => {
+    const methods: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: { method?: string }) => {
+        methods.push(init?.method ?? 'GET');
+        // As the settings endpoint answers every script an upload gave the drain door: no props.
+        const door = { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane', entrypoint: SCOPE_PROMPTS_ENTRYPOINT };
+        return new Response(JSON.stringify({ result: { bindings: [door, { type: 'd1', name: 'AUTH_DB__01T', id: 'db-1' }] } }), { status: 200 });
+      }),
+    );
+    const refused = await patcher()('authy', [{ type: 'd1', name: 'AUTH_DB__01NEW', id: 'db-new' }]).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(StoreAttachRefused);
+    expect(refused).toMatchObject({ status: 409, script: 'authy', bindings: [SCOPE_PROMPTS_BINDING] });
+    expect(methods).toEqual(['GET']);
+    await patcher()('authy', [{ type: 'd1', name: 'AUTH_DB__01T', id: 'db-1' }]);
+    expect(methods).toEqual(['GET', 'GET']);
   });
 
   it('makes no request at all for an empty ensure set', async () => {

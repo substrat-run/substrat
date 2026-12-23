@@ -126,11 +126,13 @@
       "outputs": []
     },
     // Its suites import adapter-cloudflare's and contract-tests' sources, which it does not
-    // declare: their builds run first, and their hashes are part of this one.
+    // declare: their builds run first, and their hashes are part of this one. The typed-host sweep
+    // imports the control plane's source, whose types reach adapter-email's.
     "@substrat-run/vertical-egress#typecheck": {
-      "dependsOn": ["^build", "@substrat-run/adapter-cloudflare#build", "@substrat-run/contract-tests#build"],
+      "dependsOn": ["^build", "@substrat-run/adapter-cloudflare#build", "@substrat-run/adapter-email#build", "@substrat-run/contract-tests#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/control-plane/src/**",
         "$TURBO_ROOT$/tools/vitest/**",
         "$TURBO_ROOT$/tools/bundled-entry.mjs",
         "$TURBO_ROOT$/tools/workerd-as-uploaded.mjs",

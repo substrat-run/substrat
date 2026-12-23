@@ -1,4 +1,4 @@
-import { promoteReviewReasonIn, scopeTypesRunning, type MigrationDiff, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -23,12 +23,16 @@ export interface PromoteReviewWire {
   /** What the incoming version's migrations add on top of the serving one's. Null = no SQL to
    *  show, which `planMigration` asks about whenever there is something to compare. */
   migrations: MigrationDiff | null;
+  /** The Durable Object classes added or removed. Absent or null = not known, and said so. */
+  classes?: StoreClassDiff | null;
+  /** What the registry's gate will ask for, by its own rule. Absent or null from an older worker or plane. */
+  needs?: PromotionNeeds | null;
   /** #1705 PR 3: whom the promotion breaks (this tenant's apps by name, others as a count). */
   exportBreaks?: ExportBreakListing | null;
   /**
    * #2333: what an acknowledgement of THIS review is bound to — read in the same answer as
    * `migrations`, so it names exactly the diff shown. Sent with the promote, which the registry
-   * refuses once prod has moved. Absent or null: nothing serves, or an older worker.
+   * refuses once prod has moved. An older worker can omit it or return null.
    */
   review?: PromotionReviewBinding | null;
 }
@@ -55,6 +59,8 @@ export interface Acks {
   permissionChange?: true;
   migrationChange?: true;
   exportBreak?: true;
+  /** K-79: release it though its safety copy failed. */
+  withoutCopy?: true;
 }
 
 /** What a promote sends: the acknowledgements given, and the review they answer (#2333). */
@@ -85,12 +91,10 @@ export type PermissionSection =
  * asking:
  *
  * - From the review, when the incoming version's migrations add to or edit the serving
- *   version's, or when its manifest carries no SQL at all (pushed by an older CLI, or over
- *   the size a manifest carries), so nothing can say whether they changed. `enforced: false`:
- *   the dialog asks before anything is sent. The registry's gate refuses the same change on
- *   its own: it derives the migration digest from the stored migrations (#2339), and a version
- *   that stores none has a digest equal to no other's. Asking here as well is still required:
- *   showing SQL a person may skip — or not showing it — is how a schema change slips through.
+ *   version's, when its manifest carries no SQL at all (pushed by an older CLI, or over
+ *   the size a manifest carries), or when its Durable Object classes changed: whatever the gate's
+ *   own rule (`needs`) says it will refuse. `enforced: true` then, since the answer is the gate's.
+ *   Without `needs` (an older worker or plane) the SQL diff decides and `enforced` is false.
  * - From the gate's own refusal on the migration digest. `enforced: true`, with the digest
  *   pair. `sql` is the review's diff when it has one, and null when the incoming version's
  *   manifest carries no SQL — "not available", and the acknowledgement is still required.
@@ -99,6 +103,8 @@ export interface MigrationSection {
   digests: string | null;
   sql: MigrationDiff | null;
   enforced: boolean;
+  /** The Durable Object class half of the change; `classNotesOf` words it. */
+  classes?: StoreClassDiff | null;
   /**
    * #3649 (K-64): the incoming version's declared scope types, so each migration can name the
    * types whose scopes run it. Absent for an app that declares none: it has one type, and the
@@ -112,6 +118,14 @@ const scopeTypesOf = (review: PromoteReviewWire): Pick<MigrationSection, 'scopeT
   review.incomingRegistry?.scopeTypes ? { scopeTypes: review.incomingRegistry.scopeTypes } : {};
 
 /**
+ * The class changes a section shows, in the words `substrat promote` prints. A section is a change
+ * someone is asked about, so an empty SQL diff with unmoved classes says that it cannot be shown.
+ */
+export function classNotesOf(section: Pick<MigrationSection, 'classes' | 'sql'>): StoreClassNote[] {
+  return storeClassNotes(section.classes, section.sql?.total === 0);
+}
+
+/**
  * #3649: the scope types a migration of `moduleId` runs on, as the dialog labels it — the same
  * words `substrat promote` prints. Null for an app that declares no types.
  */
@@ -123,17 +137,16 @@ export function migrationScopeTypeLabel(section: Pick<MigrationSection, 'scopeTy
 
 /**
  * The migration section a review yields before anything is sent. Null only when the review
- * SHOWS no change — a diff with nothing in it — or has nothing to compare (a first promotion,
- * or promoting what already serves). A version whose manifest carries no SQL is not "no
- * change": it is "SQL not available", and it is asked about, because a version pushed by a CLI
- * older than 0.38.0 moves no digest on a SQL-only change, and this would otherwise promote one
- * with no prompt at all.
+ * has nothing to compare (a first promotion, or promoting what already serves) or the gate's own
+ * rule says nothing moved. An empty SQL diff is not that: the digest covers the Durable Object
+ * classes too. Without the gate's answer, a diff with nothing in it is the best there is, and a
+ * version whose manifest carries no SQL is "SQL not available", which is asked about.
  */
 export function planMigration(review: PromoteReviewWire): MigrationSection | null {
   if (review.serving === null || review.serving.versionId === review.incoming.versionId) return null;
   const sql = review.migrations;
-  if (sql === null) return { digests: null, sql: null, enforced: false, ...scopeTypesOf(review) };
-  return sql.total > 0 ? { digests: null, sql, enforced: false, ...scopeTypesOf(review) } : null;
+  const asks = review.needs ? review.needs.migrationChange : sql === null || sql.total > 0;
+  return asks ? { digests: null, sql, enforced: Boolean(review.needs), classes: review.classes, ...scopeTypesOf(review) } : null;
 }
 
 /** What the dialog is asked to put in front of a person. */
@@ -142,6 +155,11 @@ export interface Checkpoint {
   migration: MigrationSection | null;
   /** #1705 PR 3. Optional so a checkpoint built before it existed reads as "nothing breaks". */
   exportBreak?: ExportBreakSection | null;
+  /**
+   * K-79: the safety copy taken before this release failed, so it was refused with nothing changed.
+   * `summary` is the refusal's own sentence. Never planned: only that refusal puts it here.
+   */
+  copyFailed?: { summary: string } | null;
   /** Kinds already acknowledged in this promote — shown as such, not asked for again. */
   acknowledged: Acks;
   /**
@@ -163,29 +181,32 @@ export function planExportBreak(review: PromoteReviewWire): ExportBreakSection |
  * nothing to ask about.
  *
  * Null is claimed in two cases only. A first promotion has nothing to diff against, and the
- * gate does not fire on one either. And two registries that DIFF equal: if the digests
- * still differ, the registry refuses and the section reappears as `server-reported` — so
- * "nothing to show" is never the last word on a change the gate can see.
+ * gate does not fire on one either. And when the gate's own rule says the digest did not move, or,
+ * without its answer, two registries that DIFF equal. A digest that moved over registries that diff
+ * equal is `server-reported`, so "nothing to show" is never the last word on a change the gate sees.
  *
  * A missing registry on either side is NOT "no change". It is a version pushed before the
  * registry was retained (or one that declares no surface): there is nothing to diff with,
  * so the person is told so and asked to acknowledge.
  */
 export function planPermission(review: PromoteReviewWire): PermissionSection | null {
-  if (review.serving === null) return null;
+  if (review.serving === null || review.needs?.permissionChange === false) return null;
   const from = review.servingRegistry;
   const to = review.incomingRegistry;
   if (from === null && to === null) return { kind: 'unverifiable', why: 'neither-has-a-registry' };
   if (from === null) return { kind: 'unverifiable', why: 'serving-has-no-registry' };
   if (to === null) return { kind: 'unverifiable', why: 'incoming-has-no-registry' };
   const diff = diffRegistries(from, to);
-  return hasRegistryChange(diff) ? { kind: 'diff', diff, from, to } : null;
+  if (hasRegistryChange(diff)) return { kind: 'diff', diff, from, to };
+  return review.needs?.permissionChange ? { kind: 'server-reported', digests: null } : null;
 }
 
 /** A refusal the registry's gate made, read out of its message (and, for a review, its reason). */
 export type Refusal =
   | { kind: 'permission' | 'migration'; digests: string | null }
   | { kind: 'export-break'; summary: string }
+  /** K-79: the data could not be copied before the release. */
+  | { kind: 'copy-failed'; summary: string }
   /** #2333: the review the acknowledgements were bound to is not the one prod would apply now. */
   | { kind: 'review-moved' };
 
@@ -203,6 +224,7 @@ const EXPORT_BREAK = 'promotion drops or re-versions';
 export function classifyRefusal(message: string, reason?: unknown): Refusal | 'unrecognised' | null {
   // #2333: read off the problem's `reason`, never its sentence.
   if (promoteReviewReasonIn({ reason }) !== undefined) return { kind: 'review-moved' };
+  if (isPrePromoteCopyRefusal({ reason })) return { kind: 'copy-failed', summary: message };
   const at = message.indexOf(EXPORT_BREAK);
   if (at >= 0) return { kind: 'export-break', summary: message.slice(at) };
   if (!message.includes(NEEDS_ACK)) return null;
@@ -217,6 +239,7 @@ export interface PerKind {
   permission: boolean;
   migration: boolean;
   exportBreak: boolean;
+  copyFailed: boolean;
 }
 
 /** Whether a checkpoint asks for something no one has acknowledged yet. */
@@ -225,10 +248,11 @@ export function outstanding(c: Checkpoint): PerKind {
     permission: c.permission !== null && c.acknowledged.permissionChange !== true,
     migration: c.migration !== null && c.acknowledged.migrationChange !== true,
     exportBreak: (c.exportBreak ?? null) !== null && c.acknowledged.exportBreak !== true,
+    copyFailed: (c.copyFailed ?? null) !== null && c.acknowledged.withoutCopy !== true,
   };
 }
 
-const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false };
+const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false, copyFailed: false };
 
 /**
  * Whether a promote may go ahead: every kind still outstanding has its box ticked. The ONE
@@ -236,7 +260,12 @@ const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak:
  * check after an answer, so a kind added later cannot be required by one and not the other.
  */
 export function readyToPromote(left: PerKind, ticked: PerKind = NONE_TICKED): boolean {
-  return (!left.permission || ticked.permission) && (!left.migration || ticked.migration) && (!left.exportBreak || ticked.exportBreak);
+  return (
+    (!left.permission || ticked.permission) &&
+    (!left.migration || ticked.migration) &&
+    (!left.exportBreak || ticked.exportBreak) &&
+    (!left.copyFailed || ticked.copyFailed)
+  );
 }
 
 /**
@@ -249,6 +278,7 @@ export function honour(c: Checkpoint, answer: Acks): Acks {
   if (c.permission !== null && answer.permissionChange === true) out.permissionChange = true;
   if (c.migration !== null && answer.migrationChange === true) out.migrationChange = true;
   if ((c.exportBreak ?? null) !== null && answer.exportBreak === true) out.exportBreak = true;
+  if ((c.copyFailed ?? null) !== null && answer.withoutCopy === true) out.withoutCopy = true;
   return out;
 }
 
@@ -287,6 +317,8 @@ const reasonOf = (e: unknown): unknown => {
  *    SQL to show; the permission digest can differ where no diff could be drawn), show that
  *    kind in the same dialog and ask again. A refusal for a kind already acknowledged is not
  *    retried — the state moved under the person, and they are told.
+ *    K-79: a release whose safety copy failed is refused the same way, and asked about the same way:
+ *    going on without the copy is its own box, never one of the others.
  * 5. #2333: every promote carries the review's binding. If prod moved since the review was read
  *    (the registry refuses the binding, or a first promote's review meets a digest refusal),
  *    the review is read again and the new one asked from scratch: no tick given against the old
@@ -317,20 +349,20 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
     return 'cancelled';
   }
 
-  // Three kinds exist, so a fourth refusal is not a next step but a loop; and prod moving under
+  // Four kinds exist, so a fifth refusal is not a next step but a loop; and prod moving under
   // the review a third time is reported rather than chased. A move starts a new review, so it
   // does not count as one of the kinds' rounds.
   let moves = 0;
-  for (let round = 0; round < 4; ) {
+  for (let round = 0; round < 5; ) {
     const sent: SentAcks = { ...checkpoint.acknowledged, ...(review.review ? { review: review.review } : {}) };
     try {
-      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.review ? sent : undefined);
+      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.withoutCopy || sent.review ? sent : undefined);
       return 'promoted';
     } catch (e) {
       const refusal = classifyRefusal(messageOf(e), reasonOf(e));
       if (refusal === null || refusal === 'unrecognised') throw e;
       // A first promote's review had nothing to diff; a digest refusal means something serves now.
-      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break');
+      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break' && refusal.kind !== 'copy-failed');
       if (moved) {
         if (++moves > 2) throw new Error('Prod kept changing while this promotion was reviewed — reload and try again.');
         review = await deps.review();
@@ -341,13 +373,16 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
       if (refusal.kind === 'export-break') {
         if (sent.exportBreak === true) throw e;
         checkpoint = { ...checkpoint, exportBreak: { kind: 'server-reported', summary: refusal.summary } };
+      } else if (refusal.kind === 'copy-failed') {
+        if (sent.withoutCopy === true || !review.review) throw e;
+        checkpoint = { ...checkpoint, copyFailed: { summary: refusal.summary } };
       } else {
         const flag = refusal.kind === 'permission' ? 'permissionChange' : 'migrationChange';
         if (sent[flag] === true) throw e;
         checkpoint =
           refusal.kind === 'permission'
             ? { ...checkpoint, permission: { kind: 'server-reported', digests: refusal.digests } }
-            : { ...checkpoint, migration: { digests: refusal.digests, sql: review.migrations, enforced: true, ...scopeTypesOf(review) } };
+            : { ...checkpoint, migration: { digests: refusal.digests, sql: review.migrations, enforced: true, classes: review.classes, ...scopeTypesOf(review) } };
       }
       if (!(await confirm())) return 'cancelled';
       round++;

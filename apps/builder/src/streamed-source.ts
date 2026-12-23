@@ -1,4 +1,4 @@
-import { SOURCE_REQUEST_BYTES_MAX, SOURCE_STREAM_END, sourceBuildScalars, type SourceBuildScalars } from '@substrat-run/contracts';
+import { SOURCE_REQUEST_BYTES_MAX, SOURCE_STREAM_END, sourceBuildScalars, studioBuilderLogin, type SourceBuildScalars, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { SourceBuildError } from './problem.js';
 
 /**
@@ -18,6 +18,8 @@ export class StreamedSourceRefused extends SourceBuildError {}
 export interface StreamedSource {
 	slug: string;
 	scalars: SourceBuildScalars;
+	/** Whose push it is, for a build of one scope (#4443). */
+	login?: StudioBuilderLogin;
 	/** The snapshot's JSON in pieces. It throws `StreamedSourceRefused` at its end when the body was cut short. */
 	snapshot: AsyncIterable<string>;
 }
@@ -43,17 +45,18 @@ export async function readStreamedSource(body: ReadableStream<Uint8Array> | null
 	}
 	const named = (() => {
 		try {
-			return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(head.subarray(0, at))) as { slug?: unknown; scalars?: unknown } | null;
+			return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(head.subarray(0, at))) as { slug?: unknown; scalars?: unknown; login?: unknown } | null;
 		} catch {
 			return null; // refused below
 		}
 	})();
 	const scalars = sourceBuildScalars.safeParse(named?.scalars);
-	if (typeof named?.slug !== 'string' || !named.slug || !scalars.success || scalars.data.revision !== undefined) {
+	const login = studioBuilderLogin.optional().safeParse(named?.login);
+	if (typeof named?.slug !== 'string' || !named.slug || !scalars.success || !login.success || scalars.data.revision !== undefined) {
 		await reader.cancel().catch(() => undefined);
 		throw new StreamedSourceRefused('the submitted source does not name its build in its first line');
 	}
-	return { slug: named.slug, scalars: scalars.data, snapshot: snapshotText(reader, head.subarray(at + 1)) };
+	return { slug: named.slug, scalars: scalars.data, ...(login.data ? { login: login.data } : {}), snapshot: snapshotText(reader, head.subarray(at + 1)) };
 }
 
 async function* snapshotText(reader: ReadableStreamDefaultReader<Uint8Array>, first: Uint8Array): AsyncGenerator<string> {

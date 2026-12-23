@@ -65,6 +65,9 @@ export const CATALOG: Record<string, CatalogEntry> = {
     name: 'Documents',
     entitlements: ['protocol'],
     ownerGrants: [PROTO.create, PROTO.read] as PermissionKey[],
+    // Nothing on the shared plane serves `protocol`: it ran inside this worker until #978 took the
+    // module code out, and no deployment replaced it. So it is not offered, and an install is refused.
+    connected: false,
   },
   // Meridian and Manyfold are RETIRED here (#389): their first-party builtin lineages are
   // superseded by the tenant-owned `substrat-9yjbbn/meridian` / `substrat-9yjbbn/manyfold`
@@ -73,8 +76,8 @@ export const CATALOG: Record<string, CatalogEntry> = {
   // persist for their remaining (archived) scopes but are `installsBlocked`. Their modules
   // are no longer bundled here (#978): an app scope runs on its own vertical deployment, so
   // serving an existing scope never needed this worker to carry the code in the first place.
-  // Callout is retired the same way: the demo is gone from the repo, and its builtin row
-  // stays for any remaining scope but reads as `installsBlocked` and unlisted (`catalogRows`).
+  // Callout and Meridian are also gone from the repo: each builtin row stays for any
+  // remaining scope but reads as `installsBlocked` and unlisted (`catalogRows`).
 };
 
 /**
@@ -107,7 +110,7 @@ const catalogRow = verticalRow.omit({ createdAt: true });
 
 /** The install-spec fields a builtin's registration replaces whole, as a re-registration did. */
 const SPEC_FIELDS = [
-  'envSpec', 'entitlements', 'ownerGrants', 'provides', 'requires', 'connectors', 'provisions', 'sendsEmail', 'lifecycle', 'surfaces',
+  'envSpec', 'entitlements', 'ownerGrants', 'provides', 'requires', 'connectors', 'provisions', 'sendsEmail', 'lifecycle', 'plugin', 'surfaces',
 ] as const;
 
 /** A builtin `CATALOG` names, over its stored row if there is one: what a re-registration left behind. */
@@ -180,6 +183,8 @@ export interface CatalogListing {
    */
   provides?: string[];
   requires?: string[];
+  /** D-84: the newest push declared a plugin (`vertical.plugin`), so the catalog asks the preflight for its host. */
+  plugin?: boolean;
 }
 
 /**
@@ -208,6 +213,7 @@ export function availableCatalog(
       ...(v.envSpec?.length ? { envSpec: v.envSpec } : {}),
       ...(v.provides?.length ? { provides: v.provides } : {}),
       ...(v.requires?.length ? { requires: v.requires } : {}),
+      ...(v.plugin ? { plugin: true } : {}),
     }));
 }
 

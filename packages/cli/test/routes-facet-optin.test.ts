@@ -1,0 +1,126 @@
+/**
+ * 25d, alternative A (scope-facets.md §9): an app's routes in their facet, the CLI's half. The facet
+ * bundled from the versions the vertical pins, and without the entry; what `substrat serve` binds; and
+ * the paths that cannot ask a plane refusing it, while a push asks. That the bundle runs, served by the
+ * entry `renderEntry` writes, is Todo's supervised workerd suite.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { PLATFORM_FEATURE_ROUTES_FACET, PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER } from '@substrat-run/contracts';
+import { CannotRun } from '../src/changeset.js';
+import { assertScopesDeployable, entryVerdict, routesFacetDeclarationRefusal, servesRoutesFacet } from '../src/entry.js';
+import { assertPlaneShipsRoutesFacet, declaresRoutesFacet } from '../src/push.js';
+import { bundleRoutesFacet } from '../src/scope-facet.js';
+import { localConfigFor } from '../src/serve.js';
+
+const write = (root: string, rel: string, body: string) => {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), body);
+};
+const pin = (root: string, name: string, version: string, body: string, subpath = '.') => {
+  write(root, `node_modules/${name}/package.json`, JSON.stringify({ name, version, type: 'module', exports: { '.': './index.js', [subpath]: './index.js' } }));
+  write(root, `node_modules/${name}/index.js`, body);
+};
+
+/** renderRoutesFacet's shape (model-emit's own is pinned by its suite), marked with its version. */
+const EMITTER = `export function renderRoutesFacet({ name, routes, door }) {
+  return "export const rendered = " + JSON.stringify(name + "'s routes facet, by model-emit 9.9.9-pinned") + ";\\n" +
+    "import { routesFacetApp } from '@substrat-run/vertical-host/routes-facet';\\n" +
+    "import { mountRoutes } from " + JSON.stringify(routes) + ";\\n" +
+    (door ? "import { DOOR } from " + JSON.stringify(door) + ";\\nexport const hooks = DOOR;\\n" : "") +
+    "export default routesFacetApp(mountRoutes);\\n";
+}\n`;
+
+const ENTRY = { scopes: 'supervised', routes: 'src/routes.ts', routesFacet: true };
+
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'substrat-routes-facet-'));
+  write(root, 'package.json', JSON.stringify({ name: 'acme-desk', type: 'module', substrat: { name: 'Acme Desk', slug: 'acme-desk', entry: { ...ENTRY, door: 'src/door.ts' } } }));
+  // The routes module reads the entry's types only, as an app's does: the entry is not bundled.
+  write(root, 'src/routes.ts', `import type { EntryRoutes } from './worker.generated.js';
+import { tag } from './tag.js';
+export function mountRoutes(app: { get(path: string, h: () => string): void }, _routes: EntryRoutes) { app.get('/api/tag', () => tag); }\n`);
+  write(root, 'src/tag.ts', `export const tag = 'route-from-the-vertical';\n`);
+  write(root, 'src/door.ts', `export const DOOR = { me: async () => ({ door: 'door-from-the-vertical' }) };\n`);
+  write(root, 'src/worker.generated.ts', `export const ENTRY = 'the-entry-itself'; export type EntryRoutes = unknown;\n`);
+  pin(root, '@substrat-run/model-emit', '9.9.9-pinned', EMITTER);
+  pin(root, '@substrat-run/vertical-host', '8.8.8-pinned', `export const routesFacetApp = (mount) => ({ mount, pinned: 'vertical-host 8.8.8-pinned' });\n`, './routes-facet');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe('bundleRoutesFacet', () => {
+  it('bundles the routes and door modules from the copies the vertical pins, without the entry', async () => {
+    const text = await bundleRoutesFacet(root);
+    for (const mark of ['model-emit 9.9.9-pinned', 'vertical-host 8.8.8-pinned', 'route-from-the-vertical', 'door-from-the-vertical']) expect(text).toContain(mark);
+    expect(text).not.toContain('the-entry-itself');
+    expect(text).not.toMatch(/\bimport\b/);
+  });
+
+  it.each([
+    ['no routes module is declared', () => write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { scopes: 'supervised' } } })), /substrat\.entry\.routes names undefined/],
+    ['the pinned model-emit predates renderRoutesFacet', () => pin(root, '@substrat-run/model-emit', '0.1.0', 'export const renderEntry = () => "";\n'), /model-emit 0\.1\.0 has no renderRoutesFacet/],
+    ['no vertical-host resolves from the vertical', () => rmSync(join(root, 'node_modules/@substrat-run/vertical-host'), { recursive: true }), /routes facet does not bundle/],
+  ])('refuses, naming the remedy, when %s', async (_name, arrange, message) => {
+    arrange();
+    const refused = bundleRoutesFacet(root);
+    await expect(refused).rejects.toBeInstanceOf(CannotRun);
+    await expect(refused).rejects.toThrow(message);
+  });
+});
+
+describe('the routes facet opt-in', () => {
+  const project = (extra: Record<string, unknown> = {}) => {
+    write(root, 'wrangler.jsonc', JSON.stringify({ name: 'demo', main: 'src/worker.ts', ...extra }));
+    return root;
+  };
+
+  it('is read beside supervised scopes and routes, and refused alone or malformed', () => {
+    expect(routesFacetDeclarationRefusal(ENTRY as never)).toBeNull();
+    expect(routesFacetDeclarationRefusal({ routes: 'src/routes.ts', routesFacet: true })).toMatch(/scopes is not supervised/);
+    expect(routesFacetDeclarationRefusal({ scopes: 'new-supervised', routes: 'src/routes.ts', routesFacet: true })).toBeNull();
+    expect(servesRoutesFacet(root)).toBe(true);
+    write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { routes: 'src/routes.ts', routesFacet: true } } }));
+    expect(() => servesRoutesFacet(root)).toThrow(/substrat serve refused: substrat\.entry\.routesFacet is true, and substrat\.entry\.scopes/);
+  });
+
+  it('binds the facet locally beside the scope facet, and refuses it alone or under an authored name', () => {
+    const cfg = localConfigFor(project(), 'secret', {}, 'scope-facet', undefined, 'routes-facet');
+    expect(cfg).toMatchObject({ vars: { SCOPE_FACET: 'scope-facet', ROUTES_FACET: 'routes-facet' }, worker_loaders: [{ binding: 'SCOPE_LOADER' }] });
+    expect(localConfigFor(project(), 'secret', {}, 'scope-facet')).not.toHaveProperty('vars.ROUTES_FACET');
+    expect(() => localConfigFor(project(), 'secret', {}, undefined, undefined, 'routes-facet')).toThrow(/only beside supervised scopes/);
+    expect(() => localConfigFor(project({ vars: { ROUTES_FACET: 'mine' } }), 'secret', {}, 'scope-facet', undefined, 'routes-facet')).toThrow(/Rename the binding/);
+  });
+
+  it('is refused by --check and by a platform build not told the plane ships it, and judged like any entry by one that is', async () => {
+    expect(declaresRoutesFacet(root)).toBe(true);
+    expect(() => assertScopesDeployable(root)).toThrow(/substrat push --check refused: substrat\.entry\.routesFacet is true[^]*remove substrat\.entry\.routesFacet/);
+    // A build told the plane ships scope facets is still not told it ships the routes facet.
+    expect((await entryVerdict(root, () => undefined, { scopeFacets: true }))?.refusal).toMatch(/runs its routes in their facet[^]*Remove substrat\.entry\.routesFacet/);
+    const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
+    expect(told?.refusal).not.toMatch(/routes in their facet/);
+  });
+});
+
+describe('a push asks the plane whether it ships the routes facet', () => {
+  const orig = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = orig;
+  });
+  const plane = (features: string | null) => {
+    globalThis.fetch = (async () =>
+      new Response('[]', { status: 200, headers: features === null ? {} : { [PLATFORM_FEATURES_HEADER]: features } })) as typeof fetch;
+  };
+  const opts = { controlPlaneUrl: 'http://cp.test', authHeader: {}, slug: 'acme-desk' };
+
+  it('refuses before upload when the plane lists only the scope facet, and passes when it lists the routes facet', async () => {
+    plane(PLATFORM_FEATURE_SCOPE_FACET);
+    await expect(assertPlaneShipsRoutesFacet(opts)).rejects.toThrow(
+      new RegExp(`does not say it ships one \\(no '${PLATFORM_FEATURE_ROUTES_FACET}'[^]*Remove substrat\\.entry\\.routesFacet`),
+    );
+    plane(`${PLATFORM_FEATURE_SCOPE_FACET}, ${PLATFORM_FEATURE_ROUTES_FACET}`);
+    await expect(assertPlaneShipsRoutesFacet(opts)).resolves.toBeUndefined();
+  });
+});

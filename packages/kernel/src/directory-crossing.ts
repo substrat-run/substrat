@@ -57,7 +57,14 @@ export const DIRECTORY_CLAIMS_DDL = `
   CREATE INDEX IF NOT EXISTS _substrat_directory_claims_holder ON _substrat_directory_claims (holder, namespace);
 `;
 
-/** Interpolated into every deciding object's DDL: each tenant directory object, the registry. */
+/**
+ * Interpolated into every deciding object's DDL: each tenant directory object, the registry.
+ *
+ * `_claim` finds a key's crossings without reading the ledger whole. The table keeps every settled
+ * crossing, and a hostname gets a new one per bind, so it grows with a tenant's deploys; the mirror's
+ * hostname release looked its crossing up by (owner, namespace, key) and read the whole table each time
+ * (K-68, December 2026: about 0.5 million rows per apply in the largest tenant object).
+ */
 export const DIRECTORY_CROSSINGS_DDL = `
   CREATE TABLE IF NOT EXISTS _substrat_directory_crossings (
     crossing_id  TEXT PRIMARY KEY,
@@ -78,6 +85,8 @@ export const DIRECTORY_CROSSINGS_DDL = `
   );
   CREATE INDEX IF NOT EXISTS _substrat_directory_crossings_open
     ON _substrat_directory_crossings (owner, updated_at) WHERE state IN ('intent', 'claimed');
+  CREATE INDEX IF NOT EXISTS _substrat_directory_crossings_claim
+    ON _substrat_directory_crossings (owner, namespace, claim_key, created_at, crossing_id);
 `;
 
 /**

@@ -87,8 +87,8 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     expect(await tablesOf(s)).toEqual(['st_note']);
     await expect((await scope(s)).invoke('scope-type/note', { id: 'n1' })).resolves.toEqual({ id: 'n1' });
     await expect((await scope(s)).invoke('scope-type/book', { id: 'b1' })).rejects.toMatchObject({ code: 'not_found' });
-    // A reconcile names no type and keeps the one held; naming another is refused.
-    await expect(provision(s, undefined, { ownerRoleKey: SCOPE_TYPE_RECORD_ROLE })).resolves.not.toHaveProperty('scopeType');
+    // A reconcile names no type, keeps the one held and answers it (#4137); naming another is refused.
+    await expect(provision(s, undefined, { ownerRoleKey: SCOPE_TYPE_RECORD_ROLE })).resolves.toMatchObject({ scopeType: 'record' });
     await expect(provision(s, 'home')).rejects.toMatchObject({ code: 'conflict' });
     await expect((await scope(s)).invoke('scope-type/note', { id: 'n2' })).resolves.toEqual({ id: 'n2' });
   });
@@ -213,7 +213,11 @@ describe('a child through a CP-less provision (#2995)', () => {
     // The link is fixed: restated or named by none it stays, another is refused, and a scope
     // provisioned without one is never given one.
     await expect(provision(child, 'record', parent)).resolves.toMatchObject({ parentScopeId: parent });
-    await expect(provision(child, undefined, undefined, SCOPE_TYPE_RECORD_ROLE)).resolves.not.toHaveProperty('parentScopeId');
+    // #4137: a reconcile names neither, and is told both. A home scope has neither to tell.
+    await expect(provision(child, undefined, undefined, SCOPE_TYPE_RECORD_ROLE)).resolves.toMatchObject({ scopeType: 'record', parentScopeId: parent });
+    const home = await provision(parent);
+    expect(home).not.toHaveProperty('scopeType');
+    expect(home).not.toHaveProperty('parentScopeId');
     await expect(provision(child, undefined, sibling, SCOPE_TYPE_RECORD_ROLE)).rejects.toMatchObject({ code: 'conflict' });
     await expect(provision(parent, undefined, sibling)).rejects.toMatchObject({ code: 'conflict' });
     await expect((await door(parent, child)).invoke('scope-type/note', { id: 'n2' })).resolves.toEqual({ id: 'n2' });

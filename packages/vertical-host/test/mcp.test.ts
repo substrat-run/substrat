@@ -15,7 +15,7 @@ import { PermissionDenied } from '@substrat-run/kernel';
 import { INVOCATION_RECORD_KEY, type InvocationRecord } from '../src/invocation-log.js';
 import { ARMED, ENV, quietly, routed, stampInto } from './routed.js';
 import { mountOperations } from '../src/operations-routes.js';
-import { mcpToolsOf, mcpToolName, MCP_PROTOCOL_VERSIONS, setMcpDelegation, type McpDelegation } from '../src/mcp.js';
+import { mcpToolsOf, mcpToolName, setMcpDelegation, type McpDelegation } from '../src/mcp.js';
 
 const operations = {
   'todo/my-lists': { summary: 'Every list you can see', http: { method: 'GET', path: '/lists' } },
@@ -73,6 +73,9 @@ function harness(opts: { invoke?: (name: string, input: unknown) => unknown; res
   });
   return { app, calls };
 }
+
+/** What every record of an unpinned tool call says of the request itself (#4841). */
+const MCP_LINE = { protocolVersion: null, method: 'tools/call', errorCode: null };
 
 /** One JSON-RPC round trip against the mounted endpoint. */
 async function rpc(app: Hono, method: string, params?: unknown, id: number | string | null = 1) {
@@ -185,7 +188,7 @@ describe('the handshake', () => {
   it('falls back to its own latest rather than echoing a revision it does not speak', async () => {
     const { app } = harness();
     const { body } = await rpc(app, 'initialize', { protocolVersion: '1999-01-01' });
-    expect(body.result.protocolVersion).toBe(MCP_PROTOCOL_VERSIONS[0]);
+    expect(body.result.protocolVersion).toBe('2025-11-25');
   });
 
   it('names itself after the module its operations share', async () => {
@@ -498,7 +501,7 @@ describe('the endpoint itself', () => {
       const { app } = harness();
       const res = await send(app, initialize, UNKNOWN);
       expect(res.status).toBe(200);
-      expect(((await res.json()) as any).result.protocolVersion).toBe(MCP_PROTOCOL_VERSIONS[0]);
+      expect(((await res.json()) as any).result.protocolVersion).toBe('2025-11-25');
     });
 
     it('answers an anonymous client with the 401 challenge, not a 400', async () => {
@@ -524,14 +527,15 @@ describe('the endpoint itself', () => {
       expect(await okPinned.json()).toEqual(await okUnpinned.json());
     });
 
-    it('still refuses a batch that carries a real call beside initialize, before resolving', async () => {
+    it('still refuses a batch that carries a real call beside initialize, before the call runs', async () => {
       let resolved = 0;
       const { app, calls } = harness({ resolve: () => void resolved++ });
       const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'todo_my-lists' } };
       const res = await send(app, [initialize, call], UNKNOWN);
       expect(res.status).toBe(400);
-      expect(((await res.json()) as any).error.code).toBe(-32600);
-      expect(resolved).toBe(0);
+      expect(((await res.json()) as any).error.code).toBe(-32022);
+      // Who is calling comes first (#4841); an anonymous batch gets the 401 instead.
+      expect(resolved).toBe(1);
       expect(calls).toEqual([]);
     });
 
@@ -916,7 +920,7 @@ describe('the per-request record on a tool call (#1746)', () => {
     });
     await rpc(app, 'tools/call', { name: 'todo_create-list', arguments: { title: 'x' } });
     expect(seen).toEqual(['inv-1']);
-    expect(record).toEqual({ operation: 'todo/create-list', principalKind: 'principal', emitted: report });
+    expect(record).toEqual({ operation: 'todo/create-list', principalKind: 'principal', mcp: MCP_LINE, emitted: report });
   });
 
   it('records the code of a tool error answered in-band', async () => {
@@ -955,7 +959,7 @@ describe('the per-request record on a tool call (#1746)', () => {
         ]),
       });
     await batch(failing.app);
-    expect(failing.record).toEqual({ operation: 'todo/my-lists', principalKind: 'principal' });
+    expect(failing.record).toEqual({ operation: 'todo/my-lists', principalKind: 'principal', mcp: MCP_LINE });
 
     // And the other way round: an earlier tool's events do not survive into a later one
     // that reported none.
@@ -968,7 +972,7 @@ describe('the per-request record on a tool call (#1746)', () => {
       return { ok: true };
     });
     await batch(second.app);
-    expect(second.record).toEqual({ operation: 'todo/my-lists', principalKind: 'principal' });
+    expect(second.record).toEqual({ operation: 'todo/my-lists', principalKind: 'principal', mcp: MCP_LINE });
 
     // #2762: the line count is the batch's — every tool writes under the request's one id.
     const counts = [2, 3];
@@ -1083,7 +1087,7 @@ describe('the field walk on a tool call (#1331)', () => {
       const run = touchesOf('acme_get-card', headers);
       expect((await run.done).status).toBe(200);
       expect(run.touched).toEqual(control.touched);
-      expect(run.record).toEqual({ operation: 'acme/get-card', principalKind: 'principal' });
+      expect(run.record).toEqual({ operation: 'acme/get-card', principalKind: 'principal', mcp: MCP_LINE });
     }
     // The positive twin: armed, the same tool is looked at more, so the comparison can fail.
     const armed = touchesOf('acme_get-card', ARMED);
@@ -1114,7 +1118,7 @@ describe('the field walk on a tool call (#1331)', () => {
     // A walked tool followed by one that declares no output.
     const noOutput = walked((operation) => (operation === 'acme/get-card' ? cardResult() : { ok: true }));
     await noOutput.call(['acme_get-card', 'acme_ping'], ARMED);
-    expect(noOutput.record).toEqual({ operation: 'acme/ping', principalKind: 'principal' });
+    expect(noOutput.record).toEqual({ operation: 'acme/ping', principalKind: 'principal', mcp: MCP_LINE });
 
     // A walked tool followed by one that fails.
     const failing = walked((operation) => {

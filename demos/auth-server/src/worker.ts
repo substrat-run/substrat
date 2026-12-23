@@ -20,7 +20,8 @@
  */
 import { defineDeliveryBrokerDO } from '@substrat-run/adapter-cloudflare/delivery-broker';
 import { ISSUER_MAIL_BROKER_BINDING, PLATFORM_DELIVERY_BROKER_KEY, type IssuerMailBrokerCallsBinding } from '@substrat-run/contracts';
-import { liveIntentReceiver, type DeliveryWitness, type HandoffMarks, type IntentState, type WitnessReader } from '@substrat-run/kernel';
+import { liveIntentReceiver, type IntentState } from '@substrat-run/kernel';
+import { registerScopeSweepHost } from '@substrat-run/vertical-host';
 import { AuthServerDO } from './auth-do.js';
 import app from './routes.js';
 
@@ -32,10 +33,9 @@ import app from './routes.js';
  * kernel vertical's `defineScopeDO` does. auth-server has no scope object, so it registers its own
  * here, under the same key, built from the same adapter's `defineDeliveryBrokerDO`:
  *
- * - **the recorder** writes ids and times. The live receiver checks the issuer's journal and asks
- *   the platform through a bound service. The platform's drain is the only sender.
- * - **the witness is the issuer's journal** (`AuthServerDO.deliveryWitness`), read at comparison
- *   time from the issuer object the scope id names, which is how the hosted worker addresses it.
+ * - **the live receiver** checks the state of a mail in the issuer's journal, read from the issuer
+ *   object the scope id names (which is how the hosted worker addresses it), and asks the platform
+ *   through a bound service. The platform's drain is the only sender; a message carries ids and times.
  *
  * The adapter imports `cloudflare:workers`, so the registration lives in this entry
  * and `routes.ts` stays node-testable.
@@ -45,29 +45,25 @@ interface IssuerBrokerEnv {
   [ISSUER_MAIL_BROKER_BINDING]?: IssuerMailBrokerCallsBinding;
 }
 
-interface IssuerWitnessRpc {
-  deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]>;
+interface IssuerStateRpc {
   intentDeliveryState(tenantId: string, scopeId: string, id: string): Promise<IntentState>;
 }
 
-function issuerFor(env: IssuerBrokerEnv, scopeId: string): IssuerWitnessRpc {
+function issuerFor(env: IssuerBrokerEnv, scopeId: string): IssuerStateRpc {
   const ns = env.AUTH;
   if (!ns) throw new Error('the issuer broker requires the AUTH namespace');
-  return ns.get(ns.idFromName(scopeId)) as IssuerWitnessRpc;
+  return ns.get(ns.idFromName(scopeId)) as IssuerStateRpc;
 }
 
 /** The issuer's broker class over the AuthServerDO, which holds the mail and knows its status. */
 function defineIssuerDeliveryBrokerDO() {
   return defineDeliveryBrokerDO<IssuerBrokerEnv>({
-    shadow: true,
     live: {
       receiver: (env) => liveIntentReceiver({
         state: (m) => issuerFor(env, m.scopeId).intentDeliveryState(m.tenantId, m.scopeId, m.id),
         drive: (m) => env[ISSUER_MAIL_BROKER_BINDING]?.kick(m.tenantId, m.scopeId) ?? Promise.resolve('not-live'),
       }),
     },
-    witness: (env): WitnessReader => (scope, before, limit, since) =>
-      issuerFor(env, scope.scopeId).deliveryWitness(scope.start, before, limit, ...(since === undefined ? [] : [since])),
   });
 }
 
@@ -85,5 +81,25 @@ function registerIssuerDeliveryBroker(): void {
 
 registerIssuerDeliveryBroker();
 
+interface IssuerNonceRpc {
+  claimWireNonce(nonce: string, until: number): Promise<boolean>;
+}
+
+/**
+ * K-58: the host the platform's entry asks to spend a signed call's nonce. A kernel vertical registers
+ * its scope host through `mountPlatformSurface`; this app mounts none, so it registers the one method
+ * the entry looks up, over the issuer object the scope id names. The slot is also the supplied
+ * sweeper's, which this app never has: it declares no schedules.
+ */
+registerScopeSweepHost((env: Pick<IssuerBrokerEnv, 'AUTH'>) => ({
+  async claimWireNonceLocal(_tenantId: string, scopeId: string, nonce: string, until: number): Promise<boolean> {
+    const ns = env.AUTH;
+    if (!ns) throw new Error('the issuer nonce store requires the AUTH namespace');
+    return (ns.get(ns.idFromName(scopeId)) as IssuerNonceRpc).claimWireNonce(nonce, until);
+  },
+}));
+
 export { AuthServerDO };
+// K-71: a shared issuer's partition, addressed only by an issuer switched onto its partitions.
+export { AuthPartitionDO } from './auth-do.js';
 export default app;

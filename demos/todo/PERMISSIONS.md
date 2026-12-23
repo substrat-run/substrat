@@ -66,33 +66,35 @@ A purge horizon's grant is scope-wide, and narrower than it reads: a key the sys
 principal holds only for a purge is refused to it everywhere except the purge sweep's own
 call of that operation, one entity at a time, on an entity still in the bin past its horizon.
 
-## 6. Other apps — what each may do here
-
-Each is another app of the SAME tenant, calling through the platform as
-`vertical:<slug>`. It holds the permissions
-shown on every instance of this app from provisioning on, and no others: a key
-removed here stops being held on every instance at the first call after the promote
-(#2263). It may invoke only the operations shown (none: it may only receive). A tenant
-switches one off per scope with `revokeFromPeer`. A call it makes for a person, with a
-token this app verifies itself, runs as that person within the Delegations section
-below, and is admitted only while this app is admitted here and switched on (#3161).
-
-| App | Declared by | May invoke | Holds |
-| --- | --- | --- | --- |
-| `notes` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
-
-## 7. Offered to bound installs — what an app using a contract may do here
+## 6. Offered to bound installs — what an app using a contract may do here
 
 Each is a contract this app offers. Which app calls is not decided here: a tenant binds an
 install of an app that USES the contract to an instance of this one, and that install, calling
 as `vertical:<slug>`, then holds the permissions shown on that instance alone and may
 invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant
 switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
+An install whose use of a contract acts **as the person** holds none of them as itself and
+invokes nothing as itself: it acts here only for the person signed in to it, with the keys shown
+and within what that person holds here. It writes with them only when one owner holds both apps,
+or when this app takes its people from it. Where the delegations section names the contract, its
+keys stand instead.
 
 | Contract | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
 | `@substrat/identity.person@1` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person` | `people:resolve` |
 | `@todo/lists@1` | `@substrat-run/demo-todo` | `todo/vouch-access` | `people:vouch` |
+
+## 7. Used through a binding — as whom this app calls, and what it receives
+
+Each is a contract this app uses from the app a tenant binds it to, and what the use declares.
+**As the app**: a call is made as `vertical:<this app>`, holding what the other app's offer opens.
+**As the person**: a call is made for the person signed in here, within the offer's keys and what
+that person holds there. **Personal data**: whether the fields the offer marks as a person's data
+are to reach this app.
+
+| Contract | Declared by | Acts as | Personal data |
+| --- | --- | --- | --- |
+| `@notes/notepad@1` | `@substrat-run/demo-todo` | **the person** | withheld |
 
 ## 8. Delegations — which apps may act for a person here
 
@@ -102,9 +104,12 @@ shown are a ceiling over what the person already holds here, never a grant, so a
 person lacks stays refused. `mcp` is the two-step exchange this app's MCP endpoint
 takes; `peer` lets the app act for anyone signed in to it, on a peer call, with no step here.
 
+A row naming a contract names no app: whichever install a tenant binds here for that
+contract may act with its keys, on a peer call, and only while that binding stands.
+
 | Actor | Declared by | May act with | Channels |
 | --- | --- | --- | --- |
-| `notes` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
+| an install bound here for `@todo/lists@1` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
 
 ## 9. Operations — which key each checks
 

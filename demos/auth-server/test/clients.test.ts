@@ -7,6 +7,7 @@ import { schema } from '../src/auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { buildAuth, type Auth } from '../src/auth.js';
 import { createAdminApi } from '../src/admin-api.js';
+import { localPeople, type People } from '../src/people.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { SessionSubject } from '../src/do-contract.js';
 import { publicProvidersFrom, readProviders } from '../src/providers.js';
@@ -33,6 +34,7 @@ let db: Database.Database;
 let sql: SqlExec;
 let auth: Auth;
 let api: ReturnType<typeof createAdminApi>;
+let deps: Parameters<typeof createAdminApi>[0];
 
 function sqlExecOf(database: Database.Database): SqlExec {
   return {
@@ -145,7 +147,7 @@ beforeEach(async () => {
       const u = s?.user as { id: string; email?: string; name?: string; role?: string } | undefined;
       return u ? { sub: u.id, email: u.email ?? null, name: u.name ?? null, role: u.role ?? null } : null;
     });
-  api = createAdminApi({
+  deps = {
     sql,
     session,
     effectiveCfg: () => ({}),
@@ -155,7 +157,8 @@ beforeEach(async () => {
     offeredProviders: () => publicProvidersFrom(readProviders(sql)),
     // No case here imports users, the one caller that needs a real transaction.
     transaction: (fn) => fn(),
-  });
+  };
+  api = createAdminApi(deps);
 });
 
 describe('the clientPrivileges gate', () => {
@@ -299,6 +302,56 @@ describe('the registry list', () => {
   });
 });
 
+/** Who gets the plugin's own logout token: a client it does not run inside the platform (#4964). */
+describe('the back-channel logout address', () => {
+  const ADDRESS = 'https://app.example.com/api/auth/backchannel-logout';
+  const addressOf = async (id: string, admin: string) =>
+    ((await listClients(admin)).find((c) => c.client_id === id) as { backchannel_logout_uri?: string } | undefined)?.backchannel_logout_uri;
+
+  it('is set at registration or by an edit, and cleared by null', async () => {
+    const admin = await signInAs(ADMIN);
+    const born = await register('Told from the start', admin, { backchannel_logout_uri: ADDRESS });
+    expect(await addressOf(born.client_id, admin)).toBe(ADDRESS);
+    const client = await register('Told later', admin);
+    const patch = (backchannel_logout_uri: string | null) =>
+      adminCall(`/clients/${client.client_id}`, admin, { method: 'PATCH', body: JSON.stringify({ backchannel_logout_uri }) });
+    expect((await patch(ADDRESS)).status).toBe(200);
+    expect(await addressOf(client.client_id, admin)).toBe(ADDRESS);
+    expect((await patch(null)).status).toBe(200);
+    expect(await addressOf(client.client_id, admin)).toBeUndefined();
+  });
+
+  it('is refused on an edit where the plugin refuses it at registration', async () => {
+    const admin = await signInAs(ADMIN);
+    const client = await register('Misdirected', admin);
+    const withPassword = new URL(ADDRESS);
+    withPassword.username = 'ann';
+    withPassword.password = 'not-to-be-echoed';
+    const body = (backchannel_logout_uri: string) => ({ backchannel_logout_uri });
+    for (const bad of [
+      'not a url',
+      'http://app.example.com/logout',
+      `${ADDRESS}#part`,
+      withPassword.href,
+      'https://127.0.0.1/logout',
+      'https://[::1]/logout',
+      'https://169.254.169.254/logout',
+      'https://localhost/logout',
+      'https://issuer.internal/logout',
+    ]) {
+      const edited = await adminCall(`/clients/${client.client_id}`, admin, { method: 'PATCH', body: JSON.stringify(body(bad)) });
+      expect(edited.status, bad).toBe(400);
+      expect(await edited.text(), bad).not.toContain('not-to-be-echoed');
+      const created = await adminCall('/clients', admin, {
+        method: 'POST',
+        body: JSON.stringify({ client_name: 'Refused', redirect_uris: [RP_REDIRECT], ...body(bad) }),
+      });
+      expect(created.status, bad).toBe(400);
+    }
+    expect(await addressOf(client.client_id, admin)).toBeUndefined();
+  });
+});
+
 describe('what the dashboard does to a client', () => {
   it('disables it, and the issuer stops answering for it', async () => {
     const admin = await signInAs(ADMIN);
@@ -399,6 +452,36 @@ describe('what the dashboard does to a client', () => {
     // deleted at all until the dependents went first, and this row is why that is asserted
     // rather than assumed: the failure was a raw "FOREIGN KEY constraint failed".
     expect(db.prepare('SELECT count(*) AS c FROM oauth_consent').get()).toEqual({ c: 0 });
+  });
+
+  /**
+   * On a partitioned issuer the forget is one call per partition (K-71), and one can throw. It
+   * runs before the issuer's own delete, so the client is still here to be found again: a retry
+   * reaches the forget, where deleting first would answer 404 and leave that partition's tokens.
+   */
+  it('keeps the client when forgetting it where its people are fails, so a retry forgets and removes it', async () => {
+    const admin = await signInAs(ADMIN);
+    const client = await register('Retried', admin);
+    const local = localPeople(sql);
+    const forgot: string[] = [];
+    let failures = 1;
+    const people: People = {
+      ...local,
+      everywhere: async (op, ...args) => {
+        if (failures-- > 0) throw new Error('a partition was reset');
+        forgot.push(String(args[0]));
+        return local.everywhere(op, ...args);
+      },
+    };
+    const flaky = createAdminApi({ ...deps, people });
+    const remove = () =>
+      flaky.request(`http://localhost/clients/${client.client_id}`, { method: 'DELETE', headers: { cookie: admin } });
+
+    expect((await remove()).ok).toBe(false);
+    expect((await listClients(admin)).map((c) => c.client_id)).toContain(client.client_id);
+    expect((await remove()).status).toBeLessThan(300);
+    expect(forgot).toEqual([client.client_id]);
+    expect((await listClients(admin)).map((c) => c.client_id)).not.toContain(client.client_id);
   });
 
   it('registers a first-party client that skips the consent screen', async () => {

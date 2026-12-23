@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception';
 import type { SqlExec } from './introspect.js';
-import { effectiveSignIn, type SignInPolicy } from './sign-in-policy.js';
+import { hasSignInMethod, type SignInPolicy } from './sign-in-policy.js';
 
 /**
  * The issuer's OWN admin console, as an application in its own registry.
@@ -167,10 +167,7 @@ export function assertConsolePolicy(
   policy: SignInPolicy | undefined,
   offeredProviders: readonly { id: string; label: string }[],
 ): void {
-  if (!policy) return;
-  const effective = effectiveSignIn(policy, offeredProviders);
-  if (effective.password || effective.providers.length > 0) return;
-  if (policy.identifierFirst && policy.domainRoutes?.some((r) => offeredProviders.some((p) => p.id === r.provider))) return;
+  if (hasSignInMethod(policy, offeredProviders)) return;
   throw new HTTPException(400, {
     message:
       `the ${CONSOLE_CLIENT_NAME.toLowerCase()} must keep at least one sign-in method this issuer currently offers — ` +

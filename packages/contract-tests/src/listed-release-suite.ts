@@ -5,6 +5,7 @@ import {
   EARLIER_MAJOR_RELEASE_REASON,
   NEW_MAJOR_UNSERVED_REASON,
   promoteReviewDigest,
+  recordedStoreClasses,
   ulid,
   type ScopeHost,
 } from '@substrat-run/kernel';
@@ -210,6 +211,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
           .toBe('conflict');
         const reviewed = async (id: string) => ({
           ...(await host.admin.getVersion(staff, id, slug))!, migrations: await host.admin.versionMigrations(staff, slug, id),
+          doClasses: recordedStoreClasses(await host.admin.versionManifest(staff, slug, id)),
         });
         const digest = await promoteReviewDigest(await reviewed(additive), await reviewed(widened));
         expect(errorCodeOf(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', widened,

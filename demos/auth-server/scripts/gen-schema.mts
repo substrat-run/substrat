@@ -279,6 +279,16 @@ ${models
   // The primary key serves the login's own read (\`WHERE sub = ?\`); this serves an app's
   // whole-set repair and the drop of an app's entries.
   \`CREATE INDEX IF NOT EXISTS place_member_app_idx ON place_member (app_scope_id)\`,
+  // A partitioned issuer's drop of an app's entries (K-71): its people's \`place_member\` rows are
+  // in every partition, so the write removing or re-registering the app cannot drop them in its
+  // own transaction. It queues the app here instead, in that transaction, and the row is deleted
+  // only once every partition has dropped them: a drop that fails after the commit is finished by
+  // the next write or the alarm. \`token\` is the queuing's own, so a drop queued again while one
+  // is under way is not deleted with it. Always empty on an issuer that is one object.
+  \`CREATE TABLE IF NOT EXISTS place_member_drop (
+    app_scope_id TEXT PRIMARY KEY NOT NULL,
+    queued_at INTEGER NOT NULL,
+    token TEXT NOT NULL) WITHOUT ROWID\`,
   // DELEGATION (#1824, \`src/delegations.ts\`): which host app lets which actor app act for its
   // users, and with which of the host's permissions (a JSON array of permission keys). Token
   // exchange (\`src/token-exchange.ts\`) re-reads it on every exchange, which is what makes a
@@ -398,6 +408,21 @@ ${models
     settled_at TEXT)\`,
   // The drain's read (pending, oldest first) and the settled-row prune (oldest settled first).
   \`CREATE INDEX IF NOT EXISTS platform_request_status_idx ON platform_request (status, requested_at)\`,
+  // Who the platform's apps still have to be told about (\`src/app-logouts.ts\`), until there is room in
+  // the journal above: one row for a person who was shut out (\`session_id\` empty) or for one session
+  // that ended, with the clients not told yet as a JSON array. No token: that is signed when a row is
+  // handed over. No foreign key, because it has to outlive an erased person until their apps know.
+  // Deleted with its last client, or once every app session from before \`ended_at\` has run out.
+  \`CREATE TABLE IF NOT EXISTS waiting_logout (
+    user_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    ended_at INTEGER NOT NULL,
+    others_stay INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL,
+    clients TEXT NOT NULL,
+    PRIMARY KEY (user_id, session_id)) WITHOUT ROWID\`,
+  // Oldest first, and the sweep of what has run out.
+  \`CREATE INDEX IF NOT EXISTS waiting_logout_ended_at_idx ON waiting_logout (ended_at)\`,
   // What has expired, found by its expiry (K-71, \`src/expiry-prune.ts\`): the prune walks
   // each of these in bounded batches oldest first, and reads one \`min\` from each to arm its
   // alarm. The verification one also turns Better Auth's own delete-every-expired-row, which
@@ -408,6 +433,28 @@ ${models
   \`CREATE INDEX IF NOT EXISTS oauth_refresh_token_expires_at_idx ON oauth_refresh_token (expires_at)\`,
   \`CREATE INDEX IF NOT EXISTS oauth_refresh_token_rotation_replay_idx ON oauth_refresh_token (rotation_replay_expires_at)\`,
   \`CREATE INDEX IF NOT EXISTS oauth_client_assertion_expires_at_idx ON oauth_client_assertion (expires_at)\`,
+];
+
+/**
+ * K-71's claims (\`src/partition-claims.ts\`), created in each partition of an issuer that keeps
+ * its people in partitions (\`src/partition-schema.ts\`), and in no object of one that does not.
+ * A claim is the row a lookup by a value nothing can carry a bucket in goes through: kept in the
+ * partition the value hashes to, naming the bucket of the partition the row is in, or NULL for
+ * the configuration object (a machine client's token). \`owner\` is the id of the person whose row
+ * holds the value, or NULL when nobody's does (a reservation, a machine client's token): a claim
+ * is kept, and given back, only by its owner. \`expires_at\` (epoch ms) is a token's own expiry;
+ * NULL holds until released (an email, a provider account).
+ */
+export const PARTITION_CLAIM_STATEMENTS: string[] = [
+  \`CREATE TABLE IF NOT EXISTS partition_claim (
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    bucket INTEGER,
+    owner TEXT,
+    expires_at INTEGER,
+    PRIMARY KEY (kind, key)
+  ) WITHOUT ROWID\`,
+  \`CREATE INDEX IF NOT EXISTS partition_claim_expires_at_idx ON partition_claim (expires_at) WHERE expires_at IS NOT NULL\`,
 ];
 `;
 

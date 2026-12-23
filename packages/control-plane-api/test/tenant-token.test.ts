@@ -293,6 +293,35 @@ describe('tenant tokens', () => {
       expect((await host.admin.getScopeRecord(staff, tA, scopeA))!.status).toBe('archived');
     });
 
+    it('deletes only its own tenant, one way, and keeps the first deletingAt on a repeat', async () => {
+      const mine = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: mine, slug: 'ending', name: 'Ending' });
+      const asMine = { [SERVICE_TOKEN_HEADER]: await mintTenantToken(SECRET, { tenantId: mine }), 'content-type': 'application/json' };
+      const push = await mintPushToken(PUSH_SECRET, { actor: await pushActorFor(mine), tenantId: mine, tenantSlug: 'ending' });
+      const asCi = { [SERVICE_TOKEN_HEADER]: push, 'content-type': 'application/json' };
+      const publish = () => app.request('/verticals', { method: 'POST', headers: asCi, body: JSON.stringify({ slug: 'app', name: 'App', source: 'cli' }) });
+      const del = (t: string, headers: Record<string, string>) => app.request(`/tenants/${t}/delete`, { method: 'POST', headers });
+
+      expect((await del(tB, asMine)).status).toBe(403);
+      expect((await del(mine, asCi)).status).toBe(403);
+      expect((await host.admin.getTenant(staff, tB))!.status).toBe('active');
+      expect((await host.admin.getTenant(staff, mine))!.status).toBe('active');
+      expect((await publish()).status).toBe(201);
+
+      const first = await del(mine, asMine);
+      expect(first.status).toBe(200);
+      const { status, deletingAt } = (await first.json()) as { status: string; deletingAt: string };
+      expect(status).toBe('deleting');
+      await new Promise((r) => setTimeout(r, 5));
+      expect(await (await del(mine, asMine)).json()).toMatchObject({ status: 'deleting', deletingAt });
+
+      // Taking it back is staff's, and its CI publishes nothing more.
+      expect((await app.request(`/tenants/${mine}/status`, { method: 'PATCH', headers: asMine, body: JSON.stringify({ status: 'active' }) })).status).toBe(403);
+      const refused = await publish();
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ detail: 'this workspace has been deleted' });
+    });
+
     it('REFUSES a foreign tenant in a QUERY — and allows its own', async () => {
       expect((await app.request(`/admin-log?tenantId=${tB}`, { headers: asA })).status).toBe(403);
       expect((await app.request(`/admin-log?tenantId=${tA}`, { headers: asA })).status).toBe(200);
@@ -448,6 +477,9 @@ describe('tenant tokens', () => {
       const mine = await app.request(`/verticals?ownerTenant=${tA}`, { headers: asA });
       expect(mine.status).toBe(200);
       expect((await mine.json()).entries.map((v: { slug: string }) => v.slug)).toEqual(['acme/app']);
+      const batch = await app.request(`/verticals?ownerTenant=${tA}&deployments=1`, { headers: asA });
+      expect(await batch.json()).toMatchObject({ deployments: true, entries: [{ slug: 'acme/app', ownerTenant: tA }] });
+      expect((await app.request(`/verticals?ownerTenant=${tB}&deployments=1`, { headers: asA })).status).toBe(403);
       // Asking for the whole registry, or for the rival's slice, is refused rather
       // than quietly narrowed — the dashboard used to page everything and filter.
       expect((await app.request('/verticals', { headers: asA })).status).toBe(403);

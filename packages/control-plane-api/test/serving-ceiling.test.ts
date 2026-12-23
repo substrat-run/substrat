@@ -7,7 +7,7 @@ import { PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type Te
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { readTeamAllowanceOf } from '../src/api.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
-import { checkServingCeiling, servingCeilingCheck, type ServingNotice } from '../src/serving-ceiling.js';
+import { checkServingCeiling, servingCeilingCheck, type ServingCeilingOptions, type ServingNotice } from '../src/serving-ceiling.js';
 
 /**
  * D-88's serving ceiling (#3186) on the real directory: a team with no card is told once past 80% of
@@ -30,17 +30,18 @@ describe('the serving ceiling (D-88)', () => {
   const sent: ServingNotice[] = [];
   const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
 
-  /** A team whose month is `listUsd` at list, which the allowance bills at 1.3×; under `parent`, a managed one. */
+  /** `listUsd` more of the month at list, which the allowance bills at 1.3×. */
+  const spend = (id: TenantId, listUsd: string) =>
+    host.admin.recordModelUsage({ requestId: ulid(), line: {
+      attribution: { tenant: id, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
+      model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+      inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd, at: MONTH_START, elapsedMs: 10,
+    } });
+  /** A team whose month is `listUsd` at list; under `parent`, a managed one. */
   const team = async (listUsd: string | null, parent?: TenantId): Promise<TenantId> => {
     const id = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id, slug: `t-${id.slice(-8).toLowerCase()}`, name: 't', provisionedByTenant: parent ?? null });
-    if (listUsd !== null) {
-      await host.admin.recordModelUsage({ requestId: ulid(), line: {
-        attribution: { tenant: id, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
-        model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
-        inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd, at: MONTH_START, elapsedMs: 10,
-      } });
-    }
+    if (listUsd !== null) await spend(id, listUsd);
     return id;
   };
   /** One check, past any throttle (`intervalMs: 0`) unless one is given. */
@@ -54,15 +55,29 @@ describe('the serving ceiling (D-88)', () => {
       },
       host.admin, staff, t, new Date(),
     );
+  /** One check with the pause at the allowance switched on (5 USD this month), past any throttle. */
+  const pauseCheck = (t: TenantId, options: Partial<ServingCeilingOptions> = {}) =>
+    checkServingCeiling(
+      {
+        ceilingUsd: CEILING,
+        intervalMs: 0,
+        pauseAtAllowance: true,
+        readAllowance: (admin, actor, payer, window, now) => readTeamAllowanceOf({}, admin, actor, payer, window, now),
+        notify: async (n) => { sent.push(n); },
+        ...options,
+      },
+      host.admin, staff, t, new Date(),
+    );
   const notices = (payer: TenantId) => sent.filter((n) => n.payer === payer).map((n) => n.kind);
   const hold = (t: TenantId) => host.admin.servingHoldOf!(staff, t);
+  const pause = (t: TenantId) => host.admin.backgroundPauseOf!(staff, t);
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-serving-ceiling-'));
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
-      billingAllowance: 'on', billingServingCeiling: 'on', billingServingCeilingUsd: CEILING,
+      billingAllowance: 'on', billingServingCeiling: 'on', billingServingCeilingUsd: CEILING, billingAllowancePause: 'on',
     });
   });
 
@@ -162,6 +177,85 @@ describe('the serving ceiling (D-88)', () => {
     expect(await read(held)).toEqual({ ceilingUsd: CEILING, heldUntil: NEXT_MONTH });
     expect(await read(carded)).toBeUndefined();
   });
+
+  // D-88's hard cap at the free allowance (2026-12-21): the same check, behind its own switch.
+  it('pauses every tenant the payer pays for at its allowance until next month, holds nothing, and tells it once', async () => {
+    const root = await team('4'); // $5.20 of the $5 allowance, under 80% of the $10 ceiling
+    const managed = await team(null, root);
+    expect(await pauseCheck(managed)).toEqual({ outcome: 'paused', payer: root });
+    expect(await pauseCheck(root)).toEqual({ outcome: 'paused', payer: root });
+    expect([await pause(root), await pause(managed), await hold(root)]).toEqual([NEXT_MONTH, NEXT_MONTH, null]);
+    expect(sent.filter((n) => n.payer === root)).toEqual([
+      { payer: root, kind: 'pause', month, usedUsd: '5.2', ceilingUsd: CEILING, allowanceUsd: '5', heldUntil: NEXT_MONTH },
+    ]);
+  });
+
+  it('pauses at the allowance itself, and not under it, in a month with no allowance, or with the switch off', async () => {
+    const under = await team('3'); // $3.90
+    const over = await team('4');
+    const allowanceOf = (allowanceUsd: (used: string) => string | null) => ({
+      readAllowance: async (...a: Parameters<ServingCeilingOptions['readAllowance']>) => {
+        const read = await readTeamAllowanceOf({}, ...a);
+        return read && { ...read, allowanceUsd: allowanceUsd(read.usedUsd) };
+      },
+    });
+    const noAllowance = allowanceOf(() => null);
+    expect((await pauseCheck(await team('3'), allowanceOf((used) => used))).outcome).toBe('paused');
+    expect((await pauseCheck(under)).outcome).toBe('under');
+    expect((await pauseCheck(over, noAllowance)).outcome).toBe('under');
+    expect((await check(over)).outcome).toBe('under');
+    expect([await pause(under), await pause(over), notices(under), notices(over)]).toEqual([null, null, [], []]);
+  });
+
+  it('pauses with the ceiling switched off, and neither warns nor holds', async () => {
+    const t = await team('8'); // $10.40, past the ceiling
+    expect(await pauseCheck(t, { holdAtCeiling: false })).toEqual({ outcome: 'paused', payer: t });
+    expect([await pause(t), await hold(t), notices(t)]).toEqual([NEXT_MONTH, null, ['pause']]);
+  });
+
+  it('tells a warning, the pause and the stop once each as a month passes all three', async () => {
+    const t = await team('3.7'); // $4.81: past 80% of a $6 ceiling, under the allowance
+    const sixDollars = { ceilingUsd: '6' };
+    expect((await pauseCheck(t, sixDollars)).outcome).toBe('warned');
+    await spend(t, '0.3'); // $5.20
+    expect((await pauseCheck(t, sixDollars)).outcome).toBe('paused');
+    await spend(t, '0.7'); // $6.11
+    expect((await pauseCheck(t, sixDollars)).outcome).toBe('held');
+    expect((await pauseCheck(t, sixDollars)).outcome).toBe('held');
+    expect(notices(t)).toEqual(['warn', 'pause', 'stop']);
+  });
+
+  it('lifts the pause on a card, in the check and when the card is granted', async () => {
+    const [checked, granted] = [await team('4'), await team('4')];
+    for (const t of [checked, granted]) await pauseCheck(t);
+    await host.admin.grantEntitlement(staff, checked, PAYMENT_METHOD_ENTITLEMENT, {});
+    expect((await pauseCheck(checked)).outcome).toBe('card');
+    const res = await app.request(`/tenants/${granted}/entitlements/${PAYMENT_METHOD_ENTITLEMENT}`, { method: 'PUT', headers: asStaff, body: '{}' });
+    expect(res.status).toBe(200);
+    expect([await pause(checked), await pause(granted)]).toEqual([null, null]);
+  });
+
+  it("lets staff lift a team's pause with the hold's clear, for the rest of the month", async () => {
+    const root = await team('4');
+    const managed = await team(null, root);
+    await pauseCheck(root);
+    const res = await app.request(`/tenants/${managed}/billing/serving-hold/clear`, { method: 'POST', headers: asStaff });
+    expect(res.status).toBe(200);
+    expect([await pause(root), await pause(managed)]).toEqual([null, null]);
+    expect(await pauseCheck(root)).toEqual({ outcome: 'cleared', payer: root });
+    expect(await pause(root)).toBeNull();
+  });
+
+  it('shows Billing the pause, and nothing of it to a team with a card', async () => {
+    const paused = await team('4');
+    await pauseCheck(paused);
+    const carded = await team('1');
+    await host.admin.grantEntitlement(staff, carded, PAYMENT_METHOD_ENTITLEMENT, {});
+    const read = async (t: TenantId) =>
+      ((await (await app.request(`/tenants/${t}/billing/allowance`, { headers: asStaff })).json()) as { backgroundPause?: unknown }).backgroundPause;
+    expect(await read(paused)).toEqual({ pausedUntil: NEXT_MONTH });
+    expect(await read(carded)).toBeUndefined();
+  });
 });
 
 /**
@@ -180,13 +274,22 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     await host.admin.createTenant(actor, { id, slug: `f-${id.toLowerCase()}`, name: 'f', provisionedByTenant: parent });
     return id;
   };
-  /** One walk over `fleet` on day `n`, each visit taking `msPerVisit` and `failing`'s throwing: the payers it read, in order. */
-  const walk = async (fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId): Promise<TenantId[]> => {
+  /**
+   * One walk over `fleet` on day `n`, each visit taking `msPerVisit` and `failing`'s throwing: the payers
+   * it read, in order. `unbilled` tenants have cost that day only under attributions that bill no one.
+   */
+  const walk = async (fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId, unbilled: TenantId[] = []): Promise<TenantId[]> => {
     const visited: TenantId[] = [];
     let ms = FIRST_DAY + n * 86_400_000;
     const admin: HostAdmin = {
       ...host.admin,
-      sumCostDays: async () => ({ totals: fleet.map((t) => ({ tenantId: t })) }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
+      sumCostDays: async () =>
+        ({
+          totals: [
+            ...fleet.map((t) => ({ tenantId: t, attribution: 'scope' })),
+            ...unbilled.flatMap((t) => [{ tenantId: t, attribution: 'object' }, { tenantId: t, attribution: 'installation' }]),
+          ],
+        }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
     };
     const hook = servingCeilingCheck({
       ceilingUsd: '10',
@@ -235,6 +338,13 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('checks no tenant whose only cost that day bills nobody, so it takes no payer\'s place', async () => {
+    // Never checked and created first, so a walk counting them would reach them before the payer.
+    const idle = [await create(), await create()];
+    const payer = await create();
+    expect(await walk([payer], 0, { payers: 1 }, 0, undefined, idle)).toEqual([payer]);
   });
 
   it("reads a payer's month once however many of its tenants have cost", async () => {

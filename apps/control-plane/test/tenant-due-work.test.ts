@@ -22,6 +22,9 @@ const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env
 const lapsed = () => new Date(Date.now() - 60_000).toISOString();
 const pass = (bindings: object) => worker.scheduled({} as ScheduledController, { ...env, ...bindings } as never);
 
+/** A note stamp later than any a due-work object has sent so far (they stamp in microseconds of the clock). */
+const laterStamp = () => Date.now() * 1_000 + 1_000;
+
 function ownerOf(tenant: string) {
   const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
   return ns.get(ns.idFromName(tenantDueWorkName(tenant)));
@@ -41,6 +44,20 @@ function captureHandoffs() {
       }),
     },
   };
+}
+
+// The index tests inspect scheduling, not execution. Disarm in the same object
+// turn so an overdue snapshot cannot start a real RPC during worker teardown.
+async function checkScheduling<T>(
+  stub: DurableObjectStub, bindings: object, call: (owner: TenantDueWorkDo) => Promise<T>,
+): Promise<T> {
+  return runInDurableObject(stub, async (_instance, state) => {
+    try {
+      return await call(new TenantDueWorkDO(state, { ...env, ...bindings } as never));
+    } finally {
+      await state.storage.deleteAlarm();
+    }
+  });
 }
 
 async function fire(tenant: string, items: TenantDueItem[], bindings: object) {
@@ -81,7 +98,6 @@ describe('K-69 tenant due work', () => {
     let up = false;
     const bindings = {
       ...env,
-      TENANT_DUE_INDEX_NOTES: 'on',
       TENANT_DUE_INDEX_NOTE_FIRST_TENANT: pilot,
       TENANT_DUE_INDEX: {
         idFromName: (name: string) => name,
@@ -124,10 +140,10 @@ describe('K-69 tenant due work', () => {
       expect(floor).toMatchObject({ earliestAt: Infinity });
       expect(floor!.stamp).toBeGreaterThan(old!.stamp);
 
-      // Without the index feature itself, an explicit tenant selection also uses arm-first.
+      // Without the index bound, an explicit tenant selection also uses arm-first.
       const notesBefore = notes.length;
       await state.storage.deleteAlarm();
-      await new TenantDueWorkDO(state, { ...bindings, TENANT_DUE_INDEX_NOTES: '' } as never).ensure(pilot, due(pilot));
+      await new TenantDueWorkDO(state, { ...bindings, TENANT_DUE_INDEX: undefined } as never).ensure(pilot, due(pilot));
       expect(await state.storage.getAlarm()).toBe(dueAt);
       expect(notes).toHaveLength(notesBefore);
     });
@@ -138,7 +154,6 @@ describe('K-69 tenant due work', () => {
     let up = false;
     const bindings = {
       ...env,
-      TENANT_DUE_INDEX_NOTES: 'on',
       TENANT_DUE_INDEX_NOTE_FIRST_TENANT: ' all ',
       TENANT_DUE_INDEX: {
         idFromName: (name: string) => name,
@@ -322,6 +337,47 @@ describe('K-69 tenant due work', () => {
       await runInDurableObject(ownerOf(t), async (_instance, state) => {
         expect(await state.storage.getAlarm()).toBe(Date.parse(future));
       });
+    }
+  });
+
+  // K-69's meter reading (owner decision 2026-12-21): the first alarm of the day reads the tenant's meter
+  // into the directory beside the pass's snapshot; without the switch it reads nothing.
+  it('reads the tenant’s meter on its first alarm of the day with METER_ON_WAKE=on, and not without it', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const compare = () => host().admin.compareMeterDays!(actor, { since: day, until: day });
+    const before = (await compare()).totals.woken.tenants;
+    const off = await provision(false);
+    await fire(off.t, [{ kind: 'tenant', unit: off.t, dueAt: Date.now() - 1 }], {});
+    expect((await compare()).totals.woken.tenants).toBe(before);
+
+    const on = await provision(false);
+    await fire(on.t, [{ kind: 'tenant', unit: on.t, dueAt: Date.now() - 1 }], { METER_ON_WAKE: 'on' });
+    const reading = await compare();
+    expect(reading.totals.woken).toMatchObject({ tenants: before + 1 });
+    // The day is marked read, so the row is gone and the next alarm of the day reads nothing more.
+    await runInDurableObject(ownerOf(on.t), async (_instance, state) => {
+      expect(await state.storage.get('metered')).toBe(day);
+      expect(await state.storage.get(`row:meter:${on.t}`)).toBeUndefined();
+    });
+  });
+
+  // K-69 step 6: with STORAGE_PRUNE_ON_WAKE on, the reading is followed by the tenant's storage prune,
+  // which refuses until the lake holds the samples. TEST binds no lake stream, so this is what it logs.
+  it('asks for the tenant’s storage prune after the reading with STORAGE_PRUNE_ON_WAKE=on, and finishes when it is refused', async () => {
+    const lines: unknown[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((line: unknown) => void lines.push(line));
+    try {
+      const { t } = await provision(false);
+      await fire(t, [{ kind: 'tenant', unit: t, dueAt: Date.now() - 1 }], { METER_ON_WAKE: 'on', STORAGE_PRUNE_ON_WAKE: 'on' });
+      const prunes = lines
+        .filter((l): l is string => typeof l === 'string' && l.includes('tenant-storage-prune'))
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(prunes).toEqual([{ event: 'tenant-storage-prune', tenantId: t, pruned: 0, refused: 'not-capturing', dataset: 'scope_storage' }]);
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        expect(await state.storage.get(`row:meter:${t}`)).toBeUndefined();
+      });
+    } finally {
+      spy.mockRestore();
     }
   });
 
@@ -625,12 +681,15 @@ describe('K-69 tenant due work', () => {
   });
 
   it("reads the index before the reap handoff and logs which of the check's rescues it covered (#3540)", async () => {
-    const covered = await provision(true);
-    const missed = await provision(true);
-    const bindings = {};
+    // Due within the pass's hour, not lapsed: the directory's own arm at provision must not reap them mid-test.
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+    const covered = await provision(true, soon);
+    const missed = await provision(true, soon);
+    // The index unbound: nothing notes into it or reads it.
+    const bindings = { TENANT_DUE_INDEX: undefined };
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
     await pass({ ...bindings, TENANT_DUE_WORK });
-    // Each object holds its reap and has lost its alarm. The index was told about one of them only.
+    // Each object holds its reap and has lost its alarm.
     for (const t of [covered.t, missed.t]) {
       await runInDurableObject(ownerOf(t), async (_instance, state) => {
         const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
@@ -640,20 +699,23 @@ describe('K-69 tenant due work', () => {
     }
     const indexNs = Reflect.get(env, 'TENANT_DUE_INDEX') as DurableObjectNamespace;
     const index = indexNs.get(indexNs.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
-    await index.note(covered.t, 1, Math.min(...(handoffs.get(covered.t) ?? []).map((i) => i.dueAt)));
+    // The directory armed both objects at provision, and each noted its row. The index keeps the covered
+    // tenant's and loses the missed one's, as if that note never landed: a clear newer than both.
+    await index.note(covered.t, laterStamp(), Math.min(...(handoffs.get(covered.t) ?? []).map((i) => i.dueAt)));
+    await index.note(missed.t, laterStamp(), null);
 
     const log = vi.spyOn(console, 'log');
     const lines = () => log.mock.calls
       .map(([line]) => (typeof line === 'string' && line.includes('"tenantDueIndex"') ? JSON.parse(line) : null))
       .filter((line): line is TenantDueCoverageReport & { tenantDueIndex: string; site: string } => line !== null);
     try {
-      // Switch unset: the index is neither read nor reported on.
+      // Unbound: the index is neither read nor reported on.
       await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
       expect(lines()).toEqual([]);
 
-      // On: the objects see the switch the pass sees, as one deployment's do, so each `ensure` notes its
+      // Bound: the objects see the index the pass sees, as one deployment's do, so each `ensure` notes its
       // object as it leaves. Only a read taken before the handoff still sees the missed tenant absent.
-      const on = { ...bindings, TENANT_DUE_INDEX_NOTES: 'on' };
+      const on = {};
       const work = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
       await pass({
         ...on,
@@ -661,8 +723,7 @@ describe('K-69 tenant due work', () => {
           idFromName: (name: string) => name,
           get: (name: string) => ({
             ensure: (tenant: string, items: TenantDueItem[]) =>
-              runInDurableObject(work.get(work.idFromName(name)), (_instance, state) =>
-                new TenantDueWorkDO(state, { ...env, ...on } as never).ensure(tenant, items)),
+              checkScheduling(work.get(work.idFromName(name)), on, (owner) => owner.ensure(tenant, items)),
           }),
         },
       });
@@ -670,18 +731,20 @@ describe('K-69 tenant due work', () => {
       const reap = lines().find((line) => line.site === 'reap');
       expect(reap).toMatchObject({ tenantDueIndex: 'coverage', site: 'reap' });
       expect(reap!.covered).toBeGreaterThanOrEqual(1);
-      expect(reap!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
+      expect(reap!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: null }));
       expect(reap!.named.map((n) => n.tenantId)).not.toContain(covered.t);
     } finally {
       log.mockRestore();
     }
   });
 
-  it('nudges a tenant the index lists, leaves one it never heard of to the reserve pass, and does neither with the switch off (#3540)', async () => {
+  it('nudges a tenant the index lists, leaves one it never heard of to the reserve pass, and does neither with the index unbound (#3540)', async () => {
     const H = 60 * 60_000;
-    const reap = {}; // Reaps need no switch any more (K-69): the bindings every case below shares.
-    // A lapsed preview: the directory owes its reap, so the reserve pass's handoff check finds it.
-    const missed = await provision(true);
+    // Reaps need no switch any more (K-69). The index unbound: the bindings every case below shares but the last.
+    const reap = { TENANT_DUE_INDEX: undefined };
+    // A preview due within the hour: the directory owes its reap, so the reserve pass's handoff check finds
+    // it. Not lapsed, so the directory's own arm at provision cannot reap it mid-test.
+    const missed = await provision(true, new Date(Date.now() + 30 * 60_000).toISOString());
     const { handoffs, TENANT_DUE_WORK: capture } = captureHandoffs();
     await pass({ ...reap, TENANT_DUE_WORK: capture });
     const missedItems = handoffs.get(missed.t) ?? [];
@@ -704,14 +767,15 @@ describe('K-69 tenant due work', () => {
         await new TenantDueWorkDO(state, { ...env, ...reap } as never).ensure(missed.t, missedItems);
         await state.storage.deleteAlarm();
       });
+      // The directory's arm at provision noted the missed tenant; the index loses it, as if that note never landed.
+      await index.note(missed.t, laterStamp(), null);
     };
     /** The deployment's objects, seeing the switches the pass sees; which tenants each kind of call reached. */
     const objects = (bindings: object) => {
       const work = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
       const reached = { rechecked: new Set<string>(), ensured: new Set<string>() };
       const within = <T,>(name: string, call: (owner: TenantDueWorkDo) => Promise<T>) =>
-        runInDurableObject(work.get(work.idFromName(name)), (_instance, state) =>
-          call(new TenantDueWorkDO(state, { ...env, ...bindings } as never)));
+        checkScheduling(work.get(work.idFromName(name)), bindings, call);
       return {
         reached,
         TENANT_DUE_WORK: {
@@ -740,7 +804,7 @@ describe('K-69 tenant due work', () => {
       until: new Date().toISOString().slice(0, 10),
     });
     try {
-      // Off: no nudge runs and the index is not touched; the reserve pass rescues what it always did.
+      // Unbound: no nudge runs and the index is not touched; the reserve pass rescues what it always did.
       await loseAlarms();
       const off = objects(reap);
       const before = await evidence();
@@ -755,11 +819,11 @@ describe('K-69 tenant due work', () => {
         expect(await state.storage.getAlarm()).toBeNull();
       });
 
-      // On: the nudge, at the head of the pass, re-checks the listed tenant, which arms it and notes it
+      // Bound: the nudge, at the head of the pass, re-checks the listed tenant, which arms it and notes it
       // afresh. The reserve never sees that tenant, and is still what reaches the one the index missed.
       await loseAlarms();
       log.mockClear();
-      const on = { ...reap, TENANT_DUE_INDEX_NOTES: 'on' };
+      const on = {};
       const live = objects(on);
       await pass({ ...on, TENANT_DUE_WORK: live.TENANT_DUE_WORK });
       expect(live.reached.rechecked.has(listed)).toBe(true);
@@ -768,7 +832,7 @@ describe('K-69 tenant due work', () => {
       expect((after.totals['nudge']?.['reports'] ?? 0) - (before.totals['nudge']?.['reports'] ?? 0)).toBe(1);
       expect((after.totals['nudge']?.['armed'] ?? 0) - (before.totals['nudge']?.['armed'] ?? 0)).toBeGreaterThanOrEqual(1);
       expect(after.reserve.missed - before.reserve.missed).toBeGreaterThanOrEqual(1);
-      expect(after.named).toContainEqual(expect.objectContaining({ source: 'reap', tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
+      expect(after.named).toContainEqual(expect.objectContaining({ source: 'reap', tenantId: missed.t, verdict: 'missed', indexedAt: null }));
       expect(after.named.map((n) => n.tenantId)).not.toContain(listed);
       expect(live.reached.rechecked.has(missed.t)).toBe(false);
       expect(live.reached.ensured.has(listed)).toBe(false);
@@ -780,7 +844,7 @@ describe('K-69 tenant due work', () => {
 
       expect(live.reached.ensured.has(missed.t)).toBe(true);
       const reapCoverage = lines('coverage').find((line) => line.site === 'reap');
-      expect(reapCoverage!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: 'absent' }));
+      expect(reapCoverage!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: null }));
     } finally {
       log.mockRestore();
     }
@@ -861,7 +925,7 @@ describe('K-69 tenant due work', () => {
 
       // The 15-minute pass wipes nothing of either: it only checks the alarms are armed.
       const before = wipes.length;
-      await pass(bindings);
+      await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
       expect(wipes.slice(before).filter((w) => w.scopeId === one.s || w.scopeId === other.s)).toEqual([]);
     });
   });

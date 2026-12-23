@@ -3,7 +3,8 @@
  * came back from it.
  *
  * The direct call is not an operation, because module code has no network: it is a route
- * (`src/routes.ts`) that asks `ask/authorize` first.
+ * (`src/routes.ts`) that asks `ask/authorize` first. It reads (`answer/peek`); the write in
+ * edge-answer is queued (`ask/queue`), as every write across apps is (D-90).
  */
 import { commandAnswer, defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
 

@@ -5,14 +5,12 @@
  * given is the very one it would have had, and every call goes out exactly as it did before signing
  * existed.
  *
- * **Version 2 (K-66) is a second setting, off by default.** `WIRE_SIGN_VERSION` of exactly `2` signs
- * `substrat-wire/2`, naming no caller and the actor `platform`, the closed table's `(platform, call)`
- * row. Anything else, absent included, is version 1, exactly as before. Like the router's (#3797),
- * version 2 never falls back: a call that cannot be signed as version 2 (the `sign` flag off, no key, a
- * key that will not import, claims the encoder refuses, a streamed call to a route not listed as
- * unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never sent
- * with the legacy header alone. When to set it is a person's decision, read off the same fail-closed
- * preflight as the router's (`pnpm wire-keys version2-preflight`).
+ * **Always version 2 (K-66).** It signs `substrat-wire/2`, naming no caller and the actor `platform`,
+ * the closed table's `(platform, call)` row; version 1 and its setting (`WIRE_SIGN_VERSION`) are gone
+ * (W9). Like the router's, once the flag is on it never falls back: a call that cannot be signed (no
+ * key, a key that will not import, claims the encoder refuses, a streamed call to a route not listed
+ * as unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never
+ * sent with the legacy header alone.
  *
  * **A streamed call (RFC §3.6, Q5).** The streamed attachment upload's body is the file, sent as it is
  * read, so its envelope binds a stream marker instead (contracts' `WIRE_STREAM_CALLS`): the size and
@@ -21,12 +19,12 @@
  * client's to check against the record the deployment answers with (`connectorUploadAttachment`).
  */
 import { ULID_PATTERN, type Scope } from '@substrat-run/contracts';
+import { ulidTime } from '@substrat-run/kernel';
 import {
   wireSignerOf,
   wireStreamCallOf,
   wireStreamSignerOf,
   wireUnsignedRouteOf,
-  type WireEnvelopeVersion,
   type WireRequestClaims,
   type WireSignResult,
   type WireStreamCall,
@@ -38,28 +36,24 @@ export interface PlatformWireSettings {
   readonly sign?: string;
   /** The issuer `platform` private key, PKCS8 Ed25519, base64url. */
   readonly key?: string;
-  /** `WIRE_SIGN_VERSION`: exactly `2` signs version 2 ({@link platformWireVersionOf}). */
-  readonly version?: string;
   /** Where the signer's count goes, one line per call. `console.log` unless a test injects one. */
   readonly log?: (line: string) => void;
+  /** How a resend after the entry's own fault waits ({@link faultResendWait}); a test injects its own clock. */
+  readonly resend?: {
+    readonly delaysMs?: readonly number[];
+    readonly now?: () => number;
+    readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+  };
 }
 
 /**
- * The version the control plane signs, from its `WIRE_SIGN_VERSION` setting: 2 for exactly `2` (around
- * whitespace), 1 for anything else, absent included. The router reads its own setting the same way.
- */
-export function platformWireVersionOf(value: unknown): WireEnvelopeVersion {
-  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
-}
-
-/**
- * A call the control plane was set to sign as version 2 and could not. Its `reason` is the signer's
- * (`unsigned` while the `sign` flag is off, `stream-unlisted` for a streamed call no route list names),
+ * A call the control plane could not sign. Its `reason` is the signer's
+ * (`stream-unlisted` for a streamed call no route list names, or why the signer failed),
  * never a key or a claim's value. The call was not sent.
  */
 export class PlatformWireVersionRefused extends Error {
   constructor(readonly reason: string) {
-    super(`this control plane is set to sign version 2 and could not sign this call (${reason}); it was not sent`);
+    super(`this control plane signs version 2 and could not sign this call (${reason}); it was not sent`);
     this.name = 'PlatformWireVersionRefused';
   }
 }
@@ -268,38 +262,93 @@ async function entryFault(answer: Response): Promise<boolean> {
   }
 }
 
+/** The wait before each resend after the first, which goes at once. Used only for a script just made ({@link faultResendWait}). */
+export const FAULT_RESEND_DELAYS_MS: readonly number[] = [750, 2_500, 5_000, 10_000, 10_000];
+
+/**
+ * How long after its id was minted a script counts as just made. Of 208 version scripts uploaded in one
+ * week, 20 answered the fault when called at once, and the last did so 40 s after its version's id.
+ */
+export const FRESH_SCRIPT_MS = 60_000;
+
+/** A script made for one version or one environment ends in the ulid minted for it (`deploymentRefFor`, `environmentServingRefFor`). */
+const MINTED_REF = /(?:-|_e)([0-9a-hjkmnp-tv-z]{26})$/i;
+
+/**
+ * Until when the entry's own fault is waited out at the script named `aud`, in epoch ms; null for a script
+ * whose name carries no time, as a vertical's stable serving script. A scope object cannot be reached in the
+ * first seconds of a new script, and the entry then answers its fault in a tenth of a second. The end is a
+ * fixed moment, read off the name, so every caller shares it: a caller that retries the whole call, a
+ * command line that asks again, and a scheduled pass add no wait of their own, and no pass over old
+ * scripts ever waits, whatever is wrong with them.
+ */
+export function freshScriptUntil(aud: string): number | null {
+  const id = MINTED_REF.exec(aud)?.[1];
+  if (id === undefined) return null;
+  try {
+    return ulidTime(id.toUpperCase()) + FRESH_SCRIPT_MS;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The wait before resend number `resend` (from 0), or null to let the fault stand. The first goes at once, to
+ * any script. A later one goes only while the script is just made and the wait ends before it no longer is.
+ */
+function faultResendWait(resend: number, until: number | null, now: number, delays: readonly number[]): number | null {
+  if (resend === 0) return 0;
+  const wait = delays[resend - 1];
+  return wait === undefined || until === null || now + wait > until ? null : wait;
+}
+
+/** `setTimeout`, ended early by the caller's signal: a call past its deadline is not sent again. */
+const sleepUnlessAborted = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const aborted = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', aborted);
+      resolve();
+    }, ms);
+    if (signal?.aborted) aborted();
+    else signal?.addEventListener('abort', aborted, { once: true });
+  });
+
 /**
  * The `fetch` a client for the deployment the dispatch namespace knows as `aud` is given: `send`
  * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
  * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
- * dispatch stub from, so the envelope always names the script the call reaches. A signer that cannot
- * sign never fails the call: it goes with its legacy header and its whole body, and the line says
- * why, never a key. A streamed call's body is never read: to a streamed route it is signed with a
- * stream marker, its envelope added beside the headers it was given and its body object sent as it came;
- * to any other route it goes exactly as given, counted `skipped` when its route is listed as unsigned
- * by design, which is a decision, not a failure, and `failed` (`stream-unlisted`) when it is not.
+ * dispatch stub from, so the envelope always names the script the call reaches. A call the signer
+ * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a
+ * streamed route it is signed with a stream marker, its envelope added beside the headers it was given
+ * and its body object sent as it came. To a route listed as unsigned by design it goes exactly as given,
+ * counted `skipped`; to any other route it is refused (`stream-unlisted`).
  *
  * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
- * once more, its line marked `resent`; the second answer stands. A streamed call is not: its body is spent.
+ * once more, its line marked `resent`. To a script just made it is sent again after each of
+ * `FAULT_RESEND_DELAYS_MS` too, until the script no longer is ({@link freshScriptUntil}); then the last
+ * answer stands. Any other answer is the call's, never resent. A streamed call is not resent: its body is spent.
  *
  * `on` is the scope the client is resolved for, which completes what a call leaves out ({@link platformCallScope}).
  */
 export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch, on?: ClientScope | null): typeof fetch {
-  const version = platformWireVersionOf(settings.version);
   const signer = wireSignerOf(settings);
   const streamSigner = wireStreamSignerOf(settings);
-  if (!signer && version === 1) return send;
+  if (!signer) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
-  const v2 = version === 2 ? { v: 2 } : {};
+  const { delaysMs: delays = FAULT_RESEND_DELAYS_MS, now = Date.now, sleep = sleepUnlessAborted } = settings.resend ?? {};
+  const freshUntil = freshScriptUntil(aud);
   const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
-    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, ...v2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
+    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
   const refuse = (reason: string): never => {
     log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason }));
     throw new PlatformWireVersionRefused(reason);
   };
-  // K-66's `(platform, call)` row: no caller, the actor `platform`. Version 1 names neither.
-  const claims: WireRequestClaims =
-    version === 2 ? { iss: 'platform', kind: 'call', aud, v: 2, actor: 'platform' } : { iss: 'platform', kind: 'call', aud };
+  // K-66's `(platform, call)` row: no caller, the actor `platform`.
+  const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, actor: 'platform' };
   /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
   const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>) => {
     if (!streamSigner) return refuse('unsigned');
@@ -311,10 +360,7 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
         ? ({ outcome: 'failed', reason: 'stream-meta' } as const)
         : await streamSigner(to, { ...claims, tenantId: bound.tenantId, scopeId: bound.scopeId }, { length: bound.length, header });
     count(result.outcome, result.outcome === 'failed' ? result.reason : undefined);
-    if (result.outcome === 'failed') {
-      if (version === 2) refuse(result.reason);
-      return send(input, init);
-    }
+    if (result.outcome === 'failed') return refuse(result.reason);
     for (const [name, value] of result.headers) headers.set(name, value);
     return send(input, { ...init, headers });
   };
@@ -323,19 +369,24 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
       const to = streamCallOf(input, init);
       if (to) return sendStream(input, init, to);
       if (listedStream(input, init)) count('skipped', 'stream');
-      else if (version === 2) refuse('stream-unlisted');
-      else count('failed', 'stream-unlisted');
+      else refuse('stream-unlisted');
       return send(input, init);
     }
-    if (!signer) return refuse('unsigned');
     const signedSend = async (resent: boolean) => {
       // Built from the caller's arguments each time: a body that is not a stream can be read again.
       const result = await signer(new Request(input, init), claims, (request, body) => platformCallScope(request, body, on));
       count(result.outcome, result.outcome === 'failed' ? result.reason : undefined, resent);
-      if (result.outcome === 'failed' && version === 2) refuse(result.reason);
+      if (result.outcome === 'failed') refuse(result.reason);
       return send(result.request);
     };
-    const answer = await signedSend(false);
-    return (await entryFault(answer)) ? signedSend(true) : answer;
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    let answer = await signedSend(false);
+    for (let resend = 0; await entryFault(answer); resend++) {
+      const wait = faultResendWait(resend, freshUntil, now(), delays);
+      if (wait === null) break;
+      if (wait > 0) await sleep(wait, signal);
+      answer = await signedSend(true);
+    }
+    return answer;
   }) as typeof fetch;
 }

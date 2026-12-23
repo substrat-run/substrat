@@ -96,6 +96,10 @@ export function deriveExpiryWarning(
  * `createdBy`, `scopes` and `revokedAt` are deliberately absent: the view has no
  * use for them, and a principal id is not something a health table should carry.
  * `.strict()` so the route's own test can refuse a widened row.
+ *
+ * `label` is null, as `externalAccountRef` and `lastError` are, only where the read comes from
+ * the lake (K-68 step 3f, B3): those three are what a tenant typed or a provider said, and the
+ * tenant objects never send them there.
  */
 export const connectionHealthEntry = z
   .object({
@@ -103,7 +107,7 @@ export const connectionHealthEntry = z
     tenantId,
     vertical: z.string().min(1),
     provider: connectionProvider,
-    label: z.string().min(1),
+    label: z.string().min(1).nullable(),
     externalAccountRef: z.string().nullable(),
     status: connectionStatus,
     health: connectionHealthState,
@@ -164,5 +168,13 @@ export interface ConnectionHealthPage {
   deadLettersSince: string;
   staleAfterDays: number;
   expiryWarningDays: number;
-  asOf: string;
+  /**
+   * When the rows were true. Read from the directory's copy (the default), the read's own time, which
+   * is also the time health is derived at. Read from the lake (`consistency: 'eventual'`), the newest
+   * time a tenant object's send was captured among the rows read, or null when the lake held none;
+   * health is still derived at the read's time.
+   */
+  asOf: string | null;
+  /** Present only where the rows come from the lake, each as its tenant object last sent it. */
+  consistency?: 'eventual';
 }

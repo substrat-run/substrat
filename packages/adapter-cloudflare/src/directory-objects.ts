@@ -51,6 +51,7 @@ import {
   applyRegistryTenantSummaryIn,
   listRegistryTenantsIn,
   REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_COLUMNS,
   type RegistryTenantPage,
   type RegistryTenantQuery,
   type RegistryTenantSummary,
@@ -60,6 +61,7 @@ import { applyMirrorBatch, MIRROR_TARGET_DDL, mirrorTargetStatus, type MirrorTar
 import type { MirrorApplyResult, MirrorBatch, MirrorClaimReport, MirrorSender } from './directory-mirror.js';
 import { CLAIMING_TABLES, MIRROR_CLAIMS_DDL, mirrorClaimWork, recordMirrorClaims, settleMirrorReleaseIn, type MirrorClaimWork, type MirrorRelease } from './directory-mirror-claims.js';
 import { switchSqlOver } from './scope-do.js';
+import { retireTenantIn, type TenantClaimsPort, type TenantRetired } from './directory-tenant-claims.js';
 import { compareMirrorRange, type MirrorCompareRequest, type MirrorCompareResult } from './directory-mirror-verify.js';
 import { computeRouteReadModelEntry, readRouteSourceOfTenant, VERSION_POLICY_SQL, type RouteSourceRead } from './route-read-model-publisher.js';
 import { stampFirstWrite } from './directory-mirror-apply.js';
@@ -145,6 +147,28 @@ import {
   type DirectoryObjectRewindInput,
   type DirectoryObjectRewound,
 } from './directory-object-rewind.js';
+import {
+  armInstallProjection,
+  clearInstallProjectionDue,
+  ensureInstallProjection,
+  forceInstallProjectionIn,
+  installProjectionConfigOf,
+  readInstallProjectionState,
+  requestInstallProjectionIn,
+  runInstallProjection,
+  type InstallProjectionConfig,
+  type InstallProjectionOutcome,
+  type InstallProjectionState,
+} from './app-install-index.js';
+import {
+  armConnectionsLake,
+  clearConnectionsLakeDue,
+  connectionsLakeConfigOf,
+  ensureConnectionsLake,
+  runConnectionsLake,
+  type ConnectionsLakeConfig,
+  type ConnectionsLakeOutcome,
+} from './directory-connections-lake.js';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -182,12 +206,18 @@ abstract class DirectoryObjectBase extends DurableObject {
   private readonly exportConfig: DirectoryObjectExportConfig | null;
   /** K-68: a tenant object's projection of its summary into the registry, or null where it is off. */
   private readonly summaryConfig: DirectorySummaryConfig | null;
+  /** K-68 step 3f, part B: a tenant object's projection of its installs into each app's index, or null where it is off. */
+  private readonly installConfig: InstallProjectionConfig | null;
+  /** K-68 step 3f, part B3: a tenant object's send of its connections to the lake, or null where it is off. */
+  private readonly connectionsLakeConfig: ConnectionsLakeConfig | null;
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
     this.sql = ctx.storage.sql;
     this.exportConfig = directoryObjectExportConfigOf(env);
     this.summaryConfig = kind === 'tenant' ? directorySummaryConfigOf(env, registrySummarySender(env)) : null;
+    this.installConfig = kind === 'tenant' ? installProjectionConfigOf(env) : null;
+    this.connectionsLakeConfig = kind === 'tenant' ? connectionsLakeConfigOf(env) : null;
     this.kernelSql = switchSqlOver(this.sql);
     this.placed = new Set(Object.entries(DIRECTORY_PLACEMENT).filter(([, p]) => p.to === kind || p.to === 'both').map(([t]) => t));
     // Every statement is `IF NOT EXISTS` and every column tolerated, so a construction after the
@@ -211,10 +241,15 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (kind !== 'tenant') for (const [table, column] of CUTOVER_REGISTRY_COLUMNS) addColumn(this.sql, table, column);
       // K-68: the staff team list, one summary row per tenant, projected by each tenant object.
       if (kind !== 'tenant') for (const stmt of REGISTRY_TENANTS_DDL) this.sql.exec(stmt);
+      if (kind !== 'tenant') for (const [table, column] of REGISTRY_TENANTS_COLUMNS) addColumn(this.sql, table, column);
       // D-78: the export's state row and the triggers that count changes, only where it is on.
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
       // K-68: the projection's state row and the triggers that count changes to what the summary carries.
       if (this.summaryConfig) ensureDirectorySummaryProjection(this.sql);
+      // K-68 step 3f, part B: the same for the installs each app's index lists.
+      if (this.installConfig) ensureInstallProjection(this.sql);
+      // K-68 step 3f, part B3: the connections changed since they were last sent to the lake.
+      if (this.connectionsLakeConfig) ensureConnectionsLake(this.sql);
     });
     if (!directoryObjectBookmarksOn(env)) {
       build(null);
@@ -232,7 +267,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   private schemaStatements(): unknown {
     return [
       directoryObjectSchema(this.kind), DIRECTORY_SELF_DDL, MIRROR_TARGET_DDL,
-      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS, REGISTRY_TENANTS_DDL],
+      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS, REGISTRY_TENANTS_DDL, REGISTRY_TENANTS_COLUMNS],
     ];
   }
 
@@ -271,23 +306,27 @@ abstract class DirectoryObjectBase extends DurableObject {
    */
   protected tx<T>(fn: () => T): T {
     const result = this.ctx.storage.transactionSync(fn);
-    if (this.exportConfig && this.exportsHere()) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
-    if (this.summaryConfig && this.projectsHere()) {
-      armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
-      // One alarm for both jobs: the earlier due time wins over the one the export just set.
-      armDirectoryObjectAlarm(this.ctx.storage);
-    }
+    if (this.exportConfig && this.exportsHere(this.exportConfig)) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
+    const projects = (this.summaryConfig !== null || this.installConfig !== null || this.connectionsLakeConfig !== null) && this.projectsHere();
+    if (this.summaryConfig && projects) armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
+    if (this.installConfig && projects) armInstallProjection(this.sql, this.installConfig, Date.now());
+    if (this.connectionsLakeConfig && projects) armConnectionsLake(this.sql, this.connectionsLakeConfig, Date.now());
+    // One alarm for every job: the earliest due time wins over the one the export just set.
+    if (projects) armDirectoryObjectAlarm(this.ctx.storage);
     return result;
   }
 
-  /** Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, so it is read once. */
+  /**
+   * Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, and neither
+   * does the deployment's configuration within an isolate, so it is read once.
+   */
   private exportsFromHere: boolean | null = null;
-  private exportsHere(): boolean {
+  private exportsHere(config: DirectoryObjectExportConfig): boolean {
     if (this.exportsFromHere !== null) return this.exportsFromHere;
     const id = this.exportIdentity();
     // An unbound tenant object answers false without caching: the write that binds it decides.
     if (id.kind === 'tenant' && id.tenantId === null) return false;
-    return (this.exportsFromHere = exportsFrom(id));
+    return (this.exportsFromHere = exportsFrom(id, config));
   }
 
   /** K-68: once bound, whether this tenant object projects its summary into the registry (`projectsFrom`). */
@@ -310,6 +349,10 @@ abstract class DirectoryObjectBase extends DurableObject {
     if (this.kind === 'tenant') {
       if (!this.summaryConfig) clearDirectorySummaryDue(this.sql);
       else await this.runSummaryProjection(this.summaryConfig);
+      if (!this.installConfig) clearInstallProjectionDue(this.sql);
+      else await this.runInstallProjection(this.installConfig);
+      if (!this.connectionsLakeConfig) clearConnectionsLakeDue(this.sql);
+      else await this.runConnectionsLake(this.connectionsLakeConfig);
     }
     armDirectoryObjectAlarm(this.ctx.storage);
   }
@@ -318,6 +361,52 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected runSummaryProjection(config: DirectorySummaryConfig): Promise<DirectorySummaryOutcome> {
     const id = this.exportIdentity();
     return runDirectorySummaryProjection(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68 step 3f, part B: send this tenant's installs to each app's index whose rows changed, if owed. */
+  protected runInstallProjection(config: InstallProjectionConfig): Promise<InstallProjectionOutcome> {
+    const id = this.exportIdentity();
+    return runInstallProjection(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68 step 3f, part B3: send this tenant's changed connections to the lake, if owed. */
+  protected runConnectionsLake(config: ConnectionsLakeConfig): Promise<ConnectionsLakeOutcome> {
+    const id = this.exportIdentity();
+    return runConnectionsLake(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68 step 3f, part B: what this tenant object knows of its install projections, or null where never on. Reads only. */
+  installProjectionStatus(): InstallProjectionState | null {
+    return readInstallProjectionState(this.sql);
+  }
+
+  /**
+   * K-68 step 3f, part B: make this tenant object's installs due if it never projected them, the backfill
+   * of the apps' indexes for a tenant at rest since the switch (`requestInstallProjections` on the
+   * directory). Writes nothing but the due time; idempotent.
+   */
+  requestInstallProjection(): { outcome: DirectorySummaryRequestOutcome } {
+    if (!this.installConfig) return { outcome: 'off' };
+    if (!this.projectsHere()) return { outcome: 'not-projecting' };
+    const outcome = requestInstallProjectionIn(this.sql, this.installConfig, Date.now());
+    armDirectoryObjectAlarm(this.ctx.storage);
+    return { outcome };
+  }
+
+  /**
+   * K-68 step 3f, part B: after a rewind or a restore (D-78), send every app again: those this object
+   * knows of and `apps`, the ones it had sent before (`forceInstallProjectionIn`). `notSession` is the
+   * instance that answered the rewind: still running it, the restore has not landed, and this answers
+   * `restarting` and changes nothing, for the directory to ask again.
+   */
+  reprojectInstalls(apps: readonly string[], notSession?: string): { outcome: DirectorySummaryRequestOutcome | 'restarting' } {
+    // Off answers first: a deployment that never projects has nothing to wait a restart for.
+    if (!this.installConfig) return { outcome: 'off' };
+    if (notSession !== undefined && notSession === this.session) return { outcome: 'restarting' };
+    if (!this.projectsHere()) return { outcome: 'not-projecting' };
+    this.ctx.storage.transactionSync(() => forceInstallProjectionIn(this.sql, apps, Date.now()));
+    armDirectoryObjectAlarm(this.ctx.storage);
+    return { outcome: 'due' };
   }
 
   /** K-68: what this tenant object knows of its summaries, or null where the projection was never on. Reads only. */
@@ -476,6 +565,14 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 
   /**
+   * K-68 step 3f, part B2 (`DIRECTORY_TENANT_CLAIMS=registry`): a tenant's removal, decided here before the
+   * directory empties its rows. Tombstones its id and releases its slug in one transaction.
+   */
+  retireTenantClaims(input: { tenantId: string; slug: string }): TenantRetired {
+    return this.tx(() => retireTenantIn(this.kernelSql, { ...input, nowMs: Date.now() }));
+  }
+
+  /**
    * K-68: take one tenant's summary for the staff team list, as its directory object sends it. An older
    * or repeated one changes nothing (`applyRegistryTenantSummaryIn`).
    */
@@ -541,13 +638,14 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     super(ctx, env, 'tenant');
   }
 
-  /** D-78: where this object's exports are read from, or null where no bucket is bound. */
-  private readonly exportReader: ExportReader | null = directoryObjectExportReaderOf(this.env);
+  /** D-78: where this object's exports are read from (its jurisdiction's bucket), or null where none is bound. */
+  private readonly exportReader = (jurisdiction: Jurisdiction): ExportReader | null => directoryObjectExportReaderOf(this.env, jurisdiction);
 
   /** D-78: this tenant's exports in the account, newest first. Reads only. */
   async exports(owner: string, jurisdiction: Jurisdiction, tenantId: string): Promise<string[]> {
     this.assertOwner(owner, jurisdiction, false);
-    return this.exportReader ? listTenantExports(this.exportReader, tenantId, jurisdiction) : [];
+    const reader = this.exportReader(jurisdiction);
+    return reader ? listTenantExports(reader, tenantId, jurisdiction) : [];
   }
 
   /**
@@ -559,8 +657,9 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     owner: string, jurisdiction: Jurisdiction, tenantId: string, input: DirectoryObjectRestoreInput & { owedAbove: number; erased: readonly ErasedSubject[] },
   ): Promise<DirectoryObjectRestored> {
     this.assertOwner(owner, jurisdiction, false);
-    if (!this.exportReader) throw new Error(`${DIRECTORY_OBJECT_RESTORE_REFUSED}no bucket with exports is bound`);
-    const body = await readTenantExport(this.exportReader, tenantId, jurisdiction, input.key);
+    const reader = this.exportReader(jurisdiction);
+    if (!reader) throw new Error(`${DIRECTORY_OBJECT_RESTORE_REFUSED}no bucket with exports is bound${jurisdiction === 'global' ? '' : ` for jurisdiction ${jurisdiction}`}`);
+    const body = await readTenantExport(reader, tenantId, jurisdiction, input.key);
     const undo = await currentBookmark(this.ctx.storage);
     const loaded = this.tx(() => {
       this.assertOwner(owner, jurisdiction, true);
@@ -809,6 +908,23 @@ const isNamespace = (value: unknown): value is DurableObjectNamespace =>
  * tenant object projects; a hostname's tenant is the registry's own claim, live only (confirmed, or
  * leased and not run out): a released name, or a lease that ran out, answers null.
  */
+/**
+ * K-68 step 3f, part B2: the registry as the directory asks it to decide a tenant's creation and removal
+ * (`directory-tenant-claims.ts`), over the deployment's `DIRECTORY_REGISTRY`, or null where it binds none.
+ */
+export function durableTenantClaims(env: unknown): TenantClaimsPort | null {
+  const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
+  if (!isNamespace(registry)) return null;
+  const stub = registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>);
+  return {
+    claim: async (input) => (await stub.claim(input)) as ClaimOutcome,
+    confirmClaim: async (input) => (await stub.confirmClaim(input)) as ConfirmOutcome,
+    releaseClaim: async (input) => stub.releaseClaim(input),
+    retireTenant: async (input) => (await stub.retireTenantClaims(input)) as TenantRetired,
+    tenantRetired: async (tenantId) => (await stub.readClaim('tenant-id', tenantId))?.state === 'tombstone',
+  };
+}
+
 export function durableRegistryReads(env: unknown): {
   listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
   hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;

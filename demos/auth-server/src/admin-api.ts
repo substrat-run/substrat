@@ -1,6 +1,8 @@
+import type { EndedHere } from './app-logouts.js';
+import { localPeople, type People } from './people.js';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { substratError } from '@substrat-run/contracts';
+import { isEgressAddressLiteral, matchesOutboundHost, outboundHost, platformEgressDeny, substratError } from '@substrat-run/contracts';
 import { problemResponse, refuseStatus } from '@substrat-run/vertical-host';
 import { z } from 'zod';
 import type { SqlExec } from './introspect.js';
@@ -22,7 +24,7 @@ import {
   machineScopesValue,
   putDeliveredConfig,
 } from './settings.js';
-import { PASSWORD_METHOD, assertSignInPolicy, isReservedMethodId, sanitizeSignInPolicy } from './sign-in-policy.js';
+import { BANKID_METHOD, PASSWORD_METHOD, assertSignInPolicy, clientsLosingSignIn, hasSignInMethod, isReservedMethodId, policyOfRow, sanitizeSignInPolicy } from './sign-in-policy.js';
 import { databaseConnectionSettings, putDatabaseConnection } from './database-connection.js';
 import {
   CONSOLE_CLIENT_ID,
@@ -78,7 +80,7 @@ import { SIGN_IN_LOG_RETENTION, countSignInsByWindow, readSignInLog, signInLogCu
 import { importBody, importUsers, wallClock } from './user-import.js';
 import { platformOwnerOf } from './resources.js';
 import { log, servedVersion } from './log.js';
-import { adminEraseUser } from './user-erasure.js';
+import { adminErasePerson, adminEraseUser } from './user-erasure.js';
 import { isPausedClient } from './managed-clients.js';
 
 /**
@@ -136,9 +138,14 @@ export interface OAuthClientAdminApi {
   adminUpdateOAuthClient(input: { headers: Headers; body: Record<string, unknown> }): Promise<unknown>;
 }
 
+/** The refusal of what is not built for an issuer whose people are in partitions (K-71): it writes this object's SQLite alone. */
+const NOT_ACROSS_PARTITIONS = 'not available on an issuer whose people are in partitions';
+
 export interface AdminApiDeps {
   /** This issuer's SQLite. */
   sql: SqlExec;
+  /** Where a person's rows are (K-71); the issuer's own SQLite when absent. */
+  people?: People;
   /** Resolve the session behind a request's cookies, or null. */
   session(headers: Headers): Promise<SessionSubject | null>;
   /** The live merge of worker env + delivered per-instance config. */
@@ -179,6 +186,8 @@ export interface AdminApiDeps {
    * platform provisioned and can be asked from: claim a manual attempt, which the worker then makes.
    */
   socialRelayHeal?: { claim(): HealClaim | null };
+  /** Where an erasure or a merge notes whose apps to tell (`app-logouts.ts`). Absent: nobody is told. */
+  ended?: EndedHere;
   /**
    * The built SPA's `index.html`, which the page template's preview cuts its tags from
    * (`page-template.ts`). Absent where nothing is built (the node dev server serves the app
@@ -189,7 +198,7 @@ export interface AdminApiDeps {
 
 const CLIENT_COLUMNS = `client_id, name, icon, metadata, redirect_uris, disabled, skip_consent,
   token_endpoint_auth_method, application_type, user_id, client_secret, created_at, scopes,
-  enable_end_session, post_logout_redirect_uris, grant_types, client_credentials_scopes`;
+  enable_end_session, post_logout_redirect_uris, backchannel_logout_uri, grant_types, client_credentials_scopes`;
 
 interface ClientRow {
   grant_types: string | null;
@@ -209,6 +218,7 @@ interface ClientRow {
   scopes: string | null;
   enable_end_session: number | null;
   post_logout_redirect_uris: string | null;
+  backchannel_logout_uri: string | null;
 }
 
 /** `string[]`/`json` columns are TEXT here — SQLite is not a JSON provider for the adapter. */
@@ -241,14 +251,16 @@ function readClientRow(sql: SqlExec, clientId: string): ClientRow | undefined {
     .toArray()[0] as unknown as ClientRow | undefined;
 }
 
-function readClient(sql: SqlExec, clientId: string): WireClient {
+function readClient(sql: SqlExec, clientId: string, offered: OfferedProviders): WireClient {
   const row = readClientRow(sql, clientId);
   if (!row) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
-  return toWireClient(row);
+  return toWireClient(row, offered);
 }
 
+type OfferedProviders = readonly { id: string; label: string }[];
+
 /** One row, in the RFC 7591-shaped object `schemaToOAuth` emits, minus anything secret. */
-function toWireClient(row: ClientRow) {
+function toWireClient(row: ClientRow, offered: OfferedProviders) {
   return {
     client_id: row.client_id,
     client_name: row.name ?? undefined,
@@ -273,6 +285,8 @@ function toWireClient(row: ClientRow) {
      */
     enable_end_session: Boolean(row.enable_end_session),
     post_logout_redirect_uris: jsonColumn<string[]>(row.post_logout_redirect_uris, []),
+    /** Where this issuer posts a logout token when a session signed in from here ends. */
+    backchannel_logout_uri: row.backchannel_logout_uri ?? undefined,
     /** Whether a secret exists — never the secret, which is stored hashed. */
     client_secret_set: Boolean(row.client_secret),
     /**
@@ -282,6 +296,12 @@ function toWireClient(row: ClientRow) {
      * hardcoded id in the browser would put the same fact in two places.
      */
     builtin: isConsoleClient(row.client_id),
+    /**
+     * Nobody can sign in to this application: its policy accepts no method this issuer offers
+     * now. The delete and switch-off doors below refuse to cause it; a policy may still be
+     * written into it, and the platform switching a relay provider off can still cause it.
+     */
+    no_sign_in_method: !hasSignInMethod(policyOfRow(row), offered),
   };
 }
 
@@ -309,42 +329,6 @@ async function pluginCall(fn: () => Promise<unknown>): Promise<unknown> {
 /** SQLite's own clock, in the epoch-ms Better Auth stores dates as. */
 const NOW_MS = "cast(unixepoch('subsecond') * 1000 as integer)";
 
-/**
- * Whether an `account` row is actually a way in — as a PREDICATE over the hash, never the hash.
- * The answer the screen and the unlink guard both need is "is there a password", and selecting
- * the column to work it out would put a bcrypt hash in a variable one careless `c.json(row)`
- * away from the wire.
- *
- * Only a `credential` row can be false today: an upstream row exists because somebody completed
- * a round trip with that provider. Deliberately NOT narrowed further to the providers this
- * issuer currently offers — disabling a provider leaves its `account` rows alone on purpose
- * (see the provider delete above), and re-enabling it restores those sign-ins, so treating a
- * disabled provider's row as "not a way in" would turn a reversible state into a permitted,
- * irreversible unlink.
- */
-const METHOD_IS_USABLE = "(provider_id <> 'credential' OR (password IS NOT NULL AND password <> ''))";
-
-interface SignInMethodRow {
-  id: string;
-  provider_id: string;
-  account_id: string;
-  created_at: number | null;
-  usable: number;
-}
-
-/**
- * One person's `account` rows, in the shape both the read and the unlink need. One reader, so
- * the screen's idea of "this cannot be removed" and the server's refusal cannot drift apart.
- */
-function readSignInMethods(sql: SqlExec, userId: string): SignInMethodRow[] {
-  return sql
-    .exec(
-      `SELECT id, provider_id, account_id, created_at, ${METHOD_IS_USABLE} AS usable
-         FROM account WHERE user_id = ? ORDER BY created_at ASC`,
-      userId,
-    )
-    .toArray() as unknown as SignInMethodRow[];
-}
 
 /**
  * Refuse a client write whose `signIn` policy is not one (`src/sign-in-policy.ts`).
@@ -400,6 +384,7 @@ const relyingPartyCreate = clientCreateBase
     skip_consent: z.boolean().optional(),
     enable_end_session: z.boolean().optional(),
     post_logout_redirect_uris: z.array(z.string().min(1)).optional(),
+    backchannel_logout_uri: z.string().min(1).optional(),
     token_endpoint_auth_method: z.enum(['client_secret_basic', 'client_secret_post', 'none']).optional(),
   })
   .strict();
@@ -466,6 +451,8 @@ const clientPatch = z
      * operator withdraws a target that has moved.
      */
     post_logout_redirect_uris: z.array(z.string().min(1)),
+    /** `null` clears it: this client is then told nothing by the plugin's own sender. */
+    backchannel_logout_uri: z.string().min(1).nullable(),
   })
   .partial();
 
@@ -546,6 +533,30 @@ function assertIssuerUrl(value: string): void {
   }
 }
 
+/**
+ * Where this issuer itself posts a logout token. The plugin holds the same rule at registration, and
+ * an edit does not pass through it: https, a public DNS name, no credentials and no fragment. The
+ * request leaves from this server, so an address inside a network is refused too. The value is not
+ * echoed back: it may carry a password.
+ */
+function assertBackchannelLogoutUri(value: string): void {
+  const refuse = (why: string): never => {
+    throw new HTTPException(400, { message: `backchannel_logout_uri ${why}` });
+  };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return refuse('must be an absolute URL');
+  }
+  if (value.includes('#')) refuse('must not carry a fragment');
+  if (url.protocol !== 'https:') refuse('must use https');
+  if (url.username || url.password) refuse('must not carry credentials');
+  if (isEgressAddressLiteral(url.hostname) || matchesOutboundHost(url.hostname, platformEgressDeny([])) || !outboundHost.safeParse(url.hostname).success) {
+    refuse('must name a public host');
+  }
+}
+
 const HTML_ESCAPE: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"]/g, (ch) => HTML_ESCAPE[ch]!);
@@ -563,6 +574,7 @@ function parsedBody<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export function createAdminApi(deps: AdminApiDeps): Hono {
   const app = new Hono();
+  const people = deps.people ?? localPeople(deps.sql);
 
   /** The gate. Identical to the dashboard's own: a Better Auth session holding `admin`. */
   app.use('*', async (c, next) => {
@@ -754,6 +766,29 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * asked for: it is a live credential this issuer presents to the upstream, so `clientSecretSet`
    * is the only thing said about it, exactly as `client_secret_set` is for a relying party.
    */
+  /**
+   * Refuse to take a sign-in method away from an application that has no other one. Called
+   * synchronously right before the write, so what it judged is what is written.
+   *
+   * Only applications that have a way in NOW and would lose it are counted, so one that is
+   * already shut out never blocks the change that repairs it. Swapping one provider for
+   * another works in the order the message gives: the new one on, the applications given it,
+   * then the old one off. An application that is itself off is not counted either, which is
+   * what leaves a way to drop a provider at once.
+   */
+  const assertNobodyLockedOut = (providerId: string, verb: string) => {
+    const offered = deps.offeredProviders();
+    const losing = clientsLosingSignIn(deps.sql, offered, offered.filter((p) => p.id !== providerId));
+    if (!losing.length) return;
+    const named = losing.slice(0, 5).map((client) => `'${client.name}'`).join(', ');
+    throw new HTTPException(409, {
+      message:
+        `'${providerId}' cannot be ${verb}: nobody could sign in to ${named}` +
+        `${losing.length > 5 ? ` and ${losing.length - 5} more` : ''} without it. ` +
+        'Give them another sign-in method first (or turn those applications off), then try again',
+    });
+  };
+
   app.get('/providers', (c) =>
     c.json({
       catalogue: PROVIDER_CATALOGUE,
@@ -804,6 +839,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     // without a word. The operator's three decisions are the whole of what a save changes.
     const platformRow = readProvider(deps.sql, providerId);
     if (platformRow && isPlatformRow(platformRow, relayClientId(deps.sql))) {
+      if (input.disabled) assertNobodyLockedOut(providerId, 'switched off');
       upsertProvider(
         deps.sql,
         providerId,
@@ -897,6 +933,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         endpoints = JSON.parse(existing.endpoints) as ProviderEndpoints;
       }
     }
+    if (input.disabled) assertNobodyLockedOut(providerId, 'switched off');
     upsertProvider(deps.sql, providerId, { ...input, endpoints }, existing);
     return c.json(toWireProvider(readProvider(deps.sql, providerId)!), existing ? 200 : 201);
   });
@@ -918,6 +955,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     if (isPlatformRow(row, relayClientId(deps.sql))) {
       throw new HTTPException(409, { message: `'${providerId}' is provided by the platform — switch it off instead of removing it` });
     }
+    assertNobodyLockedOut(providerId, 'removed');
     deleteProvider(deps.sql, providerId);
     return c.json({ deleted: providerId });
   });
@@ -965,6 +1003,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     if (!input.clientCert && !existing) {
       throw new HTTPException(400, { message: 'a client certificate and key are required to enable BankID' });
     }
+    if (input.disabled) assertNobodyLockedOut(BANKID_METHOD, 'switched off');
     let saved = putBankIdConfig(deps.sql, input, existing);
     // A changed connection — certificate, key, root or environment — is tested as it is saved:
     // the answer shows on the page now rather than at the first person's sign-in, and through
@@ -982,6 +1021,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
 
   app.delete('/bankid', (c) => {
     if (!readBankIdConfig(deps.sql)) throw new HTTPException(404, { message: 'BankID is not configured' });
+    assertNobodyLockedOut(BANKID_METHOD, 'removed');
     deleteBankIdConfig(deps.sql);
     return c.json({ deleted: 'bankid' });
   });
@@ -1057,7 +1097,8 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     const rows = deps.sql
       .exec(`SELECT ${CLIENT_COLUMNS} FROM oauth_client ORDER BY created_at DESC`)
       .toArray() as unknown as ClientRow[];
-    return c.json({ clients: rows.map(toWireClient) });
+    const offered = deps.offeredProviders();
+    return c.json({ clients: rows.map((row) => toWireClient(row, offered)) });
   });
 
   /**
@@ -1142,7 +1183,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     }
     if (machine) {
       // Each of these is a sign-in's, and a machine client has no sign-in to configure.
-      const refused = (['redirect_uris', 'post_logout_redirect_uris', 'enable_end_session', 'skip_consent'] as const).filter(
+      const refused = (['redirect_uris', 'post_logout_redirect_uris', 'backchannel_logout_uri', 'enable_end_session', 'skip_consent'] as const).filter(
         (key) => patch[key] !== undefined,
       );
       if (refused.length) {
@@ -1219,13 +1260,17 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     } else if (patch.application_type !== undefined) {
       assertList(jsonColumn<string[]>(exists.post_logout_redirect_uris, []));
     }
+    if (patch.backchannel_logout_uri !== undefined) {
+      if (patch.backchannel_logout_uri !== null) assertBackchannelLogoutUri(patch.backchannel_logout_uri);
+      set('backchannel_logout_uri', patch.backchannel_logout_uri);
+    }
     if (!sets.length) throw new HTTPException(400, { message: 'nothing to change' });
     deps.sql.exec(
       `UPDATE oauth_client SET ${sets.join(', ')}, updated_at = ${NOW_MS} WHERE client_id = ?`,
       ...values,
       clientId,
     );
-    return c.json(readClient(deps.sql, clientId));
+    return c.json(readClient(deps.sql, clientId, deps.offeredProviders()));
   });
 
   /**
@@ -1239,7 +1284,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * the right revocation — `userinfo` authenticates a bearer token against its own row, so a
    * token outliving its client would keep reading user data.
    */
-  app.delete('/clients/:clientId', (c) => {
+  app.delete('/clients/:clientId', async (c) => {
     const clientId = c.req.param('clientId');
     if (!readClientRow(deps.sql, clientId)) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
     /**
@@ -1253,6 +1298,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         message: `'${CONSOLE_CLIENT_ID}' is the ${CONSOLE_CLIENT_NAME.toLowerCase()}, not a registered application — disable it instead, which restores this issuer's plain sign-in screen`,
       });
     }
+    // What its people hold of it first, wherever each is (K-71), so a forget that throws leaves
+    // the client here and a retry reaches it again (`forgetThenRemove`); on one object this is
+    // the delete below, done early.
+    await people.everywhere('forgetClient', clientId);
     for (const table of ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent']) {
       deps.sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
     }
@@ -1277,13 +1326,13 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * because the screen has to be able to say "this account has a password" — the fact, never
    * the hash — and `usable` is that fact, in the one shape a browser can be told it.
    */
-  app.get('/users/:userId/sign-in-methods', (c) => {
+  app.get('/users/:userId/sign-in-methods', async (c) => {
     const userId = c.req.param('userId');
-    const user = deps.sql.exec('SELECT id FROM user WHERE id = ?', userId).toArray();
+    const found = await people.ofUser(userId, 'signInMethods', userId);
     // 404 rather than an empty list: "no such person" and "a person with no way in" are
     // different answers, and the second one is a real state an operator has to be able to see.
-    if (user.length === 0) throw new HTTPException(404, { message: `unknown user '${userId}'` });
-    const rows = readSignInMethods(deps.sql, userId);
+    if (!found?.exists) throw new HTTPException(404, { message: `unknown user '${userId}'` });
+    const { rows } = found;
     return c.json({
       methods: rows.map((row) => ({
         id: row.id,
@@ -1320,26 +1369,25 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * time; ending what they are in the middle of is `revoke-user-sessions`, a separate verb an
    * operator may or may not mean — and doing both from one button would take the choice away.
    */
-  app.delete('/users/:userId/sign-in-methods/:accountId', (c) => {
+  app.delete('/users/:userId/sign-in-methods/:accountId', async (c) => {
     const userId = c.req.param('userId');
     const accountId = c.req.param('accountId');
-    const rows = readSignInMethods(deps.sql, userId);
-    // Same distinction the read makes: an unknown person and a person with nothing to remove
-    // are different answers, and only the first is a 404 on the user.
-    if (rows.length === 0) {
-      const user = deps.sql.exec('SELECT id FROM user WHERE id = ?', userId).toArray();
-      if (user.length === 0) throw new HTTPException(404, { message: `unknown user '${userId}'` });
-    }
-    const target = rows.find((row) => row.id === accountId);
-    if (!target) throw new HTTPException(404, { message: `'${userId}' has no sign-in method '${accountId}'` });
-    const othersUsable = rows.some((row) => row.id !== accountId && Boolean(row.usable));
-    if (Boolean(target.usable) && !othersUsable) {
+    // The guard runs inside the operation, where the person is, so it and the delete are one
+    // step there (`removeSignInMethod`); an id carrying no partition is nobody, as on the read.
+    const outcome = (await people.ofUser(userId, 'removeSignInMethod', userId, accountId)) ?? { refused: 'no-user' as const };
+    if ('refused' in outcome) {
+      // Same distinction the read makes: an unknown person and a person with nothing to remove
+      // are different answers, and only the first is a 404 on the user.
+      if (outcome.refused === 'no-user') throw new HTTPException(404, { message: `unknown user '${userId}'` });
+      if (outcome.refused === 'not-theirs') throw new HTTPException(404, { message: `'${userId}' has no sign-in method '${accountId}'` });
       throw new HTTPException(409, {
         message:
           'this is their only way to sign in — set a password or connect another provider first, or remove the account itself',
       });
     }
-    deps.sql.exec('DELETE FROM account WHERE id = ? AND user_id = ?', accountId, userId);
+    const { removed } = outcome;
+    // On a partitioned issuer the account was reachable by its provider through a claim (K-71).
+    await people.release('provider-account', `${removed.provider_id}:${removed.account_id}`, userId);
     return c.json({ removed: accountId });
   });
 
@@ -1353,8 +1401,11 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.post('/users/:userId/merge', async (c) => {
     const parsed = z.object({ from: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HTTPException(400, { message: 'body must be { from: <user id> }' });
+    if (!people.inOneObject) throw new HTTPException(409, { message: NOT_ACROSS_PARTITIONS });
+    const clients = await deps.ended?.clientsOf(parsed.data.from);
     const outcome = deps.transaction(() => adminMergeAccounts(deps.sql, c.req.param('userId'), parsed.data.from, wallClock()));
     if ('refused' in outcome) throw new HTTPException(outcome.refused === 'unknown user' ? 404 : 409, { message: outcome.refused });
+    await deps.ended?.personEnded(parsed.data.from, clients);
     return c.json({ merged: parsed.data.from, into: outcome.survivor });
   });
 
@@ -1368,8 +1419,15 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.delete('/users/:userId', async (c) => {
     const actor = (await deps.session(c.req.raw.headers))!;
     const userId = c.req.param('userId');
-    const outcome = deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub));
+    const clients = await deps.ended?.clientsOf(userId);
+    const erased = async () => { await deps.ended?.personEnded(userId, clients); };
+    // One transaction on an issuer that is one object; where its people are in partitions, the
+    // same steps where each row is (`erasePerson`).
+    const outcome = people.inOneObject
+      ? deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub))
+      : await adminErasePerson({ sql: deps.sql, transaction: deps.transaction }, people, userId, actor.sub, erased);
     if ('refused' in outcome) throw new HTTPException(outcome.status, { message: outcome.refused });
+    if (people.inOneObject) await erased();
     log.info('user deleted', { userId, by: actor.sub });
     return c.json({ deleted: userId });
   });
@@ -1381,6 +1439,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    */
   app.post('/users/import', async (c) => {
     const body = parsedBody(importBody, await c.req.json().catch(() => null));
+    if (!people.inOneObject) throw new HTTPException(409, { message: NOT_ACROSS_PARTITIONS });
     return c.json(importUsers(deps.sql, body, (fn) => deps.transaction(fn)));
   });
 

@@ -24,6 +24,11 @@ export type PromoteRefusal = {
   readonly review: string | null;
   /** What the CLI printed, from the refusal on. */
   readonly text: string;
+  /**
+   * The review came from a CLI that works its answer out from the diffs it can show, and so says
+   * nothing needs acknowledging of a version that adds a Durable Object class.
+   */
+  readonly mayMissChanges?: true;
 };
 
 const SEPARATORS = new Set(['&&', '||', ';', '|', '\n']);
@@ -240,6 +245,7 @@ export function waitingPromoteIn(stdout: string): PromoteRefusal | undefined {
     needs?: unknown
     review?: unknown
     text?: unknown
+    classes?: unknown
   }
   if (typeof v.slug !== 'string' || typeof v.incoming?.versionId !== 'string' || typeof v.text !== 'string') return undefined
   if (!v.serving || v.serving.versionId === v.incoming.versionId) return undefined
@@ -250,6 +256,8 @@ export function waitingPromoteIn(stdout: string): PromoteRefusal | undefined {
     acks: v.needs as string[],
     review: typeof v.review === 'string' ? v.review : null,
     text: v.text,
+    // A CLI that judges as the promote does always prints `classes`, null when it is not known.
+    ...(v.classes === undefined ? { mayMissChanges: true as const } : {}),
   }
 }
 

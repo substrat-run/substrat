@@ -85,7 +85,7 @@
  * of a vertical (`provision-sibling`), and any intent but mail and `provision-child`.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo, Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -104,6 +104,7 @@ import {
   SEED_WORLD_PATH,
   SEND_EMAIL_KIND,
   SHARED_ISSUER_CONFIG_KEY,
+  SIGN_IN_UNAVAILABLE_DETAIL,
   outboxMailFileName,
   outboxMailOf,
   outboxMailSettlement,
@@ -129,11 +130,13 @@ import {
   type EmittedAppContracts,
   type TenantId,
   foldDependencies,
+  peopleDeclaration,
+  usedWithOf,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, deriveRegistry, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
-import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
-import { bundleScopeFacet } from './scope-facet.js';
+import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesRoutesFacet, servesScopesSupervised } from './entry.js';
+import { bundleRoutesFacet, bundleScopeFacet } from './scope-facet.js';
 import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
 import { localPeerRouter } from './serve-peers.js';
 import { ANY_OUTBOUND_ENV } from './dev-env.js';
@@ -142,6 +145,9 @@ import type { LocalOutbound } from './local-egress.js';
 
 /** The Worker Loader binding a supervised entry loads its scope facet through (`ScopeSupervisorEnv`). */
 export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
+
+/** The var a routes-facet entry reads its routes' bundle from in a local run (`routesFacetCodeFrom`, 25d A). */
+export const ROUTES_FACET_VAR = 'ROUTES_FACET';
 
 /** The var a supervised entry reads its facet bundle from, as text (`scopeFacetCodeFrom`). */
 export const SCOPE_FACET_VAR = 'SCOPE_FACET';
@@ -161,8 +167,10 @@ export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
 
 /** The sign-in door a browser starts at (`oidcRpAuthProvider`), asked to tell which node answers. */
 const LOGIN_PATH = '/api/auth/login';
-/** How `@substrat-run/vertical-auth` refuses on an instance no sign-in was delivered to. */
-const UNCONFIGURED_SIGN_IN = /no sign-in configured|no identity provider configured/;
+/** How an instance no sign-in was delivered to refuses, by a project's pinned `@substrat-run/vertical-host`: since #3462, and before it. */
+const UNCONFIGURED_SIGN_IN = [SIGN_IN_UNAVAILABLE_DETAIL, 'no sign-in configured', 'no identity provider configured'];
+/** An issuer an app accepts. One it refuses is answered as an unconfigured one is, on the configured node too. */
+const ACCEPTED_ISSUER = /^(https:|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i;
 /**
  * How long the node check may wait for the sign-in door. It asks the issuer's discovery on the way, and
  * a diagnostic must not hold the public port shut behind an issuer that accepts and never answers.
@@ -321,6 +329,10 @@ function localSecret(): string {
  * `SUBSTRAT_DELIVERY_BROKER` and a local migration creating it. Only beside a scope facet: the broker's
  * supervisor loads through the same loader. Without it the config is what it was: no broker is bound
  * locally, as before. An authored binding under any of those names is refused.
+ *
+ * `routesFacet` is the packaged routes of an entry that declares `substrat.entry.routesFacet` (25d A):
+ * bound as `ROUTES_FACET`, which the entry loads through the same loader when no platform routes module
+ * stands in front of it, as none does locally. Only beside a scope facet.
  */
 export function localConfigFor(
   project: string,
@@ -328,6 +340,7 @@ export function localConfigFor(
   modelVars: Record<string, string> = {},
   scopeFacet?: string,
   brokerFacet?: string,
+  routesFacet?: string,
 ): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
   if (!cfg) {
@@ -359,6 +372,12 @@ export function localConfigFor(
         'loads its scope facet through, which substrat serve binds itself. Rename the binding.',
     );
   }
+  if (routesFacet !== undefined) {
+    if (scopeFacet === undefined) throw new Error(`a routes facet is loaded only beside supervised scopes, and ${project} packages no scope facet`);
+    if (ROUTES_FACET_VAR in vars) {
+      throw new Error(`the deploy config in ${project} binds '${ROUTES_FACET_VAR}', the name its entry loads the routes facet from, which substrat serve binds itself. Rename the binding.`);
+    }
+  }
   const { objects, bindings, migrations } = brokerNamesOf(cfg);
   assertNoAuthoredLocalServeMarker(project, cfg);
   if (brokerFacet !== undefined) {
@@ -389,6 +408,7 @@ export function localConfigFor(
       ...vars,
       ...modelVars,
       ...(scopeFacet !== undefined ? { [SCOPE_FACET_VAR]: scopeFacet } : {}),
+      ...(routesFacet !== undefined ? { [ROUTES_FACET_VAR]: routesFacet } : {}),
       // #3466: with the broker's facet, the mark a scope supervisor reads beside the local credential
       // below as a standalone script's (`localServeStandalone`): no control plane, the dev node pinned.
       ...(brokerFacet !== undefined ? { [BROKER_FACET_VAR]: brokerFacet, [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER } : {}),
@@ -563,7 +583,7 @@ export function localPlatform(deps: LocalPlatformDeps) {
    * node redirects to the issuer as this run's client. Any other client, or the 503 of an
    * instance with no sign-in, is another node. An entry without that door says nothing either way.
    */
-  const unroutedNodeDiffers = async (clientId: string): Promise<string | null> => {
+  const unroutedNodeDiffers = async (clientId: string, issuer: string): Promise<string | null> => {
     // One deadline over the answer and its body; on expiry the check says nothing and the run goes on.
     const signal = AbortSignal.timeout(deps.nodeCheckMs ?? NODE_CHECK_MS);
     let response: Response;
@@ -581,7 +601,7 @@ export function localPlatform(deps: LocalPlatformDeps) {
       // The client alone: an issuer's discovery may name its endpoint under another loopback alias.
       if (to.searchParams.get('client_id') === clientId) return null;
       met = `sends sign-in to ${to.origin} as client '${to.searchParams.get('client_id') ?? ''}'`;
-    } else if (response.status === 503 && UNCONFIGURED_SIGN_IN.test(text)) {
+    } else if (response.status === 503 && ACCEPTED_ISSUER.test(issuer) && UNCONFIGURED_SIGN_IN.some((said) => text.includes(said))) {
       // Only the refusal of an instance nobody configured: an issuer not up yet is another matter.
       met = 'answers 503, an instance with no sign-in configured';
     } else {
@@ -753,7 +773,7 @@ export function localPlatform(deps: LocalPlatformDeps) {
       // Always delivered, so a data directory a peered run left is not left holding the marker.
       const shared = { key: SHARED_ISSUER_CONFIG_KEY, value: input.sharedIssuer ? 'true' : '' };
       await call('POST', '/internal/configure', { ...LOCAL_NODE, entries: [{ key: AUTH_CONFIG_KEY, value: JSON.stringify(auth) }, shared] });
-      const other = await unroutedNodeDiffers(input.clientId);
+      const other = await unroutedNodeDiffers(input.clientId, input.issuer);
       if (other) log(other);
       return personas;
     },
@@ -861,11 +881,34 @@ const headOf = (answer: IncomingMessage): string => {
   return `${lines.join('\r\n')}\r\n\r\n`;
 };
 
+/** A tag as wrangler's local assets write it: 32 hex digits. Only such a whole value can get their 304. */
+const ASSET_TAG = /^(W\/)?"[0-9a-f]{32}"$/;
+
+/** A request's headers without a tag an earlier run's asset answer left in the browser (#4636). */
+const withoutAssetTag = (headers: IncomingHttpHeaders): IncomingHttpHeaders => {
+  if (!ASSET_TAG.test(headers['if-none-match'] ?? '')) return headers;
+  const { 'if-none-match': _kept, ...rest } = headers;
+  return rest;
+};
+
+/**
+ * An asset's answer (the ones carrying `cf-cache-status`), offered for no revalidation (#4636). With a
+ * declared build command wrangler computes each asset's tag when the run starts and not after a
+ * rebuild, while the body is read from disk, so its 304 would keep the browser on the previous build.
+ * With no tag to compare there is nothing a rebuild can be missed by. Every other answer is the app's.
+ */
+const unrevalidated = (headers: IncomingHttpHeaders): IncomingHttpHeaders => {
+  if (headers['cf-cache-status'] === undefined) return headers;
+  const { etag: _stale, ...rest } = headers;
+  return { ...rest, 'cache-control': 'no-store' };
+};
+
 /**
  * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
  * response carrying the kick header answered by a drain. A WebSocket handshake is passed on too, and
  * then the two sockets are joined: the signal socket at `GET /api/reads` (#4361 row 6) and live reads.
+ * A static asset is answered with no tag to revalidate against (`unrevalidated`).
  */
 export function localRouter(upstreamPort: number, onKick: () => void): Server {
   const server = createServer((req, res) => {
@@ -876,10 +919,10 @@ export function localRouter(upstreamPort: number, onKick: () => void): Server {
       return;
     }
     const upstream = httpRequest(
-      { host: '127.0.0.1', port: upstreamPort, method: req.method, path, headers: req.headers },
+      { host: '127.0.0.1', port: upstreamPort, method: req.method, path, headers: withoutAssetTag(req.headers) },
       (answer) => {
         if (answer.headers[PLATFORM_REQUEST_HEADER]) onKick();
-        res.writeHead(answer.statusCode ?? 502, answer.headers);
+        res.writeHead(answer.statusCode ?? 502, unrevalidated(answer.headers));
         answer.pipe(res);
       },
     );
@@ -947,7 +990,7 @@ export function parsePeerSpec(spec: string): ServePeer {
  * identity for the worker, never anything the worker says. `calls` undeclared is `[]`, which a push
  * sends too, so such a vertical's every peer call is refused.
  */
-export function servedIdentity(project: string): { slug: string; calls: string[] } {
+export function servedIdentity(project: string): { slug: string; calls: string[]; usedWith: Readonly<Record<string, string>>; peopleMaster?: string } {
   const meta = readVerticalMeta(project);
   if (!meta.slug) throw new Error(`nothing names ${project}: declare substrat.slug in its package.json`);
   // Target §3: a dependency on an app is a peer call to it, here as at push.
@@ -955,7 +998,8 @@ export function servedIdentity(project: string): { slug: string; calls: string[]
   if (folded.problems.length > 0) throw new Error(`${project}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
   const declared = folded.calls;
   const calls = Array.isArray(declared) ? declared.filter((c): c is string => typeof c === 'string') : [];
-  return { slug: meta.slug, calls };
+  const people = peopleDeclaration.safeParse(folded.people);
+  return { slug: meta.slug, calls, usedWith: usedWithOf(folded.dependencies), ...(people.success ? { peopleMaster: people.data.master } : {}) };
 }
 
 /** What a project's `model.json` offers and uses. One that cannot be read is a push's refusal, not this run's: it binds nothing. */
@@ -1005,6 +1049,7 @@ interface Served {
   project: string;
   slug: string;
   calls: string[];
+  peopleMaster?: string;
   secret: string;
   innerPort: number;
   publicPort: number | undefined;
@@ -1014,6 +1059,8 @@ interface Served {
   broker: boolean;
   /** The contracts its checked-in `model.json` offers and uses. */
   contracts: EmittedAppContracts;
+  /** The app each contract its `dependencies` name is used with. */
+  usedWith: Readonly<Record<string, string>>;
   /** The hosts its own fetches are held to; absent for a run with `--any-outbound`. */
   outbound?: LocalOutbound;
 }
@@ -1048,7 +1095,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ];
     const innerPorts = await chooseInnerPorts(projects.map((p) => p.publicPort), issuer);
     for (const [i, p] of projects.entries()) {
-      const { slug, calls } = servedIdentity(p.dir);
+      const { slug, calls, usedWith, peopleMaster } = servedIdentity(p.dir);
       // #3466: the broker opt-in alone, or a name serve binds the broker under already taken, refuses here.
       const broker = servesBrokerLocally(p.dir);
       // A declared generated entry is held to its declarations before workerd starts (#3525): a
@@ -1059,10 +1106,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       mkdirSync(p.local, { recursive: true });
       const { outbound, problem } = localOutboundOf(p.dir);
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(anyOutbound ? {} : { outbound }) });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), usedWith, ...(peopleMaster ? { peopleMaster } : {}), ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}) })),
       { node: LOCAL_NODE, issuer, holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on' },
     );
     const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
@@ -1087,10 +1134,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (brokerFacet !== undefined) {
         process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
       }
+      // 25d A: the app's routes in their facet, which the entry loads itself in a local run.
+      const routesFacet = facet !== undefined && servesRoutesFacet(s.project) ? await bundleRoutesFacet(s.project) : undefined;
+      if (routesFacet !== undefined) process.stdout.write(`${s.slug}: routes run in their facet, packaged once\n`);
       // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
       const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
       if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet), null, 2)}\n`);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet, routesFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {

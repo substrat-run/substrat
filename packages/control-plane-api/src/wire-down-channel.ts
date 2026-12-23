@@ -4,8 +4,9 @@
  *
  * A person asks for it with the control plane's `WIRE_DOWN_CHANNEL` setting, and a person's fleet walk
  * makes it: a pass gives `signed-only` only when the gate holds as the pass begins, and records what it
- * gave in its `walkWireAuth` row. An upload follows the newest applied pass, so an upload never gives
- * `signed-only` before a walk admitted it, and needs no read of the counts.
+ * gave in its `walkWireAuth` row, and in the down channel's own record beside it (`wireDownChannel`,
+ * K-70: the admin log may keep only a window). An upload follows the newest applied pass, so an upload
+ * never gives `signed-only` before a walk admitted it, and needs no read of the counts.
  *
  * The flip is judged twice. First the environment, once, until a walk admits it:
  *
@@ -36,7 +37,7 @@
  *
  * Every sentence here is fixed, naming at most a setting or a count; never a key, a key id or a tenant.
  */
-import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type AdminLogEntry, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { WIRE_OUTCOMES, wireVerificationKeys } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireKeysRolloutOf, wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
@@ -257,6 +258,50 @@ export async function readWireCounts(
   return { since: at(since), until: at(until), rows: read.flatMap((c) => c.rows), sampled: read.some((c) => c.sampled), complete: read.every((c) => c.complete) };
 }
 
+/**
+ * How long an isolate keeps a window's wire counts: five minutes. A wire walk's pages and the readiness
+ * report each read the whole window, an hour per query, and a fleet flip is several of them within
+ * minutes, which is what the log store answered busy to. Within the TTL they are judged on the same
+ * counts; each answer already names the window it judged (`since`, `until`).
+ */
+export const WIRE_COUNTS_TTL_MS = 300_000;
+/** The most windows an isolate keeps: one fleet read per window length, and a page's per-script reads. */
+export const WIRE_COUNTS_CACHE_MAX = 32;
+
+export interface WireCountsCache {
+  /** The counts under `key`, read by `load` when absent or older than the TTL. A read that failed (`unread`) is never kept. */
+  read<T extends object>(key: readonly unknown[], load: () => Promise<T | { readonly unread: string }>): Promise<T | { readonly unread: string }>;
+}
+
+/**
+ * The wire counts an isolate keeps for `WIRE_COUNTS_TTL_MS`. The plane builds its API per request, so the
+ * worker holds one per isolate and hands it in. Settled counts only, never a read in flight and no I/O
+ * object, so it is safe across requests.
+ */
+export function wireCountsCache({
+  ttlMs = WIRE_COUNTS_TTL_MS,
+  max = WIRE_COUNTS_CACHE_MAX,
+  now = Date.now,
+}: { ttlMs?: number; max?: number; now?: () => number } = {}): WireCountsCache {
+  const held = new Map<string, { at: number; value: object }>();
+  return {
+    async read<T extends object>(key: readonly unknown[], load: () => Promise<T | { readonly unread: string }>) {
+      const k = JSON.stringify(key);
+      // Stamped when the read began, so the TTL counts from the window's own end.
+      const at = now();
+      const hit = held.get(k);
+      if (hit && at - hit.at < ttlMs) return hit.value as T;
+      const value = await load();
+      // A failed read leaves what another request kept meanwhile.
+      if ('unread' in value) return value;
+      held.delete(k);
+      held.set(k, { at, value });
+      while (held.size > max) held.delete(held.keys().next().value!);
+      return value;
+    },
+  };
+}
+
 /** Why the window says too little about one script: fixed sentences. */
 export const WIRE_SCRIPT_WINDOW_HOLDS = {
   noVersion: 'the version it runs is not known, so how long it has run is not either',
@@ -276,15 +321,19 @@ export const WIRE_SCRIPT_WINDOW_HOLDS = {
  * directory writes with the serving record in one transaction: a row in the window that put this version
  * on this script says it is young, and none says it was there before the window began. Each tenant's rows,
  * and the platform's, are read once for the whole pass.
+ *
+ * The window is the one `counts` were read over, not the one that ends now: kept counts (`wireCountsCache`)
+ * began up to the TTL earlier, and a version served in between has not run for all of it. Counts that
+ * could not be read hold every script already, so there the window ends now.
  */
 export function wireScriptWindow(
   admin: HostAdmin,
   actor: PlatformActorId,
-  now: Date,
+  counts: Pick<WireCounts, 'since'> | { readonly unread: string },
   hours: number,
 ): (script: Pick<InventoryScript, 'vertical' | 'deploymentRef' | 'versionId' | 'kind' | 'tenantId'>) => Promise<string[]> {
   const H = WIRE_SCRIPT_WINDOW_HOLDS;
-  const began = now.getTime() - hours * 3_600_000;
+  const began = 'since' in counts ? Date.parse(counts.since) : Date.now() - hours * 3_600_000;
   const key = (ref: unknown, versionId: unknown) => JSON.stringify([ref, versionId]);
   const reads = new Map<TenantId | null, Promise<Set<string>>>();
   const servedSince = (tenantId: TenantId | null): Promise<Set<string>> => {
@@ -325,24 +374,15 @@ function schedulesOf(manifest: string) {
   }
 }
 
-/** How many walk rows are read for the newest applied pass. */
-export const WIRE_DOWN_CHANNEL_ROWS = 50;
-
-const walkDownChannel = z.object({ apply: z.boolean(), downChannel: z.enum(['dual', 'signed-only']).optional() });
-
 /**
- * Whether the newest applied fleet walk pass gave `signed-only`, from the walk's rows, newest first.
- * Fails closed: a row it cannot read, no applied pass among the rows, or a pass that names no state
- * (refused, or written before the flip existed) reads as not admitted.
+ * Whether the newest applied fleet walk pass gave `signed-only`, from the down channel's own record
+ * (K-70), never from the admin log. Fails closed: a host that keeps no record, no applied pass
+ * recorded, or a pass that named no state (refused, or written before the flip existed) reads as not
+ * admitted.
  */
-export function wireDownChannelAdmitted(rows: readonly Pick<AdminLogEntry, 'after'>[]): boolean {
-  for (const row of rows) {
-    const p = walkDownChannel.safeParse(row.after);
-    if (!p.success) return false;
-    if (!p.data.apply) continue;
-    return p.data.downChannel === 'signed-only';
-  }
-  return false;
+export async function wireDownChannelAdmitted(admin: Pick<HostAdmin, 'wireDownChannel'>, actor: PlatformActorId): Promise<boolean> {
+  if (!admin.wireDownChannel) return false;
+  return (await admin.wireDownChannel(actor))?.downChannel === 'signed-only';
 }
 
 /** What one reading of the flip found: what was asked, whether a walk admitted it, the verdict, and the counts when they were read. */
@@ -398,8 +438,7 @@ export async function wireDownChannelFor(deps: {
       if (kids.platform < 2) held.push(H.noPlatformStandby);
     }
   }
-  const rows = await deps.admin.auditLog(deps.actor, { action: 'walkWireAuth', order: 'desc', limit: WIRE_DOWN_CHANNEL_ROWS });
-  const admitted = wireDownChannelAdmitted(rows);
+  const admitted = await wireDownChannelAdmitted(deps.admin, deps.actor);
   // The window only shapes the counts, which an admitted flip no longer judges: a refused window
   // holds a flip not yet admitted, and never takes back one a walk already gave.
   if (cutover.refused && !admitted) held.push(cutover.refused);

@@ -137,6 +137,34 @@ describe('attentionRows (#1815)', () => {
     expect(r.find((x) => x.what === 'Fortnox')!.text).toBe('HTTP 503, on Fortnox’s side.');
   });
 
+  it('raises a connection whose sync keeps failing, though its record reads active', () => {
+    const stuck = provider('Scrive', 'active');
+    stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    const [row] = attentionRows({ apps: [], integrations: [stuck] });
+    expect(row).toMatchObject({ badge: 'sync failing', status: 'danger' });
+    expect(row!.text).toBe('No successful sync on record: 7 failed attempts, the oldest kept from just now. Last: the sweep did not complete');
+    expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Sync failing', tone: 'danger' });
+  });
+
+  it('says a failing sync in the headline, and that syncs went unchecked, without calling either fine', () => {
+    const stuck = provider('Scrive', 'active');
+    stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    const all = rows([app('a')], [health('a', 'ok')]);
+    expect(statusSentence({ apps: all, healthRead: 'ok', integrations: [stuck] }).headline).toBe('Your apps are working, but Scrive’s sync is failing.');
+    const unchecked = statusSentence({ apps: all, healthRead: 'ok', integrations: [provider('Scrive', 'active')], syncUnchecked: true });
+    expect(unchecked.headline).toBe('All 1 app is working; syncs could not be checked.');
+    expect(unchecked.detail).not.toMatch(/unchecked/);
+  });
+
+  it('keeps telling an expired credential to reconnect while its sync fails too', () => {
+    const stuck = provider('Scrive', 'expired');
+    stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    const [row] = attentionRows({ apps: [], integrations: [stuck] });
+    expect(row).toMatchObject({ badge: 'expired', status: 'warning', action: 'Reconnect →' });
+    expect(row!.text).toMatch(/until it is reconnected\. No successful sync on record/);
+    expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Expired', text: expect.stringMatching(/reconnect it\. No successful sync/) });
+  });
+
   it('is empty when nothing needs anyone', () => {
     expect(attentionRows({ apps: rows([app('a'), app('n', 'provisioning')], [health('a', 'ok')]), integrations: [provider('Scrive', 'active')] })).toEqual([]);
   });

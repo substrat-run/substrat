@@ -16,6 +16,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * D-83, #3530 step 4: a named environment serves from a script of its own, in place. Driven through
@@ -56,6 +57,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
       databaseSize: async () => 1024,
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         storeOf(ref).set(sid, tables);
         return { tables: tables.length };

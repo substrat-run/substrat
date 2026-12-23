@@ -1,5 +1,18 @@
 # @substrat-run/docs
 
+## 0.1.50
+
+### Patch Changes
+
+- 21cfaf3: The Meridian demo vertical is removed. `substrat push`'s `runtimeNeeds` hint now names ticket0's
+  generated entry as the reference, and the docs no longer describe Meridian as a demo.
+
+## 0.1.49
+
+### Patch Changes
+
+- 0f90784: The control plane can answer a question from staff about the fleet (`POST /assistant/ask`, `GET /assistant/status`): a model the host injects reads a closed list of reads, field by field, as the person asking. Off unless the host offers one. Each question leaves an `assistantAsk` access-log row, without its words, before the model is asked. In `assistant-turn`, a refused or failed read no longer counts as a source. The label of a read shows `20+` for a page that more may follow.
+
 ## 0.1.48
 
 ### Patch Changes

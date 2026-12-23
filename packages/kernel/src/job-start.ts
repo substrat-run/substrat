@@ -54,6 +54,7 @@ import {
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
+import { parseScopeDelegation, type ScopeDelegation } from './delegation-ceiling.js';
 import { operationDeclarationOf } from './module-operations.js';
 import {
   approvalOf,
@@ -61,6 +62,7 @@ import {
   ENTITY_HELD,
   holdEntityOf,
   holdingRunOf,
+  isAppStarter,
   PROCESS_LEDGER_PREFIX,
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_STARTED,
@@ -68,6 +70,7 @@ import {
   processApprovalTarget,
   processCompensatedStep,
   processDeadlineOf,
+  processStarterOf,
   totalChanges,
   type HoldTerms,
   type ProcessAnswerTally,
@@ -76,7 +79,7 @@ import {
 import type { OutcomeEventStamp } from './email-intent.js';
 import { assertQueueSafe, type JobRunRow } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
-import { assertAllowed } from './permission-checker.js';
+import { assertAllowed, PermissionDenied } from './permission-checker.js';
 import type { ScopedSql } from './scope-host.js';
 
 /** One job, as a module declares it in `ModuleRegistration.jobs`. */
@@ -252,7 +255,10 @@ export interface ProcessRunStatusDeps {
   sql: ScopedSql;
   /** The declared jobs (`declaredJobsOf`). */
   jobs: ReadonlyMap<string, DeclaredJob>;
-  /** Who is asking. Only a person follows a process. */
+  /**
+   * Who is asking: a person following a process, or (rule 12 of `process.ts`) the app that started
+   * one by a queued call, reading its own run through its peer door.
+   */
   subject: CheckSubject;
   /** The asker's check, for the job's start key on the entity the run holds. */
   check: (permission: PermissionKey, entity: EntityRef) => Promise<Decision>;
@@ -267,9 +273,14 @@ const MAX_RUN_ID_LENGTH = 64;
  * the run holds (K-77 Q4). `null` for every other asker, as for a run that does not exist, a run of a
  * job that is not a declared process, and an asker who is not a person, so the answer never tells a
  * stranger that a run is there.
+ *
+ * A run another app started by a queued call (`process.ts` rule 12) answers that app alone, from the
+ * instance that started it, and never a person: not even one holding the start key on the held
+ * entity, since the status address is a person's and the run is not one person's to follow.
  */
 export async function processRunStatusFor(deps: ProcessRunStatusDeps, runId: string): Promise<ProcessRunStatus | null> {
-  if (deps.subject.kind !== 'principal') return null;
+  const asker = processStarterOf(deps.subject);
+  if (asker === null) return null;
   if (typeof runId !== 'string' || runId.length === 0 || runId.length > MAX_RUN_ID_LENGTH) return null;
   const [run] = deps.sql.query<{
     id: string;
@@ -289,7 +300,9 @@ export async function processRunStatusFor(deps: ProcessRunStatusDeps, runId: str
   if (!run) return null;
   const declared = deps.jobs.get(run.job);
   if (!declared?.declaration.process || declared.moduleId !== run.module_id) return null;
-  if (run.started_by === null || run.started_by !== String(deps.subject.id)) {
+  if (run.started_by === null || run.started_by !== asker) {
+    // Rule 12: an app reads only the run it started; a run an app started is not a person's to read.
+    if (deps.subject.kind !== 'principal' || (run.started_by !== null && isAppStarter(run.started_by))) return null;
     if (run.hold_entity_type === null || run.hold_entity_id === null) return null;
     const decision = await deps.check(declared.declaration.start.permission, {
       entityType: run.hold_entity_type,
@@ -312,6 +325,76 @@ export function jobSystemKeysOf(jobs: JobDeclarations | undefined): string[] {
   return [...keys].sort();
 }
 
+/**
+ * K-77 as amended 2026-12-11 (D-90 step 3): the delegation a process runs under when a peer call
+ * carrying the person started it. Kept on the run (`started_under`) and handed back to the starter's
+ * door at every step, so each step decides as that call did: the person's own holdings under the
+ * delegated ceiling, the calling app admitted at the peer door (declared, switched on) each time.
+ * The roles a call carried for the person (D-96) are not kept: they hold for that one call only, so
+ * a step holds what the person holds here.
+ */
+export interface ProcessDelegation {
+  readonly actor: string;
+  readonly scope: readonly string[];
+  readonly via: { readonly vertical: string; readonly scope: string; readonly tenantSlug?: string };
+}
+
+/**
+ * The delegation a process may start under, from the call's: a peer call (`via`) carrying the person,
+ * which may write. Undefined for any other delegation (an MCP client's, one held to reads, a call
+ * asking who a person is), none of which may start a process (`process_start_not_own`).
+ */
+export function processDelegationOf(delegation: ScopeDelegation | undefined): ProcessDelegation | undefined {
+  const via = delegation?.via;
+  if (!delegation || !via || via.asks !== undefined || delegation.readOnly || delegation.ownKeys) return undefined;
+  return {
+    actor: delegation.actor,
+    scope: [...new Set(delegation.scope)].sort(),
+    via: { vertical: via.vertical, scope: via.scope, ...(via.tenantSlug !== undefined ? { tenantSlug: via.tenantSlug } : {}) },
+  };
+}
+
+/**
+ * A keyed replay skips the handler and the live-run join check. Its subject already covers the
+ * person, actor and ceiling, but two installs can share all three. Check the recorded runs before
+ * returning any result or announcing a run, without changing ordinary calls' replay keys.
+ */
+export function assertProcessReplay(sql: ScopedSql, runs: readonly { runId: string }[], delegation?: ScopeDelegation): void {
+  if (!delegation || !runs.length) return;
+  const under = processDelegationOf(delegation);
+  const expected = under && JSON.stringify(under);
+  for (const { runId } of runs) {
+    const [run] = sql.query<{ started_under: string | null }>(
+      'SELECT started_under FROM _substrat_job_runs WHERE id = ?', [runId],
+    );
+    if (!expected || run?.started_under !== expected) {
+      throw substratError('conflict', 'the original process start did not run under this delegation', {
+        reason: 'process_started_by_another',
+      });
+    }
+  }
+}
+
+/**
+ * The delegation a process run's starter door re-applies (`started_under`), or undefined for a run its
+ * starter started directly. A value that does not parse as one throws, so the step is refused rather
+ * than run as the person with no ceiling.
+ */
+export function startedUnderOf(text: string | null | undefined): ScopeDelegation | undefined {
+  if (text === null || text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw substratError('forbidden', 'process: the delegation this run started under does not read', { reason: 'process_delegation_unreadable' });
+  }
+  const parsed = parseScopeDelegation(value);
+  if (!parsed?.via) {
+    throw substratError('forbidden', 'process: the delegation this run started under names no calling app', { reason: 'process_delegation_unreadable' });
+  }
+  return parsed;
+}
+
 export interface JobVerbDeps {
   /** RAW spine access inside the operation's own transaction. */
   sql: ScopedSql;
@@ -327,12 +410,30 @@ export interface JobVerbDeps {
   /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
   subject: CheckSubject;
   /**
+   * D-90, `process.ts` rule 12 (a proposed K-77 amendment): the call is a queued `peer-invoke` the
+   * platform delivered, as its door says (`InvokeOptions.queued`). Only then may another app, the
+   * `vertical` subject, start a process. Absent, it may not.
+   */
+  queued?: boolean;
+  /**
    * Process v0: the call is not the person's own — made under an impersonation session (K-42) or a
    * delegation (#3161). A process acts as its starter for as long as its hold lasts, through their
    * plain door, so neither the session's stamp and end nor the delegation's ceiling would follow it
    * into its steps. Such a call may not start a process (`process_start_not_own`).
    */
   onBehalf?: 'impersonation' | 'delegation';
+  /**
+   * K-77 as amended 2026-12-11: with `onBehalf: 'delegation'`, the delegation when it is a peer call
+   * carrying the person (`processDelegationOf`). Such a call MAY start a process; the run keeps it
+   * (`started_under`) and its every step re-applies it. Absent, a delegated call starts none.
+   */
+  startedUnder?: ProcessDelegation;
+  /**
+   * The caller's standing authority, without the roles a call carries for itself alone (D-96).
+   * Present when the call carries roles. A process started under a peer call re-checks the person
+   * at every step without them, so its start key must be held standing, as a capability's must.
+   */
+  standing?: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
   /**
    * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
@@ -343,11 +444,6 @@ export interface JobVerbDeps {
    * operation's `watchHeldTarget` does not take them for a write to the held entity.
    */
   answers?: ProcessAnswerTally;
-  /**
-   * Process v1 (`process.ts` rule 11), the host's resume switch: a process that holds nothing records
-   * its deadline when it starts. Off (the default), it has none, as in v0.
-   */
-  processResume?: boolean;
   /**
    * §6 row 30: the W3C trace id of the call, recorded on a run it starts, so the events the run's end
    * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
@@ -503,7 +599,26 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
           reason: 'job_not_declared',
         });
       }
-      if (deps.subject.kind !== 'principal') {
+      if (deps.subject.kind === 'vertical') {
+        // Rule 12 of `process.ts`: another app starts a process, by a queued call, and nothing else.
+        // Its checks are its own grants (`vertical:<slug>`), so the declared key means what it says.
+        if (deps.subject.asks !== undefined) {
+          throw substratError('forbidden', `${VERB}: an app asking who a person is starts nothing`, { reason: 'job_start_asks_person' });
+        }
+        if (!declared.declaration.process) {
+          throw substratError('forbidden', `${VERB}: another app may start a process, and '${job}' is a job that is not one`, {
+            reason: 'job_start_not_principal',
+          });
+        }
+        if (deps.queued !== true) {
+          throw substratError(
+            'forbidden',
+            `${VERB}: another app starts a process only by a queued call (ctx.requestPlatform with a 'peer-invoke' intent); ` +
+              'a synchronous call does not',
+            { reason: 'process_start_not_queued' },
+          );
+        }
+      } else if (deps.subject.kind !== 'principal') {
         throw substratError(
           'forbidden',
           `${VERB}: only an operation's caller may start a run — a ${deps.subject.kind} actor's checks allow everything, ` +
@@ -530,19 +645,28 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       const runId = deps.mintId();
       const { moduleId } = declared;
       const { version, process } = declared.declaration;
-      if (process && deps.onBehalf) {
+      // K-77 as amended 2026-12-11: a peer call carrying the person may start one, kept to its terms.
+      const under = process && deps.onBehalf === 'delegation' ? deps.startedUnder : undefined;
+      if (process && deps.onBehalf && under === undefined) {
         throw substratError(
           'forbidden',
-          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation'} is not theirs to start one with`,
+          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation that is not a peer call carrying them'} is not theirs to start one with`,
           { reason: 'process_start_not_own' },
         );
       }
-      const startedBy = process ? String(deps.subject.id) : null;
+      if (under && deps.standing && !(await deps.standing(declared.declaration.start.permission)).allowed) {
+        throw new PermissionDenied(
+          `${VERB}: '${job}' is a process that runs as the person at every step, without the roles this call ` +
+            `carries; they hold '${declared.declaration.start.permission}' only through those roles (D-96)`,
+        );
+      }
+      const startedBy = process ? processStarterOf(deps.subject) : null;
+      const startedUnder = under ? JSON.stringify(under) : null;
       const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
       // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written
       // into its terms as it starts, so the run keeps the terms it started under.
       const terms: HoldTerms | null =
-        hold?.terms ?? (process && hold === null && deps.processResume === true
+        hold?.terms ?? (process && hold === null
           ? { also: [], admits: [], deadline: processDeadlineOf(deps.now, process) }
           : null);
       if (!process && input.holdFor !== undefined) {
@@ -554,8 +678,8 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         `INSERT INTO _substrat_job_runs
            (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
             last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version,
-            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms, trace_id)
-         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?
+            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms, trace_id, started_under)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM _substrat_job_runs
              WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
@@ -563,20 +687,22 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         [
           runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
           startedBy, hold?.entity?.entityType ?? null, hold?.entity?.entityId ?? null, hold?.until ?? null,
-          terms ? JSON.stringify(terms) : null, deps.traceId ?? null,
+          terms ? JSON.stringify(terms) : null, deps.traceId ?? null, startedUnder,
           moduleId, job, instance,
         ],
       );
-      const [live] = deps.sql.query<{ id: string; definition_version: number | null; started_by: string | null }>(
-        `SELECT id, definition_version, started_by FROM _substrat_job_runs
+      const [live] = deps.sql.query<{ id: string; definition_version: number | null; started_by: string | null; started_under: string | null }>(
+        `SELECT id, definition_version, started_by, started_under FROM _substrat_job_runs
           WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           ORDER BY id DESC LIMIT 1`,
         [moduleId, job, instance],
       );
       if (!live) throw new Error(`${VERB}: no live run for '${job}' after the start`);
       // A process acts as the person who started it, so another person cannot join it: their start
-      // would otherwise run as someone else. Thrown inside the operation, so nothing it wrote stays.
-      if (process && live.id !== runId && live.started_by !== startedBy) {
+      // would otherwise run as someone else. Nor can the same person under other terms: a run started
+      // through an app keeps that app's ceiling, and one started directly keeps none. Thrown inside the
+      // operation, so nothing it wrote stays.
+      if (process && live.id !== runId && (live.started_by !== startedBy || (live.started_under ?? null) !== startedUnder)) {
         throw substratError('conflict', `${VERB}: a '${job}' process for this instance was started by someone else and is still running`, {
           reason: 'process_started_by_another',
         });

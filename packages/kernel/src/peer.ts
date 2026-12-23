@@ -58,6 +58,7 @@ import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
 import { seatScopeTuple } from './scope-tuple-seat.js';
 import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
+import type { ScopeDelegation } from './delegation-ceiling.js';
 import type { HostAdmin } from './scope-host.js';
 import { inheritTupleTrust } from './permission-eval.js';
 import {
@@ -125,21 +126,47 @@ export interface OfferDeclaration {
   readonly operations: ReadonlySet<string>;
   /** What a bound install is seated with on this scope at binding. */
   readonly permissions: ReadonlySet<string>;
+  /** The exported event types that are members of the contract: what a read may release to a bound install. */
+  readonly events: ReadonlySet<string>;
+  /**
+   * D-89 (row 14 step 3-3): by operation, the output fields that are a person's data, which a bound
+   * install whose use takes no personal data is answered without (`personalWithheldFrom`). `paged`:
+   * the answer is a page, and the fields are each entry's.
+   */
+  readonly personal?: ReadonlyMap<string, PersonalFields>;
 }
 export type OfferDeclarations = ReadonlyMap<string, OfferDeclaration>;
 
+/** The fields of one answer that are a person's data, and whether they are each entry's of a page. */
+export interface PersonalFields {
+  readonly fields: ReadonlySet<string>;
+  readonly paged: boolean;
+}
+
 /** The union of every module's `offers`, keyed by contract name — `collectPeers`' twin. */
 export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[] }>): Map<string, OfferDeclaration> {
-  const out = new Map<string, { contract: string; operations: Set<string>; permissions: Set<string> }>();
+  const out = new Map<string, {
+    contract: string; operations: Set<string>; permissions: Set<string>; events: Set<string>;
+    personal: Map<string, { fields: Set<string>; paged: boolean }>;
+  }>();
   for (const manifest of manifests) {
     for (const offer of manifest.offers ?? []) {
       const entry = out.get(offer.contract) ?? {
         contract: offer.contract,
         operations: new Set<string>(),
         permissions: new Set<string>(),
+        events: new Set<string>(),
+        personal: new Map<string, { fields: Set<string>; paged: boolean }>(),
       };
       for (const op of offer.operations) entry.operations.add(op);
       for (const p of offer.permissions) entry.permissions.add(p);
+      for (const e of offer.events ?? []) entry.events.add(e);
+      for (const p of offer.personal ?? []) {
+        const held = entry.personal.get(p.operation) ?? { fields: new Set<string>(), paged: false };
+        for (const f of p.fields) held.fields.add(f);
+        if (p.paged) held.paged = true;
+        entry.personal.set(p.operation, held);
+      }
       out.set(offer.contract, entry);
     }
   }
@@ -192,6 +219,17 @@ export function platformCalledOffererOf(
  * nowhere — out.
  */
 export const BOUND_RELATION_PREFIX = 'bound:';
+// The same subject and install as the marker, with the directory's exact registered name.
+const BOUND_APP_PREFIX = 'bound-app:';
+// D-89 (row 14 step 3-3): beside a contract's marker, where the caller's running use takes personal data.
+export const BOUND_PERSONAL_PREFIX = 'bound-personal:';
+/**
+ * D-89 part C: beside a contract's marker, where the caller's running use acts as the person signed in
+ * to it (`as: 'person'`). The offer's keys then reach that install only on a person's call through it
+ * (`delegationThroughBindings`), never on its own: the door does not admit the app to the contract's
+ * operations as itself, and the checker does not count the keys as its own (`boundOfferedKeys`).
+ */
+export const BOUND_PERSON_PREFIX = 'bound-person:';
 export const boundRelation = (contract: string): string => `${BOUND_RELATION_PREFIX}${contract}`;
 
 /** One bound marker, as the control plane seats it on the target scope. */
@@ -220,6 +258,129 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
     .map((r) => String(r.contract));
 }
 
+/** The contracts `caller` holds a live marker of `prefix` for here, beside its bound ones. */
+function markedContractsOf(db: SwitchSql, caller: VerticalCaller, prefix: string): Set<string> {
+  return new Set(
+    db
+      .all(
+        `SELECT substr(relation, ${prefix.length + 1}) AS contract FROM _substrat_tuples
+          WHERE subject = ? AND object = ? AND substr(relation, 1, ${prefix.length}) = ?
+            AND revoked_at IS NULL`,
+        peerSubjectRef(caller.vertical),
+        `scope:${caller.scope}`,
+        prefix,
+      )
+      .map((r) => String(r.contract)),
+  );
+}
+
+/** D-89 (row 14 step 3-3): the contracts `caller` is bound to here with personal data (`bound-personal:`). */
+function boundPersonalContractsOf(db: SwitchSql, caller: VerticalCaller): Set<string> {
+  return markedContractsOf(db, caller, BOUND_PERSONAL_PREFIX);
+}
+
+/**
+ * D-89 part C: the contracts `caller` is bound to here for itself: every bound one but those its use
+ * takes as the person (`bound-person:`), whose keys and operations reach it only for a person.
+ */
+export function boundAppContractsOf(db: SwitchSql, caller: VerticalCaller): string[] {
+  const asPerson = markedContractsOf(db, caller, BOUND_PERSON_PREFIX);
+  return boundContractsOf(db, caller).filter((c) => !asPerson.has(c));
+}
+
+/**
+ * D-89 (row 14 step 3-3, option A): the personal fields this scope's answer to `operation` is given
+ * to `caller` without, or null when it is answered whole. Asked of a call the door admitted
+ * (`admitPeer`), on the same name: the caller's own call (`via: false`), or a person's call that
+ * arrived through it (`via: true`).
+ *
+ * A field is withheld when an offer of a contract the caller is bound here for names it personal for
+ * `operation`, and the caller's running use of no such contract takes personal data (no
+ * `bound-personal:` marker beside its bound one, `applyContractBindings`). A caller this app names
+ * in its `peers` for the operation (for a call through it, at all) is answered whole: that grant was
+ * reviewed by name, and a binding only adds to it. The platform's person contract names no personal
+ * field, so its questions are answered whole.
+ */
+export function personalWithheldFrom(
+  db: SwitchSql,
+  peers: PeerDeclarations,
+  offers: OfferDeclarations,
+  caller: VerticalCaller,
+  operation: string,
+  opts: { via: boolean },
+): PersonalFields | null {
+  if (offers.size === 0 || caller.asks === 'person') return null;
+  caller = peerCallerOnScope(db, peers, caller);
+  const declared = peers.get(caller.vertical);
+  if (declared && (opts.via || declared.operations.has(operation))) return null;
+  const naming = boundContractsOf(db, caller).flatMap((c) => {
+    const personal = offers.get(c)?.personal?.get(operation);
+    return personal ? [{ contract: c, personal }] : [];
+  });
+  if (naming.length === 0) return null;
+  const taking = boundPersonalContractsOf(db, caller);
+  if (naming.some((n) => taking.has(n.contract))) return null;
+  const fields = new Set<string>();
+  for (const n of naming) for (const f of n.personal.fields) fields.add(f);
+  return { fields, paged: naming.some((n) => n.personal.paged) };
+}
+
+/**
+ * `value` without `withheld`'s fields: an object's own, each row's of a list, or, for a page, each
+ * entry's. A value of no such shape holds no field to withhold, and is returned as it is.
+ */
+export function withoutPersonal(value: unknown, withheld: PersonalFields): unknown {
+  const strip = (row: unknown): unknown => {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return row;
+    return Object.fromEntries(Object.entries(row).filter(([k]) => !withheld.fields.has(k)));
+  };
+  if (Array.isArray(value)) return value.map(strip);
+  if (!withheld.paged) return strip(value);
+  if (value === null || typeof value !== 'object' || !Array.isArray((value as { entries?: unknown }).entries)) return value;
+  return { ...value, entries: (value as { entries: unknown[] }).entries.map(strip) };
+}
+
+/**
+ * D-89 (row 14): a person's call through a peer, with the keys delegated through a binding resolved.
+ * Each `bound` entry's keys join the ceiling only when the calling install (`via`) holds a live bound
+ * marker here for that entry's contract, read in the caller's task, after the call was admitted, so
+ * a binding ended before the call is not honoured. The install is named as this scope names it
+ * (`peerCallerOnScope`, #4631), so a pinned caller whose markers were written under its bare name
+ * keeps the keys its binding delegates. The entries go once resolved. A delegation with none is
+ * returned as it is.
+ */
+export function delegationThroughBindings<D extends ScopeDelegation>(db: SwitchSql, peers: PeerDeclarations, delegation: D): D;
+export function delegationThroughBindings<D extends ScopeDelegation>(db: SwitchSql, peers: PeerDeclarations, delegation: D | undefined): D | undefined;
+export function delegationThroughBindings<D extends ScopeDelegation>(db: SwitchSql, peers: PeerDeclarations, delegation: D | undefined): D | undefined {
+  if (!delegation?.bound || delegation.via === undefined) return delegation;
+  const held = new Set(boundContractsOf(db, peerCallerOnScope(db, peers, delegation.via)));
+  const keys = new Set(delegation.scope);
+  for (const entry of delegation.bound) if (held.has(entry.contract)) for (const k of entry.keys) keys.add(k);
+  const { bound: _resolved, ...rest } = delegation;
+  return Object.freeze({ ...rest, scope: Object.freeze([...keys]) }) as unknown as D;
+}
+
+/**
+ * D-89 (row 14 step 2): the contracts any install of `app` is bound to on this scope, for an export
+ * read, which names the consumer by app (an app installed twice is one subscriber, #1705). None while
+ * the app is switched off here: a binding releases nothing a kill switch has stopped.
+ */
+export function boundContractsOfApp(db: SwitchSql, app: string): string[] {
+  if (subjectSwitchedOff(db, peerSubjectRef(app))) return [];
+  // The declared peer spelling can be shared by two registrations. Require the companion
+  // on the same install, and respect the switch on the declared subject as well.
+  const rows = db.all(
+    `SELECT DISTINCT marker.subject, substr(marker.relation, ${BOUND_RELATION_PREFIX.length + 1}) AS contract
+       FROM _substrat_tuples AS identity
+       JOIN _substrat_tuples AS marker ON marker.subject = identity.subject AND marker.object = identity.object
+      WHERE identity.relation = ? AND identity.revoked_at IS NULL
+        AND substr(marker.relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND marker.revoked_at IS NULL`,
+    BOUND_APP_PREFIX + app, BOUND_RELATION_PREFIX,
+  );
+  return [...new Set(rows.filter((r) => r.subject === peerSubjectRef(app) || !subjectSwitchedOff(db, String(r.subject)))
+    .map((r) => String(r.contract)))].sort();
+}
+
 /**
  * The keys an install holds here by its bindings: those of every contract this scope still offers
  * that a live marker binds `caller` for. The checker's bound for a bound install (step 5): a key a
@@ -229,7 +390,8 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
 export function boundOfferedKeys(db: SwitchSql, offers: OfferDeclarations, caller: VerticalCaller): ReadonlySet<string> {
   if (offers.size === 0) return NO_KEYS;
   const keys = new Set<string>();
-  for (const contract of boundContractsOf(db, caller)) {
+  // D-89 part C: a contract the caller uses as the person gives it no key as itself.
+  for (const contract of boundAppContractsOf(db, caller)) {
     for (const p of offers.get(contract)?.permissions ?? []) keys.add(p);
   }
   return keys;
@@ -248,6 +410,21 @@ export interface ContractBindingTo {
   readonly tenantSlug?: string;
   /** The contracts its uses were bound here for. */
   readonly contracts: readonly string[];
+  /**
+   * D-89 (row 14 step 3-3): of `contracts`, those the calling install's RUNNING version uses with
+   * personal data (its registry's `uses`). The target writes a `bound-personal:<contract>` marker beside
+   * each one's bound marker; a contract it does not name has none. The main directory adds it
+   * (`withPersonalUses`), from the version each caller's script serves, so a promote that widens or
+   * narrows a use moves the list, and with it the receipt a reconcile compares (`seatedContractsOf`).
+   */
+  readonly personal?: readonly string[];
+  /**
+   * D-89 part C: of `contracts`, those the calling install's RUNNING version uses as the person signed
+   * in to it (`as: 'person'`). The target writes a `bound-person:<contract>` marker beside each one's
+   * bound marker and seats none of its offered keys for the app; added by the main directory as
+   * `personal` is (`withPersonalUses`).
+   */
+  readonly person?: readonly string[];
 }
 
 /** Every live contract binding to one install, as the fleet read answers them. */
@@ -305,10 +482,17 @@ export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetSco
 /**
  * A list of contract bindings as the fact a reconcile records beside its receipt (`Scope.boundShapes`)
  * and `provisionReconcileTarget` compares with the directory's list now: one line per (install,
- * contract), sorted.
+ * contract), sorted. The v2 prefix makes pre-identity receipts due for a normal reconcile.
  */
 export function seatedContractsOf(bindings: readonly ContractBindingTo[]): string[] {
-  return bindings.flatMap((b) => b.contracts.map((c) => `${b.vertical} ${b.callerScopeId} ${c}`)).sort();
+  // A line with personal data reads ` personal` after it, and one used as the person ` person`, so
+  // only a binding that has either is due again.
+  return bindings
+    .flatMap((b) =>
+      b.contracts.map(
+        (c) => `v2 ${b.vertical} ${b.callerScopeId} ${c}${b.personal?.includes(c) ? ' personal' : ''}${b.person?.includes(c) ? ' person' : ''}`,
+      ))
+    .sort();
 }
 
 /**
@@ -348,12 +532,23 @@ export function contractsColumnAfter(given: string | null, held: string | null |
   return contractListOf(given).length === 0 ? null : given;
 }
 
+/**
+ * K-63: the `peer_bindings.people` value a write leaves. `true` records that the tenant bound this
+ * install as the caller's people master, `false` takes the record off, and absent keeps what the row
+ * already holds, so a binding moved to another install of the master stays the master's. A cleared
+ * binding takes it with it. Null where the row holds none, which every row written before it was.
+ */
+export function peopleColumnAfter(given: boolean | undefined, held: number | null | undefined): 1 | null {
+  if (given === undefined) return held === 1 ? 1 : null;
+  return given ? 1 : null;
+}
+
 /** A `peer_bindings` row as `HostAdmin.peerBinding` answers it. */
 export function peerBindingOf(
   tenantId: TenantId,
   callerScopeId: ScopeId,
   vertical: string,
-  row: { target_scope_id: string; invalidated: number; contracts?: string | null },
+  row: { target_scope_id: string; invalidated: number; contracts?: string | null; people?: number | null },
 ): PeerBinding {
   const contracts = contractListOf(row.contracts);
   return {
@@ -363,7 +558,45 @@ export function peerBindingOf(
     targetScopeId: row.target_scope_id as ScopeId,
     invalidated: row.invalidated === 1,
     ...(contracts.length > 0 ? { contracts } : {}),
+    ...(row.people === 1 ? { people: true as const } : {}),
   };
+}
+
+/**
+ * K-63: the app a people master's name reaches in `tenant`, as a call by that name reaches it: the app
+ * registered as exactly that name where one is live, else the tenant's pinned `<tenantSlug>/<name>`
+ * where that is live, else the name itself. `scopes` are the tenant's scopes registered under a spelling
+ * of `master`. Two apps a tenant runs as `crm` and `<tenantSlug>/crm` are two apps, and only one of them
+ * is the master. A tenant's marked pick takes precedence. A stale or foreign pick has no answer.
+ */
+export function peopleMasterAppIn(
+  scopes: Iterable<VerticalInstanceCandidate>, tenant: PeerTenant, master: string, pick?: HeldPeerBinding,
+): string | null {
+  const live = [...scopes].filter((s) => isPeerInstanceOf(s, tenant, master));
+  if (pick) {
+    if (pick.invalidated || !samePeerVertical(pick.vertical, master, tenant.slug)) return null;
+    return live.find((s) => s.id === pick.targetScopeId && samePeerVertical(s.vertical, pick.vertical, tenant.slug))?.vertical ?? null;
+  }
+  if (live.some((s) => s.vertical === master)) return master;
+  return live.find((s) => s.vertical !== null)?.vertical ?? master;
+}
+
+/**
+ * K-63: whether a call that reached the app `targetApp` (its registered name) is the caller's people
+ * master asked through a binding the tenant did not make as one. `masterApp` is the app the caller's
+ * running version takes its people from, as its name reaches it (`peopleMasterAppIn`; null: none);
+ * `binding` is the caller's row the call's name reaches (`peerBindingFor`), with its `people` record.
+ * True only for a call to that very app whose row is absent or does not record the tenant's choice: a
+ * master the platform resolved by name, or a row an older write left, which the backfill records. The
+ * refusal itself is the caller's to switch on (`PEOPLE_MASTER_BINDING=enforce`).
+ */
+export function peopleMasterUnbound(
+  masterApp: string | null | undefined,
+  targetApp: string | null | undefined,
+  binding: { readonly people?: boolean | number | null } | undefined,
+): boolean {
+  if (!masterApp || masterApp !== targetApp) return false;
+  return binding?.people !== true && binding?.people !== 1;
 }
 
 /** What `applyContractBindings` did to one scope. */
@@ -381,7 +614,13 @@ export interface ContractBindingsApplied {
  * is live again. Each live marker no binding names is tombstoned, never deleted (K-21). For each
  * listed contract this scope offers, the offer's keys are SEATED (`seatScopeTuple`): a key an
  * operator or the peer switch tombstoned stays so. A key a binding seated is never taken back here:
- * once its marker goes, the checker no longer counts it (`boundOfferedKeys`).
+ * once its marker goes, the checker no longer counts it (`boundOfferedKeys`). A contract the binding
+ * names as `personal` gets a `bound-personal:` marker beside its own, converged the same way: written
+ * or brought back while the caller's running use takes personal data, tombstoned once it does not.
+ * D-89 part C: a contract the binding names as `person` gets a `bound-person:` marker the same way, and
+ * its offered keys are not seated: the install's use acts as the person, so it holds them only on a
+ * person's call through it. A key an earlier use as the app seated stays as evidence, inert while the
+ * marker stands (`boundOfferedKeys`).
  *
  * Only ever called with the directory's whole list for the scope. A provision that carries no list
  * (an older platform) does not call it, so markers are left exactly as they are.
@@ -393,17 +632,36 @@ export function applyContractBindings(
   const wanted = new Map<string, PeerSeat>();
   for (const b of input.bindings) {
     // The name the door and the checker will read this caller under: the declared spelling, when a
-    // `peers` entry names it by the bare slug. A version that changes that entry is a new receipt.
-    const { vertical } = peerCallerAt(input.peers, { vertical: b.vertical, scope: b.callerScopeId as ScopeId, tenantSlug: b.tenantSlug });
+    // `peers` entry names it by the bare slug, else the one its live markers were written under
+    // (#4631), so a version that drops that entry keeps the install's markers, keys and switch.
+    const { vertical } = peerCallerOnScope(db, input.peers, { vertical: b.vertical, scope: b.callerScopeId as ScopeId, tenantSlug: b.tenantSlug });
     for (const contract of b.contracts) {
       const m = boundMarker({ vertical, contract, callerScopeId: b.callerScopeId });
+      const identity = { ...m, relation: BOUND_APP_PREFIX + b.vertical };
+      wanted.set(`${identity.subject}\u0000${identity.relation}\u0000${identity.object}`, identity);
       wanted.set(`${m.subject}\u0000${m.relation}\u0000${m.object}`, m);
+      if (b.personal?.includes(contract)) {
+        const personal = { ...m, relation: BOUND_PERSONAL_PREFIX + contract };
+        wanted.set(`${personal.subject}\u0000${personal.relation}\u0000${personal.object}`, personal);
+      }
+      if (b.person?.includes(contract)) {
+        const person = { ...m, relation: BOUND_PERSON_PREFIX + contract };
+        wanted.set(`${person.subject}\u0000${person.relation}\u0000${person.object}`, person);
+      }
     }
   }
+  // The (install, contract) pairs whose use acts as the person: their markers seat no key.
+  const asPerson = new Set(
+    [...wanted.values()]
+      .filter((m) => m.relation.startsWith(BOUND_PERSON_PREFIX))
+      .map((m) => `${m.subject}\u0000${BOUND_RELATION_PREFIX}${m.relation.slice(BOUND_PERSON_PREFIX.length)}\u0000${m.object}`),
+  );
   const live = db.all(
     `SELECT subject, relation, object FROM _substrat_tuples
-      WHERE substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
-    BOUND_RELATION_PREFIX,
+      WHERE (substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? OR substr(relation, 1, ${BOUND_APP_PREFIX.length}) = ?
+             OR substr(relation, 1, ${BOUND_PERSONAL_PREFIX.length}) = ? OR substr(relation, 1, ${BOUND_PERSON_PREFIX.length}) = ?)
+        AND revoked_at IS NULL`,
+    BOUND_RELATION_PREFIX, BOUND_APP_PREFIX, BOUND_PERSONAL_PREFIX, BOUND_PERSON_PREFIX,
   ) as { subject: string; relation: string; object: string }[];
   let unbound = 0;
   for (const row of live) {
@@ -412,17 +670,19 @@ export function applyContractBindings(
       'UPDATE _substrat_tuples SET revoked_at = ? WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL',
       input.at, row.subject, row.relation, row.object,
     );
-    unbound += 1;
+    if (row.relation.startsWith(BOUND_RELATION_PREFIX)) unbound += 1;
   }
   const liveKeys = new Set(live.map((r) => `${r.subject}\u0000${r.relation}\u0000${r.object}`));
   let bound = 0;
   for (const [key, m] of wanted) {
-    if (!liveKeys.has(key)) bound += 1;
     db.run(
       `INSERT INTO _substrat_tuples (subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, NULL, NULL)
        ON CONFLICT (subject, relation, object) DO UPDATE SET revoked_at = NULL, expires_at = NULL`,
       m.subject, m.relation, m.object,
     );
+    if (m.relation.startsWith(BOUND_APP_PREFIX) || m.relation.startsWith(BOUND_PERSONAL_PREFIX) || m.relation.startsWith(BOUND_PERSON_PREFIX)) continue;
+    if (!liveKeys.has(key)) bound += 1;
+    if (asPerson.has(key)) continue;
     const offer = input.offers.get(m.relation.slice(BOUND_RELATION_PREFIX.length));
     for (const permission of [...(offer?.permissions ?? [])].sort()) {
       const seat = seatScopeTuple(m.subject, `granted:${permission}`, `scope:${input.scopeId}`, null);
@@ -585,6 +845,51 @@ export function boundToPeerDeclarations(
 const NO_KEYS: ReadonlySet<string> = new Set<string>();
 
 /**
+ * What a delivered batch runs as (#1705, and D-89 row 14 step 2), or why nothing of it runs.
+ *
+ * `peer` is `admitPeer`'s subject for a delivery: the producer is a declared peer here, or bound for a
+ * contract this app offers, with its switch on. Its `from` imports run as it, as they always have.
+ *
+ * `peer: null` admits a batch whose only handlers here are a USE's (`events.uses`): the producer is no
+ * peer of this app, and needs to be none. The tenant bound this install to it for the contract, the
+ * platform's directory chose this scope as the receiver from that binding, and the router vouched for
+ * the producer, as D-96's person question is admitted by no declaration and no marker. The kill switch
+ * still holds. Those handlers run as this app, so the producer is granted nothing here.
+ *
+ * Anything else pauses the whole batch, as before: a batch that also carries an event or a withheld
+ * row a `from` import would handle must not run half, since the pull path then moves the watermark past
+ * the half that did not.
+ */
+export type ImportAdmission = { peer: CheckSubject | null } | { paused: string };
+
+export function admitImport(
+  db: SwitchSql,
+  peers: PeerDeclarations,
+  caller: VerticalCaller,
+  offers: OfferDeclarations | undefined,
+  wants: { peerHandled: boolean; useHandled: boolean; bareImport?: boolean },
+  pushed = false,
+): ImportAdmission {
+  // A push has no watermark. Journal unhandled events (including withheld uses) without
+  // granting a peer subject or retrying a delivery that can never run a handler.
+  if (pushed && !wants.peerHandled && !wants.useHandled) {
+    if (wants.bareImport) return { paused: `an import may name '${caller.vertical}' by its bare name` };
+    return { peer: null };
+  }
+  caller = peerCallerOnScope(db, peers, caller);
+  try {
+    return { peer: admitPeer(db, peers, caller, null, offers) };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (wants.peerHandled || !wants.useHandled) return { paused: reason };
+    if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
+      return { paused: `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on` };
+    }
+    return { peer: null };
+  }
+}
+
+/**
  * The door's admission (#1706), run inside the scope's own serialized task on every call, so a
  * switch pulled between two calls refuses the second. Throws `forbidden` — a door refusal, never
  * a K-35 denial: no permission was checked, exactly as for a capability's allowlist. Returns the
@@ -600,7 +905,16 @@ export function admitPeer(
   caller: VerticalCaller,
   operation: string | null,
   offers?: OfferDeclarations,
+  /**
+   * D-89 part C: the call is a person's through `caller` (`ScopeDelegation.via`, or a run a person
+   * started through it), not the app's own. Only then does a contract its use takes as the person
+   * (`bound-person:`) admit it; on its own call, or a delivery, such a binding admits nothing.
+   */
+  opts: { forPerson?: boolean } = {},
 ): CheckSubject {
+  // #4631: an install no `peers` entry names is read under the name its binding recorded. A person
+  // question too, so a switch pulled under that name holds for it.
+  caller = peerCallerOnScope(db, peers, caller);
   // D-96 (#3436): a dependent asking the install whose call it serves who a person is. Admitted to
   // the person contract's operations this app offers and nothing else, by no declaration and no
   // marker: the platform vouched for the pairing on this one call. The kill switch still holds.
@@ -611,7 +925,7 @@ export function admitPeer(
   // nothing — the offer is the running code's, the marker only the tenant's choice.
   const bound =
     offers && offers.size > 0
-      ? boundContractsOf(db, caller).flatMap((c) => {
+      ? (opts.forPerson ? boundContractsOf(db, caller) : boundAppContractsOf(db, caller)).flatMap((c) => {
           const offer = offers.get(c);
           return offer ? [offer] : [];
         })
@@ -732,14 +1046,23 @@ export function peerGrantsStatus(db: SwitchSql, now: string, declarations: PeerD
   });
 }
 
-/** The keys of every contract `offers` still names that a live marker binds any install of the app `subject` is for. */
+/**
+ * The keys of every contract `offers` still names that a live marker binds any install of the app
+ * `subject` is for, as itself: a marker with a live `bound-person:` beside it, on the same install, gives
+ * the app none (D-89 part C).
+ */
 function boundKeysOfApp(db: SwitchSql, offers: OfferDeclarations, subject: string): string[] {
   if (offers.size === 0) return [];
   const rows = db.all(
-    `SELECT DISTINCT relation FROM _substrat_tuples
-      WHERE subject = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+    `SELECT DISTINCT b.relation FROM _substrat_tuples AS b
+      WHERE b.subject = ? AND substr(b.relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND b.revoked_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM _substrat_tuples AS p
+           WHERE p.subject = b.subject AND p.object = b.object AND p.revoked_at IS NULL
+             AND p.relation = ? || substr(b.relation, ${BOUND_RELATION_PREFIX.length + 1}))`,
     subject,
     BOUND_RELATION_PREFIX,
+    BOUND_PERSON_PREFIX,
   ) as { relation: string }[];
   return rows.flatMap((r) => [...(offers.get(r.relation.slice(BOUND_RELATION_PREFIX.length))?.permissions ?? [])]);
 }
@@ -803,6 +1126,40 @@ export function peerCallerAt(peers: PeerDeclarations, caller: VerticalCaller): V
     : ([...peers.keys()].find((declared) => samePeerVertical(caller.vertical, declared, slug)) ?? caller.vertical);
   // D-96: a person question stays one through the renaming; only the router ever sets it.
   return { vertical, scope: caller.scope, ...(caller.asks === 'person' ? { asks: 'person' as const } : {}) };
+}
+
+/**
+ * The caller as THIS scope names it (D-89, #4631): `peerCallerAt`'s name while `peers` names the
+ * caller; otherwise the name the live bound marker for the caller's install was written under,
+ * when one is. A binding records its caller under the name the door read it by when it was made, so
+ * a version that drops the `peers` entry folding a pinned `<tenantSlug>/<slug>` to `<slug>` leaves
+ * that install's markers, seated keys and switch under `<slug>`. Reading the name from the marker
+ * keeps all three in reach with no reconcile in between, and `applyContractBindings` keeps writing
+ * under it.
+ *
+ * The caller's own spelling is asked first, then the bare one after its first `/`. A marker names
+ * the install (`scope:<id>`), which is one install of one tenant, so another tenant's
+ * `<other>/<slug>` finds no marker under `<slug>` for its own install; when the caller carries the
+ * platform's `tenantSlug`, the prefix must be it as well. A person question (D-96) is renamed the
+ * same way and stays one, so the switch recorded under the marker's name refuses it as well.
+ */
+export function peerCallerOnScope(db: SwitchSql, peers: PeerDeclarations, caller: VerticalCaller): VerticalCaller {
+  const named = peerCallerAt(peers, caller);
+  if (peers.has(named.vertical)) return named;
+  const slash = caller.vertical.indexOf('/');
+  if (slash < 0 || (caller.tenantSlug != null && caller.vertical.slice(0, slash) !== caller.tenantSlug)) return named;
+  const bare = caller.vertical.slice(slash + 1);
+  if (bare === '' || hasLiveBoundMarker(db, caller.vertical, caller.scope)) return named;
+  return hasLiveBoundMarker(db, bare, caller.scope) ? { ...named, vertical: bare } : named;
+}
+
+function hasLiveBoundMarker(db: SwitchSql, vertical: string, install: string): boolean {
+  return db.all(
+    `SELECT 1 FROM _substrat_tuples
+      WHERE subject = ? AND object = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL
+      LIMIT 1`,
+    peerSubjectRef(vertical), `scope:${install}`, BOUND_RELATION_PREFIX,
+  ).length > 0;
 }
 
 /**
@@ -944,6 +1301,9 @@ export function peerBindingName(input: {
   return names.includes(app) ? app : (names[0] ?? app);
 }
 
+/** What a write that only changes a row it read (`setPeerBinding`'s `expectHeld`) is refused with when the row went. */
+export const peerBindingGoneMessage = 'this app holds no live binding to that install any more';
+
 /** What a write that may not move a binding (`setPeerBinding`'s `keepHeld`) is refused with. */
 export const peerBindingHeldMessage = (heldScopeId: string): string => `this app is already bound to ${heldScopeId}`;
 
@@ -1017,13 +1377,15 @@ export function resolveNamedPeerScopeFrom(
    * its own. A caller bound to it is judged by its binding instead.
    */
   serving: string | null = null,
+  /** The explicit master choice governs the binding only. Serving still uses the requested app. */
+  selectedApp?: string,
 ): VerticalResolution {
   const all = [...scopes];
   const target = all.find((s) => s.id === named);
   const exact = all.some((s) => s.vertical === vertical && isPeerInstanceOf(s, tenant, vertical));
   const mayName = target !== undefined &&
     isBoundPeerTarget(target, all, tenant, vertical, true) &&
-    (!exact || target.vertical === vertical) &&
+    (selectedApp !== undefined ? target.vertical === selectedApp : !exact || target.vertical === vertical) &&
     (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
   // A dependent bound to this very install keeps every contract it bound: its binding judges the call.
   // An unbound one naming the install it serves asks the person question, whether or not it could

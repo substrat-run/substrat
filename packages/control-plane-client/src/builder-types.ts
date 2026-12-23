@@ -1,4 +1,4 @@
-import type { ConnectionBindingHealth, ExportBreak } from '@substrat-run/contracts';
+import type { ConnectionBindingHealth, ExportBreak, PromotionNeeds, StoreClassDiff } from '@substrat-run/contracts';
 
 /**
  * The answers a builder's tooling reads off the control plane — the fields the CLI actually
@@ -29,6 +29,8 @@ export interface VersionRow {
   version: string;
   admission: string;
   deploymentRef?: string;
+  permissionDigest?: string;
+  migrationDigest?: string;
 }
 
 export interface ChannelRow {
@@ -43,6 +45,8 @@ export interface ChannelRow {
 
 /** One scope of a tenant as the directory lists it (`GET /scopes?tenantId=`). */
 export interface ScopeRow {
+  parentScopeId?: string | null;
+  scopeType?: string | null;
   id: string;
   slug: string;
   name: string;
@@ -50,6 +54,8 @@ export interface ScopeRow {
   vertical: string | null;
   verticalVersionId: string | null;
   forkedFrom: string | null;
+  /** `preview` for an environment's or a pull request's copy, which is never an install to move. */
+  kind?: string | null;
   servingRef?: string | null;
   createdAt: string;
 }
@@ -89,6 +95,35 @@ export interface BindHostnameBody {
 export interface ExportBreaks {
   affected: ExportBreak[];
   otherTenants?: number;
+}
+
+/**
+ * #3721: a release that renames the entitlement its installs grant, and the tenants it would move
+ * that hold only the old key: the caller's own by id, any other as a count.
+ */
+export interface EntitlementRename {
+  dropped: string[];
+  added: string[];
+  affected: { tenantId: string; missing: string[] }[];
+  otherTenants?: number;
+}
+
+/** What promoting a version would break, read before promoting. `entitlementRename` is absent when no tenant is stranded. */
+export interface PromotionImpact extends ExportBreaks {
+  entitlementRename?: EntitlementRename;
+  /** Why the renamed entitlement's tenants could not be read. The promote asks for the acknowledgement then too. */
+  entitlementRenameUnavailable?: string;
+}
+
+/** The migrations a version adds over a base, and what else the promote judges of the two. */
+export interface VersionMigrations<M> {
+  /** Null when the version carries no SQL that can be shown. Never "no migrations". */
+  migrations: M | null;
+  /** The Durable Object classes added or removed. Absent without a base, or from a control plane that does not report them. */
+  classes?: StoreClassDiff;
+  /** The digest acknowledgements the promote will ask for. Absent as `classes` is. */
+  needs?: PromotionNeeds;
+  review?: PromoteReviewBinding;
 }
 
 /**
@@ -204,6 +239,52 @@ export interface ScopeHealthRecord {
   entitlements?: { enforced: boolean; projected: string[] };
 }
 
+/**
+ * How far one scope has migrated, measured when asked, as `GET …/scopes/:id/migration-status`
+ * answers it: the app's own migration journal against the list stored for the version the scope
+ * runs. Nothing is stored.
+ *
+ * `missing` are the list's entries the journal does not record, in the order they run. A scope
+ * migrates on its next use, so a missing entry is not by itself a failure, and a full journal does
+ * not say the scope is healthy. The answer carries no error text.
+ */
+export type ScopeMigrationStatus =
+  | {
+      known: true;
+      versionId: string;
+      /** The version's label, or null when the registry no longer has it. */
+      version: string | null;
+      applied: number;
+      total: number;
+      missing: { moduleId: string; version: string }[];
+    }
+  | { known: false; reason: ScopeMigrationUnknownReason };
+
+/**
+ * Why a scope's migrations cannot be told:
+ * - `no-deployment` — no running app resolves for the scope.
+ * - `version-unnamed` — the platform cannot name the version the app that answers runs.
+ * - `no-migration-list` — the version stores no list: pushed before lists were stored, or its
+ *   migrations exceeded what a push carries.
+ * - `app-no-answer` — the app did not answer in time.
+ * - `app-refused` — the app answered with an error, for one because it does not hold the scope.
+ */
+export type ScopeMigrationUnknownReason =
+  | 'no-deployment'
+  | 'version-unnamed'
+  | 'no-migration-list'
+  | 'app-no-answer'
+  | 'app-refused';
+
+/** One sentence for each reason, so the CLI and the console say the same thing. */
+export const SCOPE_MIGRATION_UNKNOWN_REASONS: Record<ScopeMigrationUnknownReason, string> = {
+  'no-deployment': 'no running app resolves for this scope',
+  'version-unnamed': 'the platform cannot name the version the app runs',
+  'no-migration-list': 'this version stores no migration list: an old push, or too many migrations for one push',
+  'app-no-answer': 'the app did not answer in time',
+  'app-refused': 'the app answered with an error, or with no readable journal',
+};
+
 /** What a move's refusal may ask the caller to acknowledge (#1756). */
 export interface ExportBreakAck {
   acknowledge?: { exportBreak: true };
@@ -249,6 +330,8 @@ export interface RebindReview<M> {
    * `migrations: null` with this set, and still the digests-differ fact and the binding.
    */
   migrationsWithheld: boolean;
+  /** The Durable Object classes the target declares over the base's. Null when withheld. */
+  classes?: StoreClassDiff | null;
   review: PromoteReviewBinding;
 }
 

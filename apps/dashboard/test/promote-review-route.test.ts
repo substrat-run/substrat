@@ -118,7 +118,7 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
               version,
               entry: 'index.js',
               compatibilityDate: '2026-07-01',
-              ...(doClasses.length > 0 ? { doClasses } : {}),
+              doClasses,
               registry,
               digests: { manifest: `manifest-${version}`, permission: digests.p, migration: migrationDigest },
               ...(migrations ? { migrations } : {}),
@@ -220,8 +220,10 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
         servingRegistry: null,
         incomingRegistry: null,
         migrations: null,
+        classes: null,
+        needs: null,
         exportBreaks: null,
-        review: null,
+        review: { base: null, digest: expect.stringMatching(/^[0-9a-f]{64}$/) },
       });
     });
 
@@ -343,12 +345,36 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       };
     };
 
+    it('refuses a first-release waiver after prod moves and drops the tick on reread', async () => {
+      const shown: Checkpoint[] = [];
+      const sent: Array<SentAcks | undefined> = [];
+      const outcome = await promoteWithCheckpoint({
+        review: () => review(v.v1),
+        promote: async (ack) => {
+          sent.push(ack);
+          if (sent.length === 1) throw Object.assign(new Error('copy failed'), { body: { reason: 'pre_promote_copy_failed' } });
+          await host.admin.promoteVersion(staff, SLUG, 'prod', v.v1, ack);
+        },
+        ask: async (checkpoint) => {
+          shown.push(checkpoint);
+          if (shown.length > 1) return null;
+          await promoteTo(v.v2);
+          return { withoutCopy: true };
+        },
+      });
+      expect(outcome).toBe('cancelled');
+      expect(sent[1]).toMatchObject({ withoutCopy: true, review: { base: null } });
+      expect(shown[1]).toMatchObject({ reviewMoved: true, acknowledged: {} });
+      expect(await prod()).toBe(v.v2);
+    });
+
     it('no change → no dialog, and the same request as before', async () => {
       await promoteTo(v.v1);
       const d = drive(v.v1);
       expect(await d.run()).toBe('promoted');
       expect(d.shown).toEqual([]);
       expect(sentAcks).toEqual([undefined]);
+      expect(sentReviews[0]?.base).toBe(v.v1);
     });
 
     it('permission-only → the diff, one tick, permissionChange alone; the channel moves', async () => {
@@ -367,31 +393,32 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       expect(await prod()).toBe(v.v1);
     });
 
-    it('migration-only → learned from the gate, its own tick, migrationChange alone', async () => {
+    it('migration-only → the class is named and asked for up front, migrationChange alone', async () => {
       await promoteTo(v.v1);
       const d = drive(v.v3, { migrationChange: true });
       expect(await d.run()).toBe('promoted');
       expect(d.shown).toHaveLength(1);
       expect(d.shown[0]!.permission).toBeNull();
-      // v3 adds no SQL (its digest moved on a Durable-Object class): an empty diff, shown as one.
+      // v3 adds no SQL: its digest moved on a Durable-Object class, which the review itself says.
       expect(d.shown[0]!.migration).toEqual({
-        digests: `${migDigest.get(v.v1)} → ${migDigest.get(v.v3)}`,
+        digests: null,
+        classes: { known: true, added: ['HrDO'], removed: [], relisted: false },
         sql: { baseline: 'version', added: [], changed: [], total: 0, truncated: false },
         enforced: true,
       });
-      expect(sentAcks).toEqual([undefined, { migrationChange: true }]);
+      expect(sentAcks).toEqual([{ migrationChange: true }]);
       expect(await prod()).toBe(v.v3);
     });
 
-    it('both → two questions, each ticked on its own; declining the second promotes nothing', async () => {
+    it('both → one dialog, each ticked on its own; one tick alone promotes nothing', async () => {
       await promoteTo(v.v1);
-      expect(await drive(v.v4, { permissionChange: true }, null).run()).toBe('cancelled');
+      expect(await drive(v.v4, { permissionChange: true }).run()).toBe('cancelled');
       expect(await prod()).toBe(v.v1);
-      expect(sentAcks.some((a) => a?.migrationChange)).toBe(false);
+      expect(sentAcks).toEqual([]);
 
-      const d = drive(v.v4, { permissionChange: true }, { migrationChange: true });
+      const d = drive(v.v4, { permissionChange: true, migrationChange: true });
       expect(await d.run()).toBe('promoted');
-      expect(sentAcks).toEqual([{ permissionChange: true }, { permissionChange: true, migrationChange: true }]);
+      expect(sentAcks).toEqual([{ permissionChange: true, migrationChange: true }]);
       expect(await prod()).toBe(v.v4);
     });
 
@@ -405,7 +432,7 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       expect(await d.run()).toBe('promoted');
       expect(d.shown).toHaveLength(1);
       expect(d.shown[0]!.permission).toEqual({ kind: 'unverifiable', why: 'incoming-has-no-registry' });
-      expect(d.shown[0]!.migration).toEqual({ digests: null, sql: null, enforced: false });
+      expect(d.shown[0]!.migration).toMatchObject({ sql: null, enforced: true, classes: { known: false, unrecorded: 'incoming' } });
       expect(await prod()).toBe(v.old);
     });
 
@@ -414,7 +441,7 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       // The dialog asks from the SQL before the gate is reached (#2339: which now refuses it too) …
       const declined = drive(v.s2, {});
       expect(await declined.run()).toBe('cancelled');
-      expect(declined.shown[0]!.migration).toMatchObject({ enforced: false, sql: { baseline: 'version', added: [ADD], changed: [] } });
+      expect(declined.shown[0]!.migration).toMatchObject({ enforced: true, sql: { baseline: 'version', added: [ADD], changed: [] } });
       expect(sentAcks).toEqual([]);
       expect(await prod()).toBe(v.s1);
 
@@ -429,7 +456,7 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       await promoteTo(v.v1);
       const declined = drive(v.noSql, {});
       expect(await declined.run()).toBe('cancelled');
-      expect(declined.shown[0]!.migration).toEqual({ digests: null, sql: null, enforced: false });
+      expect(declined.shown[0]!.migration).toMatchObject({ digests: null, sql: null, enforced: true });
       expect(sentAcks).toEqual([]);
       expect(await prod()).toBe(v.v1);
 
@@ -450,9 +477,9 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
 
     it('every promote carries the review it answers (#2333)', async () => {
       await promoteTo(v.v1);
-      const d = drive(v.v4, { permissionChange: true }, { migrationChange: true });
+      const d = drive(v.v4, { permissionChange: true, migrationChange: true });
       expect(await d.run()).toBe('promoted');
-      expect(sentReviews).toHaveLength(2);
+      expect(sentReviews).toHaveLength(1);
       expect(sentReviews.every((r) => r !== undefined && r.base === v.v1)).toBe(true);
       // Read again now that v4 serves, a review names another base — the one each send did not.
       const read = (await (await get(subs.owner, reviewPath(v.v3))).json()) as PromoteReviewWire;
@@ -485,9 +512,8 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       // The second is the review over v2, said to be one, with nothing carried over from the first.
       expect(shown[1]!.reviewMoved).toBe(true);
       expect(shown[1]!.acknowledged).toEqual({});
-      // (v4 adds no SQL, so its migration digest is learned from the gate in a third round, as before.)
-      expect(shown).toHaveLength(3);
-      expect(sentReviews.map((r) => r?.base)).toEqual([v.v1, v.v2, v.v2]);
+      expect(shown).toHaveLength(2);
+      expect(sentReviews.map((r) => r?.base)).toEqual([v.v1, v.v2]);
       expect(await prod()).toBe(v.v4);
     });
 
@@ -542,6 +568,16 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       const res = await post({ channel: 'prod', versionId: v.v3, acknowledge: { migrationChange: true } });
       expect(res.status).toBe(412);
       expect(((await res.json()) as { reason?: string }).reason).toBe('promote_review_unbound');
+    });
+
+    it('a safety copy that failed reaches the dialog as that, with its sentence (K-79)', async () => {
+      const said = 'nothing was changed: the safety copy of install s1 could not be taken (reference r1)';
+      sabotage = (p) =>
+        p.endsWith('/promote') ? Response.json({ error: said, detail: said, code: 'precondition_failed', reason: 'pre_promote_copy_failed' }, { status: 412 }) : undefined;
+      const res = await post({ channel: 'prod', versionId: v.v1 });
+      expect(res.status).toBe(412);
+      const problem = (await res.json()) as { reason?: string; detail?: string };
+      expect(classifyRefusal(problem.detail ?? '', problem.reason)).toEqual({ kind: 'copy-failed', summary: said });
     });
 
     it('a viewer cannot promote, bound or not', async () => {

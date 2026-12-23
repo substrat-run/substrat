@@ -8,12 +8,9 @@
   // NULL-when-unconfigured half lives in adapter-sqlite's twin test instead.
   // D-85: the pass-record switch, on for the container-pass contract suite (contract-data.test.ts).
   // Only a container-placed pass opens a record, so no other suite meets it.
-  // Process v1: the resume switch, on for the process contract suite (contract-switch.test.ts), whose
-  // fixture is the only one that declares a process; adapter-sqlite's runs it on the same way.
   "vars": {
     "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA",
-    "SUBSTRAT_PASS_RECORDS": "on",
-    "SUBSTRAT_PROCESS_RESUME": "on"
+    "SUBSTRAT_PASS_RECORDS": "on"
   },
   // #2498: a real R2 bucket, so a streamed upload meets R2's own known-length rule —
   // attachment-stream.test.ts. Every other suite fakes the bucket at its interface.
@@ -60,6 +57,8 @@
       { "name": "LISTED_LIVE_SCOPE", "class_name": "ListedLiveScopeDO" },
       // #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts.
       { "name": "SIGNALS_SCOPE", "class_name": "SignalsScopeDO" },
+      // K-82: the contract-test scope with its roles declared its own (scope-membership suite).
+      { "name": "OWN_ROLES_SCOPE", "class_name": "OwnRolesScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -92,6 +91,7 @@
       // K-69's safety net (#3540): the tenant due index, and due-work objects noting into it.
       { "name": "TENANT_DUE_INDEX_TEST", "class_name": "TenantDueIndexTestDO" },
       { "name": "TENANT_DUE_INDEXED_WORK", "class_name": "TenantDueIndexedWorkDO" },
+      { "name": "TENANT_DUE_METER_WORK", "class_name": "TenantDueMeterWorkDO" },
       { "name": "TENANT_DUE_BROKEN_INDEX_WORK", "class_name": "TenantDueBrokenIndexWorkDO" },
       { "name": "TENANT_DUE_NUDGE_FLEET", "class_name": "TenantDueNudgeFleetDO" },
       { "name": "TENANT_DUE_NUDGE_BOUNDS", "class_name": "TenantDueNudgeBoundsDO" },
@@ -171,6 +171,8 @@
       // directory-objects.test.ts and the directory crossing contract suite.
       { "name": "DIRECTORY_REGISTRY", "class_name": "DirectoryRegistryDO" },
       { "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
+      // K-68 step 3f, part B: one install index per app — app-install-index.test.ts.
+      { "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" },
       { "name": "ROUTES_CONTROL_PLANE", "class_name": "RoutesControlPlaneDO" },
       // K-68 step 3b: the directory with the dual-write on — directory-mirror.test.ts.
       { "name": "MIRROR_CONTROL_PLANE", "class_name": "MirrorControlPlaneDO" },
@@ -381,6 +383,18 @@
     {
       "tag": "v49",
       "new_sqlite_classes": ["SignalsScopeDO"]
+    },
+    {
+      "tag": "v50",
+      "new_sqlite_classes": ["OwnRolesScopeDO"]
+    },
+    {
+      "tag": "v51",
+      "new_sqlite_classes": ["TenantDueMeterWorkDO"]
+    },
+    {
+      "tag": "v52",
+      "new_sqlite_classes": ["AppInstallIndexDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

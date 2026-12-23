@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { runPlatformSweep, ulid, webCryptoSecretBox, type SecretBox } from '@substrat-run/kernel';
 import {
+  usesInstallerSetup,
   MCP_RESOURCES_CONFIG_PREFIX,
   PREVIEW_CLIENT_PATH,
   SHARED_ISSUER_CONFIG_KEY,
@@ -36,6 +37,7 @@ import {
   VerticalClient,
 } from '../src/index.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { environmentSettingKind } from '../src/api.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -243,6 +245,12 @@ class AppDeployments {
   /** #3108: the sample world each version declares; null, none. */
   world: SeededPersona[] | null = [{ sub: 'dev|anna', name: 'Anna', email: 'anna@example.test', role: 'admin' }];
   readonly seeds: Array<{ version: string; scopeId: string; build: boolean }> = [];
+  /** #4322: the service accounts every version's record holds; null, a version from before the question. */
+  accounts: Record<string, string> | null = {};
+  /** #4322: every source answers its accounts with a 500, as a broken production version does. */
+  accountsFail = false;
+  readonly accountReads: string[] = [];
+  readonly carried: Array<{ version: string; scopeId: string; accounts: Record<string, string> | null }> = [];
 
   client(version: string): VerticalClient {
     const existing = this.clients.get(version);
@@ -267,6 +275,15 @@ class AppDeployments {
         this.seeds.push({ version, scopeId: input.scopeId, build: input.build });
         if (!this.world) throw new ControlPlaneError(501, 'this deployment declares no sample world');
         return this.world;
+      },
+      serviceAccounts: async (input: { scopeId: string }) => {
+        this.accountReads.push(input.scopeId);
+        if (this.accountsFail) throw new ControlPlaneError(500, 'app refused service-accounts: 500');
+        return this.accounts;
+      },
+      carryServiceAccounts: async (input: { scopeId: string; accounts: Record<string, string> | null }) => {
+        this.carried.push({ version, scopeId: input.scopeId, accounts: input.accounts });
+        return { missing: input.accounts ? [] : ['widget'] };
       },
       readPreviewConfig: async (input: { scopeId: string; keys: string[] }) => {
         const config = this.stores.get(version)?.get(input.scopeId) ?? {};
@@ -501,6 +518,19 @@ it('carries only declared non-secret Env values from the parent on each preview 
   }
 });
 
+it('reserves the issuer administrator password across named environment writes and serves', () => {
+  const manifest = JSON.stringify({ envSpec: [
+    { key: 'ADMIN_PASSWORD', description: 'Setup', secret: true },
+    { key: 'THEME', description: 'Theme', secret: false },
+  ] });
+  for (const slug of ['auth-server', 'private/auth-server']) {
+    const issuer = usesInstallerSetup(slug, ['oidc-issuer'], [{ key: 'ADMIN_EMAIL' }, { key: 'ADMIN_PASSWORD' }]);
+    expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', issuer)).toMatchObject({ refused: expect.stringContaining('ADMIN_PASSWORD') });
+    expect(environmentSettingKind(manifest, 'THEME', issuer)).toBe('plain');
+  }
+  expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', usesInstallerSetup('private/auth-server'))).toBe('secret');
+});
+
 it("delivers a named environment's own settings at once and on every serve, over production's carried value (D-83, #3530)", async () => {
   const settings = [
     { key: 'THEME', description: 'Display theme', secret: false, previewCarry: true },
@@ -590,6 +620,43 @@ it("seals a named environment's own secret, delivers it at once and on every ser
   const removed = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
   expect(removed).toMatchObject({ set: false, changed: true, secret: true, note: expect.stringMatching(/revoke it at its provider/) });
   expect(JSON.stringify([await listed(), removed, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
+});
+
+describe("the app's service accounts on a preview (#4322)", () => {
+  const WIDGET = ulid();
+
+  it('hands every push the accounts the source recorded, and never its settings', async () => {
+    deployments.accounts = { widget: WIDGET };
+    const first = await created({ tag: 'pr-7', versionId: versions[1] });
+    await created({ tag: 'pr-7', versionId: versions[2] });
+    expect(deployments.carried).toEqual([versions[1], versions[2]].map((version) => ({ version, scopeId: first.scopeId, accounts: { widget: WIDGET } })));
+    expect(deployments.accountReads).toEqual([prod, prod]);
+    expect(first.notes.join(' ')).not.toContain('Service accounts');
+  });
+
+  it('says so when the source cannot say which accounts it has', async () => {
+    deployments.accounts = null;
+    const out = await created({ tag: 'pr-7', versionId: versions[1] });
+    expect(deployments.carried).toMatchObject([{ accounts: null }]);
+    expect(out.notes).toContainEqual(expect.stringMatching(/^Service accounts: .*widget/));
+  });
+
+  it('still delivers the login when the source fails to answer', async () => {
+    const first = await created({ tag: 'pr-7', versionId: versions[1] });
+    deployments.accountsFail = true;
+    const again = await created({ tag: 'pr-7', versionId: versions[2] });
+    expect(again.auth.status).toBe('wired');
+    expect(deployments.auth(versions[2]!, first.scopeId)).toBeDefined();
+    expect(deployments.carried.at(-1)).toMatchObject({ version: versions[2], accounts: null });
+    expect(again.notes).toContainEqual(expect.stringMatching(/^Service accounts: .*widget/));
+  });
+
+  it('gives a clean room, which has no source, none to carry', async () => {
+    deployments.accounts = { widget: WIDGET };
+    await created({ tag: 'pr-8', versionId: versions[1], empty: true });
+    expect(deployments.accountReads).toEqual([]);
+    expect(deployments.carried).toMatchObject([{ accounts: {} }]);
+  });
 });
 
 it('requires the source version to declare a carried setting non-secret and opted in', async () => {

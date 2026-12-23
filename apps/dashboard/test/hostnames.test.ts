@@ -89,6 +89,16 @@ describe('Dashboard surface hostnames — mint, custom domain, unbind', () => {
     expect(boundEvent?.detail).toContain('crm-acme-eka.global.substrat.run');
   });
 
+  it.each(['pending', 'active'] as const)('allows removal of a lone %s custom domain after adoption', async (status) => {
+    const { node, appScope, appHostname } = await makeTeamWithApp();
+    await host.admin.unbindHostname(staff, appHostname);
+    const hostname = 'app.example.test';
+    await host.admin.bindHostname(staff, { hostname, tenantId: node.tenantId, scopeId: appScope, surface: 'app', region: null, canonical: true });
+    if (status === 'active') await host.admin.setHostnameStatus(staff, hostname, status);
+    await removeAppHostname(host, { node, appScopeId: appScope, hostname, defaultHostname: null });
+    expect(await listAppHostnames(host, { node, appScopeId: appScope })).toEqual([]);
+  });
+
   it('records a custom domain as pending — the §4.2 lifecycle, never active by wishing', async () => {
     const { node, appScope, appHostname } = await makeTeamWithApp();
     const bound = await addAppHostname(host, {
@@ -165,6 +175,11 @@ describe('Dashboard surface hostnames — mint, custom domain, unbind', () => {
     await expect(
       removeAppHostname(host, { node, appScopeId: appScope, hostname: appHostname, defaultHostname: appHostname }),
     ).rejects.toThrow(/default hostname/);
+    // Adoption during provisioning can leave the stored hostname empty.
+    await expect(
+      removeAppHostname(host, { node, appScopeId: appScope, hostname: appHostname, defaultHostname: null }),
+    ).rejects.toThrow(/default hostname/);
+    expect(await host.admin.resolveHostname(appHostname)).toBeDefined();
     // A hostname that is not the app's reads as not bound — a `not_found`, which is what the
     // route's 404 reads (#113), not the sentence.
     await expect(

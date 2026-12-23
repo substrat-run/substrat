@@ -15,6 +15,9 @@ tracking: ["#286", "#3314"]
 > 1 to 22"). The item asked four questions, and each was answered as proposed: a failed copy refuses the
 > release, the people who may acknowledge the database change may release without a copy, the copy is a
 > backup in the platform's own store, and it is kept for 30 days.
+>
+> **Amended by K-84 (2026-12-22, awaiting the owner).** The backups of a deleted app, the copy its reap leaves
+> among them, end 30 days after the delete at the latest.
 
 **The copy comes before the new code.** K-33 and D-37 serve a promoted version first and then move the
 installs onto it. The copy of each install was part of that second half, so it was read through code that was
@@ -77,3 +80,12 @@ A release that changes the database takes longer, by the time it takes to copy e
 store past one request's budget (300 pages or 20 seconds, D-69) cannot be copied inside the promote, so the
 release is refused and goes on only without a copy. Moving the copies to a job is the next step, when an app
 needs it.
+
+An install that is in use is copied while it is used. The copy is true at one moment and the app is not
+stopped for it
+([how](../architecture/preview-and-snapshots.md)). The copy is read by the code the install **runs**, so an
+app built on adapter-cloudflare 0.278.0 or older can still be refused when it is busy: every copy of an app
+with a unique index on an expression, or of one that keeps rewriting more than one read carries, needed a
+quiet moment. A rebuild on a later version that leaves the database alone, so that both versions have the same
+migration digest, is released without a copy, and the release after it is copied. A version the platform holds
+no migration list for never has the digest of another, so its rebuild is copied for as well.

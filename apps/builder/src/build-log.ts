@@ -36,7 +36,7 @@ export function ulid(now = Date.now()): string {
  * answers — its isolate reset, the stub threw — the worker can still say which build
  * stopped, and that id finds the record the agent stored.
  */
-export const BUILD_ID_HEADER = 'x-substrat-build-id';
+export { BUILD_ID_HEADER } from '@substrat-run/contracts';
 
 const BUILD_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -79,7 +79,7 @@ export interface BuildRecord {
 	steps: BuildStep[];
 	/** The failure as the caller was told it. */
 	detail?: string;
-	/** What the runtime threw when the agent never answered (`interruptionOf`). */
+	/** What the runtime threw when the agent never answered, or when a start was lost (`interruptionOf`). For staff. */
 	interruption?: string;
 	/** An accepted build's release, once the control plane published it (accepted-builds.ts). */
 	published?: SourceBuildPublished;
@@ -96,7 +96,7 @@ export class BuildLog {
 	 * steps are kept, so a restarted build still shows how far the lost start got.
 	 */
 	constructor(buildId: string, slug: string, private readonly persist: (record: BuildRecord) => Promise<void>, private readonly clock = () => new Date(), prior?: BuildRecord) {
-		this.record = { buildId, slug, outcome: 'building', steps: prior ? structuredClone(prior.steps) : [] };
+		this.record = { buildId, slug, outcome: 'building', steps: prior ? structuredClone(prior.steps) : [], ...(prior?.interruption ? { interruption: prior.interruption } : {}) };
 	}
 
 	/** The step the build has reached, or none before the first. */
@@ -132,6 +132,12 @@ export class BuildLog {
 		await this.#save();
 		// One line per build, whatever its outcome: Workers Logs is where the whole record is searched.
 		console.log('source.build.log', JSON.stringify(this.record));
+	}
+
+	/** Keeps what stopped this start, for staff. The build is started again, so it is `building` still. */
+	async lost(cause: string): Promise<void> {
+		this.record.interruption = cause;
+		await this.#save();
 	}
 
 	/** The last lines any step kept, for a failure whose own sentence carries no output. */

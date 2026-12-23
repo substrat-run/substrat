@@ -1,5 +1,7 @@
 import {
   ADMISSIBLE_BINDING_TYPES,
+  permissionDigestOf,
+  UNHELD_MIGRATION_DIGEST_PREFIX,
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
@@ -15,7 +17,7 @@ import {
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
-import type { AssetRouting, DeclaredBinding, DeclaredMigration, DeployManifest } from '@substrat-run/contracts';
+import type { AssetRouting, DeclaredBinding, DeclaredMigration, DeployManifest, StoredDeployManifest } from '@substrat-run/contracts';
 import {
   MIGRATIONS_DIGEST_BINDING,
   SCOPE_WORK_KIND_BINDING,
@@ -48,8 +50,20 @@ import {
 // The manifest schema itself lives in @substrat-run/contracts (deploy.ts there) so the
 // CLI validates the exact shape this server parses — re-exported here so hosts keep
 // importing it from the transport package.
-export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDependencyProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
+export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDependencyProblems, pushedDelegationProblems, pushedLandingProblems, pushedOfferProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
 export type { DeclaredBinding, DeployManifest } from '@substrat-run/contracts';
+
+/** D-89: the model is outside the permission digest. Each widening must also reach the checkpoint. */
+export function pushedUseProblems({ model, registry }: Pick<StoredDeployManifest, 'model' | 'registry'>): string[] {
+  const problems: string[] = [];
+  for (const [contract, use] of Object.entries(model?.uses ?? {})) {
+    if (!use.as && !use.personalData) continue;
+    const covered = registry?.uses?.some((row) => row.contract === contract &&
+      (!use.as || row.as === use.as) && (!use.personalData || row.personalData));
+    if (!covered) problems.push(`'${contract}' widens access beyond the registry. Declare it with usesDeclaredBy in the module manifest`);
+  }
+  return problems;
+}
 
 /**
  * One static file on its way to the runtime's asset store (#340). `content` is present on a
@@ -111,6 +125,18 @@ export interface VerticalBundle {
    * Loader it is loaded through.
    */
   supplyScopeFacet?: boolean;
+  /**
+   * Carry a supervised broker's facet (#3466, scope-facets.md §8): `platformBrokerFacetDecision` read
+   * from the bundle. The platform entry hands the facet's Text module to the broker's supervisor, which
+   * the supplied broker class forwards to; the scope facet's loader is the one it loads through.
+   */
+  supplyBrokerFacet?: boolean;
+  /**
+   * Carry an app's routes facet (25d A, scope-facets.md §9): `platformRoutesFacetDecision` read from the
+   * bundle. The platform's routes module stands in front of the app's entry and hands each routed request
+   * to the routes facet, loaded through the scope facet's Worker Loader.
+   */
+  supplyRoutesFacet?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller
@@ -181,6 +207,8 @@ export class DeployUploadError extends Error {
   constructor(
     readonly upstreamStatus: number,
     message: string,
+    /** The runtime refused the script because it takes too long to start (`saysStartupTooSlow`). */
+    readonly startupTooSlow = false,
   ) {
     super(message);
     this.name = 'DeployUploadError';
@@ -206,7 +234,8 @@ export type FetchVerticalModulesFn = (
  * storage (D-83, #3530). Host-injected like `DeployVerticalFn`. `deleted: false` when the namespace
  * holds no such script, so a retry after a delete that landed answers the same. The caller is the
  * guard: this deletes whatever it is named, so it is reached only through
- * `environmentScriptDeleteRefusal`.
+ * `environmentScriptDeleteRefusal` (an environment's script), `archiveScriptDeleteRefusal` (a version's
+ * archive script, by the retention) and a push whose upload no version records (`dropUnrecordedUpload`).
  */
 export type DeleteVerticalScriptFn = (scriptName: string) => Promise<{ deleted: boolean }>;
 
@@ -302,6 +331,15 @@ export function verticalUploadBindings<B>(input: {
 }): (DeclaredBinding | B)[] {
   const plan = scopeStoreUploadPlan({ vertical: input.vertical, stores: input.manifest.scopeStores, drivers: input.drivers });
   return [...input.manifest.bindings, ...input.platformBindings, ...plan.bindings];
+}
+
+/**
+ * The permission digest a publish stores: the one its registry gives, whatever was sent beside it. A
+ * version that carries no registry gets a value no other version has, as one without its migrations
+ * does, so a promote to or over it always asks.
+ */
+export async function storedPermissionDigest(versionId: string, registry: unknown): Promise<string> {
+  return registry == null ? `${UNHELD_MIGRATION_DIGEST_PREFIX}${versionId}` : permissionDigestOf(registry);
 }
 
 /**

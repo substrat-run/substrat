@@ -15,6 +15,8 @@
  */
 import type { RegistryTenant, RegistryTenantSummary } from '@substrat-run/kernel';
 import type { Jurisdiction } from '@substrat-run/contracts';
+import { INSTALL_PROJECTION_STATE_TABLE } from './app-install-index.js';
+import { CONNECTIONS_LAKE_STATE_TABLE } from './directory-connections-lake.js';
 
 /** Shortest time between two summaries of one object: one minute inside D-77's five. */
 const DEFAULT_INTERVAL_MS = 4 * 60_000;
@@ -135,13 +137,13 @@ export function ensureDirectorySummaryProjection(sql: SqlStorage): void {
 const EXPORT_STATE_TABLE = '_substrat_directory_export';
 
 /**
- * Set the object's one alarm to the earliest due time either job holds (the D-78 export's next one and
- * the expiry of the exports it replaced, this projection's), or leave it alone when neither is due. Each job's own arm sets the alarm to its own
+ * Set the object's one alarm to the earliest due time any job holds (the D-78 export's next one and
+ * the expiry of the exports it replaced, this projection's, the install index's, the connections' send to the lake), or leave it alone when none is due. Each job's own arm sets the alarm to its own
  * time, so this runs after them and wins.
  */
 export function armDirectoryObjectAlarm(storage: DurableObjectStorage): void {
   const due: number[] = [];
-  for (const table of [EXPORT_STATE_TABLE, DIRECTORY_SUMMARY_STATE_TABLE]) {
+  for (const table of [EXPORT_STATE_TABLE, DIRECTORY_SUMMARY_STATE_TABLE, INSTALL_PROJECTION_STATE_TABLE, CONNECTIONS_LAKE_STATE_TABLE]) {
     if (!hasTable(storage.sql, table)) continue;
     const [r] = storage.sql.exec(`SELECT * FROM ${table} WHERE id = 1`).toArray();
     for (const at of [r?.due_at, r?.expire_at]) if (typeof at === 'string') due.push(Date.parse(at));
@@ -194,8 +196,8 @@ export function readDirectorySummarySnapshot(
 ): { changeSeq: number; tenant: RegistryTenant | null } {
   const changeSeq = readRow(sql).change_seq;
   const [t] = sql
-    .exec(`SELECT slug, name, status, created_at, provisioned_by_tenant FROM tenants WHERE tenant_id = ?`, tenantId)
-    .toArray() as { slug: string; name: string; status: string; created_at: string; provisioned_by_tenant: string | null }[];
+    .exec(`SELECT slug, name, status, created_at, provisioned_by_tenant, deleting_at FROM tenants WHERE tenant_id = ?`, tenantId)
+    .toArray() as { slug: string; name: string; status: string; created_at: string; provisioned_by_tenant: string | null; deleting_at: string | null }[];
   if (!t) return { changeSeq, tenant: null };
   const { scopes } = sql.exec(`SELECT COUNT(*) AS scopes FROM scopes WHERE tenant_id = ? AND status != 'reaped'`, tenantId).one() as { scopes: number };
   const { hostnames } = sql.exec(`SELECT COUNT(*) AS hostnames FROM hostnames WHERE tenant_id = ?`, tenantId).one() as { hostnames: number };
@@ -204,6 +206,7 @@ export function readDirectorySummarySnapshot(
     tenant: {
       slug: t.slug, name: t.name, status: t.status, jurisdiction, createdAt: t.created_at,
       provisionedByTenant: t.provisioned_by_tenant, scopeCount: Number(scopes), hostnameCount: Number(hostnames),
+      deletingAt: t.deleting_at ?? null,
     },
   };
 }

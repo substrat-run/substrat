@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CONNECTOR_RECORDING_BYTES_MAX, connectionId, domainEvent, ENVIRONMENT_CHECKPOINT_REASON, ENVIRONMENT_SETTING_VALUE_MAX, platformActorId, principalId, scopeId, scrubPeerRecording, scrubRecording, tenantId, type ConnectorRecording, type PlatformActorId, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
-import { previewScopeSlug, promoteReviewDigest, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { previewScopeSlug, promoteReviewDigest, recordedStoreClasses, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { fixtureVersion } from './fixture-version.js';
 import { heldVersion } from './held-migrations.js';
 
@@ -273,6 +273,7 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await host.admin.promoteVersion(staff, slug, 'prod', v1);
       const reviewed = async (id: string) => ({
         ...(await host.admin.getVersion(staff, id, slug))!, migrations: await host.admin.versionMigrations(staff, slug, id),
+        doClasses: recordedStoreClasses(await host.admin.versionManifest(staff, slug, id)),
       });
       const digest = await promoteReviewDigest(await reviewed(v1), await reviewed(v2));
       await host.admin.promoteVersion(staff, slug, 'prod', v2, { permissionChange: true, review: { base: v1, digest } });

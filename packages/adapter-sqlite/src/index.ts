@@ -96,6 +96,7 @@ import {
   type ModuleManifest,
   createOrgInput,
   promotionAcknowledgement,
+  promotionNeeds,
   environmentServeAcknowledgement,
   bindAcknowledgement,
   bindHostnameInput,
@@ -103,6 +104,8 @@ import {
   hostnameBinding,
   storedVersionInput,
   AUTO_ADMISSION_NOTE,
+  isAutoAdmissionNote,
+  publishedAdmission,
   admittedBundleAudit,
   publicReadOfJson,
   routeTarget,
@@ -119,6 +122,7 @@ import {
   org as orgSchema,
   orgMembership,
   principalId,
+  membershipCopyInput,
   resolvedIdentity,
   identityMembership,
   roleDefinition,
@@ -274,6 +278,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   redrainEventsInput,
@@ -301,10 +306,15 @@ import {
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  OUTSIDE_RELEASE_HOLDERS_MAX,
+  type OutsideReleaseHolders,
+  connectionId,
   type PeerBinding,
   studioBuilderAdmission,
   MAIL_IN_PROVIDER,
   studioInstallConfirmation,
+  supportGrantInput,
+  supportReadInput,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -426,6 +436,7 @@ import {
   capCoverage,
   assertDelegatedRead,
   delegationCeilingOf,
+  delegationThroughBindings,
   callRolesOf,
   withCallRoles,
   delegationStampOf,
@@ -494,7 +505,7 @@ import {
   listScopeStorageAttemptRows,
   listScopeStorageRows,
   listScopeStoreStorageRows,
-  pruneScopeStorageRows,
+  pruneDirectoryScopeStorageRows,
   recordScopeStorageRows,
   readBoundedTenantStorageGauge,
   type ScopeStorageFilter,
@@ -528,16 +539,21 @@ import {
   METER_DAYS_DDL,
   DIRECTORY_LAKE_DDL,
   ACCESS_SUMMARY_METHOD,
-  AccessSummary,
+  AccessSummarySlot,
   openAccessSummary,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
   readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
+  ADMIN_ARCHIVE_KEYS_DDL,
+  adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
+  isAdminArchiveOwner,
   setDirectoryLakeCapture,
   type DirectoryLakeCaptureResult,
   STALE_SCOPES_DDL,
@@ -556,11 +572,33 @@ import {
   listMeterDayRows,
   listMeterDayTakeRows,
   pruneMeterDayRows,
+  recordWokenMeterDayRows,
+  compareMeterDayRows,
+  pruneTenantScopeStorageRows,
   recordMeterDayRows,
   type MeterDayFilter,
   type MeterDayTakeFilter,
   type MeterDayTakeInput,
   CONNECT_LINKS_DDL,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  readStudioAdmission,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
+  readWireWalkPasses,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  adminRecordCatchUpsOf,
+  ALL_ADMIN_RECORD_CATCH_UPS,
+  readOutsideConnectorReleases,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
   consumeConnectLinkRow,
   insertConnectLink,
   listConnectLinks as listConnectLinkRows,
@@ -578,6 +616,12 @@ import {
   revokeFindingRule,
   setFindingStatus,
   type FindingAudit,
+  SUPPORT_GRANTS_DDL,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
   type FindingPruneReport,
   assertRowLimit,
   assertRowOffset,
@@ -619,6 +663,8 @@ import {
   type TenantBlobStore,
   type ConsumerHandler,
   type ExecutorDeadLetter,
+  type ExecutorOwed,
+  EXECUTOR_OWED_LIMIT,
   type ExecutorDrainReport,
   type MigrateScopeOutcome,
   type MigrationFrontier,
@@ -670,7 +716,15 @@ import {
   DELIVERY_ERROR_REDACTION_SQL,
   REDACTED_DELIVERY_NOTE,
   seatScopeTuple,
+  applyScopeMembershipIn,
+  scopeMembershipStateIn,
+  scopeMembershipTakenIn,
   applyScopeRoleChange,
+  recordScopeMembership,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
+  type ScopeMembershipWrite,
+  type ScopeRoleWriter,
   changeScopeRole,
   revokeScopeRoles,
   scopeRoleHolders,
@@ -689,15 +743,26 @@ import {
   TENANT_SEATED_ROLES_SQL,
   type RoleState,
   type DeclaredPermissions,
+  admitImport,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
+  type ImportHandler,
   admitPeer,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  withPersonalUses,
+  withPersonalUsesOfTargets,
   contractsColumnAfter,
+  peopleColumnAfter,
   contractsColumnOf,
   peerBindingOf,
   peerCallerAt,
@@ -707,6 +772,7 @@ import {
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
   peerBindingFor,
+  peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
   contractListOf,
@@ -764,6 +830,7 @@ import {
   DEPENDENT_ERASURE_SETTLE_SQL,
   nextDependentErasureAt,
   SWITCH_FENCES_DDL,
+  SCOPE_MEMBERSHIP_DDL,
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
   recordOwnershipSteps,
@@ -793,6 +860,7 @@ import {
   auditWarningOf,
   switchNotFoundMessage,
   switchRecordsOf,
+  switchedOffByOf,
   switchedOffOf,
   switchesBackfillSqlOf,
   switchesTableExists,
@@ -806,6 +874,8 @@ import {
   VERTICAL_SCOPE_STORES_DDL,
   forgetVerticalScopeStores,
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
   assertWireAuthFilter,
   deploymentWireAuthOf,
   forgetVerticalWireAuth,
@@ -841,9 +911,11 @@ import {
   versionMigrationsExtractedOf,
   recordVersionMigrationsExtracted,
   deriveVersionMigrationDigest,
+  deploymentPage,
   versionSummary,
   publishedMigrationDigest,
   migrationChangeRefusal,
+  recordedStoreClasses,
   writeVersionMigrations,
   type SystemSwitchReassert,
   type SystemSwitchReassertOptions,
@@ -892,6 +964,13 @@ import {
   refusalJournalText,
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
+  MEMBERSHIP_COPIES_DDL,
+  MEMBERSHIP_COPY_POSITION_SQL,
+  RECORD_MEMBERSHIP_COPY_SQL,
+  copyIsLater,
+  membershipCopyPlan,
+  tenantRoleKeyOf,
+  type MembershipCopyResult,
   membershipFencesTableExists,
   MEMBERSHIP_FENCE_SINCE_SQL,
   RAISE_MEMBERSHIP_FENCE_SQL,
@@ -924,6 +1003,7 @@ import {
   type SecretBox,
   type GuardPredicate,
   type HostAdmin,
+  type ScopeSeatResult,
   type ReconcileOutcome,
   type ModuleRegistration,
   type OperationContext,
@@ -1102,7 +1182,10 @@ import {
   assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  assertProcessReplay,
+  processDelegationOf,
   processRunStatusFor,
+  startedUnderOf,
   jobRunEndedOutbox,
   closeJobPass,
   loseSettledJobPasses,
@@ -1116,6 +1199,7 @@ import {
   JOB_STEPS_DROP_SQL,
   type JobLedgerRow,
   PROCESS_NO_STARTER_NOTE,
+  processStarterSubject,
   processStepRefusal,
   assertProcessApproval,
   assertProcessUnchanged,
@@ -1198,6 +1282,8 @@ import {
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
   payerSql,
+  refuseUnderDeletedManager,
+  refuseWhileManaging,
   replayStoreErasures,
   scopeStoreLifecycleOf,
   scopeStoreRunnersOf,
@@ -1208,7 +1294,9 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
+import { releaseScopeHostnames } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
 import {
@@ -1258,6 +1346,9 @@ import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
+  eventsOwed,
+  NEWEST_EVENT_SQL,
+  pastUnowedEvents,
   messagesOf,
   senderDeliveryOf,
   type DeliveryBroker,
@@ -1270,10 +1361,7 @@ import {
   eventLakeStateOf,
   eventLakeStateQuery,
   type EventLakeState,
-  witnessesOf,
-  witnessQueries,
   type DeliveryMode,
-  type DeliveryWitness,
   type HandOffOptions,
   type IntentState,
 } from '@substrat-run/kernel';
@@ -1583,6 +1671,12 @@ interface ScopeRuntime {
    * when its caller did not ask (`onProcessStarted`) — set and cleared beside `logTally`.
    */
   jobsStarted: { job: string; runId: string }[] | null;
+  /**
+   * D-90, the kernel's `process.ts` rule 12: the `invoke` now running is a queued peer call
+   * (`InvokeOptions.queued`), on which the calling app may start a process — set and cleared beside
+   * `jobsStarted`.
+   */
+  queued: boolean;
 }
 
 /** One `_substrat_attachments` row (#473), as SELECTed. */
@@ -1632,6 +1726,16 @@ interface DeclaredGuard {
 
 export interface SqliteScopeHostOptions {
   /**
+   * K-82: this host's scopes hold their roles as their own, so they effect membership in their own
+   * store. At such a scope every door that gives or takes a person's scope role
+   * (`assignScopeRoleBounded`, `changeScopeRoleBounded`, `revokeScopeRolesBounded`, and
+   * `HostAdmin.assignRole`/`unassignRole` at a scope node) records, in the same transaction, a
+   * `membership.roles-changed` event on the person's `membership` entity and a row in the scope's
+   * admin log, and a take raises the person's removal fence to that event's id. Default off:
+   * nothing is recorded, exactly as before.
+   */
+  ownRoles?: boolean;
+  /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
    * reaches. Omitted, a container-placed job is run by the handler `registerJob` gave it, if any.
@@ -1643,13 +1747,6 @@ export interface SqliteScopeHostOptions {
    * `SUBSTRAT_PASS_RECORDS=on`. Default off: no record is written.
    */
   passRecords?: boolean;
-  /**
-   * Process v1 (`process.ts` rules 10 and 11): a write a process's hold admitted on the entity it
-   * addresses is recorded on the run, and the process takes its failure path at its next step rather
-   * than go on over it; a process that holds nothing fails once its deadline passes. The hosted switch
-   * is the scope object's `SUBSTRAT_PROCESS_RESUME=on`. Default off: a process behaves as v0.
-   */
-  processResume?: boolean;
   /**
    * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way, so it
    * refuses at nothing (the drain reads in pages, #4183), while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
@@ -1830,7 +1927,7 @@ export interface SqliteScopeHostOptions {
   /**
    * A5 (#3471): `always` (the default, and A1–A4's behaviour) hands off every commit naming no
    * mode, so the broker owes every receiver. `by-mode` hands off only while the scope's mode is
-   * shadow or live (`applyDeliveryMode`), as a hosted scope does under its control plane.
+   * live (`applyDeliveryMode`), as a hosted scope does under its control plane.
    */
   deliveryHandoff?: 'always' | 'by-mode';
 }
@@ -1952,6 +2049,11 @@ const KERNEL_DDL = `
     requested_at TEXT NOT NULL,
     settled_at TEXT
   );
+  -- #4282: every read of the pending intents (the drain page, the caps, the alarm, the settle of a copy)
+  -- filters on status = 'pending', and settled rows stay. Partial, so it holds the pending rows alone
+  -- and a settled one pays nothing; an index ends in the rowid, which is the order and the cursor of the page.
+  -- IF NOT EXISTS in the spine DDL, so existing scopes get it on wake.
+  CREATE INDEX IF NOT EXISTS _substrat_platform_requests_pending ON _substrat_platform_requests (status) WHERE status = 'pending';
   -- K-35: refused permission checks. A denial rolls its operation back, so it is
   -- recorded here OUTSIDE that transaction, on the deny path — the one event where an
   -- actor's intent and the permission model visibly disagree, and which no other log
@@ -2041,6 +2143,7 @@ const KERNEL_DDL = `
   -- #2066: no new journal row without its digest (the kernel's comment says why).
   ${MIGRATION_DIGEST_FENCE_DDL}
   ${SWITCH_FENCES_DDL}
+  ${SCOPE_MEMBERSHIP_DDL}
   ${TABLE_OWNERS_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_tuples (
     subject TEXT NOT NULL,
@@ -2155,6 +2258,7 @@ interface ConnectionRow {
   created_at: string;
   revoked_at: string | null;
   owner_scope_id: string | null;
+  release_digest: string | null;
 }
 
 /** Row → contract shape. Never reads the secrets table — that is the point of the split. */
@@ -2176,6 +2280,7 @@ const toConnection = (r: ConnectionRow): Connection =>
     createdAt: r.created_at,
     revokedAt: r.revoked_at,
     ownerScopeId: r.owner_scope_id,
+    releaseDigest: r.release_digest,
   });
 
 interface TenantRow {
@@ -2362,6 +2467,8 @@ interface VersionRow {
   bundle_digest?: string | null;
   /** #3374 (c): the version's retirement date; null when none is set. */
   retires_at?: string | null;
+  /** When the archive-script retention deleted the version's archive script; null while it is kept. */
+  bundle_pruned_at?: string | null;
   created_at: string;
 }
 
@@ -2516,6 +2623,8 @@ interface ModelUsageRow {
   /** #3321: NULL on a token line. */
   unit: string | null;
   quantity: number | null;
+  /** #4724: NULL on a token line, an unpriced one, and a unit line recorded before it. */
+  list_usd_per_1t_units: string | null;
 }
 
 /** A ledger row → the wire entry, the attribution re-nested. Shared by both adapters' shape. */
@@ -2543,6 +2652,7 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
     elapsedMs: r.elapsed_ms,
     unit: r.unit ?? null,
     quantity: r.quantity ?? null,
+    listUsdPer1TUnits: r.list_usd_per_1t_units ?? null,
   });
 }
 
@@ -3018,7 +3128,7 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private readonly onBehalfOf: OnBehalfOf | null = null;
   /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
-  private readonly accessSummary: { current: AccessSummary | null } = { current: null };
+  private readonly accessSummary = new AccessSummarySlot();
   private readonly systemPrincipal: PrincipalId = principalId.parse(ulid());
   private readonly secretBox: SecretBox;
   /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
@@ -3029,8 +3139,6 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly containerPasses: ContainerPassLauncher | undefined;
   /** D-85: whether container passes are recorded (`SqliteScopeHostOptions.passRecords`). */
   private readonly passRecords: boolean;
-  /** Process v1: `SqliteScopeHostOptions.processResume`. */
-  private readonly processResume: boolean;
   /** B18: `SqliteScopeHostOptions.intentCaps`. */
   private readonly intentCaps: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
@@ -3052,6 +3160,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly jobDeclarers: { manifest: ModuleManifest; jobs: JobDeclarations }[] = [];
   private declaredJobs: ReadonlyMap<string, DeclaredJob> = new Map();
   private readonly versionId: string | null;
+  /** K-82: `SqliteScopeHostOptions.ownRoles`. */
+  private readonly ownRoles: boolean;
   /** #4591: `SqliteScopeHostOptions.readSignals`. */
   private readonly readSignals: boolean;
   private readonly readSignalLimits: ReadSignalLimits;
@@ -3079,10 +3189,13 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly handoffMarks = new Map<string, HandoffMarks>();
   /** #3639: the environment each scope last handed off to, so erasure reaches that broker after the rule moved. */
   private readonly handoffEnvironments = new Map<string, string>();
-  /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
+  /** A5: `deliveryHandoff`, and each scope's mode (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
-  /** A5: each scope's delivery mode; `lake` (A6, #3472) when the lake is its broker's, only beside live. */
-  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean; relay?: boolean }>();
+  /**
+   * A5: each live scope (absent: off); `lake` (A6, #3472) when the lake is its broker's, `relay`
+   * (K-74) when its events go to the app's relay as well.
+   */
+  private readonly deliveryModes = new Map<string, { lake?: boolean; relay?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -3103,7 +3216,6 @@ export class SqliteScopeHost implements ScopeHost {
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
     this.passRecords = options.passRecords === true;
-    this.processResume = options.processResume === true;
     this.intentCaps = options.intentCaps === INTENT_CAPS_BROKER;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
@@ -3115,6 +3227,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
+    this.ownRoles = options.ownRoles === true;
     this.readSignals = options.readSignals === true;
     this.readSignalLimits = options.readSignalLimits ?? READ_SIGNAL_LIMITS;
     this.deliveryBroker = options.deliveryBroker ?? null;
@@ -3169,6 +3282,8 @@ export class SqliteScopeHost implements ScopeHost {
           directory: this.directory,
           scopeDb: (scopeId) => this.scopesById.get(scopeId)?.db,
           getRole: (tenantId, key) => this.roles.get(`${tenantId}/${key}`),
+          // K-82: at a scope whose roles are its own, a tenant-node role confers nothing.
+          ownRoles: () => this.ownRoles,
           // #956: the evaluator judges `expires_at` against the host's clock, so a
           // scripted one can actually expire a grant. A caller-supplied `checker`
           // keeps its own time source — this only binds the built-in one.
@@ -3467,6 +3582,8 @@ export class SqliteScopeHost implements ScopeHost {
         bundle_digest     TEXT,
         -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
         retires_at        TEXT,
+        -- When the archive-script retention deleted the version's archive script. NULL = kept.
+        bundle_pruned_at  TEXT,
         created_at        TEXT NOT NULL,
         UNIQUE (vertical_slug, version)
       );
@@ -3580,7 +3697,8 @@ export class SqliteScopeHost implements ScopeHost {
         created_by           TEXT NOT NULL,
         created_at           TEXT NOT NULL,
         revoked_at           TEXT,
-        owner_scope_id       TEXT
+        owner_scope_id       TEXT,
+        release_digest       TEXT
       );
       -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
       -- kernel's fragment. On a directory that already has the index this is a no-op
@@ -3650,6 +3768,19 @@ export class SqliteScopeHost implements ScopeHost {
       -- A vertical's mailed connect links (connections.md §3.5.4) — kernel-owned DDL, so
       -- both adapters build the same table.
       ${CONNECT_LINKS_DDL}
+      -- #2614: the provider's hold around an outside connector release, and the release stamped on
+      -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
+      ${OUTSIDE_CONNECTOR_HOLD_DDL}
+      -- K-70: each outside connector release's own record, caught up from its admin rows.
+      ${OUTSIDE_CONNECTOR_RELEASES_DDL}
+      -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
+      ${SCOPE_STUDIO_ADMISSIONS_DDL}
+      -- K-70: the row before each provision receipt, and each scope's newest receipt or switch.
+      ${PASS_RECEIPT_RECORDS_DDL}
+      -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
+      ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
+      -- K-70: the fleet walk's passes the last confirming walk is judged from.
+      ${WIRE_WALK_PASSES_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -3717,9 +3848,13 @@ export class SqliteScopeHost implements ScopeHost {
       );
       -- #3464: the canary every seal opens first when the host is told a mode (secret-box-canary.ts).
       ${SECRET_BOX_CANARY_DDL}
+      -- K-70: one key per owner of the admin log's whole archive in the lake (directory-lake-archive.ts).
+      ${ADMIN_ARCHIVE_KEYS_DDL}
       ${IMPERSONATION_DDL}
       ${SYSTEM_SWITCHES_DDL}
       ${MEMBERSHIP_FENCES_DDL}
+      -- K-82: the position of each person's rollback copy from a scope whose roles are its own.
+      ${MEMBERSHIP_COPIES_DDL}
       ${PEER_SWITCHES_DDL}
       ${SWITCH_OWED_DDL}
       -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
@@ -3772,6 +3907,10 @@ export class SqliteScopeHost implements ScopeHost {
       CREATE INDEX IF NOT EXISTS _substrat_ops_failures_tenant ON _substrat_ops_failures (tenant_id, id);
       CREATE INDEX IF NOT EXISTS _substrat_ops_failures_reference ON _substrat_ops_failures (reference);
       CREATE INDEX IF NOT EXISTS _substrat_ops_failures_at ON _substrat_ops_failures (at);
+      -- The failures of one scope for one operation, newest first: the event drain asks it per scope it cannot
+      -- read (fileNotHeld), the lifecycle delivery per failure, and a miss walked every row. Partial, so a
+      -- row naming no scope pays nothing, and scope_id = ? is enough for SQLite to use it.
+      CREATE INDEX IF NOT EXISTS _substrat_ops_failures_scope ON _substrat_ops_failures (scope_id, operation, id) WHERE scope_id IS NOT NULL;
       -- #1233: fingerprint-grouped failure classes ("issues"), materialized on
       -- every ops-failure insert. The row OWNS its counters: the evidence beneath
       -- it prunes at 90 days, and a count must survive its own exemplars.
@@ -3800,6 +3939,8 @@ export class SqliteScopeHost implements ScopeHost {
       CREATE INDEX IF NOT EXISTS _substrat_issues_seen ON _substrat_issues (last_seen);
       -- #1748: tenant findings and their suppress rules — kernel-owned DDL (findings.ts).
       ${FINDINGS_DDL}
+      -- D-92 Q3: support grants, a tenant's time-bound trace read for one app's developer — kernel-owned DDL (support-grants.ts).
+      ${SUPPORT_GRANTS_DDL}
       -- The durable sweep record (#1232): one row per unit outcome per pass —
       -- a connection swept/skipped/failed, a schedule fired/skipped/failed. What
       -- makes "when was this last swept" answerable after the log line rolls off.
@@ -4016,6 +4157,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.ensureColumn(this.directory, 'vertical_versions', 'migrations_extracted', 'migrations_extracted TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'bundle_digest', 'bundle_digest TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'retires_at', 'retires_at TEXT');
+      this.ensureColumn(this.directory, 'vertical_versions', 'bundle_pruned_at', 'bundle_pruned_at TEXT');
     }
     this.applyDirectorySchema();
     // #2322: a migration's declared moves and discards, on a table created before they were carried.
@@ -4044,6 +4186,10 @@ export class SqliteScopeHost implements ScopeHost {
       // #1184: the removal fence, for everyone removed before it existed — the same once-only
       // gate — stamped now, by the host clock (`membershipFencesBackfillSql` says why).
       if (fencesAreNew) this.directory.exec(membershipFencesBackfillSql(this.clock()));
+      // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
+      this.directory.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+      // K-70: every record an admin row is the source of, caught up the same way.
+      for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.directory.exec(stmt);
     })();
     this.splitVersionMigrations();
   }
@@ -6493,44 +6639,42 @@ export class SqliteScopeHost implements ScopeHost {
       more: false,
     };
     if (plan.types.length === 0) return quiet;
-    const missing = await this.peerMissing(tenantId, scopeId, input.consumer, plan.keys);
-    if (missing.length > 0) return { ...quiet, paused: { missing } };
-    // The committed outbox (#1624): an in-flight operation's event must not reach another
-    // vertical before its transaction decides whether it exists.
-    const db = this.scopeReadDbFor(tenantId, scopeId);
-    const q = exportReadQuery(plan.types, input.after, input.limit);
-    const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
-    const hops = db.prepare(EXPORT_HOPS_SQL);
-    const previous = db.prepare(EXPORT_PREVIOUS_SQL);
-    const due = exportDue(this.crossVertical.exports(), input);
-    const batch = planExportBatch({
-      rows,
-      wanted: plan.wanted,
-      after: input.after,
-      limit: input.limit,
-      hopsBefore: (row) =>
-        row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
-      previousDue:
-        due === null
-          ? null
-          : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    // Keep binding changes and switch moves out of the turn between admission and the batch.
+    return rt.actor.enqueue(async () => {
+      const released = input.offered?.length
+        ? bindingReleases(
+            this.crossVertical.exports(),
+            this.scopeTypePlan.declared ? collectOffers(this.modulesOf(scopeId)) : this.offerDeclarations(),
+            input.offered,
+            boundContractsOfApp(switchSqlOf(rt.db), input.consumer),
+          )
+        : new Map<string, { contract: string; event: string }>();
+      const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
+      const subject: CheckSubject = { kind: 'vertical', id: verticalSlugOf.parse(input.consumer), scope: scopeId };
+      const coverage = await this.checker.covers(subject, keys, { tenantId, scopeId });
+      if (!coverage.covered) return { ...quiet, paused: { missing: coverage.missing } };
+      // The committed reader can be evicted during an await. Use it only synchronously.
+      const db = this.scopeReadDbFor(tenantId, scopeId);
+      const q = exportReadQuery(plan.types, input.after, input.limit);
+      const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
+      const hops = db.prepare(EXPORT_HOPS_SQL);
+      const previous = db.prepare(EXPORT_PREVIOUS_SQL);
+      const due = exportDue(this.crossVertical.exports(), input);
+      const batch = planExportBatch({
+        rows,
+        wanted: plan.wanted,
+        after: input.after,
+        limit: input.limit,
+        hopsBefore: (row) =>
+          row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
+        previousDue:
+          due === null
+            ? null
+            : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
+      });
+      return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
     });
-    return { ...batch, unexported: plan.unexported, paused: null };
-  }
-
-  /**
-   * #1705: the read keys `consumer`'s principal does NOT hold at this scope — #1706's
-   * `peerCovers`, the checker's own `covers`. A peer whose kill switch is off holds nothing,
-   * so it pauses the edge here with no marker read of its own.
-   */
-  private async peerMissing(
-    tenantId: TenantId,
-    scopeId: ScopeId,
-    consumer: string,
-    keys: readonly string[],
-  ): Promise<PermissionKey[]> {
-    const coverage = await this.peerCovers(tenantId, scopeId, consumer, keys as PermissionKey[]);
-    return coverage.filter((c) => !c.held).map((c) => c.permission);
   }
 
   /** #1705: this scope's watermark per producer, oldest source first. */
@@ -6605,18 +6749,17 @@ export class SqliteScopeHost implements ScopeHost {
       // of this vertical with its switch on. Admitted inside the actor task, before anything
       // runs, so a switch pulled between two passes refuses the second. A refusal is a PAUSE:
       // nothing ran, the watermark stays, and the producer's outbox keeps the backlog.
-      let subject: CheckSubject;
-      try {
-        subject = admitPeer(
-          switchSqlOf(rt.db),
-          this.peerDeclarations(),
-          { vertical: source.vertical, scope: source.scopeId },
-          null,
-          this.offerDeclarations(),
-        );
-      } catch (err) {
-        return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
-      }
+      // D-89 (row 14 step 2): or its only handlers here are a use's, which run as this app.
+      const admission = admitImport(
+        switchSqlOf(rt.db),
+        this.peerDeclarations(),
+        { vertical: source.vertical, scope: source.scopeId },
+        this.offerDeclarations(),
+        this.crossVertical.wants(source.vertical, batch),
+        edge === null,
+      );
+      if ('paused' in admission) return { ...result, paused: { reason: admission.paused } };
+      const subject = admission.peer;
       // The compare-and-set. Inside the actor, so nothing moves the watermark between this
       // read and the advance at the end.
       const current =
@@ -6636,7 +6779,7 @@ export class SqliteScopeHost implements ScopeHost {
       // #1901: one line per (event, importing module), as for the scope's own consumers. The
       // handler runs as the producer's peer, so that is who the line says it ran as.
       const lines = asyncLinePass(this.invocationLineSink);
-      const unitOf = (moduleId: string, eventId: string, eventType: string) => ({
+      const unitOf = (moduleId: string, eventId: string, eventType: string, principalKind: CheckSubject['kind'] = subject?.kind ?? 'system') => ({
         kind: 'consumer' as const,
         tenantId: rt.tenantId,
         scopeId: rt.scopeId,
@@ -6646,7 +6789,7 @@ export class SqliteScopeHost implements ScopeHost {
         eventId,
         attempt: 1,
         startedAt: Date.now(),
-        principalKind: subject.kind,
+        principalKind,
         versionId: this.versionId,
       });
 
@@ -6658,7 +6801,9 @@ export class SqliteScopeHost implements ScopeHost {
         for (const { moduleId, handler } of this.crossVertical.withheldFor(source.vertical, w.type)) {
           const note = withheldNote(w.reason, source.vertical);
           const unit = unitOf(moduleId, w.id, w.type);
-          if (!handler) {
+          // A use-only batch is admitted with no peer (D-89), and then no `from` import of the
+          // source runs here, so neither does a withheld handler: it is the import's.
+          if (!handler || !subject) {
             deadLetter.run(w.id, moduleId, at, note);
             lines.write({ ...unit, outcome: 'dead-lettered' });
             continue;
@@ -6683,11 +6828,55 @@ export class SqliteScopeHost implements ScopeHost {
         result.withheld += 1;
       }
 
+      // One handler, in its own transaction: a failure is that handler's dead letter (v0, the
+      // consumer's rule: one failure is terminal, and the events behind it still arrive).
+      const runHandler = async (
+        moduleId: string,
+        e: PushedImport['events'][number],
+        handler: ImportHandler,
+        asPeer: CheckSubject | null,
+        journalKey = moduleId,
+      ): Promise<void> => {
+        const { hops: _hops, ...fact } = e;
+        const event: ImportedEvent = structuredClone({ ...fact, source });
+        const unit = unitOf(moduleId, e.id, e.type, asPeer?.kind ?? 'system');
+        rt.db.exec('BEGIN IMMEDIATE');
+        try {
+          // A `from` import runs as the producer's principal, admitted above: the handler's checks
+          // are real ones, against the grants this vertical's `peers` gave it, and its emits carry
+          // the actor `{ vertical, scope }` and the authorization they passed (K-34). A use's runs as
+          // this app, as an in-scope consumer does (D-89 Q3). Either way what it emits was emitted
+          // BECAUSE of the producer's event (#1237); the id resolves through `_substrat_imports`,
+          // which the row above has just written.
+          const delivery = { causedBy: e.id, invocationId: unit.invocationId };
+          const ctx = asPeer
+            ? this.deliveryContext(rt, asPeer, undefined, delivery)
+            : this.deliveryContext(rt, asPrincipal(this.systemPrincipal), { system: moduleId }, delivery);
+          const stamps = watchUpdatedStamps(spineSql(rt.db), this.updatedStampPlans);
+          await handler(ctx, event);
+          stamps?.assertHeld(ctx, `${moduleId} consuming ${e.type}`);
+          rt.db
+            .prepare(
+              `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
+               VALUES (?, ?, ?, NULL)`,
+            )
+            .run(e.id, journalKey, new Date().toISOString());
+          rt.db.exec('COMMIT');
+          result.delivered += 1;
+          lines.write({ ...unit, outcome: 'delivered' });
+        } catch (err) {
+          rt.db.exec('ROLLBACK');
+          deadLetter.run(e.id, journalKey, new Date().toISOString(), String(err));
+          result.deadLettered += 1;
+          lines.write({ ...unit, outcome: 'dead-lettered', error: err });
+        }
+      };
+
       for (const e of batch.events) {
         record.run(e.id, source.scopeId, source.vertical, e.type, e.schemaVersion, e.occurredAt,
           e.entity.entityType, e.entity.entityId, e.hops, null, at);
         let ran = false;
-        for (const imp of this.crossVertical.handlersFor(source.vertical, e.type)) {
+        for (const imp of subject ? this.crossVertical.handlersFor(source.vertical, e.type) : []) {
           if (journaled.get(e.id, imp.moduleId)) continue;
           ran = true;
           if (imp.schemaVersion !== e.schemaVersion) {
@@ -6699,37 +6888,13 @@ export class SqliteScopeHost implements ScopeHost {
             result.deadLettered += 1;
             continue;
           }
-          const { hops: _hops, ...fact } = e;
-          const event: ImportedEvent = structuredClone({ ...fact, source });
-          const unit = unitOf(imp.moduleId, e.id, e.type);
-          rt.db.exec('BEGIN IMMEDIATE');
-          try {
-            // As the producer's principal, admitted above: the handler's checks are real ones,
-            // against the grants this vertical's `peers` gave it, and its emits carry the actor
-            // `{ vertical, scope }` and the authorization they passed (K-34). What it emits was
-            // emitted BECAUSE of the producer's event (#1237); the id resolves through
-            // `_substrat_imports`, which the row above has just written.
-            const ctx = this.deliveryContext(rt, subject, undefined, { causedBy: e.id, invocationId: unit.invocationId });
-            const stamps = watchUpdatedStamps(spineSql(rt.db), this.updatedStampPlans);
-            await imp.handler(ctx, event);
-            stamps?.assertHeld(ctx, `${imp.moduleId} consuming ${e.type}`);
-            rt.db
-              .prepare(
-                `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
-                 VALUES (?, ?, ?, NULL)`,
-              )
-              .run(e.id, imp.moduleId, new Date().toISOString());
-            rt.db.exec('COMMIT');
-            result.delivered += 1;
-            lines.write({ ...unit, outcome: 'delivered' });
-          } catch (err) {
-            rt.db.exec('ROLLBACK');
-            // Dead-letter (v0), the consumer's rule: one failure is terminal, and the events
-            // behind it still arrive.
-            deadLetter.run(e.id, imp.moduleId, new Date().toISOString(), String(err));
-            result.deadLettered += 1;
-            lines.write({ ...unit, outcome: 'dead-lettered', error: err });
-          }
+          await runHandler(imp.moduleId, e, imp.handler, subject);
+        }
+        // D-89: the member of a used contract the producer stamped this event as.
+        for (const use of e.offered ? this.crossVertical.useHandlersFor(e.offered.contract, e.offered.event) : []) {
+          if (journaled.get(e.id, use.journalKey)) continue;
+          ran = true;
+          await runHandler(use.moduleId, e, use.handler, null, use.journalKey);
         }
         if (!ran) result.duplicates += 1;
       }
@@ -6966,8 +7131,8 @@ export class SqliteScopeHost implements ScopeHost {
   /** A caller's `peer_bindings` rows, as the kernel's name rule reads them (`peerBindingFor`). */
   private heldPeerBindings(tenantId: TenantId, callerScopeId: ScopeId): PeerBinding[] {
     const rows = this.directory.prepare(
-      'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-    ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+      'SELECT vertical, target_scope_id, invalidated, contracts, people FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+    ).all(tenantId, callerScopeId) as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null; people: number | null }[];
     return rows.map((r) => peerBindingOf(tenantId, callerScopeId, r.vertical, r));
   }
 
@@ -7246,6 +7411,35 @@ export class SqliteScopeHost implements ScopeHost {
     });
   }
 
+  /**
+   * K-82: at a scope whose roles are its own (`ownRoles`), the record a write of one person's scope
+   * roles leaves, in the caller's unit (`recordScopeMembership`): the event, the admin rows and, on
+   * a take, the fence. Nothing on a host that does not declare it.
+   */
+  private recordMembershipIn(rt: ScopeRuntime, write: ScopeMembershipWrite): void {
+    if (!this.ownRoles) return;
+    recordScopeMembership(
+      switchSqlOf(rt.db),
+      { tenantId: rt.tenantId, scopeId: rt.scopeId, now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId },
+      write,
+    );
+  }
+
+  /** K-82: `write` as one transaction when the roles are the scope's own, so its record commits with it. */
+  private inRoleUnit<T>(rt: ScopeRuntime, write: () => T): T {
+    return this.ownRoles ? rt.db.transaction(write)() : write();
+  }
+
+  /** K-82: who writes a person's scope role through `door`, with this view's attribution (#977). */
+  private roleWriter(door: string, actor: string = 'unattributed'): ScopeRoleWriter {
+    return {
+      door,
+      actor,
+      ...(this.onBehalfOf ? { onBehalfOf: this.onBehalfOf } : {}),
+      ...(this.causedBy ? { causedBy: this.causedBy } : {}),
+    };
+  }
+
   async assignScopeRoleBounded(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -7261,7 +7455,14 @@ export class SqliteScopeHost implements ScopeHost {
       // #2430: read in the same serialized task as the bound and the grant.
       this.refuseReservedRole(tenantId, roleKey, 'person');
       const bound = await this.assignmentBound(subject, tenantId, scopeId, roleKey);
-      if (bound.covered) applyScopeRoleChange(switchSqlOf(rt.db), scopeId, target, { revoke: [], grant: roleKey }, this.clock());
+      if (bound.covered) {
+        this.inRoleUnit(rt, () => {
+          applyScopeRoleChange(switchSqlOf(rt.db), scopeId, target, { revoke: [], grant: roleKey }, this.clock());
+          this.recordMembershipIn(rt, {
+            ...this.roleWriter('assignScopeRoleBounded', caller), principal: target, granted: [roleKey], revoked: [], take: false,
+          });
+        });
+      }
       return bound;
     });
   }
@@ -7287,7 +7488,13 @@ export class SqliteScopeHost implements ScopeHost {
       // Read in the same serialized task as the bound and the write.
       this.refuseRoleOutsideType(scopeId, to); // #2993 part 3
       this.refuseReservedRole(tenantId, to, 'person');
-      return changeScopeRole(switchSqlOf(rt.db), scopeId, target, from, to, this.clock(), this.roleBound(caller, tenantId, scopeId), (run) => rt.db.transaction(run)());
+      return changeScopeRole(
+        switchSqlOf(rt.db), scopeId, target, from, to, this.clock(), this.roleBound(caller, tenantId, scopeId), (run) => rt.db.transaction(run)(),
+        // K-82: the role it takes raises the fence, in the same transaction as the move.
+        (change) => this.recordMembershipIn(rt, {
+          ...this.roleWriter('changeScopeRoleBounded', caller), principal: target, ...change, take: change.revoked.length > 0,
+        }),
+      );
     });
     if (answer === 'not-held') throw substratError('conflict', `${target} does not hold '${from}' at this scope`);
     if (answer === 'unknown-to') throw unknownRoleError(to);
@@ -7305,6 +7512,10 @@ export class SqliteScopeHost implements ScopeHost {
       revokeScopeRoles(
         switchSqlOf(rt.db), scopeId, principalId.parse(principal), this.clock(), this.roleBound(caller, tenantId, scopeId),
         (run) => rt.db.transaction(run)(),
+        // K-82: recorded, and the fence raised, even when the person held nothing here.
+        (change) => this.recordMembershipIn(rt, {
+          ...this.roleWriter('revokeScopeRolesBounded', caller), principal: principalId.parse(principal), ...change, take: true,
+        }),
       ),
     );
   }
@@ -8323,6 +8534,26 @@ export class SqliteScopeHost implements ScopeHost {
               ),
           }
         : {}),
+      // Rule 12 of the kernel's `process.ts`: the app that started a process by a queued call reads
+      // its own run through its peer door, as the instance that started it. Never a person question.
+      ...(authority.kind === 'vertical-peer' && authority.caller.asks === undefined && processPass === undefined
+        ? {
+            runStatus: (runId: string) => {
+              const subject: CheckSubject = { kind: 'vertical', id: authority.caller.vertical, scope: authority.caller.scope };
+              return rt.actor.enqueue(() =>
+                processRunStatusFor(
+                  {
+                    sql: spineSql(rt.db),
+                    jobs: this.declaredJobs,
+                    subject,
+                    check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+                  },
+                  runId,
+                ),
+              );
+            },
+          }
+        : {}),
       ...(authority.kind === 'principal' && !purge && processPass === undefined
         ? {
             readTogether: (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions) =>
@@ -8459,7 +8690,7 @@ export class SqliteScopeHost implements ScopeHost {
         // D-90: the process runs this call starts, reported only once it commits — and recorded
         // with a keyed call's result, so its replay reports the same runs.
         const jobsStarted: { job: string; runId: string }[] | null =
-          invokeOptions?.onProcessStarted || idempotencyKey !== undefined ? [] : null;
+          invokeOptions?.queued || invokeOptions?.onProcessStarted || idempotencyKey !== undefined ? [] : null;
         const invoked = await rt.actor.enqueue(async () => {
           // #1237: the invocation this call belongs to, for the duration of it. Set
           // INSIDE the actor task — the actor serializes invoke and dispatch alike, so
@@ -8472,6 +8703,7 @@ export class SqliteScopeHost implements ScopeHost {
           // #2762: counted for the same span, for the same reason.
           rt.logTally = logTally;
           rt.jobsStarted = jobsStarted;
+          rt.queued = invokeOptions?.queued === true;
           // #2358: this call's trace, when `substrat dev` has installed a sink; undefined otherwise.
           const trace = invocationTrace(rt.invocationId);
           // #1672: the secrets this invocation mints — withheld from its idempotency recording,
@@ -8501,7 +8733,13 @@ export class SqliteScopeHost implements ScopeHost {
           // allowlist is refused `forbidden` before anything opens; no key was checked.
           // #3161: a person's call arriving through a peer passes that peer's admission too, on the
           // same terms and in the same place: declared, and switched on. No allowlist: the ceiling governs.
-          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations(), { forPerson: true });
+          // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
+          // here for their contract, read now, in this task; without such keys the stub's ceiling stands.
+          // The resolved delegation is also the call's idempotency keyspace: a replay runs no check, so a
+          // recording made while a binding held must be out of reach once it has ended.
+          const keyedDelegation = delegation?.bound ? delegationThroughBindings(switchSqlOf(rt.db), this.peerDeclarations(), delegation) : delegation;
+          const callCeiling = delegation?.bound ? delegationCeilingOf(keyedDelegation) : ceiling;
           const subject: CheckSubject =
             authority.kind === 'capability-session'
               ? {
@@ -8511,6 +8749,13 @@ export class SqliteScopeHost implements ScopeHost {
               : authority.kind === 'vertical-peer'
                 ? admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), authority.caller, operation, this.offerDeclarations())
                 : authority;
+          // D-89 (row 14 step 3-3): the personal fields a bound app whose use takes none is answered without.
+          const withheldPersonal =
+            authority.kind === 'vertical-peer'
+              ? personalWithheldFrom(switchSqlOf(rt.db), this.peerDeclarations(), this.offerDeclarations(), authority.caller, operation, { via: false })
+              : delegation?.via
+                ? personalWithheldFrom(switchSqlOf(rt.db), this.peerDeclarations(), this.offerDeclarations(), delegation.via, operation, { via: true })
+                : null;
           // Fresh per operation: the context carries the K-34 authorization accumulator,
           // which must not leak across operations (invokes are serialized per scope).
           // #119: the keys the module's system principal holds only for its purge schedules are
@@ -8526,7 +8771,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checks: CheckTally = { calls: 0 };
           const answers: ProcessAnswerTally = { rows: 0 };
           const ctx = this.operationContext(
-            rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, ceiling,
+            rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, callCeiling,
             delegation, processPass, answers,
           );
           const clonedInput = structuredClone(input);
@@ -8570,12 +8815,13 @@ export class SqliteScopeHost implements ScopeHost {
             // response it received itself; `idempotency.ts` states what that does
             // and does not promise about authorization.
             if (idempotencyKey !== undefined && fingerprint !== undefined) {
-              const lookup = idempotencyLookupQuery(subject, idempotencyKey, delegation);
+              const lookup = idempotencyLookupQuery(subject, idempotencyKey, keyedDelegation);
               const prior = (
                 rt.db.prepare(lookup.sql).all(...lookup.params) as IdempotencyRow[]
               )[0];
               if (prior) {
                 const replay = replayFor(idempotencyKey, fingerprint, prior);
+                assertProcessReplay(spineSql(rt.db), replay.jobsStarted, delegation);
                 rt.db.exec('COMMIT');
                 // Only a guarded operation may report a tag (#129); an unguarded
                 // one recorded null and must stay silent rather than announce it.
@@ -8599,7 +8845,7 @@ export class SqliteScopeHost implements ScopeHost {
             // Process v1 (rule 10): a process's invoke — a step's, or a compensation's — re-reads the
             // change mark in its own transaction, so an admitted write that committed after the step's
             // re-check stops it here, and a compensation addressing that entity never undoes over it.
-            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
+            if (processPass) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8652,13 +8898,19 @@ export class SqliteScopeHost implements ScopeHost {
             checks.calls = 0;
             // Process holds: an operation addressing a held entity is watched, so a write that
             // changes rows and announces nothing is refused like one that emits (`process.ts`).
-            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers, this.processResume);
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
+            // Before it is recorded, so a replay to the same caller is the same answer.
+            if (withheldPersonal !== null) result = withoutPersonal(result, withheldPersonal) as O;
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            // The queued reply can follow only one run. Check before commit, after savepoint rollbacks.
+            if (rt.queued && jobsStarted?.some((run) => run.runId !== jobsStarted[0]?.runId)) {
+              throw substratError('conflict', 'a queued peer call can start only one process', { reason: 'multiple_queued_processes' });
+            }
             if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(spineSql(rt.db), answers) - unchanged);
             // #119: the purge gate's AUTHORITATIVE read. Lifecycle, primacy and tenant live in the
             // directory, which this transaction does not cover and whose writers (a suspend, a
@@ -8694,7 +8946,7 @@ export class SqliteScopeHost implements ScopeHost {
                 redactSecrets(result, minted),
                 committedVersion ?? null,
                 at,
-                delegation,
+                keyedDelegation,
                 jobsStarted ?? [],
               );
               rt.db.prepare(record.sql).run(...record.params);
@@ -8776,6 +9028,7 @@ export class SqliteScopeHost implements ScopeHost {
             rt.traceId = null;
             rt.logTally = null;
             rt.jobsStarted = null;
+            rt.queued = false;
           }
         }).finally(() => invokeOptions?.onLogLines?.(logTally.logLines));
         if (signals.platformRequests > 0) options?.onPlatformRequests?.(signals.platformRequests, scopeId);
@@ -8873,7 +9126,7 @@ export class SqliteScopeHost implements ScopeHost {
     rt.rowTally = tally;
     const signals = rt.signals;
     try {
-      if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+      if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations(), { forPerson: true });
       const at = watch?.clock ?? this.clock();
       const records = new Map<string, ReadRecord>();
       /** The read being recorded now, handed to every context its pages build. */
@@ -8896,7 +9149,7 @@ export class SqliteScopeHost implements ScopeHost {
         const checks: CheckTally = { calls: 0 };
         const ctx = this.operationContext(
           rt, subject, undefined, { platformRequests: 0 }, session, operation, [], at, undefined, undefined, checks,
-          caller.verifiedEmail, delegationCeilingOf(delegation), delegation,
+          caller.verifiedEmail, delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), this.peerDeclarations(), delegation)), delegation,
         );
         const recorder = current;
         if (recorder) this.markRecorded(ctx, recorder, at);
@@ -8926,7 +9179,11 @@ export class SqliteScopeHost implements ScopeHost {
         }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
-        return structuredClone(result);
+        // D-89 (row 14 step 3-3): a person's read through a bound app whose use takes no personal data.
+        const withheld = delegation?.via
+          ? personalWithheldFrom(switchSqlOf(rt.db), this.peerDeclarations(), this.offerDeclarations(), delegation.via, operation, { via: true })
+          : null;
+        return structuredClone(withheld ? withoutPersonal(result, withheld) : result);
       };
 
       const rows = new Map<string, number>();
@@ -9252,7 +9509,45 @@ export class SqliteScopeHost implements ScopeHost {
       history: async (entity, page) => readHistory({ sql: scopedSql(rt.db) }, entity, page),
       covers: (principal, roleKey, level) =>
         this.assignmentBound(asPrincipal(principalId.parse(principal)), rt.tenantId, level === 'scope' ? rt.scopeId : null, roleKey),
+      // K-82: already inside this scope's actor task, so the unit runs here, not re-enqueued.
+      applyScopeMembership: (change) => this.applyScopeMembershipHere(rt, change),
+      // K-82's rollback copy: the roles and the position, read together in this task.
+      scopeMembershipOf: async (principal) => scopeMembershipStateIn(switchSqlOf(rt.db), rt.scopeId, this.clock(), principal),
     };
+  }
+
+  /** K-82: whether a membership executor may be mounted here at `level: 'scope'` (`ownRoles`). */
+  declaresOwnRoles(): boolean {
+    return this.ownRoles;
+  }
+
+  /**
+   * K-82: a scope-level membership executor's add or removal, as one unit of `rt`'s task
+   * (`applyScopeMembershipIn`). A host whose scopes' roles are not their own answers `notOwn`.
+   */
+  private async applyScopeMembershipHere(rt: ScopeRuntime, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+    if (!this.ownRoles) return { applied: false, notOwn: true };
+    return applyScopeMembershipIn(
+      {
+        sql: switchSqlOf(rt.db),
+        stamp: { tenantId: rt.tenantId, scopeId: rt.scopeId, now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId },
+        bound: this.roleBound(principalId.parse(change.boundedBy), rt.tenantId, rt.scopeId),
+        // The person's door's own refusals (#2430, #2993), answered as data.
+        refusal: async (roleKey) => {
+          try {
+            this.refuseRoleOutsideType(rt.scopeId, roleKey);
+            this.refuseReservedRole(rt.tenantId, roleKey, 'person');
+            return null;
+          } catch (err) {
+            const code = errorCodeOf(err);
+            if (code !== 'forbidden' && code !== 'not_found') throw err;
+            return err instanceof Error ? err.message : String(err);
+          }
+        },
+        atomically: (run) => rt.db.transaction(run)(),
+      },
+      change,
+    );
   }
 
   private async dispatchExecutors(
@@ -9506,12 +9801,27 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    const starter = processStarterSubject(run.started_by);
+    if (as === undefined && starter.kind === 'vertical') {
+      // The kernel's `process.ts` rule 12: a process another app started by a queued call runs
+      // through that app's peer door, so its admission (declared, switched on, the operation
+      // allowed) is asked on every step's invoke, as on every call the app makes.
+      const rt = await this.openActiveScope(tenantId, scopeId);
+      return this.buildStub(
+        tenantId, scopeId, rt, { kind: 'vertical-peer', caller: { vertical: starter.id, scope: starter.scope } },
+        undefined, undefined, false, null, undefined, { runId: run.id, owner: run.lease_owner, approval },
+      );
+    }
     const row = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
     // The person door's gates, then the same stub it builds, with the pass on it.
     const person = as ?? (run.started_by as PrincipalId);
     await this.personDoor(person, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
     const rt = this.runtime(tenantId, scopeId);
-    return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, undefined, {
+    // K-77 as amended 2026-12-11: the starter's steps run under the delegation the run started under,
+    // re-applied here at every step (the ceiling, and the calling app at the peer door). An approver's
+    // door is their own.
+    const under = as === undefined ? startedUnderOf(run.started_under) : undefined;
+    return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, under, {
       runId: run.id,
       owner: run.lease_owner,
       approval,
@@ -9525,7 +9835,6 @@ export class SqliteScopeHost implements ScopeHost {
   private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
-      resume: async () => this.processResume,
       openAs: (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async () => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
@@ -9540,28 +9849,32 @@ export class SqliteScopeHost implements ScopeHost {
 
   /**
    * Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's
-   * expiry. Process v1, under `processResume`: also a change the hold admitted and the deadline of a
+   * expiry. Process v1: also a change the hold admitted and the deadline of a
    * run that holds nothing, off the run's terms read fresh in the scope's turn — other operations
    * write the change while the pass runs, after the claim this row was read at.
    */
   private async processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
     const startKey = this.declaredJobs.get(run.job)?.declaration.start.permission;
-    const resume = this.processResume;
-    const fresh = resume
-      ? await rt.actor.enqueue(
-          () => rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined,
-        )
-      : undefined;
-    return processStepRefusal(
-      fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
-      this.clock(),
-      async (principal) =>
-        startKey !== undefined &&
-        (await rt.actor.enqueue(() =>
-          this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId }),
-        )).allowed,
-      resume,
-    );
+    return rt.actor.enqueue(async () => {
+      const fresh = rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined;
+      const note = await processStepRefusal(
+        fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
+        this.clock(),
+        async (starter) => startKey !== undefined &&
+          (await this.checker.check(starter, startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId })).allowed,
+      );
+      if (note !== null || run.started_under == null) return note;
+      // A callback may act before its first invoke, or never invoke the scope at all.
+      try {
+        const via = startedUnderOf(run.started_under)?.via;
+        const peers = this.peerDeclarations();
+        if (via) admitPeer(switchSqlOf(rt.db), peers, peerCallerAt(peers, via), null, this.offerDeclarations(), { forPerson: true });
+        return null;
+      } catch (error) {
+        if (errorCodeOf(error) !== 'forbidden') throw error;
+        return 'the calling app that started this process is no longer admitted';
+      }
+    });
   }
 
   registerJob(
@@ -10126,6 +10439,29 @@ export class SqliteScopeHost implements ScopeHost {
     }
   }
 
+  async executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit = EXECUTOR_OWED_LIMIT): Promise<ExecutorOwed[]> {
+    const executor = this.executors.get(executorId);
+    if (!executor) throw new Error(`no executor '${executorId}' is registered on this host`);
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    // Undelivered: no journal row yet, retrying, or terminal with an error (refused, dead-lettered, inert).
+    const rows = this.readDb(rt)
+      .prepare(
+        `SELECT o.id, d.attempts, d.error, d.next_attempt_at FROM _substrat_outbox o
+         LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+         WHERE o.type = ? AND ${emittedHere('o.')}
+           AND (d.event_id IS NULL OR d.error IS NOT NULL OR d.next_attempt_at IS NOT NULL)
+         ORDER BY o.id LIMIT ?`,
+      )
+      .all(`executor:${executorId}`, executor.eventType, Math.max(1, Math.min(limit, EXECUTOR_OWED_LIMIT))) as {
+      id: string;
+      attempts: number | null;
+      error: string | null;
+      next_attempt_at: string | null;
+    }[];
+    return rows.map((r) => ({ eventId: r.id, attempts: r.attempts ?? 0, error: r.error, nextAttemptAt: r.next_attempt_at }));
+  }
+
   async executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]> {
     const rt = this.runtime(tenantId, scopeId);
     await this.applyPendingMigrations(rt);
@@ -10254,38 +10590,29 @@ export class SqliteScopeHost implements ScopeHost {
     this.handoffEnvironments.set(key, environment);
     const options: HandOffOptions = mode
       ? {
-          mode: mode.mode,
+          mode: 'live',
           // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
-          ...(mode.mode === 'live' && mode.lake ? { lake: true } : {}),
+          ...(mode.lake ? { lake: true } : {}),
           // K-74: the relay is owed each event too, where the broker has one.
-          ...(mode.mode === 'live' && mode.relay ? { relay: true } : {}),
-          ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}),
+          ...(mode.relay ? { relay: true } : {}),
         }
       : {};
+    // K-74: events owed no receiver are not handed off; the mark moves past them (`pastUnowedEvents`).
+    const events = eventsOwed(options);
     /** #3474: the round now with the broker, so a throw reports what it tried. */
     let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
     try {
       const broker = this.deliveryBroker({ ...ids, environment });
       let marks = this.handoffMarks.get(key) ?? (await broker.marks(rt.tenantId, rt.scopeId));
+      if (!events) marks = pastUnowedEvents(marks, (rt.db.prepare(NEWEST_EVENT_SQL).get() as { id: string } | undefined)?.id);
       // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
       for (let round = 0; round < 20; round++) {
-        const sent = handoffQueries(marks).flatMap((q) =>
+        const sent = handoffQueries(marks, undefined, events).flatMap((q) =>
           messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids, commit, this.senders),
         );
-        if (sent.length === 0) {
-          // A5: a window's start the broker has not acknowledged goes on its own.
-          if (options.start) {
-            await broker.handOff([], options);
-            if (mode) mode.startPending = false;
-          }
-          break;
-        }
+        if (sent.length === 0) break;
         inFlight = { sent, startedAt: Date.now() };
         const answer = await broker.handOff(sent, options);
-        if (options.start) {
-          if (mode) mode.startPending = false;
-          delete options.start;
-        }
         const next = advanceMarks(marks, sent, answer);
         this.reportHandoffRound(rt, inFlight, handoffOutcome(sent, answer), environment);
         inFlight = null;
@@ -10345,7 +10672,7 @@ export class SqliteScopeHost implements ScopeHost {
    * nothing (a preview, a fork) keeps the cap.
    */
   private intentCapsLiftedFor(rt: ScopeRuntime): boolean {
-    const mode = this.deliveryModes.get(`${rt.tenantId}/${rt.scopeId}`)?.mode ?? null;
+    const mode = this.deliveryModes.has(`${rt.tenantId}/${rt.scopeId}`) ? 'live' : null;
     if (!this.intentCaps || !this.deliveryBroker || mode !== 'live') return false;
     const environment = deliveryEnvironmentIn(switchSqlOf(this.directory), rt.tenantId, rt.scopeId);
     if (environment === null) return false;
@@ -10360,7 +10687,7 @@ export class SqliteScopeHost implements ScopeHost {
   /**
    * A5 (#3471): the delivery mode for one scope, as a hosted scope's control plane answers it. Going
    * on from off seeds the handoff at what the scope holds now, so nothing committed while it was off
-   * is handed off, and a new comparison window starts there. Off stops the handoff. Only under
+   * is handed off. Off stops the handoff. Only under
    * `deliveryHandoff: 'by-mode'` does it decide what is handed off; it is recorded either way.
    */
   async applyDeliveryMode(
@@ -10383,7 +10710,6 @@ export class SqliteScopeHost implements ScopeHost {
         return;
       }
       if (prior) {
-        prior.mode = mode;
         prior.lake = owned;
         prior.relay = relayed;
         return;
@@ -10399,25 +10725,9 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned, relay: relayed });
+      this.deliveryModes.set(key, { lake: owned, relay: relayed });
       await this.handOffCommitted(rt);
     });
-  }
-
-  /**
-   * A5: the drain's witness for the shadow comparison: this scope's own messages past `after`
-   * (`witnessQueries`), and (#3684) none committed before `since`.
-   */
-  async deliveryWitness(
-    tenantId: TenantId,
-    scopeId: ScopeId,
-    after: HandoffMarks,
-    before: string,
-    limit: number,
-    since?: string,
-  ): Promise<DeliveryWitness[]> {
-    const rt = await this.openActiveScope(tenantId, scopeId);
-    return witnessQueries(after, before, limit, since).flatMap((q) => witnessesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[]));
   }
 
   /** A5: an intent's state, for a broker's live receiver. */
@@ -10708,8 +11018,9 @@ export class SqliteScopeHost implements ScopeHost {
     resultCount: number,
   ): void {
     // K-73: an actor being summarized adds to its pass's one row instead of writing its own.
-    const open = this.accessSummary.current;
-    if (open && open.actor === actor) {
+    // One made for a person (#2860) keeps its row, which names them; the summary has no place to.
+    const open = this.accessSummary.for(actor, this.onBehalfOf);
+    if (open) {
       open.add(method, target, resultCount);
       return;
     }
@@ -10970,7 +11281,10 @@ export class SqliteScopeHost implements ScopeHost {
    * an audit write that fails rolls the mutation back, so no verdict, rule or stale resolution
    * stands without its row.
    */
-  private auditedFindings<R>(actor: PlatformActorId, run: (sql: RedactionSql, audit: (row: FindingAudit) => void) => R): R {
+  private auditedFindings<R>(
+    actor: PlatformActorId,
+    run: (sql: RedactionSql, audit: (row: FindingAudit | SupportGrantAudit) => void) => R,
+  ): R {
     return this.directory.transaction(() =>
       run(redactionSqlOf(this.directory), (a) => this.recordAdmin(actor, a.action, a.target, a.before, a.after)),
     )();
@@ -11089,6 +11403,27 @@ export class SqliteScopeHost implements ScopeHost {
     /** When the row says it happened; the wall clock unless the write took its time elsewhere (#1184). */
     at: string = new Date().toISOString(),
   ): void {
+    // K-70: a row that is the source of a record of its own catches that record up in the same unit
+    // (a savepoint inside a caller's transaction), so the record never trails the row.
+    const catchUps = adminRecordCatchUpsOf(action);
+    if (catchUps.length > 0) {
+      this.directory.transaction(() => {
+        this.insertAdminRow(actor, action, target, before, after, at);
+        for (const stmt of catchUps) this.directory.exec(stmt);
+      })();
+      return;
+    }
+    this.insertAdminRow(actor, action, target, before, after, at);
+  }
+
+  private insertAdminRow(
+    actor: PlatformActorId,
+    action: WrittenAdminAction,
+    target: { tenantId: TenantId | null; scopeId?: ScopeId | null; vertical?: string | null },
+    before: unknown,
+    after: unknown,
+    at: string,
+  ): void {
     this.directory
       .prepare(
         `INSERT INTO _substrat_admin_log
@@ -11172,6 +11507,9 @@ export class SqliteScopeHost implements ScopeHost {
         | undefined;
       return r ? mapTenant(r) : undefined;
     };
+    /** The tenants `id` provisioned, whatever their status. */
+    const readManaged = (id: TenantId): Tenant[] =>
+      (this.directory.prepare('SELECT * FROM tenants WHERE provisioned_by_tenant = ? ORDER BY tenant_id').all(id) as TenantRow[]).map(mapTenant);
 
     const readPool = (provider: string): IdentityPool | undefined => {
       const r = this.directory
@@ -11264,6 +11602,7 @@ export class SqliteScopeHost implements ScopeHost {
         calls: callsOfManifestJson(r.manifest_json),
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
+        bundlePrunedAt: r.bundle_pruned_at ?? null,
         createdAt: r.created_at,
       });
     // #2339: a version stored before the server derived migration digests is derived on its
@@ -11499,8 +11838,8 @@ export class SqliteScopeHost implements ScopeHost {
     // STORAGE goes before the status flip (the ordering deleteSnapshot keeps): a crash
     // between leaves an `archived` row over an emptied file and re-running converges,
     // whereas flipping first would strand a live file under a `reaped` row reap never
-    // revisits. Hostnames were released at archive and the row survives, so — unlike
-    // deleteSnapshot — neither is touched here.
+    // revisits. The row survives, unlike deleteSnapshot's. Archiving releases no hostname:
+    // a reap refuses while one is bound, and a forced one releases them itself.
     const assertReapable = (tenantId: TenantId, scopeId: ScopeId, opts?: { force?: boolean }): void => {
       const rec = this.directory
         .prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?')
@@ -11520,7 +11859,7 @@ export class SqliteScopeHost implements ScopeHost {
       // visible, reversible step, and it is the wall that stops the irreversible wipe
       // from ever landing on an app that is still online (§4.4). `force` is the
       // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
-      // being released anyway; the interactive per-scope reap never sets it.
+      // released by `reapOne` instead; the interactive per-scope reap never sets it.
       const bound = opts?.force
         ? undefined
         : (this.directory
@@ -11544,6 +11883,8 @@ export class SqliteScopeHost implements ScopeHost {
       // reading the unlinked bytes, which is the reaped data answering as if it were live.
       const rt = this.scopes.get(`${tenantId}/${scopeId}`);
       if (rt) this.closeRuntime(rt);
+      // Past every refusal, and before the flip: nothing visits a reaped scope again.
+      if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
       await this.wipeScopeStores(tenantId, scopeId);
       rmSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`), { force: true });
       // The recoverable copy the caller stored first (#493), named in the audit entry so
@@ -11851,48 +12192,20 @@ export class SqliteScopeHost implements ScopeHost {
     };
 
     /**
-     * The status read's admin-log join (#1674): the `intent` row of the `revokeFromSystem`
-     * still in force for each OFF module — actor, reason, when. Paired to its `applied` row
-     * by `operationId`, so a refused or failed attempt (only possible on a module this
-     * scope has never switched off before, per `switchSystemSchedules`'s `held` check, so
-     * never the explanation for a module that is currently off) is never read as one.
+     * The status read's explanation (#1674): who switched each OFF subject off, why, and when, from
+     * the switch's own record (`switchedOffByOf`, K-70), never from the admin log, which may keep only
+     * a window. The record holds the newest call's actor, reason and time, and is undone for a call
+     * that held nothing or threw, so a refused or failed attempt is never read as one.
      */
     const lastSwitchedOffBy = (
       tenantId: TenantId,
       scopeId: ScopeId,
-      /** The revoking action, and the payload field naming its subject. */
-      action: 'revokeFromSystem' | 'revokeFromPeer',
-      key: 'moduleId' | 'vertical',
+      kind: SwitchKind,
       subjects: Set<string>,
     ): Map<string, { actor: PlatformActorId; reason: string; at: Instant }> => {
-      const moduleIds = subjects;
-      const rows = this.directory
-        .prepare(
-          `SELECT actor, after, at FROM _substrat_admin_log
-            WHERE tenant_id = ? AND scope_id = ? AND action = ?
-            ORDER BY id DESC`,
-        )
-        .all(tenantId, scopeId, action) as { actor: string; after: string | null; at: string }[];
-      const appliedOps = new Set<string>();
-      for (const row of rows) {
-        if (!row.after) continue;
-        const payload = JSON.parse(row.after) as { phase?: string; operationId?: string };
-        if (payload.phase === 'applied' && payload.operationId) appliedOps.add(payload.operationId);
-      }
       const result = new Map<string, { actor: PlatformActorId; reason: string; at: Instant }>();
-      for (const row of rows) {
-        if (result.size === moduleIds.size) break;
-        if (!row.after) continue;
-        const payload = JSON.parse(row.after) as Record<string, unknown>;
-        const subject = payload[key];
-        if (payload.phase !== 'intent' || !payload.operationId || typeof subject !== 'string') continue;
-        if (!moduleIds.has(subject) || result.has(subject)) continue;
-        if (!appliedOps.has(String(payload.operationId)) || typeof payload.reason !== 'string') continue;
-        result.set(subject, {
-          actor: row.actor as PlatformActorId,
-          reason: payload.reason,
-          at: row.at as Instant,
-        });
+      for (const [subject, by] of switchedOffByOf(switchSqlOf(this.directory), kind, tenantId, scopeId)) {
+        if (subjects.has(subject)) result.set(subject, { actor: by.actor as PlatformActorId, reason: by.reason, at: by.at as Instant });
       }
       return result;
     };
@@ -11903,7 +12216,7 @@ export class SqliteScopeHost implements ScopeHost {
       scopeId: ScopeId,
       moduleIds: Set<string>,
     ): Map<string, { actor: PlatformActorId; reason: string; at: Instant }> =>
-      lastSwitchedOffBy(tenantId, scopeId, 'revokeFromSystem', 'moduleId', moduleIds);
+      lastSwitchedOffBy(tenantId, scopeId, 'system', moduleIds);
 
     /**
      * The status read (#1674): every module this scope holds or has held system authority
@@ -11965,7 +12278,7 @@ export class SqliteScopeHost implements ScopeHost {
       );
       const offPeers = new Set(states.filter((p) => p.calls === 'off').map((p) => p.vertical));
       const explanations =
-        offPeers.size > 0 ? lastSwitchedOffBy(tenantId, scopeId, 'revokeFromPeer', 'vertical', offPeers) : new Map();
+        offPeers.size > 0 ? lastSwitchedOffBy(tenantId, scopeId, 'peer', offPeers) : new Map();
       const result = states.map((p) => ({
         vertical: verticalSlugOf.parse(p.vertical),
         calls: p.calls,
@@ -12070,10 +12383,44 @@ export class SqliteScopeHost implements ScopeHost {
         // one names no scope, so no type: the role reaches the scopes whose type holds it.
         if (scopeId) this.refuseRoleOutsideType(scopeId, assignment.roleKey);
         await auditedOnNode(assignment.node, () => {
-          if (scopeId) writeScopeTuple(assignment.node, subject, `role:${assignment.roleKey}`, `scope:${scopeId}`);
-          else writeTenantTuple(tenantId, subject, `role:${assignment.roleKey}`, `tenant:${tenantId}`);
+          if (scopeId) {
+            const rt = this.runtime(tenantId, scopeId);
+            this.inRoleUnit(rt, () => {
+              writeScopeTuple(assignment.node, subject, `role:${assignment.roleKey}`, `scope:${scopeId}`);
+              this.recordMembershipIn(rt, {
+                ...this.roleWriter('assignRole', actor), principal: assignment.principalId, granted: [assignment.roleKey], revoked: [], take: false,
+              });
+            });
+          } else writeTenantTuple(tenantId, subject, `role:${assignment.roleKey}`, `tenant:${tenantId}`);
         }, () => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment),
         { actor, action: 'assignRole', request: { ...assignment } });
+      },
+      seatScopeRoleUnlessRemoved: async (actor: PlatformActorId, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
+        const { tenantId, scopeId } = assignment.node;
+        if (!scopeId) throw substratError('validation_failed', 'seatScopeRoleUnlessRemoved seats at a scope node, never the tenant node');
+        // #2430 and #2993 part 3: the refusals `assignRole` makes, before the scope's file opens.
+        this.refuseReservedRole(tenantId, assignment.roleKey, 'platform');
+        this.refuseRoleOutsideType(scopeId, assignment.roleKey);
+        const removedAt = await auditedScopePermissionWrite({
+          action: 'assignRole', request: { ...assignment },
+          record: (after) => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, after),
+          write: () => onNode(assignment.node, () => {
+            const rt = this.runtime(tenantId, scopeId);
+            return this.inRoleUnit(rt, () => {
+              // K-82: the scope's latest word on this person, read in the unit that would seat them.
+              const taken = scopeMembershipTakenIn(switchSqlOf(rt.db), assignment.principalId);
+              if (taken) return taken;
+              writeScopeTuple(assignment.node, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`);
+              this.recordMembershipIn(rt, {
+                ...this.roleWriter('seatScopeRoleUnlessRemoved', actor), principal: assignment.principalId, granted: [assignment.roleKey], revoked: [], take: false,
+              });
+              return null;
+            });
+          }),
+          outcome: (taken) => ({ phase: taken ? 'refused' : 'applied', details: taken ? { removedAt: taken } : { changed: true } }),
+          logError: (message, fields) => console.error(message, fields),
+        });
+        return removedAt ? { seated: false, removedAt } : { seated: true };
       },
       unassignRole: async (actor: PlatformActorId, assignment: RoleAssignment) => {
         // Tombstone (K-21), never DELETE — the checker skips revoked_at rows, so the
@@ -12090,12 +12437,21 @@ export class SqliteScopeHost implements ScopeHost {
         await auditedScopePermissionWrite({
           action: 'unassignRole', request: { ...assignment },
           record: (after) => this.recordAdmin(actor, 'unassignRole', { tenantId: assignment.node.tenantId, scopeId: scopeNode }, assignment, after),
-          write: () => onNode(assignment.node, () =>
-            this.runtime(assignment.node.tenantId, scopeNode).db.prepare(
-              `UPDATE _substrat_tuples SET revoked_at = ?
-               WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
-            ).run(new Date().toISOString(), `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeNode}`).changes,
-          ),
+          write: () => onNode(assignment.node, () => {
+            const rt = this.runtime(assignment.node.tenantId, scopeNode);
+            return this.inRoleUnit(rt, () => {
+              const changes = rt.db.prepare(
+                `UPDATE _substrat_tuples SET revoked_at = ?
+                 WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+              ).run(new Date().toISOString(), `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeNode}`).changes;
+              // K-82: a take is recorded, and raises the fence, whether or not anything was held.
+              this.recordMembershipIn(rt, {
+                ...this.roleWriter('unassignRole', actor), principal: assignment.principalId, granted: [],
+                revoked: changes === 0 ? [] : [assignment.roleKey], take: true,
+              });
+              return changes;
+            });
+          }),
           outcome: (changes) => ({ phase: changes === 0 ? 'refused' : 'applied', details: { changed: changes !== 0 } }),
           logError: (message, fields) => console.error(message, fields),
         });
@@ -12708,12 +13064,12 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
       contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
-        const rows = contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId);
+        const rows = withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId));
         this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
         return rows;
       },
       contractBindingTargets: async (actor: PlatformActorId) => {
-        const rows = contractBindingTargetsIn(switchSqlOf(this.directory));
+        const rows = withPersonalUsesOfTargets(switchSqlOf(this.directory), contractBindingTargetsIn(switchSqlOf(this.directory)));
         this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
         return rows;
       },
@@ -12846,7 +13202,7 @@ export class SqliteScopeHost implements ScopeHost {
           { vertical: input.vertical, keys: Object.keys(out) }, Object.keys(out).length);
         return out;
       },
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean }) => {
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean; readonly expectHeld?: boolean; readonly people?: boolean }) => {
         // Step 5b: the installs whose bound markers this write moves, converged once it commits.
         let touched: ScopeId[] = [];
         const out = this.directory.transaction(() => {
@@ -12863,25 +13219,39 @@ export class SqliteScopeHost implements ScopeHost {
           // App contracts step 5: absent keeps the row's contracts, so moving a binding keeps what it was made for.
           const before = contractsColumnOf(write.held?.contracts);
           const held = contractsColumnAfter(contractsColumnOf(contracts), before);
+          const previous = write.held?.targetScopeId ?? null;
+          if (how?.expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
+            throw substratError('conflict', peerBindingGoneMessage);
+          }
+          // Backfill cannot replace a choice made under another spelling after the planning read.
+          if (how?.people && (how.keepHeld || how.expectHeld) && rows.some((row) => row.people && row !== write.held)) {
+            throw substratError('conflict', peerBindingGoneMessage);
+          }
+          // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
+          const peopleBefore = write.held?.people === true ? 1 : null;
+          const people = peopleColumnAfter(how?.people, peopleBefore);
           if (targetScopeId !== null) {
             // The rule a call resolves the binding by, with the contracts the row will hold, so none is
             // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
             const target = scopes.find((s) => s.id === targetScopeId);
-            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
+            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !people && contractListOf(held).length > 0)) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
-          const previous = write.held?.targetScopeId ?? null;
           if (how?.keepHeld && previous !== null && previous !== targetScopeId) throw substratError('conflict', peerBindingHeldMessage(previous));
-          const changed = write.changed || (targetScopeId !== null && held !== before);
+          const changed = write.changed || (targetScopeId !== null && (held !== before || people !== peopleBefore));
           const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
           for (const name of write.drop) drop.run(tenantId, callerScopeId, name);
           if (changed && targetScopeId !== null) {
+            // One people master per caller. Keep the other app's ordinary binding and contracts.
+            if (people === 1) this.directory.prepare(
+              'UPDATE peer_bindings SET people = NULL WHERE tenant_id = ? AND caller_scope_id = ? AND vertical <> ? AND people = 1',
+            ).run(tenantId, callerScopeId, vertical);
             this.directory.prepare(
-              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
-               VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-               DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts`,
-            ).run(tenantId, callerScopeId, vertical, targetScopeId, held);
+              `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts, people)
+               VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+               DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts, people = excluded.people`,
+            ).run(tenantId, callerScopeId, vertical, targetScopeId, held, people);
           }
           const left = rows.filter((b) => b.contracts && (b.vertical === vertical || write.drop.includes(b.vertical))).map((b) => b.targetScopeId);
           if (changed) touched = [...new Set([...left, ...(held !== null && targetScopeId !== null ? [targetScopeId] : [])])];
@@ -12997,6 +13367,8 @@ export class SqliteScopeHost implements ScopeHost {
         // Where the scope lifecycle is held (#1713) — read by the lifecycle delivery's targets.
         if (parsed.lifecycle) installSpec.lifecycle = parsed.lifecycle;
         if (parsed.surfaces) installSpec.surfaces = parsed.surfaces;
+        // D-84: the catalog's hint that the app is a plugin (`vertical.plugin`).
+        if (parsed.plugin) installSpec.plugin = true;
         const installSpecJson = Object.keys(installSpec).length ? JSON.stringify(installSpec) : null;
         const existing = readVertical(parsed.slug);
         if (existing) {
@@ -13076,7 +13448,9 @@ export class SqliteScopeHost implements ScopeHost {
         // sandbox contract is the gate and the version self-admits, noted so the
         // publish seam can tell a staff vouch from this shortcut. Judged in the insert's
         // transaction (#2528), on the vertical as it reads it there.
-        let selfAdmits = false;
+        // Owner decision 2026-12-21: with an `admissionBasis`, the control plane says what the admission
+        // rests on (a platform build admits, an upload waits), whoever owns the app (`publishedAdmission`).
+        let landed: { admission: 'admitted' | 'pending'; note: string | null } = { admission: 'pending', note: null };
         // The manifest is retained for the serving upload (#286), not audited — a whole
         // manifest per publish would drown the admin log in bundle metadata.
         const { manifestJson, origin, ...audited } = parsed;
@@ -13090,7 +13464,7 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWriteAndAudit(() => {
           const owning = readVertical(parsed.verticalSlug);
           if (!owning) throw unknownVertical();
-          selfAdmits = owning.ownerTenant !== null && !owning.listed;
+          landed = publishedAdmission(audited.admissionBasis, owning);
           this.directory
             .prepare(
               `INSERT INTO vertical_versions
@@ -13107,8 +13481,8 @@ export class SqliteScopeHost implements ScopeHost {
               audited.permissionDigest,
               migrationDigest,
               audited.deploymentRef,
-              selfAdmits ? 'admitted' : 'pending',
-              selfAdmits ? AUTO_ADMISSION_NOTE : null,
+              landed.admission,
+              landed.note,
               split.manifestJson,
               origin ? JSON.stringify(origin) : null,
               split.migrations?.length ?? null,
@@ -13124,7 +13498,7 @@ export class SqliteScopeHost implements ScopeHost {
           // The digest the registry holds, which differs from the pushed one only for an unheld version.
           migrationDigest,
           ...(origin ? { origin } : {}),
-          admission: selfAdmits ? 'admitted' : 'pending',
+          admission: landed.admission,
         }));
       },
       verticalScopeStores: async (actor, verticalSlug: string) => {
@@ -13133,6 +13507,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
+        deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count), repositories),
       versionSummary: async (actor, verticalSlug) => {
         const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
         this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
@@ -13273,7 +13650,7 @@ export class SqliteScopeHost implements ScopeHost {
           if (v.admission === 'admitted') {
             // Idempotent — except an AUTO-admitted version, which this upgrades to a
             // manual vouch by clearing the note (what the publish seam requires).
-            if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
+            if (!isAutoAdmissionNote(v.admission_note)) return false;
             row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest), ...reviewed } };
             return this.directory.prepare('UPDATE vertical_versions SET admission_note = NULL WHERE id = ?').run(versionId).changes > 0;
           }
@@ -13310,6 +13687,38 @@ export class SqliteScopeHost implements ScopeHost {
           row = { before: { retiresAt: v.retires_at }, after: { versionId, retiresAt: at } };
           return this.directory.prepare('UPDATE vertical_versions SET retires_at = ? WHERE id = ?').run(at, versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'setVersionRetirement', { tenantId: null }, row.before, row.after));
+      },
+      // Set once, in the unit that writes: a version already marked keeps its date and records nothing.
+      markVersionBundlePruned: async (actor, verticalSlug: string, versionId: string) => {
+        let row: { before: unknown; after: unknown } = { before: null, after: null };
+        let wrote: string | null = null;
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for app '${verticalSlug}'`);
+          if (v.bundle_pruned_at !== null) return false;
+          const at = new Date().toISOString();
+          row = { before: { bundlePrunedAt: null }, after: { versionId, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
+          const changed = this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL')
+            .run(at, versionId).changes > 0;
+          if (changed) wrote = at;
+          return changed;
+        }, () => this.recordAdmin(actor, 'pruneVersionBundle', { tenantId: null }, row.before, row.after));
+        return wrote;
+      },
+      // A compare-and-set on the mark's own date, in the unit that writes.
+      clearVersionBundlePruned: async (actor, verticalSlug: string, versionId: string, markedAt: string) => {
+        let cleared = false;
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for app '${verticalSlug}'`);
+          cleared = this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = NULL WHERE id = ? AND bundle_pruned_at = ?')
+            .run(versionId, markedAt).changes > 0;
+          return cleared;
+        }, () => this.recordAdmin(actor, 'unpruneVersionBundle', { tenantId: null },
+          { versionId, bundlePrunedAt: markedAt }, { bundlePrunedAt: null }));
+        return cleared;
       },
       promotionImpact: async (actor, verticalSlug: string, channel, versionId: string): Promise<ExportBreak[]> => {
         const incoming = await readVersion(versionId);
@@ -13429,13 +13838,16 @@ export class SqliteScopeHost implements ScopeHost {
         const reviewed = (v: VerticalVersion): ReviewedVersion => ({
           ...v,
           migrations: versionMigrationsOf(switchSqlOf(this.directory), v.id)?.migrations ?? null,
+          doClasses: recordedStoreClasses(this.manifestJsonOf(v.id, verticalSlug)),
         });
+        // The one rule the review read answers with too, so the two cannot disagree.
+        const needs = promotionNeeds(outgoing, incoming);
         await assertPromoteReviewCurrent({
           ack,
           channel,
           baseId: outgoing?.id ?? null,
-          permissionsChange: outgoing !== undefined && outgoing.permissionDigest !== incoming.permissionDigest,
-          migrationsChange: outgoing !== undefined && outgoing.migrationDigest !== incoming.migrationDigest,
+          permissionsChange: needs.permissionChange,
+          migrationsChange: needs.migrationChange,
           read: async () => ({ base: outgoing ? reviewed(outgoing) : null, incoming: reviewed(incoming) }),
         });
 
@@ -13443,13 +13855,13 @@ export class SqliteScopeHost implements ScopeHost {
         // has nothing to diff against, so there is nothing to acknowledge — the
         // gate is about change, not about existence.
         if (outgoing) {
-          if (outgoing.permissionDigest !== incoming.permissionDigest && !ack.permissionChange) {
+          if (needs.permissionChange && !ack.permissionChange) {
             throw substratError('conflict',
               `promotion changes the permission surface (${outgoing.permissionDigest} → ` +
                 `${incoming.permissionDigest}) — acknowledge it explicitly to promote`,
             );
           }
-          if (outgoing.migrationDigest !== incoming.migrationDigest && !ack.migrationChange) {
+          if (needs.migrationChange && !ack.migrationChange) {
             throw substratError('conflict', migrationChangeRefusal(outgoing.migrationDigest, incoming.migrationDigest));
           }
           // #1705 PR 3: an export an installed consumer imports, dropped or re-versioned.
@@ -13500,6 +13912,8 @@ export class SqliteScopeHost implements ScopeHost {
             .prepare('SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = ?')
             .get(verticalSlug, channel) as { version_id: string } | undefined;
           if ((now?.version_id ?? null) !== (outgoing?.id ?? null)) return false;
+          // The archive-script retention's mark, in the unit that moves the channel.
+          this.assertNotBundlePruned(versionId);
           // #2565: the listing's rule and the builder's door, read where the listing could land.
           const listed = readVertical(verticalSlug)?.listed;
           if (listed && options?.unlistedOnly) throw listedPromoteRefusal();
@@ -13635,6 +14049,21 @@ export class SqliteScopeHost implements ScopeHost {
           }),
         );
       },
+      listStoredChannelHistory: async (actor, verticalSlug: string) => {
+        const rows = this.directory
+          .prepare('SELECT * FROM vertical_channel_history WHERE vertical_slug = ? ORDER BY id DESC')
+          .all(verticalSlug) as ChannelHistoryRow[];
+        this.recordAccess(actor, 'listChannelHistory', {}, { verticalSlug }, rows.length);
+        return rows.map((r) => ({
+          id: r.id,
+          verticalSlug: r.vertical_slug,
+          channel: r.channel,
+          versionId: r.version_id,
+          fromVersionId: r.from_version_id,
+          actor: r.actor,
+          at: r.at,
+        }));
+      },
       bindingImpact: async (actor, tenantId, scopeId, versionId: string, opts): Promise<ExportBreak[]> => {
         const { v, scope } = await bindTarget(tenantId, scopeId, versionId);
         // #2178: a move no acknowledgement passes is refused here too, so a caller asking first
@@ -13698,6 +14127,9 @@ export class SqliteScopeHost implements ScopeHost {
         // serves, in the write that moves it, so a push carried onto it before its first own-script serve
         // is held to the checkpoints too.
         const judge = () => {
+          // The archive-script retention's mark, read in the unit that moves the scope: a bind and the
+          // mark serialize, so a scope never comes onto a script the retention is about to delete.
+          this.assertNotBundlePruned(versionId);
           const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
           if (refusal) throw refusal;
         };
@@ -13871,7 +14303,7 @@ export class SqliteScopeHost implements ScopeHost {
         // #2184: and the binding shapes it reported bound, paired with this receipt's version.
         this.directoryWriteAndAudit(() => this.directory
           .prepare('UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?')
-          .run(versionId, finished, boundShapesColumn(versionId, outcome?.boundShapes, outcome?.contracts), scopeId).changes > 0,
+          .run(versionId, finished, boundShapesColumn(versionId, outcome?.boundShapes, outcome?.contracts, outcome?.entitlements), scopeId).changes > 0,
           () => this.recordAdmin(actor, 'markScopeProvisioned', { tenantId, scopeId }, null, {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
@@ -13920,6 +14352,7 @@ export class SqliteScopeHost implements ScopeHost {
           this.directoryWriteAndAudit(() => {
             const now = this.directory.prepare('SELECT earlier_majors FROM verticals WHERE slug = ?')
               .get(verticalSlug) as { earlier_majors: string | null } | undefined;
+            this.assertNotBundlePruned(parsed.versionId);
             const held = earlierMajorsOf(now?.earlier_majors).find((m) => m.major === major);
             was = held ? { ref: held.ref, versionId: held.versionId } : null;
             const earlier = releasedEarlierMajorJson({
@@ -13968,6 +14401,8 @@ export class SqliteScopeHost implements ScopeHost {
           before = now.serving_ref ? { ref: now.serving_ref, versionId: now.serving_version_id } : null;
           raced = !servesAsFrom(now, servedFromRow(r));
           if (raced) return false;
+          // The archive-script retention's mark, in the unit that moves what production serves.
+          this.assertNotBundlePruned(parsed.versionId);
           const earlier = supersede
             ? supersededMajorsJson({
                 vertical: verticalSlug,
@@ -14053,6 +14488,31 @@ export class SqliteScopeHost implements ScopeHost {
           null,
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
+      },
+      storeDriverAttestation: async (actor, driver, registrationDigest) => {
+        const record = readStoreDriverAttestation(switchSqlOf(this.directory), driver, registrationDigest);
+        this.recordAccess(actor, 'storeDriverAttestation', { tenantId: null }, { driver, registrationDigest }, record ? 1 : 0);
+        return record;
+      },
+      storeDriverGoodRollout: async (actor, driver, seq) => {
+        const record = readStoreDriverGoodRollout(switchSqlOf(this.directory), driver, seq);
+        this.recordAccess(actor, 'storeDriverGoodRollout', { tenantId: null }, { driver, seq }, record ? 1 : 0);
+        return record;
+      },
+      wireWalkPasses: async (actor, limit) => {
+        const rows = readWireWalkPasses(switchSqlOf(this.directory), limit);
+        this.recordAccess(actor, 'wireWalkPasses', { tenantId: null }, { limit }, rows.length);
+        return rows;
+      },
+      studioAdmission: async (actor, tenantId, scopeId) => {
+        const record = readStudioAdmission(switchSqlOf(this.directory), tenantId, scopeId);
+        this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
+        return record;
+      },
+      passReceiptPrior: async (actor, tenantId, scopeId, receiptAdminId) => {
+        const record = readPassReceiptPrior(switchSqlOf(this.directory), tenantId, scopeId, receiptAdminId);
+        this.recordAccess(actor, 'passReceiptPrior', { tenantId, scopeId }, { receiptAdminId }, record ? 1 : 0);
+        return record;
       },
       confirmStudioInstall: async (actor, input) => {
         const { tenantId, scopeId, ...after } = studioInstallConfirmation.parse(input);
@@ -14593,6 +15053,55 @@ export class SqliteScopeHost implements ScopeHost {
           return { applied: true };
         })();
       },
+      copyScopeMembership: async (actor, copy) => {
+        // K-82's rollback copy, ONE directory transaction: the position held, each role's
+        // reservation, then the person's tenant-node roles set to the scope's. No bound and no
+        // fence: the scope decided, and a role taken here is tombstoned without one.
+        const { tenantId, scopeId, principal, position, roles } = membershipCopyInput.parse(copy);
+        return this.directory.transaction((): MembershipCopyResult => {
+          const held = (
+            this.directory.prepare(MEMBERSHIP_COPY_POSITION_SQL).get(tenantId, scopeId, principal) as { position: string } | undefined
+          )?.position ?? null;
+          if (!copyIsLater(held, position)) return { applied: false, heldAt: held! };
+          for (const roleKey of roles) {
+            const role = directoryReader.getRole(tenantId, roleKey);
+            if (!role) return { applied: false, unknownRole: roleKey };
+            // #2430: the copy seats a person's role, so a role carrying a reserved key is refused.
+            const reserved = reservedRoleRefusal(role, this.reservedKeys, 'person');
+            if (reserved) return { applied: false, reserved };
+          }
+          const live = this.directory
+            .prepare(
+              `SELECT relation, object FROM _substrat_tenant_tuples
+                WHERE tenant_id = ? AND subject = ? AND relation LIKE 'role:%' AND revoked_at IS NULL`,
+            )
+            .all(tenantId, `principal:${principal}`) as { relation: string; object: string }[];
+          const heldRoles = live.flatMap((t) => tenantRoleKeyOf(t.relation, t.object, tenantId) ?? []).sort();
+          const plan = membershipCopyPlan(heldRoles, roles);
+          const at = this.clock();
+          for (const roleKey of plan.grant) writeTenantTuple(tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`);
+          for (const roleKey of plan.revoke) {
+            this.directory
+              .prepare(
+                `UPDATE _substrat_tenant_tuples SET revoked_at = ?
+                  WHERE tenant_id = ? AND subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+              )
+              .run(at, tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`);
+          }
+          this.directory.prepare(RECORD_MEMBERSHIP_COPY_SQL).run(tenantId, scopeId, principal, position);
+          if (plan.grant.length > 0 || plan.revoke.length > 0) {
+            this.recordAdmin(
+              actor,
+              'copyScopeMembership',
+              { tenantId, scopeId: null },
+              { principal, roles: heldRoles },
+              { principal, roles: [...new Set(roles)].sort(), scopeId, position },
+              at,
+            );
+          }
+          return { applied: true, granted: plan.grant, revoked: plan.revoke };
+        })();
+      },
       removeMember: async (actor, tenantId, principal, orgId) => {
         requireOrg(tenantId, orgId);
         // Tombstone (K-21), never DELETE: a repeat revoke neither moves the timestamp nor writes
@@ -14637,21 +15146,26 @@ export class SqliteScopeHost implements ScopeHost {
         if (slugOwner) {
           throw substratError('conflict', `tenant slug '${parsed.slug}' is already taken (slugs are unique)`);
         }
-        // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
-        this.directoryWriteAndAudit(() => this.directory
-          .prepare(
-            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
-             VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
-          )
-          .run(
-            parsed.id,
-            parsed.slug,
-            parsed.name,
-            new Date().toISOString(),
-            parsed.provisionedByTenant ?? null,
-            parsed.provisionedByTenant ?? null,
-          ).changes > 0,
-          () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
+        // D-88: a tenant provisioned under a held or paused team is held or paused with it: it takes
+        // its payer's hold and pause.
+        this.directoryWriteAndAudit(() => {
+          if (parsed.provisionedByTenant) refuseUnderDeletedManager(readTenant(parsed.provisionedByTenant), parsed.id, 'created');
+          return this.directory
+            .prepare(
+              `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until, background_paused_until)
+               VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}),
+                       (SELECT background_paused_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
+            )
+            .run(
+              parsed.id,
+              parsed.slug,
+              parsed.name,
+              new Date().toISOString(),
+              parsed.provisionedByTenant ?? null,
+              parsed.provisionedByTenant ?? null,
+              parsed.provisionedByTenant ?? null,
+            ).changes > 0;
+        }, () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
       },
       setTenantStatus: async (actor: PlatformActorId, tenantId: TenantId, status: TenantStatus) => {
         if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
@@ -14678,6 +15192,10 @@ export class SqliteScopeHost implements ScopeHost {
             if (fenced) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(fenced.scope_id)}`);
           }
           if (before.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and cannot change status`);
+          if (status === 'deleting' && before.status !== 'deleting') refuseWhileManaging(readManaged(tenantId), 'deleted');
+          if (status !== 'deleting' && before.status === 'deleting' && before.provisionedByTenant) {
+            refuseUnderDeletedManager(readTenant(before.provisionedByTenant), tenantId, 'un-deleted');
+          }
           return (status === 'deleting'
             ? this.directory
               .prepare('UPDATE tenants SET status = ?, deleting_at = ? WHERE tenant_id = ?')
@@ -14732,9 +15250,10 @@ export class SqliteScopeHost implements ScopeHost {
           .prepare('UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)')
           .run(at, payer, notBefore).changes > 0;
         if (!claimed) return null;
-        const row = this.directory.prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?')
-          .get(payer) as { notice: string | null; heldUntil: string | null };
-        return { payer, notice: row.notice, heldUntil: row.heldUntil };
+        const row = this.directory
+          .prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil, background_paused_until AS pausedUntil FROM tenants WHERE tenant_id = ?')
+          .get(payer) as { notice: string | null; heldUntil: string | null; pausedUntil: string | null };
+        return { payer, notice: row.notice, heldUntil: row.heldUntil, pausedUntil: row.pausedUntil };
       },
       servingPayersDue: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
         // D-88's serving ceiling: SQLite sorts a NULL, a payer never checked, before any date.
@@ -14746,6 +15265,24 @@ export class SqliteScopeHost implements ScopeHost {
         ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
       recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
         this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
+      setBackgroundPause: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {
+        // D-88's hard cap at the allowance: written as the serving hold is, onto every tenant the payer
+        // of `tenantId` pays for, in one statement. A write that changes nothing is not audited.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const covered = `${payerSql('tenants.tenant_id')} = ?`;
+        const tenants = (this.directory.prepare(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`).all(payer) as { tenant_id: TenantId }[])
+          .map((r) => r.tenant_id);
+        const before = (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(payer) as { until: string | null }).until;
+        this.directoryWriteAndAudit(
+          () => this.directory.prepare(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`)
+            .run(until, payer, until).changes > 0,
+          () => this.recordAdmin(actor, 'setBackgroundPause', { tenantId: payer }, { until: before }, { until, tenants: tenants.length }),
+        );
+        return { payer, tenants };
+      },
+      backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
+        (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -14994,10 +15531,64 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAdmin(actor, 'rebuildStoreDriver', { tenantId: null }, null, entry, this.clock());
       },
       recordWireWalk: async (actor, entry) => {
-        this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry, this.clock());
+        // K-70: the row and the down channel's own record, in one transaction.
+        this.directory.transaction(() => {
+          this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry, this.clock());
+          this.directory.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+        })();
+      },
+      wireDownChannel: async (actor) => {
+        const record = readWireDownChannel(switchSqlOf(this.directory));
+        this.recordAccess(actor, 'wireDownChannel', { tenantId: null }, null, record ? 1 : 0);
+        return record;
       },
       recordOutsideConnectorRelease: async (actor, entry) => {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
+      },
+      outsideConnectorReleases: async (actor, filter) => {
+        const records = readOutsideConnectorReleases(switchSqlOf(this.directory), filter);
+        this.recordAccess(actor, 'outsideConnectorReleases', { tenantId: null }, filter, records.length);
+        return records;
+      },
+      revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
+        let holders: OutsideReleaseHolders = { connections: [], deliveries: [] };
+        this.directoryWriteAndAudit(
+          () => {
+            const held = outsideReleaseHoldersIn(switchSqlOf(this.directory), entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX, Date.parse(this.clock()));
+            holders = { connections: held.connections.map((id) => connectionId.parse(id)), deliveries: held.deliveries };
+            return holders.connections.length === 0 && holders.deliveries.length === 0;
+          },
+          () => this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry, this.clock()),
+        );
+        return holders;
+      },
+      beginOutsideConnectorStart: async (ask) =>
+        this.directory.transaction(() =>
+          beginOutsideConnectorStartIn(switchSqlOf(this.directory), ask, { nowMs: Date.parse(this.clock()), startId: ulid() }),
+        )(),
+      endOutsideConnectorStart: async (startId) => {
+        endOutsideConnectorStartIn(switchSqlOf(this.directory), startId);
+      },
+      settleOutsideConnectorDelivery: async (key) => {
+        settleOutsideConnectorDeliveryIn(switchSqlOf(this.directory), key);
+      },
+      outsideConnectorStartsPending: async (provider, digest) =>
+        outsideConnectorStartsPendingIn(switchSqlOf(this.directory), provider, digest, Date.parse(this.clock())),
+      selectOutsideConnectorRelease: async (actor, selection) => {
+        const row = this.connectionRow(selection.connectionId);
+        return this.directoryWriteAndAudit(
+          () => this.directory
+            .prepare('UPDATE _substrat_connections SET release_digest = ? WHERE id = ? AND revoked_at IS NULL AND release_digest IS ?')
+            .run(selection.to, selection.connectionId, selection.from).changes > 0,
+          () => this.recordAdmin(
+            actor,
+            'selectOutsideConnectorRelease',
+            { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
+            { digest: selection.from },
+            { id: selection.connectionId, provider: row.provider, digest: selection.to, approvalId: selection.approvalId },
+            this.clock(),
+          ),
+        );
       },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
@@ -15622,6 +16213,7 @@ export class SqliteScopeHost implements ScopeHost {
           'orgs', // K-22 org records
           '_substrat_system_switches', // #1674: the schedule switch's record, per scope
           '_substrat_membership_fences', // #1184: the latest removal, per principal
+          '_substrat_membership_copies', // K-82: each person's rollback copy position, per scope
           '_substrat_peer_switches', // #2029: the peer switch's record, per scope
           'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
           'app_environments', // D-83: the names over the tenant's pinned previews
@@ -15645,9 +16237,15 @@ export class SqliteScopeHost implements ScopeHost {
           if (opts?.deletingBy !== undefined && (before.deletingAt === null || before.deletingAt > opts.deletingBy)) {
             throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
           }
+          refuseWhileManaging(readManaged(tenantId), 'reaped');
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }
+          // Each scope's reap released its names; any bound to one since go here.
+          this.directory.prepare('DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)').run(tenantId);
+          // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
+          // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
+          adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
           return this.directory
             .prepare(`UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?`)
             .run(tenantId).changes > 0;
@@ -15743,6 +16341,31 @@ export class SqliteScopeHost implements ScopeHost {
           { entitlementKey, expiresAt: removed!.expires_at, quota: removed!.quota, plan: removed!.plan },
           null,
         ));
+      },
+      fleetEntitlements: async (actor) => {
+        const rows = this.directory
+          .prepare(`SELECT tenant_id, entitlement_key, expires_at, quota, plan, granted_at, granted_by FROM _substrat_entitlements`)
+          .all() as {
+          tenant_id: string;
+          entitlement_key: string;
+          expires_at: string | null;
+          quota: number | null;
+          plan: string | null;
+          granted_at: string | null;
+          granted_by: string | null;
+        }[];
+        this.recordAccess(actor, 'fleetEntitlements', {}, null, rows.length);
+        return rows.map((r) => ({
+          tenantId: r.tenant_id as TenantId,
+          ...entitlementGrant.parse({
+            entitlementKey: r.entitlement_key,
+            expiresAt: r.expires_at,
+            quota: r.quota,
+            plan: r.plan,
+            grantedAt: r.granted_at,
+            grantedBy: r.granted_by,
+          }),
+        }));
       },
       listEntitlements: async (actor, tenantId: TenantId): Promise<EntitlementGrant[]> => {
         const grants = (
@@ -16024,6 +16647,7 @@ export class SqliteScopeHost implements ScopeHost {
             externalAccountRef: input.externalAccountRef ?? null,
             createdBy: input.createdBy ?? actor,
             ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
+            ...(input.typedHost ? { typedHost: input.typedHost } : {}),
           },
         );
         });
@@ -16122,7 +16746,7 @@ export class SqliteScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string },
+        opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } },
       ) => {
         const row = this.connectionRow(id);
         const sealed = await this.secretBox.seal(JSON.stringify(connectionSecret.parse(secret)));
@@ -16151,13 +16775,14 @@ export class SqliteScopeHost implements ScopeHost {
           actor,
           'updateConnectionSecret',
           { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
-          null,
+          opts?.typedHost ? { typedHost: opts.typedHost.from } : null,
           {
             id,
             provider: row.provider,
             rotatedAt: now,
             expiresAt: expiresAt === undefined ? row.expires_at : expiresAt,
             ...(opts?.rotatedBy ? { rotatedBy: opts.rotatedBy } : {}),
+            ...(opts?.typedHost ? { typedHost: opts.typedHost.to } : {}),
           },
         );
         });
@@ -16561,6 +17186,9 @@ export class SqliteScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);
       },
+      recordProjectClone: async (actor, { tenantId, principal, slug, projectId, operationId, phase }) => {
+        this.recordAdmin(actor, 'issueProjectClone', { tenantId }, null, { principal, slug, projectId, operationId, phase });
+      },
       /** #2005: one change to a scope's copy marker, written around the vertical's own change. */
       recordCopyMark: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = copyMarkAudit.parse(entry);
@@ -16570,6 +17198,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordDeliveryRedrive: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
+      },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
       },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
@@ -16670,13 +17303,15 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // K-70: the directory's outbox to the lake (`directory-lake.ts`). Each change and its admin row
       // commit together; reads record their access row first, as every staff read does.
-      setDirectoryLakeCapture: async (actor, datasets) => {
+      setDirectoryLakeCapture: async (actor, datasets, options) => {
         let result!: DirectoryLakeCaptureResult;
         this.directoryWriteAndAudit(() => {
-          result = setDirectoryLakeCapture(redactionSqlOf(this.directory), datasets, new Date().toISOString());
-          return result.enabled.length > 0 || result.disabled.length > 0;
-        }, () => this.recordAdmin(actor, 'setDirectoryLakeCapture', { tenantId: null }, null,
-          { enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset) }));
+          result = setDirectoryLakeCapture(redactionSqlOf(this.directory), datasets, new Date().toISOString(), options);
+          return result.enabled.length > 0 || result.disabled.length > 0 || result.archive !== undefined;
+        }, () => this.recordAdmin(actor, 'setDirectoryLakeCapture', { tenantId: null }, null, {
+          enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset),
+          ...(result.archive ? { archive: result.archive } : {}),
+        }));
         return result;
       },
       directoryLakeCapture: async (actor) => {
@@ -16684,10 +17319,37 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'directoryLakeCapture', { tenantId: null }, null, state.length);
         return state;
       },
-      directoryOutbox: async (actor, limit) => {
-        const rows = readDirectoryOutbox(redactionSqlOf(this.directory), limit);
+      directoryOutbox: async (actor, limit, options) => {
+        const rows = readDirectoryOutbox(redactionSqlOf(this.directory), limit, options);
         this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
+      },
+      // K-70: the admin log's whole archive, sealed per owner (`directory-lake-archive.ts`).
+      sealAdminArchive: async (actor, items) => {
+        const sealed = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+          .sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext })));
+        this.recordAccess(actor, 'sealAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size }, items.length);
+        return sealed;
+      },
+      shredAdminArchive: async (actor, owner) => {
+        if (!isAdminArchiveOwner(owner)) throw substratError('validation_failed', `not an archive owner: ${owner}`);
+        const at = new Date().toISOString();
+        let existed = false;
+        this.directoryWriteAndAudit(() => {
+          ({ existed } = adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(owner, at));
+          return true;
+        }, () => this.recordAdmin(actor, 'shredAdminArchive', { tenantId: null }, null, { owner, keyDestroyed: existed, tombstoned: true }));
+        // Both logs, as a subject's shred: it destroys evidence.
+        this.recordAccess(actor, 'shredAdminArchive', { tenantId: null }, { owner }, existed ? 1 : 0);
+        return { existed };
+      },
+      // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      openAdminArchive: async (actor, items) => {
+        const opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+          .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+        this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+          opened.filter((o) => o !== null).length);
+        return opened;
       },
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;
@@ -16697,14 +17359,16 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'drainDirectoryOutbox', { tenantId: null }, null, { acked, upToSeq, ref, ...(keep.length > 0 ? { kept: keep.length } : {}) }));
         return acked;
       },
-      directoryLakeBackfill: async (actor, dataset, after, limit) => {
-        const page = readDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, after, limit);
-        this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
+      directoryLakeBackfill: async (actor, dataset, after, limit, options) => {
+        const page = readDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, after, limit, options);
+        this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null },
+          { dataset, after, limit, ...(options?.archive ? { archive: true } : {}) }, page.rows.length);
         return page;
       },
-      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
-        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit);
-        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
+      directoryLakeCensus: async (actor, dataset, before, after, limit, options) => {
+        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit, options);
+        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null },
+          { dataset, until: before, after, limit, ...(options?.whole ? { whole: true } : {}) }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) => {
@@ -16715,10 +17379,18 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'backfillDirectoryLake', { tenantId: null }, null, { dataset, ...page }));
         return result.state;
       },
-      pruneDirectoryLakeWindow: async (actor, dataset, before, limit) => {
+      advanceDirectoryLakeArchiveBackfill: async (actor, page) => {
+        let result!: ReturnType<typeof advanceDirectoryLakeArchiveBackfill>;
+        this.directoryWriteAndAudit(() => {
+          result = advanceDirectoryLakeArchiveBackfill(redactionSqlOf(this.directory), page, new Date().toISOString());
+          return result.changed;
+        }, () => this.recordAdmin(actor, 'backfillAdminArchive', { tenantId: null }, null, { ...page }));
+        return result.state;
+      },
+      pruneDirectoryLakeWindow: async (actor, dataset, before, limit, options) => {
         let result!: ReturnType<typeof pruneDirectoryLakeWindow>;
         this.directoryWriteAndAudit(() => {
-          result = pruneDirectoryLakeWindow(redactionSqlOf(this.directory), dataset, before, limit);
+          result = pruneDirectoryLakeWindow(redactionSqlOf(this.directory), dataset, before, limit, options);
           return result.pruned > 0;
         }, () => this.recordAdmin(actor, 'pruneDirectoryLake', { tenantId: null }, null, { dataset, pruned: result.pruned, before }));
         return result;
@@ -17115,6 +17787,20 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'listFindingRules', { tenantId }, filter, rows.length);
         return rows;
       },
+      // D-92 Q3: support grants, each change and each opened read with its admin row in ONE
+      // transaction (`auditedFindings`), judged against this host's clock.
+      giveSupportGrant: async (actor, tenantId, input) =>
+        this.auditedFindings(actor, (sql, audit) =>
+          giveSupportGrant(sql, tenantId, supportGrantInput.parse(input), actor, this.clock(), audit)),
+      revokeSupportGrant: async (actor, tenantId, grantId) =>
+        this.auditedFindings(actor, (sql, audit) => revokeSupportGrant(sql, tenantId, grantId, actor, this.clock(), audit)),
+      listSupportGrants: async (actor, tenantId, filter) => {
+        const rows = listSupportGrants(redactionSqlOf(this.directory), tenantId, filter?.active ? this.clock() : undefined, filter?.limit);
+        this.recordAccess(actor, 'listSupportGrants', { tenantId }, filter, rows.length);
+        return rows;
+      },
+      openSupportRead: async (actor, input) =>
+        this.auditedFindings(actor, (sql, audit) => openSupportRead(sql, supportReadInput.parse(input), this.clock(), audit)),
       recordModelUsage: async (input: ModelUsageInput): Promise<{ recorded: boolean }> => {
         const l = input.line;
         // INSERT OR IGNORE on the UNIQUE request id: the drain may replay a settled-then-
@@ -17124,8 +17810,8 @@ export class SqliteScopeHost implements ScopeHost {
             `INSERT OR IGNORE INTO _substrat_model_usage
                (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
                 reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-                unit, quantity)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                unit, quantity, list_usd_per_1t_units)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             ulid(),
@@ -17148,6 +17834,7 @@ export class SqliteScopeHost implements ScopeHost {
             l.elapsedMs,
             l.unit ?? null,
             l.quantity ?? null,
+            l.listUsdPer1TUnits ?? null,
           );
         const horizon = new Date(Date.now() - MODEL_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
         this.directory.prepare('DELETE FROM _substrat_model_usage WHERE at < ?').run(horizon);
@@ -17172,7 +17859,8 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'listScopeStorageAttempts', { tenantId: null }, null, rows.length);
         return rows;
       },
-      pruneScopeStorage: async (_actor, limit: number) => pruneScopeStorageRows(redactionSqlOf(this.directory), Date.now(), limit),
+      pruneScopeStorage: async (_actor, limit: number) =>
+        this.directory.transaction(() => pruneDirectoryScopeStorageRows(redactionSqlOf(this.directory), Date.now(), limit))(),
       recordRequestDay: async (_actor, input: RequestDayReadInput) => ({
         recorded: this.directory.transaction(() => recordRequestDayRows(redactionSqlOf(this.directory), input))(),
       }),
@@ -17260,6 +17948,17 @@ export class SqliteScopeHost implements ScopeHost {
         this.directory.transaction(() =>
           pruneMeterDayRows(redactionSqlOf(this.directory), Date.now(), limit, retentionMonths),
         )(),
+      // K-69 dual run (owner decision 2026-12-21): one tenant's reading on its first wake of a day.
+      recordWokenMeterDay: async (_actor, input: { tenantId: TenantId; at: string }) =>
+        this.directory.transaction(() => recordWokenMeterDayRows(redactionSqlOf(this.directory), input))(),
+      // K-69 (owner decision 2026-12-21): one tenant's samples, after its reading of the day and the lake's copy.
+      pruneTenantScopeStorage: async (_actor, input: { tenantId: TenantId; at: string; limit: number }) =>
+        this.directory.transaction(() => pruneTenantScopeStorageRows(redactionSqlOf(this.directory), input))(),
+      compareMeterDays: async (actor, window: { since: string; until: string }) => {
+        const reading = compareMeterDayRows(redactionSqlOf(this.directory), window);
+        this.recordAccess(actor, 'compareMeterDays', { tenantId: null }, window, reading.days.length);
+        return reading;
+      },
       // #3313: the report reads and writes in one transaction, so its findings are one instant's.
       recordStaleScopes: async (_actor, input: StaleScopeTakeInput) =>
         this.directory.transaction(() => recordStaleScopeRows(redactionSqlOf(this.directory), input))(),
@@ -17415,6 +18114,16 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** #2347: whether a lineage's serving script still runs the version a rebind was judged against. */
+  /**
+   * The archive-script retention's mark, read in the unit that moves a scope, a channel or the serving
+   * record onto the version: the mark and the move serialize (`bundlePrunedMoveRefusal`).
+   */
+  private assertNotBundlePruned(versionId: string): void {
+    const pruned = (this.directory.prepare('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?').get(versionId) as
+      { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+    if (pruned) throw bundlePrunedMoveRefusal(versionId, pruned);
+  }
+
   private servesNow(expected: ExpectedServing): boolean {
     return this.directory.prepare(`SELECT 1 FROM verticals WHERE ${SERVES_NOW_CONDITION}`).get(...servesNowParams(expected)) !== undefined;
   }
@@ -17672,6 +18381,9 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'app_environments', 'connector_recordings', 'connector_recordings TEXT');
     // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or people binding.
     this.ensureColumn(this.directory, 'peer_bindings', 'contracts', 'contracts TEXT');
+    // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
+    // on every row written before it. Nothing here rewrites a row: the people-binding backfill records them.
+    this.ensureColumn(this.directory, 'peer_bindings', 'people', 'people INTEGER');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
@@ -17684,6 +18396,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
     this.ensureColumn(this.directory, 'tenants', 'serving_checked_at', 'serving_checked_at TEXT');
     this.ensureColumn(this.directory, 'tenants', 'serving_notice', 'serving_notice TEXT');
+    // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL = running).
+    this.ensureColumn(this.directory, 'tenants', 'background_paused_until', 'background_paused_until TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');
@@ -17694,6 +18408,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #3321: a line counting something other than tokens; NULL on every token line.
     this.ensureColumn(this.directory, '_substrat_model_usage', 'unit', 'unit TEXT');
     this.ensureColumn(this.directory, '_substrat_model_usage', 'quantity', 'quantity INTEGER');
+    // #4724: the rate a unit line was priced at; NULL on every line recorded before it.
+    this.ensureColumn(this.directory, '_substrat_model_usage', 'list_usd_per_1t_units', 'list_usd_per_1t_units TEXT');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.ensureColumn(this.directory, 'store_driver_approvals', 'foundation', 'foundation INTEGER');
     // builder-plane.md Phase 1b: who owns a vertical (NULL = platform-owned).
@@ -17770,6 +18486,9 @@ export class SqliteScopeHost implements ScopeHost {
     // existing row, which is a tenant-owned connection, keyed exactly as before.
     this.ensureColumn(this.directory, '_substrat_connections', 'owner_scope_id', 'owner_scope_id TEXT');
     this.ensureConnectionsLiveIndex();
+    // #2614: the outside connector release a connection chose. Null on every existing row, which runs
+    // the connector compiled into the platform.
+    this.ensureColumn(this.directory, '_substrat_connections', 'release_digest', 'release_digest TEXT');
     const existing = new Set(
       (this.directory.prepare('PRAGMA table_info(scopes)').all() as { name: string }[]).map(
         (c) => c.name,
@@ -18087,7 +18806,7 @@ export class SqliteScopeHost implements ScopeHost {
       assertNoSecret('ctx.emit', input, minted);
       // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
       // that process's own step or an operation the holding run admits.
-      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation, this.processResume);
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -18473,14 +19192,26 @@ export class SqliteScopeHost implements ScopeHost {
         mintId: ulid,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
-        ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
+        ...(impersonation
+          ? { onBehalf: 'impersonation' as const }
+          : delegation || ceiling
+            ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
+            : {}),
+        // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+        ...(checker !== this.checker
+          ? {
+              standing: (permission: PermissionKey, entity?: EntityRef) =>
+                this.checker.check(subject, permission, { tenantId: rt.tenantId, scopeId: rt.scopeId }, entity),
+            }
+          : {}),
         minted,
         ...(answers ? { answers } : {}),
-        processResume: this.processResume,
         // §6 row 30: the call's trace, recorded on a run it starts.
         traceId: rt.traceId,
         // D-90: noted for the call's `onProcessStarted`, when it asked.
         onProcessStarted: (started) => rt.jobsStarted?.push(started),
+        // D-90, rule 12: a queued peer call may start a process as the calling app.
+        queued: rt.queued,
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
@@ -19075,6 +19806,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
     // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
     this.ensureColumn(db, '_substrat_job_runs', 'trace_id', 'trace_id TEXT');
+    // K-77 as amended 2026-12-11: the delegation a process runs under. NULL = started directly, right for every run there.
+    this.ensureColumn(db, '_substrat_job_runs', 'started_under', 'started_under TEXT');
     // D-90: the runs a keyed call started, replayed with it. NULL = none recorded, right for every row there.
     this.ensureColumn(db, '_substrat_idempotency', 'jobs_started', 'jobs_started TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
@@ -19114,7 +19847,7 @@ export class SqliteScopeHost implements ScopeHost {
     const typed = this.scopeTypePlan.declared ? this.modulesOf(scopeId) : null;
     applyContractBindings(switchSqlOf(rt.db), {
       scopeId,
-      bindings: contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId),
+      bindings: withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId)),
       peers: typed ? collectPeers(typed) : this.peerDeclarations(),
       offers: typed ? collectOffers(typed) : this.offerDeclarations(),
       at: new Date().toISOString(),
@@ -19164,6 +19897,7 @@ export class SqliteScopeHost implements ScopeHost {
       logTally: null,
       rowTally: null,
       jobsStarted: null,
+      queued: false,
     };
     if (this.readSignals) this.watchScope(created);
     this.scopes.set(key, created);

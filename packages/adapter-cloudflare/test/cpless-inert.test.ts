@@ -9,6 +9,7 @@ import {
   principalId,
   scopeId,
   tenantId,
+  type PrincipalId,
   type ScopeId,
   type ScopeLifecycle,
   type TenantId,
@@ -111,6 +112,26 @@ describe('a CP-less host holds a copy inert by its own storage (#2005)', () => {
     await act(clean);
     expect(ran).not.toContain(clean);
     expect(await inertIn(clean)).toBe(1);
+  });
+
+  it('seats a service account in a copy only, and never one whose role was revoked (#4322)', async () => {
+    const [live, taken, added] = [ulid(), ulid(), ulid()].map((id) => principalId.parse(id)) as [PrincipalId, PrincipalId, PrincipalId];
+    const host = hostFor();
+    for (const p of [live, taken]) await host.assignScopeRole(install, p, 'office-admin');
+    await host.revokeScopeRole(install, taken, 'office-admin');
+    const copy = scopeId.parse(ulid());
+    await host.restoreScopeLocal(copy, await host.exportScopeLocal(install), { sourceScopeId: install, markCopy: FORK() });
+    for (const p of [live, taken, added]) await host.seatCopyScopeRole(copy, p, 'office-admin');
+    const as = async (p: PrincipalId) => (await host.getScope(p, t, copy)).invoke('perm/authorized-emit', { permission: USE });
+    await as(live);
+    await as(added);
+    await expect(as(taken)).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(ran).not.toContain(copy);
+
+    expect(await host.isCopyLocal(copy)).toBe(true);
+    expect(await host.isCopyLocal(install)).toBe(false);
+    await expect(host.seatCopyScopeRole(install, added, 'office-admin')).rejects.toMatchObject({ code: 'conflict' });
+    expect(await host.hasScopeRoleLocal(t, install, added)).toBe(false);
   });
 
   // #3108: the guard a seeded preview's persona link is behind. A carry onto a new version loads the
@@ -430,6 +451,32 @@ describe('a CP-less host holds a scope by the lifecycle delivered to it (#1713)'
     expect((await hostFor().runDueSchedules(SCHED, t, s)).fired).toBe(2);
     await act(s);
     expect(ran.filter((x) => x === s)).toEqual([s, s]);
+  });
+
+  it('D-88: a paused scope answers reads, refuses writes, holds its background work, and runs again once the pause lapses', async () => {
+    const s = await seat();
+    const paused = (until: string): ScopeLifecycle => ({ ...life('active'), pausedUntil: until as ScopeLifecycle['at'] });
+    expect(await hostFor().setLifecycleLocal(s, paused('2999-01-01T00:00:00.000Z'))).toMatchObject({ applied: true });
+    const scope = () => hostFor().getScope(owner, t, s);
+
+    await expect((await scope()).invoke('perm/authorized-read', { permission: USE })).resolves.toBe(0);
+    for (const write of [() => act(s), async () => (await scope()).invoke('perm/write-note', { note: 'x' })]) {
+      const err = await write().catch((e: unknown) => e);
+      expect(errorCodeOf(err)).toBe('forbidden');
+      expect(err).toMatchObject({ extensions: { reason: 'payment_required' } });
+    }
+    const held = /background work is paused until 2999-01-01/;
+    await expect(hostFor().drainDue(t, s)).rejects.toThrow(held);
+    await expect(hostFor().runDueJobs(t, s)).rejects.toThrow(held);
+    expect(await hostFor().runDueSchedules(SCHED, t, s)).toMatchObject({ fired: 0, skipped: 2, lifecycleHeld: true });
+    expect(await hostFor().lifecycleHeld(s)).toBe(true);
+
+    // A pause that has lapsed holds nothing, with no delivery to lift it.
+    await hostFor().setLifecycleLocal(s, paused('2000-01-01T00:00:00.000Z'));
+    expect(await hostFor().lifecycleHeld(s)).toBe(false);
+    await act(s);
+    expect(ran).toContain(s);
+    expect((await hostFor().runDueSchedules(SCHED, t, s)).fired).toBe(2);
   });
 
   it('a held tenant holds its scope in the directory\'s words — suspended and deleting alike', async () => {

@@ -127,6 +127,7 @@ describe.runIf(built)('push --check builds through the project’s wrangler, on 
     // What npx used to give it: the project's own bins first, so its build command finds them.
     expect(path.split(delimiter)[0]).toBe(join(dir, 'node_modules', '.bin'));
     expect(argv.slice(0, 2)).toEqual(['deploy', '--dry-run']);
+    expect(argv).toContain('--minify');
     const out = argv[argv.indexOf('--outdir') + 1]!;
     expect(out.startsWith(join(temp, 'substrat-build-')), out).toBe(true);
     expect(argv[argv.indexOf('--config') + 1]).toBe(join(dir, '.wrangler.substrat.json'));

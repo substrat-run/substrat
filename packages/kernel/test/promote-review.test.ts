@@ -18,8 +18,8 @@ import {
  * and must NOT move with what the review does not show, or a current review reads stale.
  */
 const migration: { moduleId: string; version: string; sql: string; moves: Record<string, string>; discards: Record<string, string> } = { moduleId: 'm', version: '0002', sql: 'ALTER TABLE t DROP COLUMN c;', moves: { 't.a': 't.b' }, discards: { 't.c': 'no longer read' } };
-const base: ReviewedVersion = { id: 'v1', permissionDigest: 'p1', migrationDigest: 'g1', migrations: [] };
-const incoming: ReviewedVersion = { id: 'v2', permissionDigest: 'p2', migrationDigest: 'g2', migrations: [migration] };
+const base: ReviewedVersion = { id: 'v1', permissionDigest: 'p1', migrationDigest: 'g1', migrations: [], doClasses: ['ScopeDO'] };
+const incoming: ReviewedVersion = { id: 'v2', permissionDigest: 'p2', migrationDigest: 'g2', migrations: [migration], doClasses: ['ScopeDO', 'CounterDO'] };
 const at = (patch: Partial<typeof migration>): ReviewedVersion => ({ ...incoming, migrations: [{ ...migration, ...patch }] });
 
 describe('promoteReviewDigest (#2333)', () => {
@@ -48,6 +48,9 @@ describe('promoteReviewDigest (#2333)', () => {
       ['the incoming permission digest', base, { ...incoming, permissionDigest: 'pX' }],
       ['the incoming migrations unavailable', base, { ...incoming, migrations: null }],
       ['no migrations at all', base, { ...incoming, migrations: [] }],
+      ['a class added', base, { ...incoming, doClasses: ['ScopeDO', 'OtherDO'] }],
+      ['the base classes', { ...base, doClasses: ['ScopeDO', 'CounterDO'] }, incoming],
+      ['the base classes not recorded', { ...base, doClasses: null }, incoming],
     ];
     for (const [what, b, i] of variants) {
       expect({ what, same: (await promoteReviewDigest(b, i)) === d }).toEqual({ what, same: false });
@@ -82,6 +85,9 @@ describe('assertPromoteReviewCurrent (#2333)', () => {
   });
 
   it('refuses consumed acknowledgements without a binding', async () => {
+    expect(await run({ withoutCopy: true }, null, false)).toBe('unbound');
+    expect(await run({ withoutCopy: true }, 'v1', false)).toBe('unbound');
+    expect(await run({ withoutCopy: true, review: { base: null, digest: '0'.repeat(64) } }, 'v1', false)).toBe('stale');
     expect(await run({ migrationChange: true })).toBe('unbound');
     expect(await run({ migrationChange: true }, 'v1', false)).toBe('passed');
     expect(await run({ permissionChange: true }, 'v1', false, true)).toBe('unbound');

@@ -32,6 +32,7 @@ import {
   SWEEP_RUN_RETENTION_DAYS,
   ulid,
   type FindingAudit,
+  type SupportGrantAudit,
   type FindingChange,
   type FindingObservation,
   type FindingPruneReport,
@@ -183,11 +184,12 @@ export function recordModelUsageIn(store: TouchStore, row: ModelUsageRow, only: 
     `INSERT OR IGNORE INTO _substrat_model_usage
        (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
         reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-        unit, quantity)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        unit, quantity, list_usd_per_1t_units)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     row.id, row.request_id, row.tenant_id, row.scope_id, row.vertical, row.version, row.operation, row.model, row.provider,
     row.model_id, row.reported, row.input_tokens, row.output_tokens, row.cached_input_tokens, row.cache_write_tokens,
     row.list_usd, row.at, row.elapsed_ms, row.unit, row.quantity,
+    row.list_usd_per_1t_units ?? null,
   ).rowsWritten > 0;
   if (recorded) store.touched?.(MODEL_USAGE, [row.id]);
   expireIn(store, MODEL_USAGE, only(MODEL_USAGE));
@@ -222,7 +224,11 @@ export function markupRowsOf(sql: SqlStorage, tenantId: string | null): MarkupSc
  * rolls the mutation back. `audit` is the row the host minted, with its actor and attribution; each row
  * the mutation hands back is written as a copy under its own id.
  */
-export function auditedFindings<R>(store: LedgerStore, audit: LedgerAdminEntry, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
+export function auditedFindings<R>(
+  store: LedgerStore,
+  audit: LedgerAdminEntry,
+  run: (sql: RedactionSql, write: (row: FindingAudit | SupportGrantAudit) => void) => R,
+): R {
   return run(doRedactionSql(store.sql), (a) =>
     store.admin({ ...audit, id: ulid(), action: a.action, tenantId: a.target.tenantId, vertical: a.target.vertical, before: a.before, after: a.after }),
   );

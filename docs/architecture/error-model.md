@@ -30,7 +30,7 @@ choose a status code:
 - `callout/routes.ts:23-31` (that demo has since been removed)
 - `meridian/server.ts:176-180` (that harness has since been removed, #3378)
 - [`manyfold/routes.ts:27-42`](../../demos/manyfold/src/routes.ts#L27-L42)
-- plus shop, rally, todo, handlebar — **and the scaffold template**
+- plus shop, rally, todo and handlebar (rally and handlebar since removed) — **and the scaffold template**
   ([`create-substrat/template/src/server.ts:49-52`](../../packages/create-substrat/template/src/server.ts#L49-L52)),
   which is what made this a replicator rather than a fixed-size cleanup.
 

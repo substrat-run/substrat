@@ -9,8 +9,8 @@
  * becomes a `connector:<provider>` platform intent whose payload is the WHOLE
  * `DomainEvent` — fat by design, because "the platform's handler needs everything the
  * in-process handler would have been handed" (`connectorDispatchPayload`). That copy
- * lands in `_substrat_platform_requests`, which nothing ever deletes: the retention is
- * deliberate, `listPlatformRequestHistory` exists precisely so a settled row stays
+ * lands in `_substrat_platform_requests`, where nothing ever deletes it (only the platform's own
+ * landed sweep reports go, `sweep-report-prune.ts`): the retention is deliberate, `listPlatformRequestHistory` exists precisely so a settled row stays
  * readable. So a name the redaction did not reach there survived in the live scope
  * database, and in every export, backup and PITR window taken from it afterwards.
  *
@@ -492,7 +492,7 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
  * Params: cancelled-note, at (ended_at), at (updated_at), id.
  */
 const PROCESS_STARTER_REDACTION_SQL = `UPDATE _substrat_job_runs
-     SET started_by = NULL, hold_entity_type = NULL, hold_entity_id = NULL, hold_until = NULL,
+     SET started_by = NULL, started_under = NULL, hold_entity_type = NULL, hold_entity_id = NULL, hold_until = NULL,
          last_error = CASE WHEN status = 'running' THEN ? ELSE last_error END,
          next_attempt_at = CASE WHEN status = 'running' THEN NULL ELSE next_attempt_at END,
          ended_at = CASE WHEN status = 'running' THEN COALESCE(ended_at, ?) ELSE ended_at END,

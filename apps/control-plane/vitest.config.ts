@@ -135,7 +135,13 @@ export default defineConfig(async () => ({
             name: 'connector-calls-router',
             modules: [{ type: 'ESModule', path: 'router.mjs', contents: await bundle('./fixtures/connector-script-router.ts') }],
             compatibilityDate: '2025-01-01',
-            serviceBindings: { SCRIPT: CONNECTOR_SCRIPT, HARNESS: harnessBinding },
+            serviceBindings: { SCRIPT: CONNECTOR_SCRIPT, FRAME_SCRIPT: 'connector-frame-script', HARNESS: harnessBinding },
+          },
+          {
+            // A script that only reads the framed call it is sent (`test/connector-call-frame.test.ts`).
+            name: 'connector-frame-script',
+            modules: [{ type: 'ESModule', path: 'script.mjs', contents: await bundle('./fixtures/connector-frame-script.ts') }],
+            compatibilityDate: '2025-01-01',
           },
           {
             // Exactly what `wrangler.jsonc` in the connector declares: no binding of any kind.

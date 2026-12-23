@@ -30,7 +30,15 @@ import {
 } from '@substrat-run/contracts';
 import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
-import { contractBindingPlan, useMisfits, type ContractBindingPlan, type OfferingInstall } from './contract-binding.js';
+import {
+  contractBindingPlan,
+  heldBindingsOf,
+  hostUsesBoundBy,
+  useMisfits,
+  type ContractBindingPlan,
+  type HostUse,
+  type OfferingInstall,
+} from './contract-binding.js';
 
 /** The declaration in which a version names another app. */
 export type NamedVia = 'calls' | 'people';
@@ -77,6 +85,12 @@ export interface InstallPreflight {
    * is not a plugin. Reported, never enforced yet.
    */
   readonly contracts: ContractBindingPlan | null;
+  /**
+   * The optional uses of the tenant's installs that an install of this version would be bound for
+   * (`hostUsesBoundBy`, D-89): the review an admin installs on, so each is shown before it is written.
+   * Empty when the version offers nothing. Absent from a control plane that predates it.
+   */
+  readonly hostUses?: readonly HostUse[];
 }
 
 /**
@@ -105,7 +119,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals' | 'peerBindings' | 'getScopeRecord'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -155,11 +169,13 @@ export async function installPreflightOf(
 ): Promise<InstallPreflight> {
   const versionId = await versionToBind(deps, vertical);
   const record = versionId ? await deps.admin.getVersion(deps.actor, versionId, vertical) : null;
-  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [], contracts: null };
+  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [], contracts: null, hostUses: [] };
   const manifestJson = await deps.admin.versionManifest(deps.actor, vertical, versionId);
   const { declared, named } = namedAppsOf(manifestJson, vertical);
   const contracts = appContractsOfManifestJson(manifestJson);
   const uses = usesContracts(contracts);
+  const offers = contracts?.offers ?? {};
+  const installs = uses || Object.keys(offers).length > 0 ? await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES) : [];
 
   const tenant = { id: tenantId, slug: (await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null };
   const resolved: NamedApp[] = [];
@@ -189,8 +205,38 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
-    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
+    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(installs), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
+    // A new install has no scope yet, and is never a child scope: an install of an app makes a home scope.
+    hostUses: await hostUsesOf(deps, tenantId, { scopeId: '', app: vertical, plugin: contracts?.plugin === true, child: false, offers, tenantSlug: tenant.slug }, installs),
   };
+}
+
+/**
+ * The optional uses among `installs` (the tenant's active installs with their declarations) that
+ * `offering` would be bound for (`hostUsesBoundBy`). Reads the rows of an install only where it has an
+ * optional use of a contract `offering` offers, so most reads are none.
+ */
+export async function hostUsesOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>,
+  tenantId: TenantId,
+  offering: OfferingInstall,
+  installs: readonly ContractInstall[],
+): Promise<HostUse[]> {
+  const using = installs.filter(
+    (i) => i.scope.id !== offering.scopeId && Object.entries(i.declared.uses ?? {}).some(([contract, use]) => use.optional === true && offering.offers[contract]),
+  );
+  if (using.length === 0) return [];
+  const verticals = await deps.admin.listVerticals(deps.actor);
+  const hosts = await Promise.all(
+    using.map(async (i) => ({
+      scopeId: i.scope.id,
+      app: i.app,
+      declared: i.declared,
+      builtForScope: verticals.find((v) => v.slug === i.app)?.builtForScope ?? null,
+      rows: await heldBindingsOf(deps.admin, deps.actor, { tenantId, scopeId: i.scope.id }),
+    })),
+  );
+  return hostUsesBoundBy(offering, offeringInstallsIn(installs.filter((i) => i.scope.id !== offering.scopeId)), hosts);
 }
 
 /** The one scope `app` was built for (D-94, `Vertical.builtForScope`), or null: built for no one scope. */
@@ -216,6 +262,8 @@ export interface ContractInstall {
   readonly scope: Scope;
   readonly app: string;
   readonly declared: EmittedAppContracts;
+  /** The slug of the install's tenant (`OfferingInstall.tenantSlug`). Absent or null: unknown. */
+  readonly tenantSlug?: string | null;
 }
 
 /**
@@ -244,6 +292,7 @@ export async function contractInstallsOf(
   }
   const declaredBy = new Map<string, Promise<EmittedAppContracts | null>>();
   const out: ContractInstall[] = [];
+  const tenantSlug = scopes.length > 0 ? ((await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null) : null;
   for (const scope of scopes) {
     const app = scope.vertical!;
     const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
@@ -253,7 +302,7 @@ export async function contractInstallsOf(
       declaredBy.set(key, deps.admin.versionManifest(deps.actor, app, versionId).then(appContractsOfManifestJson));
     }
     const declared = await declaredBy.get(key)!;
-    if (declared && Object.keys(declared).length > 0) out.push({ scope, app, declared });
+    if (declared && Object.keys(declared).length > 0) out.push({ scope, app, declared, tenantSlug });
   }
   return out;
 }
@@ -262,7 +311,14 @@ export async function contractInstallsOf(
 export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
   return installs
     .filter((i) => Object.keys(i.declared.offers ?? {}).length > 0)
-    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, child: i.scope.parentScopeId != null, offers: i.declared.offers! }));
+    .map((i) => ({
+      scopeId: i.scope.id,
+      app: i.app,
+      plugin: i.declared.plugin === true,
+      child: i.scope.parentScopeId != null,
+      offers: i.declared.offers!,
+      tenantSlug: i.tenantSlug ?? null,
+    }));
 }
 
 /**
@@ -417,6 +473,90 @@ export async function boundUseBreaksOf(
     }
   }
   return breaks.sort((a, b) => a.tenantId.localeCompare(b.tenantId) || a.scopeId.localeCompare(b.scopeId) || a.contract.localeCompare(b.contract));
+}
+
+/**
+ * D-89 Q2, the push check from the using side: the bound uses a new version of `slug` would name under
+ * another app than the one they are bound to. `usedWith` is the version's `dependencies` read by contract
+ * (`StoredAppContracts.usedWith`). A use is bound when a live, primary install of `slug` holds a peer binding
+ * that carries the contract, not invalidated; it breaks when the install that row names is not an install
+ * of the app the new version's entry names it under, in any of the spellings that name reaches in its
+ * tenant (`peerVerticalSpellings`). Every tenant is judged, as `boundUseBreaksOf` judges the offering side.
+ * A use no entry names says nothing, so a version that drops a contract from its entries is never refused here.
+ *
+ * Only a naming this push changes counts, as `boundUseBreaksOf` counts only a misfit the push causes: a row
+ * whose install's running version already names the contract under the same app is skipped. That mismatch
+ * came from somewhere else (a pick on the peers panel under an older version, then an update to one that
+ * names the use), and refusing it would hold up every later push of the app for one tenant's binding.
+ */
+export async function boundUseMovesOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
+  slug: string,
+  usedWith: Readonly<Record<string, string>> | undefined,
+): Promise<BoundUseBreak[]> {
+  if (!usedWith || Object.keys(usedWith).length === 0) return [];
+  const tenantSlugs = new Map<TenantId, Promise<string | null>>();
+  const tenantSlugOf = (t: TenantId) => {
+    if (!tenantSlugs.has(t)) tenantSlugs.set(t, deps.admin.getTenant(deps.actor, t).then((r) => r?.slug ?? null));
+    return tenantSlugs.get(t)!;
+  };
+  // Installs of one version share its manifest, read once.
+  const runningUsedWith = new Map<string, Promise<Readonly<Record<string, string>>>>();
+  const runningUsedWithOf = async (scope: Scope) => {
+    const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+    if (!versionId) return {};
+    if (!runningUsedWith.has(versionId)) {
+      runningUsedWith.set(versionId, deps.admin.versionManifest(deps.actor, slug, versionId).then((m) => appContractsOfManifestJson(m)?.usedWith ?? {}));
+    }
+    return runningUsedWith.get(versionId)!;
+  };
+  const breaks: BoundUseBreak[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await deps.admin.listScopes(deps.actor, {
+      vertical: slug,
+      status: [...LIVE_INSTALL_STATUSES],
+      limit: LIST_PAGE_MAX,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const scope of page.filter((s) => !s.forkedFrom && s.kind !== 'preview')) {
+      const rows = (await heldBindingsOf(deps.admin, deps.actor, { tenantId: scope.tenantId, scopeId: scope.id })).filter(
+        (b) => !b.invalidated && b.app !== null && (b.contracts ?? []).some((c) => Object.hasOwn(usedWith, c)),
+      );
+      if (rows.length === 0) continue;
+      const tenantSlug = await tenantSlugOf(scope.tenantId);
+      const running = await runningUsedWithOf(scope);
+      for (const row of rows) {
+        for (const contract of (row.contracts ?? []).filter((c) => Object.hasOwn(usedWith, c)).sort()) {
+          const named = usedWith[contract]!;
+          if (peerVerticalSpellings(named, tenantSlug).includes(row.app!)) continue;
+          // Named so already by the version the install runs: not this push's doing.
+          if (running[contract] === named) continue;
+          breaks.push({
+            tenantId: scope.tenantId,
+            scopeId: scope.id,
+            targetScopeId: row.targetScopeId,
+            contract,
+            misfits: [`the new version names it under '${named}', and it is bound to an install of '${row.app}'`],
+          });
+        }
+      }
+    }
+    if (page.length < LIST_PAGE_MAX) break;
+    cursor = page.at(-1)!.id;
+  }
+  return breaks.sort((a, b) => a.tenantId.localeCompare(b.tenantId) || a.scopeId.localeCompare(b.scopeId) || a.contract.localeCompare(b.contract));
+}
+
+/** {@link boundUseMovesOf}'s refusal in words, narrowed to the caller as {@link boundUseBreakRefusal} is. */
+export function boundUseMoveRefusal(slug: string, visible: readonly BoundUseBreak[], otherTenants: number): string {
+  const listed = visible.map((b) => `${b.scopeId} uses ${b.contract}, bound to ${b.targetScopeId} (${b.misfits.join('; ')})`);
+  if (otherTenants > 0) listed.push(`bound uses in ${otherTenants} other workspace${otherTenants === 1 ? '' : 's'}`);
+  return (
+    `this version of '${slug}' names contract uses under another app than the install each is bound to: ${listed.join('; ')}. ` +
+    'Name each under the app it is bound to. To move a use to another app: push a version whose dependencies do not name it, ' +
+    'have each install above run that version, bind the use on its peers panel, then push a version that names it'
+  );
 }
 
 /**

@@ -6,6 +6,7 @@
  * `substrat serve --peer` signs each app in as, and what each side's `devLogin` signs in as in the
  * pair's suites.
  */
+import { offerDelegations } from '@substrat-run/contracts';
 import type { DevDelegation } from '@substrat-run/dev-issuer';
 import { todoManifest } from '@substrat-run/demo-todo/src/manifest.js';
 import { notesManifest } from './manifest.js';
@@ -13,15 +14,39 @@ import { notesManifest } from './manifest.js';
 export const NOTES_CLIENT_ID = 'notes';
 export const TODO_CLIENT_ID = 'todo';
 
-const grantsAt = (host: string, declared: typeof notesManifest.delegations): DevDelegation[] =>
-  (declared ?? []).map((d) => ({
+/**
+ * `other` is the client of the pair's other app. A declaration naming a contract (D-89, row 14) names no
+ * app: hosted, the dashboard delivers it to each install bound for the contract; in the pair the one
+ * install bound for it is the other app's (`bindNotes`), so locally the grant is that client's.
+ */
+const grantsAt = (host: string, declared: typeof notesManifest.delegations, other: string): DevDelegation[] => {
+  // The issuer takes one grant per (host, actor): entries for the same client are one grant, their keys together.
+  const byActor = new Map<string, { permissions: Set<string>; channels?: Set<NonNullable<DevDelegation['channels']>[number]> }>();
+  for (const d of declared ?? []) {
+    const actor = d.actor ?? other;
+    const held = byActor.get(actor) ?? { permissions: new Set<string>() };
+    for (const k of d.permissions) held.permissions.add(k);
+    if (d.channels) for (const c of d.channels) (held.channels ??= new Set()).add(c);
+    byActor.set(actor, held);
+  }
+  return [...byActor].map(([actor, g]) => ({
     host,
-    actor: d.actor,
-    permissions: [...d.permissions],
-    ...(d.channels ? { channels: [...d.channels] } : {}),
+    actor,
+    permissions: [...g.permissions],
+    ...(g.channels ? { channels: [...g.channels] } : {}),
   }));
+};
+
+/**
+ * Notes' declared delegations, and the one its offer of the notepad implies (D-89 part C): the keys an
+ * install bound here for `@notes/notepad@1` whose use is as the person may carry for that person.
+ */
+export const NOTES_DELEGATIONS = [
+  ...(notesManifest.delegations ?? []),
+  ...offerDelegations(notesManifest.delegations ?? [], notesManifest.offers ?? []),
+];
 
 export const DELEGATIONS: DevDelegation[] = [
-  ...grantsAt(NOTES_CLIENT_ID, notesManifest.delegations),
-  ...grantsAt(TODO_CLIENT_ID, todoManifest.delegations),
+  ...grantsAt(NOTES_CLIENT_ID, NOTES_DELEGATIONS, TODO_CLIENT_ID),
+  ...grantsAt(TODO_CLIENT_ID, todoManifest.delegations, NOTES_CLIENT_ID),
 ];

@@ -16,6 +16,7 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { servedOutboundBindings } from '../src/deploy.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * #3476 M2: with `servedOutboundBinding` on, every upload carries `SUBSTRAT_OUTBOUND_HOSTS`, the
@@ -48,6 +49,7 @@ describe('the served version outbound binding (#3476 M2)', () => {
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
       databaseSize: async () => 1024,
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         storeOf(ref).set(sid, tables);
         return { tables: tables.length };

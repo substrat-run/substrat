@@ -13,6 +13,7 @@ import {
   attachmentSweepFenceKey,
   dumpMetaValue,
   promoteReviewDigest,
+  recordedStoreClasses,
   type ContainerPassLauncher,
 } from '@substrat-run/kernel';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -130,6 +131,7 @@ async function reviewFor(host: CloudflareScopeHost, staff: ReturnType<typeof pla
   const side = async (id: string) => ({
     ...(await host.admin.getVersion(staff, id, slug))!,
     migrations: await host.admin.versionMigrations(staff, slug, id),
+    doClasses: recordedStoreClasses(await host.admin.versionManifest(staff, slug, id)),
   });
   return { base, digest: await promoteReviewDigest(base ? await side(base) : null, await side(incoming)) };
 }
@@ -265,6 +267,28 @@ describe('vertical-side size reads are one call into the scope object (#2541)', 
     expect(await host.wipeCarriedLocal(s, stamp, { to: 'elsewhere', at: '2026-10-10T00:00:00.000Z' })).toBe(true);
     expect(await host.introspectScopeTable(s, meta).then(() => undefined, (e: unknown) => errorCodeOf(e))).toBe('conflict');
     expect(keys(await host.readTombstoneTable(s, meta))).toContain(CARRIED_AWAY_KEY);
+  });
+
+  // The control plane asks this journal when a scope page opens (`migration-status`), so the read
+  // must not be what migrates the scope: a woken object with a migration pending leaves it pending.
+  it('the journal read wakes the scope and runs no migration', async () => {
+    const { host, s } = await heldScope();
+    onTestFinished(async () => host.close());
+    const before = await host.appliedMigrationsLocal(s);
+    expect(before.length).toBeGreaterThan(0);
+    // One journal row gone, and the object evicted, so the next call finds it cold with work pending.
+    // Two calls: an abort in the call that wrote would lose the write.
+    await runInDurableObject(objectOf(s), (_i, state) => {
+      state.storage.sql.exec('DELETE FROM _substrat_migrations WHERE rowid = (SELECT MAX(rowid) FROM _substrat_migrations)');
+    });
+    await runInDurableObject(objectOf(s), (_i, state) => state.abort('journal read test: evict')).catch(() => undefined);
+
+    const probe = () => objectOf(s) as unknown as { migrationAttemptsOnInstance(): Promise<number>; migrate(): Promise<unknown> };
+    expect(await host.appliedMigrationsLocal(s)).toHaveLength(before.length - 1);
+    expect(await probe().migrationAttemptsOnInstance()).toBe(0);
+    // The twin: there was work, and a call that does migrate starts a pass on this same object.
+    await probe().migrate().then(() => undefined, () => undefined);
+    expect(await probe().migrationAttemptsOnInstance()).toBe(1);
   });
 
   // #2544: the introspection reads follow the same shape. Every one of them reaches the object once,

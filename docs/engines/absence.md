@@ -10,7 +10,7 @@ Status: **built** — the module ships on npm
 
 > Surface sketch for the absence module, extracted from Meridian per the plan its spec
 > already carries. Companion to
-> [demos/meridian/spec/concept.md §5–5.1](../../demos/meridian/spec/concept.md) (the
+> the meridian demo's `spec/concept.md` §5–5.1 (since removed with the demo; the
 > seeding app and the invariant surface, quoted throughout),
 > [master-plan.md §3](../master-plan.md) (published modules are *extracted, not designed*), and
 > issue [#634](https://github.com/substrat-run/substrat/issues/634) (consumer #2:

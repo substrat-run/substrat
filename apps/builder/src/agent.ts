@@ -19,6 +19,7 @@
  * SLOT, released from the saved revision by the worker's /api/preview (#2895,
  * studio-preview.ts), so nothing in the sandbox has to run or be exposed.
  */
+import { turnSandbox, turnStep, watchTurnStream, type StudioAccessEnv } from './studio-access.js';
 import { DurableObject } from 'cloudflare:workers';
 import { getSandbox, type Sandbox } from '@cloudflare/sandbox';
 import {
@@ -43,14 +44,15 @@ import {
 	type TurnResult,
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
-import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
+import { beforeDeadline, BUILD_COMMAND_TIMEOUT_MS, BUILD_LIFETIME_MS, BUILD_POLL_MS, BUILD_WAIT_MS, BuildLifetimeExpired, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, CommandTimedOut, type Occupant } from './build-queue.js';
+import { paymentPause } from './billing-standing.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
 import { dropSource, dropUnfinished, keepSource, SourceNotKept, stagedDirectory, stageKeptSource } from './kept-source.js';
 import { streamedScalarsDiffer } from './streamed-scalars.js';
 import { readStreamedSource, StreamedSourceRefused } from './streamed-source.js';
-import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
+import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, isBuildId, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
 	orUnhandled,
@@ -92,8 +94,8 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
-import { associationPlan, repositoryStatus } from './project-repository.js';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
+import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -103,6 +105,7 @@ import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './b
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
 import { studioPlaneClient } from './teams.js';
+import { buildsScopeFacets, studioDeclaresSupervisedScopes } from './scope-facets-switch.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
 
 const REPO = '/workspace';
@@ -111,7 +114,7 @@ const PROJECTS = 'projects';
 /** How long one check-run report waits on the control plane, which waits on GitHub. */
 const CHECK_RUN_SEND_TIMEOUT_MS = 20_000;
 
-interface Env extends ProviderSecrets {
+interface Env extends ProviderSecrets, StudioAccessEnv {
 	Sandbox: DurableObjectNamespace<Sandbox>;
 	ARTIFACTS: Artifacts;
 	CONTROL_PLANE_SVC: Fetcher;
@@ -129,6 +132,12 @@ interface Env extends ProviderSecrets {
 	 * anyway, and an older one would deploy it with no loader.
 	 */
 	SCOPE_FACETS?: string;
+	/**
+	 * `on`, beside `SCOPE_FACETS`, makes the studio declare a new app's scopes supervised
+	 * (`scope-facets-switch.ts`). Unset, or anything else, leaves a new app's scopes as objects. Its own
+	 * switch so production can build a pilot's supervised release without changing every new app.
+	 */
+	STUDIO_SUPERVISED_SCOPES?: string;
 	/** The studio's own kernel scope (#646) — usage metering lives here. */
 	SCOPE: DurableObjectNamespace;
 }
@@ -148,6 +157,8 @@ interface ProjectEntry {
 	/** Each a line of work on its own branch; unset on a project from before chats (chats.ts). */
 	chats?: ChatEntry[];
 	currentChatId?: string;
+	/** The hosted repository it built from before the owner re-pointed it (project-repository.ts). */
+	hostedBefore?: HostedBefore;
 }
 
 interface Registry {
@@ -172,7 +183,12 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 	return {
 		exec: async (cmd, opts) => {
 			const timeout = deadline === undefined ? undefined : commandBudget(deadline, Date.now());
-			const r = await sb.exec(cmd, { ...(opts?.cwd ? { cwd: opts.cwd } : {}), ...(timeout ? { timeout } : {}) });
+			const started = Date.now();
+			const r = await sb.exec(cmd, { ...(opts?.cwd ? { cwd: opts.cwd } : {}), ...(timeout ? { timeout } : {}) }).catch((error: unknown) => {
+				// Told by the clock: the sandbox's error for a timeout reads like that of a lost container.
+				if (timeout === undefined || Date.now() - started < timeout) throw error;
+				throw timeout < BUILD_COMMAND_TIMEOUT_MS ? new BuildLifetimeExpired() : new CommandTimedOut();
+			});
 			return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
 		},
 		readFile: async (path) => {
@@ -217,7 +233,10 @@ export class BuilderAgent extends DurableObject<Env> {
 			this.#tenant ||= build.tenant;
 			await this.#queueCheckRuns(build);
 			try {
-				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted });
+				// A start lost while it kept its release leaves part of one, a scope builder's login in it (#4443).
+				// Before this start and not after it: a build that has ended may not throw, or it is built again.
+				if (build.attempts > 1) await dropRelease(this.ctx.storage, build.buildId);
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
 					void this.#flushCheckRuns();
@@ -235,6 +254,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (outcome === 'finished') void this.#flushCheckRuns();
 			return outcome;
 		},
+		// D-88: a build whose team's changes are paused is held, not started (billing-standing.ts).
+		paused: (build) => paymentPause((path, init) => {
+			const headers = new Headers(init?.headers);
+			headers.set('x-service-token', this.env.CP_SERVICE_TOKEN ?? '');
+			return this.env.CONTROL_PLANE_SVC.fetch(`https://control-plane/api${path}`, { ...init, headers });
+		}, build.tenant),
 		abandon: async (build, reason) => {
 			try {
 				await this.#abandonAccepted(build, reason);
@@ -318,11 +343,13 @@ export class BuilderAgent extends DurableObject<Env> {
 	/**
 	 * Write one project entry into the registry as it is NOW. A registry read before a long
 	 * await is stale by the time it is saved: a build of another vertical may have added or
-	 * updated its own entry meanwhile (#2795), and saving the old copy would drop that.
+	 * updated its own entry meanwhile (#2795), and saving the old copy would drop that. A copy read
+	 * before the project was re-pointed is not written at all: it would point it back (#2953).
 	 */
-	async #putEntry(entry: ProjectEntry): Promise<void> {
+	async #putEntry(entry: ProjectEntry, revoked?: AbortSignal): Promise<void> {
 		const reg = await this.#registry();
-		reg.projects = reg.projects.map((p) => p.id === entry.id ? entry : p);
+		revoked?.throwIfAborted();
+		reg.projects = reg.projects.map((p) => p.id === entry.id && p.repository.kind === entry.repository.kind ? entry : p);
 		await this.#save(reg);
 	}
 
@@ -433,21 +460,29 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * Which repository a vertical's project builds from, and, on a PUT, the `github` project a
 	 * connected repository becomes when the vertical has none (project-repository.ts). The tenant
 	 * is the control plane's, after its ownership check; the repository is checked readable through
-	 * the tenant's own GitHub connection before anything is created. Never selects the project in
-	 * the studio, and never re-points one that exists.
+	 * the tenant's own GitHub connection before anything changes. Never selects the project in the
+	 * studio, and re-points one that exists only when the request names it (`#repoint`).
 	 */
 	async #projectRepository(req: Request, url: URL): Promise<Response> {
-		if (req.method === 'GET') {
+		if (req.method === 'GET' || req.method === 'POST') {
 			const slug = url.searchParams.get('slug');
 			if (!slug) return refuse(400, 'slug is required');
 			const project = (await this.#registry()).projects.find((p) => p.slug === slug);
+			if (req.method === 'POST') {
+				if (!project || project.id !== url.searchParams.get('projectId')) return refuse(409, 'Project changed. Try again.');
+				try {
+					return await cloneRepository(this.env.ARTIFACTS, project);
+				} catch {
+					return refuse(502, 'Could not issue repository access.');
+				}
+			}
 			return json(200, { outcome: 'unchanged', status: repositoryStatus(project) });
 		}
 		if (req.method !== 'PUT') return refuse(405, 'method not allowed');
 		const body = await req.json().catch(() => null) as { slug?: unknown; name?: unknown; association?: unknown } | null;
 		if (typeof body?.slug !== 'string' || !body.slug) return refuse(400, 'slug is required');
 		const slug = body.slug;
-		const wanted = repositoryAssociation.safeParse(body.association);
+		const wanted = repositoryAssociationRequest.safeParse(body.association);
 		if (!wanted.success) return refuse(400, `invalid repository association (${invalidFields(wanted.error.issues).join(', ')})`);
 		// A build of this vertical may create its project as it runs; the association waits it out.
 		const build = this.#builds.occupant(slug);
@@ -455,6 +490,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (this.#busy && this.#studioSlug === slug) return this.#refuseBusy();
 		const project = (await this.#registry()).projects.find((p) => p.slug === slug);
 		const plan = associationPlan(project, wanted.data);
+		if (project && 'repoint' in plan) return this.#repoint(project, plan.repoint);
 		if (!('create' in plan)) return json(200, { ...plan, status: repositoryStatus(project) });
 		try {
 			await this.#access({ repository: plan.create } as ProjectEntry, 'read', this.#tenant);
@@ -468,7 +504,45 @@ export class BuilderAgent extends DurableObject<Env> {
 		}
 	}
 
-	async #access(entry: ProjectEntry, scope: 'read' | 'write', tenant: string) {
+	/**
+	 * Build a hosted project from the team's GitHub repository from now on. It holds the studio, so no
+	 * turn or save runs and a build of the vertical waits. The sandbox goes before the project is
+	 * written: its checkout has the hosted repository's history, which the next save would otherwise
+	 * push to GitHub, so a sandbox that will not stop refuses the change.
+	 */
+	async #repoint(project: ProjectEntry, wanted: RepositoryAssociation): Promise<Response> {
+		if (this.#busy) return this.#refuseBusy();
+		const building = this.#claimStudio(project);
+		if (building) return building;
+		this.#occupy(`moving project "${project.name}" to GitHub`);
+		try {
+			const { entry } = withChats(project);
+			const chats = entry.chats ?? [];
+			const stored = new Map(await Promise.all(chats.map(async (c) => [c.id, await this.ctx.storage.get<string>(this.#snapshotKey(c))] as const)));
+			const reason = unfinishedChats(chats, stored);
+			if (reason) return json(200, { outcome: 'refused', status: repositoryStatus(project), reason });
+			const next = repointed(entry, wanted, `${PROJECTS}/${entry.id}`, new Date().toISOString());
+			await this.#access(next, 'read', this.#tenant);
+			const { raw } = this.#sandboxPair(entry);
+			try {
+				await raw.destroy();
+			} catch (error) {
+				console.error('source.repoint.sandbox_failed', { projectId: entry.id }, error);
+				return refuse(502, 'The studio’s sandbox for this project could not be stopped, so nothing was changed. Try again.');
+			}
+			const reg = await this.#registry();
+			reg.projects = reg.projects.map((p) => p.id === next.id ? next : p);
+			await Promise.all([this.#save(reg), this.ctx.storage.delete(chats.map((c) => this.#snapshotKey(c)))]);
+			// A file read meanwhile may have checked the hosted repository out again.
+			await raw.destroy().catch(() => undefined);
+			return json(200, { outcome: 'repointed', status: repositoryStatus(next) });
+		} catch (error) {
+			if (error instanceof SourceBuildError) return refuse(409, sourceBuildFailure(error));
+			throw error;
+		} finally { this.#releaseStudio(); }
+	}
+
+	async #access(entry: ProjectEntry, scope: 'read' | 'write', tenant: string, revoked?: AbortSignal) {
 		return repositoryAccess(this.env.ARTIFACTS, entry.repository, scope, async (owner, repo, permission) => {
 			const response = await this.env.CONTROL_PLANE_SVC.fetch('https://control-plane/api/source/github-access', {
 				method: 'POST', headers: { 'content-type': 'application/json', 'x-service-token': this.env.CP_SERVICE_TOKEN ?? '' },
@@ -476,7 +550,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			});
 			if (!response.ok) throw new SourceBuildError(`GitHub repository access refused (${response.status}); check the team connection and repository permissions`);
 			return response.json() as Promise<{ remote: string; token: string }>;
-		});
+		}, revoked);
 	}
 
 	#tenant = '';
@@ -488,7 +562,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	#memoryTurns = new MemoryTurns();
 	#repoRoot(entry: ProjectEntry): string { return `${REPO}/${PROJECTS}/${entry.id}`; }
 
-	async #hasRepository(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry): Promise<boolean> {
+	async #hasRepository(pair: { sb: SandboxLike }, entry: ProjectEntry): Promise<boolean> {
 		return (await pair.sb.exec(`test -d ${shellQuote(`${this.#repoRoot(entry)}/.git`)}`)).exitCode === 0;
 	}
 
@@ -518,8 +592,13 @@ export class BuilderAgent extends DurableObject<Env> {
 	}
 
 	/** Push the chat's commit to the chat's branch — never the base (chats.ts). */
-	async #saveSource(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<void> {
-		chat.revision = await saveRepository(pair.sb, await this.#access(entry, 'write', this.#tenant), this.#repoRoot(entry), chat.branch);
+	async #saveSource(pair: { sb: SandboxLike }, entry: ProjectEntry, chat: ChatEntry, revoked?: AbortSignal): Promise<void> {
+		revoked?.throwIfAborted();
+		const access = await this.#access(entry, 'write', this.#tenant, revoked);
+		chat.revision = await saveRepository(pair.sb, access, this.#repoRoot(entry), chat.branch, revoked);
+		// A confirmed turn push supersedes the recovery tree even if permission
+		// was lost in flight. Editor saves instead patch the existing snapshot.
+		if (revoked) await this.ctx.storage.delete(this.#snapshotKey(chat));
 		chat.updatedAt = entry.updatedAt = new Date().toISOString();
 		await this.#putEntry(entry);
 	}
@@ -531,15 +610,17 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * work in it, the copy a lost container is restored from (progress.ts), and only a
 	 * `commit` one clears that. A `fill` answers a cache miss, so it writes only into a miss.
 	 */
-	async #saveSnapshot(sb: SandboxLike, entry: ProjectEntry, chat: ChatEntry, kind: 'work' | 'commit' | 'fill'): Promise<boolean> {
+	async #saveSnapshot(sb: SandboxLike, entry: ProjectEntry, chat: ChatEntry, kind: 'work' | 'commit' | 'fill', revoked?: AbortSignal): Promise<boolean> {
 		const key = this.#snapshotKey(chat);
 		try {
 			const snap = await snapshotWorkspace(this.#sourceWs(sb, entry), entry.directory);
 			// A turn may have stored its work while this one was reading the tree.
 			if (kind === 'fill' && (await this.ctx.storage.get(key))) return true;
+			revoked?.throwIfAborted();
 			await this.ctx.storage.put(key, JSON.stringify({ dir: entry.dir, generatedAt: new Date().toISOString(), work: kind === 'work', ...snap }));
 			return true;
 		} catch (err) {
+			revoked?.throwIfAborted();
 			// The file endpoints remain available, but a stale tree in the browser needs a trace.
 			console.error('snapshot.save.failed', { projectId: entry.id, chatId: chat.id }, err);
 			// The work is committed, so the copy left behind must not be restored over it.
@@ -553,7 +634,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }, staged?: () => void): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void, keepsPlace = false): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -570,10 +651,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		const sb = log.sandbox(sandboxLike(raw, deadline));
 		let entry: ProjectEntry | undefined;
 		let revision: string | undefined;
+		// A waited-for build keeps its place among the accepted ones, which join the queue later than it.
+		const place = accepted ? undefined : this.#accepted.arrive(slug);
 		try {
 			await this.#keepBuildRecord(buildId);
 			if (accepted && accepted.attempt > 1) {
-				// The start before this one was lost to a reset, and its container may still be up
+				// The start before this one was lost, and its container may still be up
 				// with half a build in it: this start begins in a new one, under the same name.
 				await log.begin(`start again after the build stopped (attempt ${accepted.attempt} of ${ACCEPTED_ATTEMPTS})`);
 				await raw.destroy().catch(() => undefined);
@@ -599,6 +682,18 @@ export class BuilderAgent extends DurableObject<Env> {
 			// Nothing large is held from here to the release, so the next source may be read.
 			staged?.();
 			await log.begin('wait for the build queue');
+			let waitMs = accepted ? queueWaitMs(accepted.startBy, Date.now()) : BUILD_WAIT_MS;
+			if (place) {
+				// An accepted build that lost a start is not in the queue until its next one, and this
+				// newer build must not land before it.
+				const until = Date.now() + waitMs;
+				for (let since; (since = await place.inFront()) !== undefined; await new Promise((resolve) => setTimeout(resolve, BUILD_POLL_MS))) {
+					if (Date.now() >= until) throw new BuildWaitExpired({ what: `a build of ${slug}`, since });
+				}
+				waitMs = Math.max(0, until - Date.now());
+				// Nothing is awaited from here until the queue has taken the build.
+				if (!keepsPlace) place.leave();
+			}
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
 				let startedWork = Date.now();
@@ -652,7 +747,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					slug,
 					request: { ...request, snapshot: undefined, revision },
 					// #3466: the builder's switch, read here, since the build container gets no env of the agent's.
-					...(this.env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+					...(buildsScopeFacets(this.env) ? { scopeFacets: true } : {}),
 				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.
@@ -683,7 +778,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const asked = Date.now();
 				const collected = await this.#memoryTurns.take();
 				startedWork += Date.now() - asked;
-				const { form, dataLoss } = await collectRelease(async (path) => {
+				const { form, dataLoss, startupHeapMB } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
 				}).finally(collected);
@@ -696,7 +791,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const manifest = JSON.parse(form.get('manifest') as string);
 				manifest.build = { id: buildId, projectId: entry.id, revision, toolchain };
 				form.set('manifest', JSON.stringify(manifest));
-				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, usage: { buildId, ms: Date.now() - startedWork } }));
+				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, startupHeapMB, usage: { buildId, ms: Date.now() - startedWork } }));
 				await this.ctx.storage.put(`build:${buildId}`, { projectId: entry.id, revision, state: 'built', completedAt: new Date().toISOString() });
 				if (accepted) {
 					// What an accepted build hands the control plane besides the release: where it is
@@ -705,19 +800,30 @@ export class BuilderAgent extends DurableObject<Env> {
 					form.set('requestedVersion', request.version);
 					form.delete('allowFork');
 					if (request.allowFork) form.set('allowFork', '1');
+					// Whom the app is asked about again before this is published (#4443); gone with the kept release.
+					if (accepted.login) form.set(BUILDER_LOGIN_FIELD, JSON.stringify(accepted.login));
 					// Its outcome is the control plane's answer, so the record stays `building` until then.
 					await log.begin('hand the release to the control plane');
 				} else {
+					// The control plane may ask the app about it for minutes before it publishes it (#4443).
+					if (keepsPlace) await place?.keep(buildId);
 					await log.finish('built');
 				}
 				return new Response(form);
-			}, accepted && queueWaitMs(accepted.startBy, Date.now()));
+			}, waitMs);
 		} catch (error) {
 			// A command's failure already carries its own output; any other failure gets the tail.
 			// Who held the vertical, read before any await: the studio operation may end meanwhile.
 			// An accepted build has no caller to retry the refusal: the alarm queues it again, and its
 			// record stays `building` meanwhile.
 			if (error instanceof BuildWaitExpired && accepted?.requeueOnWait) throw error;
+			// Every failure that is the build's own is a `SourceBuildError`. Anything else is a container
+			// or a service that failed under it, and an accepted build is started again for it: its
+			// record stays `building`, with the runtime's text on it for staff.
+			if (accepted && !(error instanceof SourceBuildError)) {
+				await log.lost(interruptionOf(error));
+				throw error;
+			}
 			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : null;
 			const now = Date.now();
 			const detail = errorDetail(log, error instanceof BuildWaitExpired ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
@@ -739,6 +845,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (error instanceof SourceBuildError) return refuse(422, `platform build failed: ${detail}`);
 			return diagnosedResponse(500, `platform build failed: ${detail}`, cause);
 		} finally {
+			place?.leave();
 			await raw.destroy().catch(() => undefined);
 		}
 	}
@@ -868,13 +975,14 @@ export class BuilderAgent extends DurableObject<Env> {
 
 	/** Skills come from the image — the builder-distilled set that phase.ts's
 	 * SKILL_MANIFEST names (see skills.ts for why not the repo's SKILL.md files). */
-	async #loadSkills(root: Workspace): Promise<Map<string, string>> {
+	async #loadSkills(root: Workspace, revoked?: AbortSignal): Promise<Map<string, string>> {
 		if (this.#skills) return this.#skills;
 		const skills = new Map<string, string>();
 		for (const { file } of SKILL_MANIFEST) {
 			try {
 				skills.set(file, await root.readFile(file));
 			} catch {
+				revoked?.throwIfAborted();
 				/* image without skills: the generator runs dumber, never blind */
 			}
 		}
@@ -931,8 +1039,10 @@ export class BuilderAgent extends DurableObject<Env> {
 		const modelSpec =
 			((await this.ctx.storage.get('modelSpec')) as string | undefined) ?? 'anthropic:claude-opus-5';
 
-		const pair = this.#sandboxPair(entry);
-		const sb = pair.sb;
+		const revoked = new AbortController();
+		const sb = turnSandbox(this.#sandbox(entry), revoked.signal);
+		const pair = { sb };
+		const step = <T>(operation: () => Promise<T>) => turnStep(revoked.signal, operation);
 		// Validate the provider config EARLY so a missing secret is a 422, not a
 		// mid-stream error. The generator itself is built inside run(), AFTER the
 		// Repository checkout — phase detection reads the workspace, and a slept
@@ -965,6 +1075,24 @@ export class BuilderAgent extends DurableObject<Env> {
 
 		const { readable, writable } = new TransformStream<Uint8Array>();
 		const writer = writable.getWriter();
+		const running = this.#abort;
+		const stopWatching = req.headers.has(BUILT_FOR_SCOPE_HEADER) || req.headers.get('x-substrat-studio-staff') === '1'
+			? undefined
+			: watchTurnStream(this.env, this.#tenant, actor ?? '', running, writer, revoked);
+		const checkpoint = async () => {
+			await stopWatching?.checkNow();
+			revoked.signal.throwIfAborted();
+		};
+		// Revocation closes the stream immediately. Let local preparation
+		// finish switching and restoring the tree before stopping the turn.
+		const prepare = async () => {
+			await checkpoint();
+			try {
+				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat);
+			} finally {
+				await checkpoint();
+			}
+		};
 		const enc = new TextEncoder();
 		const emit = (e: BuildEvent): void => {
 			record?.event(e);
@@ -991,55 +1119,61 @@ export class BuilderAgent extends DurableObject<Env> {
 					actor,
 					model: modelSpec,
 				});
+				revoked.signal.throwIfAborted();
 				if (record) {
 					await this.ctx.storage.put(`record:${chat.id}`, record.threadId);
 					// Cleared when the turn reaches rest; still set means it never did.
+					revoked.signal.throwIfAborted();
 					await this.ctx.storage.put(`record-turn:${chat.id}`, turnId);
 					// Where its events begin, so the turn after a lost one can say where it was.
+					revoked.signal.throwIfAborted();
 					await this.ctx.storage.put(`record-turn-seq:${chat.id}`, record.firstSeq);
 				}
 				// A slept container reopens the chat's branch.
 				// A turn that died before committing left its work in the snapshot.
-				const carried = await this.#restoreProject(pair, entry, chat);
+				const carried = await prepare();
 				if (carried) record?.note('work-recovered', `${carried} files restored from the last snapshot`, { files: carried });
 				if (entry.directory === '.') {
 					const head = await sb.exec('git rev-parse HEAD', { cwd: this.#repoRoot(entry) });
+					revoked.signal.throwIfAborted();
 					if (head.exitCode !== 0) await checkedExec(sb, "git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid commit --allow-empty -m 'Project created'", this.#repoRoot(entry));
 				}
 				const projectWs = this.#projectWs(sb, entry.dir);
 				// Post-restore on purpose — the phase is a workspace fact, and the
 				// workspace only exists now. Emitted so the UI stepper shows real state.
-				const phase = await detectPhase(projectWs);
+				const phase = await step(() => detectPhase(projectWs));
 				emit({ type: 'phase', phase });
 				// The project files a build starts from, laid down and installed before its first scaffold
 				// pass, as the evals do, so the scaffold skill can say they are here. A fresh studio project
 				// only: one with a package.json is left alone, and a failed install is the install gate's.
 				if (phase === 'scaffold' && entry.directory === '.') {
 					const references = openReferences((dir, id) => new ContainerWorkspace({ sandbox: sb, root: `${TOOLCHAIN}/${dir}`, id }));
-					const laid = await layProject(projectWs, references).catch((err: unknown) => {
+					const laid = await step(() => layProject(projectWs, references)).catch((err: unknown) => {
+						revoked.signal.throwIfAborted();
 						// The cause to the server log, as every other failure here: problem.ts is the one door.
 						console.error('builder.lay-project.failed', { project: entry.id }, err);
 						record?.note('project-lay-failed', 'the project files were not laid down; the install gate runs next');
 						return false;
 					});
+					revoked.signal.throwIfAborted();
 					if (laid) {
 						record?.note('project-laid', 'project files, app shell and install');
 						emit({ type: 'workspace-updated' });
 					}
 				}
-				const allSkills = await this.#loadSkills(new ContainerWorkspace({ sandbox: sb, root: TOOLCHAIN, id: 'toolchain' }));
+				const allSkills = await step(() => this.#loadSkills(new ContainerWorkspace({ sandbox: sb, root: TOOLCHAIN, id: 'toolchain' }), revoked.signal));
 				// `<provider>:auto` becomes concrete per phase (model-pairs.ts) —
 				// fast for interview, strong for build turns.
 				const resolvedSpec = resolveAutoSpec(modelSpec, phase);
 				const phaseSkills = skillsForPhase(allSkills, phase);
-				const generator = await this.#generator(resolvedSpec, phaseSkills, phase);
-				const toolchain = await sb.exec('cat /workspace/substrat/.toolchain-id').catch(() => null);
+				const generator = await step(() => this.#generator(resolvedSpec, phaseSkills, phase));
+				const toolchain = await step(() => sb.exec('cat /workspace/substrat/.toolchain-id').catch(() => null));
 				record?.context({
 					model: resolvedSpec,
 					skills: await digestOf(phaseSkills.join('\n')),
 					toolchain: toolchain?.exitCode === 0 ? toolchain.stdout.trim() : null,
 				});
-				const concept = `${place ? `${placeContext(place)}\n\n` : ''}${await buildContext(projectWs, phase)}\n\nHosted project identity: ${entry.slug}. Keep package.json substrat.slug pinned to ${entry.slug.split('/').pop()} and substrat.tenant pinned to ${this.#tenantSlug || this.#tenant}; these identify the same project when exported and pushed with the CLI. A display-name change does not change this identity.`;
+				const concept = `${place ? `${placeContext(place)}\n\n` : ''}${await step(() => buildContext(projectWs, phase))}\n\nHosted project identity: ${entry.slug}. Keep package.json substrat.slug pinned to ${entry.slug.split('/').pop()} and substrat.tenant pinned to ${this.#tenantSlug || this.#tenant}; these identify the same project when exported and pushed with the CLI. A display-name change does not change this identity.`;
 
 				// Same shape as the local server's handleTurn: pass → checks → capped
 				// repair loop (H5; the policy constants live in gates.ts so the hosts
@@ -1050,14 +1184,15 @@ export class BuilderAgent extends DurableObject<Env> {
 				/** The tree as it stands, where the browser reads it and a lost container restores from. */
 				const shareWork = async (): Promise<void> => {
 					lastSnapshot = Date.now();
-					if (await this.#saveSnapshot(sb, entry, chat, 'work')) emit({ type: 'workspace-updated' });
+					if (await step(() => this.#saveSnapshot(sb, entry, chat, 'work', revoked.signal))) emit({ type: 'workspace-updated' });
 				};
 
 				const runPass = async (text: string, carriedReport?: string): Promise<boolean> => {
+					revoked.signal.throwIfAborted();
 					let assistant = '';
 					let truncated = false;
 					// A continuation opens here too, and its container may not be the last pass's.
-					const recovered = (await this.#hasRepository(pair, entry)) ? 0 : await this.#restoreProject(pair, entry, chat);
+					const recovered = (await this.#hasRepository(pair, entry)) ? 0 : await prepare();
 					if (recovered) {
 						record?.note('work-recovered', `${recovered} files restored from the last snapshot`, { files: recovered });
 						emit({ type: 'workspace-updated' });
@@ -1068,6 +1203,8 @@ export class BuilderAgent extends DurableObject<Env> {
 					if (text !== message) {
 						record?.note(carriedReport ? 'repair-prompt' : 'continuation-prompt', text.split('\n')[0] ?? '', { text });
 					}
+					const brief = await step(() => workspaceBrief(this.#sourceWs(sb, entry), entry.directory).catch(() => undefined));
+					revoked.signal.throwIfAborted();
 					for await (const event of generator.run({
 						workspace: projectWs,
 						references: openReferences((dir, id) => new ContainerWorkspace({ sandbox: sb, root: `${TOOLCHAIN}/${dir}`, id })),
@@ -1075,20 +1212,13 @@ export class BuilderAgent extends DurableObject<Env> {
 						verticalDir: '.',
 						concept,
 						message: text,
-						workspaceBrief: await workspaceBrief(this.#sourceWs(sb, entry), entry.directory).catch(() => undefined),
+						workspaceBrief: brief,
 						...(carriedReport ? { gateReport: carriedReport } : {}),
 						// Text-only history is lean by design; cap it so decade-long
 						// sessions do not grow the per-step bill without bound.
 						history: [...state.history.slice(-24), ...transcript],
 						signal,
 					})) {
-						if (event.type === 'project-named' && entry.nameSource !== 'user') {
-							entry.name = event.name;
-							entry.nameSource = 'ai';
-							entry.updatedAt = new Date().toISOString();
-							await this.#putEntry(entry);
-						}
-						if (event.type === 'file-written' && snapshotDue(lastSnapshot, Date.now())) await shareWork();
 						if (event.type === 'usage') {
 							// Best-effort by design: the turn's product is the commit, and
 							// the meter must never take it down. waitUntil, not await — the
@@ -1114,6 +1244,22 @@ export class BuilderAgent extends DurableObject<Env> {
 								}),
 							);
 						}
+						// Drain already billed usage even if revocation interrupted a
+						// snapshot or a project update while handling an earlier event.
+						if (revoked.signal.aborted) continue;
+						try {
+							if (event.type === 'project-named' && entry.nameSource !== 'user') {
+								entry.name = event.name;
+								entry.nameSource = 'ai';
+								entry.updatedAt = new Date().toISOString();
+								await this.#putEntry(entry, revoked.signal);
+							}
+							if (event.type === 'file-written' && snapshotDue(lastSnapshot, Date.now())) await shareWork();
+						} catch (error) {
+							if (revoked.signal.aborted) continue;
+							throw error;
+						}
+						if (revoked.signal.aborted) continue;
 						emit(event);
 						if (event.type === 'truncated') truncated = true;
 						if (event.type === 'assistant-text') assistant += event.text;
@@ -1122,6 +1268,7 @@ export class BuilderAgent extends DurableObject<Env> {
 						const marker = historyMarker(event);
 						if (marker) assistant += `${assistant ? '\n\n' : ''}${marker}`;
 					}
+					revoked.signal.throwIfAborted();
 					transcript.push({ role: 'user', text });
 					if (assistant) transcript.push({ role: 'assistant', text: assistant });
 					record?.pass(Date.now() - passStarted);
@@ -1130,12 +1277,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				};
 
 				const runChecks = async (label: string): Promise<TurnResult> => {
+					revoked.signal.throwIfAborted();
 					const turn = await runTurn(this.#sourceWs(sb, entry), {
 						verticalDir: entry.directory,
 						message: label,
 						gates: standaloneGates(entry.directory),
 						onGateResult: (result) => emit({ type: 'check', result }),
+						// #3466: where the studio's default is on (and the builder may build one), a new app's scopes start in facets.
+						...(studioDeclaresSupervisedScopes(this.env)
+							? { entry: { supervisedScopes: true, slug: entry.slug.slice(entry.slug.lastIndexOf('/') + 1) } }
+							: {}),
 					});
+					revoked.signal.throwIfAborted();
 					// A failed model emit leaves the PREVIOUS model.json in the tree, so the
 					// Model tab would go on showing it as current with nothing saying so.
 					const stale = modelEmitWarning(turn.model);
@@ -1144,10 +1297,11 @@ export class BuilderAgent extends DurableObject<Env> {
 					if (turn.commit) {
 						emit({ type: 'commit', sha: turn.commit, summary: `${turn.changedFiles.length} files` });
 						// The commit is durable once pushed to the authoritative repository.
-						await this.#saveSource(pair, entry, chat);
+						await this.#saveSource(pair, entry, chat, revoked.signal);
+						revoked.signal.throwIfAborted();
 						// The SPA's container-free read path — refresh it while the
 						// container is provably awake and at the commit it just made.
-						await this.#saveSnapshot(pair.sb, entry, chat, 'commit');
+						await step(() => this.#saveSnapshot(sb, entry, chat, 'commit', revoked.signal));
 					}
 					return turn;
 				};
@@ -1166,29 +1320,43 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (loop.lastGateReport) state.lastGateReport = loop.lastGateReport;
 				else delete state.lastGateReport;
 
-				const after = await detectPhase(projectWs);
+				const after = await step(() => detectPhase(projectWs));
 				if (after !== phase) emit({ type: 'phase', phase: after });
 				await this.ctx.storage.put(`phase:${chat.id}`, after);
 
+				revoked.signal.throwIfAborted();
 				state.history.push(...transcript);
 				if (signal.aborted) outcome = { kind: 'stopped' };
 			} catch (err) {
+				if (revoked.signal.aborted) {
+					outcome = { kind: 'stopped' };
+					return;
+				}
 				// The record takes the message from this fatal event (record.ts).
 				outcome = { kind: 'error' };
 				emit({ type: 'error', message: turnFailure(err), fatal: true });
 			} finally {
 				clearInterval(heartbeat);
-				if (record) {
-					await record.finish(outcome);
-					await this.ctx.storage.delete(`record-turn:${chat.id}`);
-					await this.ctx.storage.delete(`record-turn-seq:${chat.id}`);
+				try {
+					if (!revoked.signal.aborted) {
+						await this.ctx.storage.put(`state:${chat.id}`, state);
+						chat.updatedAt = entry.updatedAt = new Date().toISOString();
+						await this.#putEntry(entry, revoked.signal);
+					}
+				} catch (error) {
+					if (!revoked.signal.aborted) throw error;
+				} finally {
+					stopWatching?.();
+					if (revoked.signal.aborted) outcome = { kind: 'stopped' };
+					if (record) {
+						await record.finish(outcome);
+						await this.ctx.storage.delete(`record-turn:${chat.id}`);
+						await this.ctx.storage.delete(`record-turn-seq:${chat.id}`);
+					}
+					this.#releaseStudio();
+					this.#abort = null;
+					await writer.close().catch(() => undefined);
 				}
-				await this.ctx.storage.put(`state:${chat.id}`, state);
-				chat.updatedAt = entry.updatedAt = new Date().toISOString();
-				await this.#putEntry(entry);
-				this.#releaseStudio();
-				this.#abort = null;
-				await writer.close().catch(() => undefined);
 			}
 		};
 		// waitUntil: the turn must survive the client dropping the stream —
@@ -1282,7 +1450,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const build = await this.#requestedBuild(req);
 					if (build instanceof Response) return build;
-					return await this.#build(build.slug, build.request, buildId, undefined, staged);
+					return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
 				} finally {
 					staged();
 				}
@@ -1292,23 +1460,25 @@ export class BuilderAgent extends DurableObject<Env> {
 		// then run from the alarm through to an outcome on its record (accepted-builds.ts).
 		if (url.pathname === '/internal/builds' && req.method === 'POST') {
 			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
-			let build: { slug: string; request: SourceBuildRequest };
+			let build: { slug: string; request: SourceBuildRequest; login?: StudioBuilderLogin };
 			let streamed: AsyncIterable<string> | undefined;
 			if (req.headers.get('content-type') === SOURCE_STREAM_TYPE) {
 				// A snapshot of any size the contract allows, kept as it arrives and never parsed here.
 				try {
 					const source = await readStreamedSource(req.body);
-					build = { slug: source.slug, request: source.scalars };
+					build = { slug: source.slug, request: source.scalars, login: source.login };
 					streamed = source.snapshot;
 				} catch (error) {
 					if (error instanceof StreamedSourceRefused) return refuse(400, sourceBuildFailure(error));
 					return acceptInterrupted(500, buildId, error);
 				}
 			} else {
-				const { slug, request } = await req.json() as { slug: string; request: unknown };
+				const { slug, request, login: pushedAs } = await req.json() as { slug: string; request: unknown; login?: unknown };
 				const parsed = sourceBuildRequest.safeParse(request);
+				const login = studioBuilderLogin.optional().safeParse(pushedAs);
+				if (!login.success) return refuse(400, 'the build names its login in a shape this builder does not know');
 				if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
-				build = { slug, request: parsed.data };
+				build = { slug, request: parsed.data, login: login.data };
 			}
 			const { slug } = build;
 			try {
@@ -1317,7 +1487,9 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const builtForScope = req.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
 					const pushedBy = req.headers.get(PUSHED_BY_HEADER) ?? undefined;
-					await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
+					const fresh = await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
+					// D-66: an id is accepted once, and a repeat is answered with the build it became.
+					if (!fresh) return json(202, { buildId });
 				} catch (error) {
 					if (error instanceof StreamedSourceRefused) return refuse(400, sourceBuildFailure(error));
 					if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));
@@ -1333,6 +1505,13 @@ export class BuilderAgent extends DurableObject<Env> {
 				return acceptInterrupted(500, buildId, error);
 			}
 			return json(202, { buildId });
+		}
+		// The control plane published a build that keeps its place, or ended it (#4443).
+		if (url.pathname === '/internal/build-over' && req.method === 'POST') {
+			const { buildId } = await req.json() as { buildId?: unknown };
+			if (typeof buildId !== 'string' || !isBuildId(buildId)) return refuse(400, 'invalid build id');
+			await this.#accepted.over(buildId);
+			return new Response(null, { status: 204 });
 		}
 		// The worker's own call, on a new stub, after the one running the build threw: no route
 		// outside this object reaches it.
@@ -1367,6 +1546,10 @@ export class BuilderAgent extends DurableObject<Env> {
 			return json(200, openChanges((await this.#registry()).projects, slug));
 		}
 		// A vertical's project repository (#2953): read, or named by the dashboard's CI setup.
+		if (url.pathname === '/internal/project-repository' && req.method === 'GET' && url.searchParams.get('list') === '1') {
+			const { projects } = await this.#registry();
+			return json(200, projects.map((p) => ({ slug: p.slug, status: repositoryStatus(p) })));
+		}
 		if (url.pathname === '/internal/project-repository') return this.#projectRepository(req, url);
 		const buildRead = req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(url.pathname) : null;
 		if (buildRead) {

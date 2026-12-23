@@ -71,6 +71,8 @@ export const adminAction = z.enum([
   'grantToOrg',
   'addMember',
   'removeMember', // K-21 — tombstones the membership tuple, never deletes it
+  // K-82 — a scope whose roles are its own copied a person's roles to the tenant node, at a later position
+  'copyScopeMembership',
   'createOrg', // K-22 — orgs are a real record, not a free-form string
   'registerIdentityPool',
   'registerVertical', // #31 — the vertical + version registry
@@ -84,6 +86,8 @@ export const adminAction = z.enum([
   'setVerticalEmailSender', // #303 — grant/revoke the email-sender capability (relay-sends transactional mail)
   'setVerticalTraceSampling', // #3358 — the owner's Workers trace rate for the app's serving and preview scripts
   'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
+  'pruneVersionBundle', // the archive-script retention marked a version's archive script for deletion; the version is kept, marked unservable
+  'unpruneVersionBundle', // the retention took its mark back: a hold read after the mark still needed the script, which it kept
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its
@@ -135,9 +139,16 @@ export const adminAction = z.enum([
   // K-70: a backfill walked a capturing data set to its end, so the rows it held before capture
   // began have reached the lake too.
   'backfillDirectoryLake',
+  // K-70: the admin archive's own backfill walked the admin log to where the archive began, each row
+  // sealed whole under its owner's key, so every admin row is in the lake whole.
+  'backfillAdminArchive',
   // K-70: directory rows older than the window deleted, once the lake held them. A deletion of the
   // record of tenants' activity from the directory, so it is recorded: how many, of what, before when.
   'pruneDirectoryLake',
+  // K-70: one owner's archive key destroyed (`tenant:<id>` or `platform`), so every whole admin row of
+  // that owner sealed into the lake is unreadable for good. A destruction of evidence, like
+  // `shredSubject`, so it is recorded in both logs.
+  'shredAdminArchive',
   'pruneAccessLog', // K-24 — deleting drained access rows is itself a mutation // K-23 — a provider declares its topology before it may link
   'createTenant', // §4.1
   // §4.1/§4.8 — before/after carry the transitioned status. Starting the delete grace
@@ -146,6 +157,7 @@ export const adminAction = z.enum([
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
   'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
+  'setBackgroundPause', // D-88 hard cap at the allowance: a payer's background work paused, or resumed, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
   // tombstone. Irreversible, so it only leaves `deleting`, never `active`. The tenant-level
@@ -159,6 +171,7 @@ export const adminAction = z.enum([
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
   'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
   'restoreDirectoryObject', // D-78 — load a tenant's exported directory object into a fresh one, under a new epoch
+  'setDirectoryMirrorStopped', // K-68 — staff stops the directory's dual-write at once, or lifts the stop
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2
@@ -256,6 +269,7 @@ export const adminAction = z.enum([
   // both principals and, like every row, the actor from the request. Written intent-first then
   // outcome, like the schedule switch, since the move happens in the vertical's own deployment.
   'transferOwner',
+  'issueProjectClone',
   // #2005 — a scope the directory says is not primary, marked a copy in its own storage, where a
   // host with no directory reads it. A one-time repair of copies that predate the marker; the
   // row names the scope and whether this pass stamped it or found it already stamped.
@@ -270,6 +284,12 @@ export const adminAction = z.enum([
   'createFindingRule',
   'revokeFindingRule',
   'resolveStaleFinding',
+  // D-92 Q3 — a tenant's admin gave one app's developer a time-bound read of the tenant's traces,
+  // or ended it early; and each read the developer made under it. Every row names the granting
+  // tenant and the app, so the tenant's own log says who read what, and when. Ids only, no content.
+  'giveSupportGrant',
+  'revokeSupportGrant',
+  'readUnderSupportGrant',
   // #1150 — an installed vertical's member invited, moved between roles or removed from the
   // dashboard. The change happens in the vertical's own deployment, bounded there by the person
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
@@ -296,6 +316,9 @@ export const adminAction = z.enum([
   'uploadOutsideConnectorRelease',
   'approveOutsideConnectorRelease',
   'revokeOutsideConnectorRelease',
+  // #2614 (outside-connectors.md §3, Q2) — a connection chose the release it runs, or moved between
+  // two approved ones. Before names the digest it held, after the one it holds and that one's approval.
+  'selectOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
@@ -303,6 +326,12 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
+  // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
+  // answered and the class serving it after. No data: the move copies within the app's deployment.
+  'requestScopeFacetMove',
+  'withdrawScopeFacetMove',
+  'rollBackScopeFacet',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
@@ -416,6 +445,22 @@ export const deliveryRedriveAudit = z
   })
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
+
+/**
+ * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
+ * after the scope's own answer. `outcome` is that answer (`registered`, `withdrawn`, `rolled-back`, or
+ * the refusal it named); `class` is the class serving the scope after, where the answer said.
+ */
+export const facetMoveAudit = z
+  .object({
+    tenantId,
+    scopeId,
+    action: z.enum(['request', 'withdraw', 'rollback']),
+    outcome: z.string().min(1).max(64),
+    class: z.enum(['object', 'supervised']).optional(),
+  })
+  .strict();
+export type FacetMoveAudit = z.infer<typeof facetMoveAudit>;
 
 export const orphanSweepAudit = z
   .object({
@@ -874,6 +919,8 @@ export const peerBindingAudit = z.object({
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
   contracts: z.array(z.string().min(1)).optional(),
+  /** K-63: the write records the target as the caller's people master. Absent on every other write. */
+  people: z.literal(true).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
@@ -1064,14 +1111,15 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
-  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listFleetScopes', 'listSupportGrants',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',
@@ -1081,16 +1129,16 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openAdminArchive', 'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
-  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
-  'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
+  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
+  'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
-  'verticalScopeStores', 'verticalServing',
+  'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
 ] as const;
 export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];
 
@@ -1268,6 +1316,16 @@ export const delegatedReadRecord = z.union([
     scopeId: scopeId.nullable(),
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
+  }),
+  // A question to the console's assistant, written before the model is asked. It names no tenant: the
+  // reads it leads to each leave their own row, as the person who asked. `params` is closed, and the
+  // question's own words are not in it: how many characters and turns, and the id its usage line has.
+  z.object({
+    method: z.literal('assistantAsk'),
+    tenantId: z.null(),
+    scopeId: z.null(),
+    params: z.object({ askId: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/), chars: z.number().int().positive(), turns: z.number().int().positive() }).strict(),
+    resultCount: z.literal(0),
   }),
 ]);
 export type DelegatedReadRecord = z.infer<typeof delegatedReadRecord>;
@@ -2644,6 +2702,21 @@ export const costQuantity = z.string().regex(/^\d+(\.\d{1,6})?$/);
  *   Cloudflare's per-GB observability ingestion is measured in: the uncompressed event with the
  *   attributes Cloudflare adds). From the telemetry query, which keeps 7 days
  *   (`OBSERVABILITY_RETENTION_DAYS`); sampling-weighted, as that API's counts and sums are.
+ * - `wfp_script_days`: scripts held in the Workers for Platforms dispatch namespace on the day, one
+ *   per script (Cloudflare bills $0.02 a script-month over the first 1,000, as the day's average
+ *   count). Not an analytics dataset: the namespace's script list, read when the day is, so a script
+ *   made and removed between two reads is never counted. The list the script
+ *   fee is shared over (`dispatch_scripts` is its size). Measured and attributed, NOT billed to a tenant
+ *   (`COST_DIMENSION_BILLED`): it appears as cost the platform carries (`unbilled`).
+ * - `wfp_catalog_script_days`: the scripts the platform's OWN catalog says are live on the day, one per
+ *   script, attributed like `wfp_script_days` (by stem and kind). Compared with Cloudflare's
+ *   count, never priced: a version's archive script stays in it until its version is marked pruned
+ *   (`bundlePrunedAt`), so one deleted straight at Cloudflare is still counted. Needs no credential.
+ */
+/**
+ * `dispatch_scripts`: how many Workers for Platforms scripts the dispatch namespace held when the day was
+ * read, one row a day with no tenant. Cloudflare lists scripts as they are now, so a closed day carries the
+ * count at the pass that read it, a few hours into the day after. Not a usage figure: it is billed per month.
  */
 export const costDimension = z.enum([
   'worker_cpu_us',
@@ -2660,6 +2733,9 @@ export const costDimension = z.enum([
   'log_bytes',
   'span_events',
   'span_bytes',
+  'dispatch_scripts',
+  'wfp_script_days',
+  'wfp_catalog_script_days',
 ]);
 export type CostDimension = z.infer<typeof costDimension>;
 
@@ -2690,9 +2766,31 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   are a line's own, so only the pair the directory recorded counts; any other line, and every span
  *   (a span carries none), is `script`: the vertical's owner. A row's (script, scope) therefore
  *   decides its tenant and attribution.
+ * - `object`: an object in one of the platform's own scripts whose name, as Cloudflare reports it, is
+ *   `tenant:<id>` for a tenant the directory holds: a tenant's directory object (`TenantDirectoryDO`,
+ *   `idFromName('tenant:' + tenantId)`). Only the platform's code names objects in its own scripts,
+ *   so the name is the platform's fact, never a vertical's. A platform object with any other name
+ *   (`registry`, `control-plane`) stays `platform`: it serves every tenant.
+ * - `installation`: an object of a class that holds no scope (a SweeperDO, SubstratDeliveryBrokerDO,
+ *   ConfigDO, IdentityDO) in a vertical's script, where the directory records the scopes of exactly
+ *   one tenant in that script (`scopes`, and `_substrat_scope_objects` for a reaped one): that
+ *   installation's tenant. A script holding several tenants' scopes (a listed vertical installed
+ *   twice) leaves the object `unmapped`, since which installation it serves is not guessed. A scope
+ *   class's object stays `unmapped` until its id is recorded (`scope`).
+ *
+ * `object` and `installation` name a tenant for the staff view only: they are in no tenant's
+ * platform usage, allowance or charge (`UNBILLED_ATTRIBUTIONS`).
  */
-export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line']);
+export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation']);
 export type CostAttribution = z.infer<typeof costAttribution>;
+
+/**
+ * The attributions that name a tenant without charging it: the platform's per-tenant overhead and
+ * the non-scope objects of an installation. A tenant's platform usage, its allowance, the gate and
+ * the overage charge leave them out, so attributing them changed no tenant's bill; whether a tenant
+ * is billed for them is the owner's decision, made apart from where they are attributed.
+ */
+export const UNBILLED_ATTRIBUTIONS: ReadonlySet<CostAttribution> = new Set<CostAttribution>(['object', 'installation']);
 
 /**
  * One UTC day of one billed Cloudflare dimension at the finest grain the analytics report it
@@ -2743,6 +2841,11 @@ export const costRollupReading = z.object({
   until: utcDay,
   rows: z.array(costDay),
   truncated: z.boolean(),
+  /**
+   * When `truncated`, the cursor that continues the read: pass it back as `cursor` with the same
+   * filters and the next page starts after the last row returned. Null when the window is whole.
+   */
+  nextCursor: z.string().min(1).nullable().default(null),
   days: z.array(requestRollupDay),
 });
 export type CostRollupReading = z.infer<typeof costRollupReading>;
@@ -2789,6 +2892,11 @@ export const cloudflareUsageDay = z.object({
     z.object({
       namespaceId: z.string().min(1),
       objectId: z.string().min(1),
+      /**
+       * The name the object was created with (`idFromName`), when it had one and the read asked for
+       * it; absent for an unnamed object and for a day read before names were.
+       */
+      name: z.string().min(1).optional(),
       rowsRead: z.number().nonnegative(),
       rowsWritten: z.number().nonnegative(),
       storageWriteUnits: z.number().nonnegative(),
@@ -2804,6 +2912,18 @@ export const cloudflareUsageDay = z.object({
    * container usage (`CONTAINER_USAGE_RETENTION_DAYS`): a day without it says nothing of containers.
    */
   containers: z.array(cloudflareContainerUsage).optional(),
+  /**
+   * The Workers for Platforms dispatch namespace's script names on the day: one entry per script,
+   * from the namespace's own list at read time (`wfp_script_days`). Absent for a day read before the
+   * list was, and for a backfilled day: a day without it says nothing of script count.
+   */
+  scripts: z.array(z.object({ script: z.string().min(1) })).optional(),
+  /**
+   * The scripts the platform's catalog holds live on the day (`wfp_catalog_script_days`): the versions'
+   * archive scripts not marked pruned by then, and, for a day read within two days, the serving,
+   * environment and unfinished-copy scripts it names. Absent when the catalog was not read.
+   */
+  catalogScripts: z.array(z.object({ script: z.string().min(1) })).optional(),
   /**
    * #3358: Workers Logs lines (`logs`) and traces' spans (`spans`) per script, from the telemetry
    * query, with the tenant and scope a line named (null for a span, and for a line that named
@@ -2824,6 +2944,11 @@ export const cloudflareUsageDay = z.object({
       }),
     )
     .optional(),
+  /**
+   * The scripts in the dispatch namespace when the day was read (`dispatch_scripts`). Absent when
+   * the reader names no namespace or the list failed: a day without it says nothing of the count.
+   */
+  dispatchScripts: z.number().int().nonnegative().optional(),
 });
 export type CloudflareUsageDay = z.infer<typeof cloudflareUsageDay>;
 
@@ -2872,56 +2997,22 @@ export type BuilderSandboxObjects = z.infer<typeof builderSandboxObjects>;
 export const WALK_HOLD_BINDINGS_MAX = 64;
 
 /**
- * The up-calls a deployed bundle can make to a platform worker with the shared credential (RFC
- * wire-signing §7 and §9, step 6; the inventory on #3374), by family, each with the route paths that
- * name it. The uploader reads them out of the modules it uploads, the platform's own included
- * (`wireUpCallsOf` in control-plane-api), and records the families it found on the capability record,
- * so the readiness report can name every version that still holds the withdrawal of the credential
- * (step 7) back.
- *
- * A path matches only whole, so `/internal/connections/bind` is not found inside `…/bindings`.
- * A path is a string literal every build keeps, which is why it is the thing read: a minifier
- * renames functions and keeps a URL's text. A path found proves the bundle CAN make the call, not
- * that it does, which is the side a gate should err on. A path not found proves only that no module
- * writes it whole: one a vertical assembled from pieces at run time is not seen, and the caller is
- * expected to write the path whole, as every caller the platform ships does. Each step 6 removal that moves a family off
- * the credential while keeping its path says here how a bundle built after it is told apart from one
- * built before; until then a bundle naming the path is counted as making the call.
+ * The families of up-call a deployed bundle can make to a platform worker with the shared credential
+ * (RFC wire-signing §7 and §9, step 6; the inventory on #3374). Names only: the route paths that tell
+ * one are `WIRE_UP_CALLS`, in the subpath `@substrat-run/contracts/wire-up-calls`. The list is
+ * written out, not derived from that table: the uploader reads a bundle's text for those paths, this
+ * root is in every vertical's bundle, and deriving it would keep the table in all of them.
  */
-export const WIRE_UP_CALLS = {
-  /**
-   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
-   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
-   * and a script uploaded with the door asks over it, so such a module is not counted.
-   */
-  'drain-prompt': ['/internal/drain-scope'],
-  /** B1, B2: the outbound mail relay. */
-  'email-relay': ['/internal/email/send'],
-  /** C1, C2: the consent URL, and a connect link's mint and revoke. */
-  consent: ['/internal/connections/connect-url', '/internal/connections/connect-links', '/internal/connections/connect-links/revoke'],
-  /** D1: the connection writes. */
-  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
-  /**
-   * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
-   * own request path is accepted on the caller the dispatch proves, and vertical-host sends the
-   * credential only when its caller passes it. The text cannot show whether one does, so a bundle
-   * naming one of these is counted, which over-counts a rebuilt bundle that leaves the credential out.
-   * The counters, which see what arrives, are what can tell them apart.
-   */
-  'synchronous-read': [
-    '/internal/connections/bindings',
-    '/internal/connections/sync',
-    '/internal/connections/checkout',
-    '/internal/connections/connect-links/list',
-  ],
-  /** E: the scope's inbound mail address. */
-  'mail-in': ['/internal/mail-in/address'],
-  /** F: the Auth Server's platform sign-in self-heal, at the social relay (`SOCIAL_RELAY_SELF_PATH`). */
-  'social-relay-self': ['/internal/social-relay/self'],
-} as const satisfies Record<string, readonly string[]>;
-
-export type WireUpCall = keyof typeof WIRE_UP_CALLS;
-export const WIRE_UP_CALL_FAMILIES = Object.keys(WIRE_UP_CALLS) as [WireUpCall, ...WireUpCall[]];
+export const WIRE_UP_CALL_FAMILIES = [
+  'drain-prompt',
+  'email-relay',
+  'consent',
+  'connection-relay',
+  'synchronous-read',
+  'mail-in',
+  'social-relay-self',
+] as const;
+export type WireUpCall = (typeof WIRE_UP_CALL_FAMILIES)[number];
 
 /**
  * The capability record (RFC wire-signing §7, Q8): what the uploader gave one deployment, written
@@ -2935,7 +3026,7 @@ export const wireAuthRecord = z
     /**
      * The newest envelope version the uploaded entry verifies (`WIRE_ENVELOPE_VERSION`), or null when
      * the bundle was uploaded without the platform's entry, which carries the verifier. `2` verifies
-     * both versions (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
+     * version 2 (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
      * envelope as malformed, so the signers switch only once no live script records `1` (#3373). A
      * wrapped bundle whose default export has no `fetch` verifies nothing either; no upload can see
      * that, so the report reads it from the counts.
@@ -2965,8 +3056,9 @@ export const wireAuthRecord = z
      * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
      * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
      * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
-     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
-     * (#4159). Only beside an entry that verifies version 2.
+     * was read: the readiness report names each such script as blocking the MCP line's caller row,
+     * which a router built since W9 names on every delivery (#4159). Only beside an entry that verifies
+     * version 2.
      */
     mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
@@ -3015,14 +3107,6 @@ export const wireAuthRecord = z
       .strict()
       .optional(),
     /**
-     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
-     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
-     * which every record written before version 1 could be refused is. Only beside lists given. The walk
-     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
-     * makes every script's record stale until the script is given the new value.
-     */
-    envelopeMin: z.literal(2).optional(),
-    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -3061,9 +3145,6 @@ export const wireAuthRecord = z
     }
     if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
       ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
-    }
-    if (r.envelopeMin !== undefined && r.withheld !== null) {
-      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

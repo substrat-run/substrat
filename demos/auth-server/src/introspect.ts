@@ -1,8 +1,10 @@
 import {
   SCOPE_TABLE_PAGE_MAX,
+  isRuntimeTable,
   type ScopeTable,
   type ScopeTablePage,
 } from '@substrat-run/contracts';
+import { isWireNonceTable } from '@substrat-run/kernel';
 
 /**
  * Read-only introspection of one issuer DO's SQLite (kernel-design §5.4's admin-query
@@ -76,11 +78,6 @@ export interface SqlExec {
   };
 }
 
-/** SQLite internals and Cloudflare's own KV shadow table — grouped apart in the UI. */
-function isSystemTable(name: string): boolean {
-  return name.startsWith('sqlite_') || name.startsWith('_cf');
-}
-
 /** SQLite cell → a JSON-safe value: bigints stringify, blobs (ArrayBuffer) read as null. */
 function cellToJson(v: unknown): unknown {
   if (v == null) return null;
@@ -94,19 +91,19 @@ function tableNames(sql: SqlExec): string[] {
     sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).toArray() as {
       name: string;
     }[]
-  ).map((r) => r.name);
+  ).map((r) => r.name).filter((name) => !isRuntimeTable(name));
 }
 
 function rowCountOf(sql: SqlExec, table: string): number {
   return Number((sql.exec(`SELECT COUNT(*) AS c FROM "${table}"`).toArray()[0] as { c: number }).c);
 }
 
-/** Every table in the issuer's DB, with row counts; SQLite/Cloudflare internals flagged. */
+/** Every table in the issuer's DB, with row counts; SQLite's and the platform's own flagged, runtime tables excluded. */
 export function introspectTables(sql: SqlExec): ScopeTable[] {
   return tableNames(sql).map((name) => ({
     name,
     rowCount: rowCountOf(sql, name),
-    system: isSystemTable(name),
+    system: name.startsWith('sqlite_') || isWireNonceTable(name),
   }));
 }
 

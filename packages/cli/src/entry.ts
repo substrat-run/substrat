@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
-import { assertNoSupervisedBroker, declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -72,10 +72,17 @@ export interface EntryDeclaration {
   scopes?: 'supervised' | 'new-supervised';
   /**
    * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
-   * packaged broker (#3466). Off by default, only beside `scopes: "supervised"`, and local only: a
-   * push refuses it, since no plane uploads the broker's facet yet.
+   * packaged broker (#3466). Off by default and only beside `scopes: "supervised"`. A push carries the
+   * broker's facet only to a plane that says it ships one (scope-facets.md §8).
    */
   broker?: 'supervised';
+  /**
+   * `true`: the app's own routes run in an isolate of their own, the routes facet, with no network and
+   * no binding of the script's (25d, alternative A, scope-facets.md §9). Off by default, and only beside
+   * supervised scopes and declared `routes`. A push carries the facet only to a plane that says it
+   * ships one.
+   */
+  routesFacet?: true;
 }
 
 interface Pkg {
@@ -95,6 +102,7 @@ interface Pkg {
 export interface EntryEmitter {
   renderEntry?: (config: unknown) => string;
   renderScopeFacet?: (config: { name: string; provision: string }) => string;
+  renderRoutesFacet?: (config: { name: string; routes: string; door?: string }) => string;
   EntryEmitError?: new (...args: never[]) => Error;
 }
 
@@ -376,13 +384,21 @@ export async function emitEntry(
   }
   // D-96: an app that owns its people takes a call made for one of them from an app its modules delegate
   // to on the `peer` channel. The door asks that app which client it is, which is a peer call.
-  const delegated = people !== undefined
+  const onPeer = people !== undefined
     ? []
-    : (provision.MODULES as { manifest?: { delegations?: { actor: string; permissions: unknown; channels?: string[] }[] } }[])
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; permissions: unknown; channels?: string[] }[] } }[])
         .flatMap((m) => m.manifest?.delegations ?? [])
-        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'))
-        .map((d) => d.actor);
-  const unasked = delegated.find((actor) => !calls.includes(actor));
+        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'));
+  // The door is handed every one of them; only an entry naming an app is checked against `calls` by name.
+  // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
+  const delegated = onPeer.length > 0;
+  // D-89 (row 14 step 3-2): an offer that opens keys lets an install bound to it, whose use is as the
+  // person, read for that person with them; the door is handed every module's offers. A dependent's too
+  // (D-89 part C): its master's install bound to the offer acts with them for a person.
+  const offered =
+    (provision.MODULES as { manifest?: { offers?: { permissions: unknown[] }[] } }[])
+      .some((m) => (m.manifest?.offers ?? []).some((o) => o.permissions.length > 0));
+  const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     throw new CannotRun(
       `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
@@ -430,7 +446,7 @@ export async function emitEntry(
 
   // Track B (#3466): the supervisor serves scopes that started behind it, and names its facet's isolate
   // by the app's slug, so a supervised entry needs the slug the push deploys under.
-  let supervisor: { app: string; broker?: boolean; newScopesOnly?: boolean } | undefined;
+  let supervisor: { app: string; broker?: boolean; newScopesOnly?: boolean; routesFacet?: boolean } | undefined;
   if (decl.scopes !== undefined) {
     if (!SUPERVISED_SCOPES.has(decl.scopes)) throw new CannotRun(`substrat.entry.scopes is "supervised", "new-supervised" or absent`);
     if (typeof s.slug !== 'string' || !s.slug) throw new CannotRun(`substrat.entry.scopes: "${decl.scopes}" names the facet's isolate by the app, and substrat.slug declares none`);
@@ -439,6 +455,15 @@ export async function emitEntry(
   const brokerWhy = supervisedBrokerDeclarationRefusal(decl);
   if (brokerWhy) throw new CannotRun(brokerWhy);
   if (decl.broker !== undefined && supervisor) supervisor = { ...supervisor, broker: true };
+  const routesFacetWhy = routesFacetDeclarationRefusal(decl);
+  if (routesFacetWhy) throw new CannotRun(routesFacetWhy);
+  if (decl.routesFacet && supervisor) supervisor = { ...supervisor, routesFacet: true };
+
+  // 25d A (scope-facets.md §9): with every scope and the routes in their facets, no scope class over the
+  // modules runs in the script, and the entry holds them as their declarations, made by the app's kernel.
+  const declarations = supervisor?.routesFacet && !supervisor.newScopesOnly
+    ? await appDeclarationsFor(dir, s.permissions, { envSpec: 'envSpec' in provision, serviceRoles: decl.services !== undefined })
+    : undefined;
 
   // K-67 (#3567): an app that declares scope stores calls them from its own routes (`door.storeCall`),
   // and who such a call is for is the platform's switch to say.
@@ -463,12 +488,14 @@ export async function emitEntry(
       ...(host !== undefined ? { host } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
-      ...(delegated.length > 0 ? { delegations: true } : {}),
+      ...(delegated ? { delegations: true } : {}),
+      ...(offered ? { offers: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
       ...(storeCalls ? { storeCalls: true } : {}),
       ...(signUp !== undefined ? { signUp } : {}),
       ...(supervisor !== undefined ? { supervisor } : {}),
+      ...(declarations !== undefined ? { declarations } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -482,7 +509,8 @@ export async function emitEntry(
   // entry never imports would mean the vertical's routes are not served, or its door options not
   // applied, silently.
   for (const [field, spec, does] of [
-    ['routes', routes, "mounts an app's own routes"],
+    // A routes-facet entry imports no routes module: the facet does, and the check below holds it.
+    ['routes', supervisor?.routesFacet ? undefined : routes, "mounts an app's own routes"],
     ['door', door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
     ['services', decl.services, "mints an app's service accounts"],
@@ -497,9 +525,17 @@ export async function emitEntry(
   }
 
   // An older emitter ignores the field: every call the declaration admits would be refused.
-  if (delegated.length > 0 && !content.includes('delegations')) {
+  if (delegated && !content.includes('delegations')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the delegations ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an app that owns its people take a call made for one of them.`,
+    );
+  }
+
+  // The door option as it is written, an unquoted key opening its line: an older emitter's prose says
+  // "offers" too, and a supervised entry's declared-app JSON carries the modules' `"offers":`.
+  if (offered && !/^\s*offers:/m.test(content)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the offers ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an install bound to an offer read for the person it acts for.`,
     );
   }
 
@@ -551,6 +587,22 @@ export async function emitEntry(
     );
   }
 
+  // An older emitter ignores the field and imports the routes into the script: the app's code would run
+  // beside every binding while its declaration says it runs in the facet.
+  if (supervisor?.routesFacet && !content.includes('registerRoutesDoor')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.routesFacet.\n  Remedy: upgrade it to a release that runs an app's routes in their facet.`,
+    );
+  }
+
+  // One that knows the routes facet but not the declarations would import the provision module, and run
+  // the modules' code in the script while the declaration says every scope runs it in its facet.
+  if (declarations !== undefined && !content.includes('declaredApp(')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's declarations.\n  Remedy: upgrade it to a release that holds the modules as data when every scope and the routes run in their facets.`,
+    );
+  }
+
   const artifact = join(dir, out);
   const raw = opts.check && opts.read ? opts.read(out) : existsSync(artifact) ? readFileSync(artifact, 'utf8') : undefined;
   // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
@@ -566,6 +618,41 @@ export async function emitEntry(
   if (current === content) return { code: 0, out, version, status: 'unchanged' };
   writeFileSync(artifact, content);
   return { code: 0, out, version, status: 'written' };
+}
+
+/**
+ * The app's declarations (25d A, scope-facets.md §9): what its provision module states, as data, made by the
+ * `@substrat-run/kernel` the app pins (`appDeclarationsOf`), since its modules were bound with that copy.
+ * Throws `CannotRun`, naming the remedy, when it does not resolve, predates them, or refuses a module.
+ */
+export async function appDeclarationsFor(dir: string, provision: string, data: { envSpec: boolean; serviceRoles: boolean }): Promise<unknown> {
+  // Spelled through `q`, as `pinnedModelEmit` spells its specifier: the kernel is the app's, not this CLI's.
+  const q = JSON.stringify;
+  const kernel = '@substrat-run/kernel';
+  const made = await importBundledAsData<{ declarations: unknown; missing: boolean; error: string | null; url: string | null }>(
+    dir,
+    'entry-declarations',
+    `import * as provision from ${q(join(dir, provision))};\n` +
+      `let declarations = null, missing = false, error = null;\n` +
+      `try {\n` +
+      `  const kernel = await import(${q(kernel)});\n` +
+      `  if (typeof kernel.appDeclarationsOf !== 'function') missing = true;\n` +
+      `  else declarations = kernel.appDeclarationsOf(provision.permissions, {` +
+      `${data.envSpec ? ' envSpec: provision.envSpec,' : ''}${data.serviceRoles ? ' serviceRoles: provision.SERVICE_ROLES,' : ''} });\n` +
+      `} catch (e) { error = String(e && e.message || e); }\n` +
+      `export { declarations, missing, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(kernel)}); } catch { return null; } })();\n`,
+  );
+  const version = made.url ? versionAt(made.url, kernel) : undefined;
+  const at = `${kernel}${version ? ` ${version}` : ''}`;
+  if (made.missing) {
+    throw new CannotRun(
+      `${at} cannot state the app's modules as data, and with every scope and the routes in their facets the entry holds them so.\n` +
+        '  Remedy: upgrade it to a release that exports appDeclarationsOf.',
+    );
+  }
+  if (made.error !== null) throw new CannotRun(`${at} cannot state ${provision}'s modules as data: ${made.error.split('\n')[0]}`);
+  return made.declarations;
 }
 
 /** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */
@@ -612,6 +699,51 @@ export function signUpSettingRefusal(setting: unknown, envSpec: unknown, provisi
   return null;
 }
 
+/**
+ * Why `substrat.entry.routesFacet` cannot be read, or null when it is absent or well formed (25d A).
+ * The routes facet is loaded through the scope supervisor's loader, and holds the app's routes, so it
+ * rides on supervised scopes and declared routes.
+ */
+export function routesFacetDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.routesFacet === undefined) return null;
+  if (decl.routesFacet !== true) return 'substrat.entry.routesFacet is true or absent';
+  if (decl.scopes === undefined || !SUPERVISED_SCOPES.has(decl.scopes)) {
+    return (
+      "substrat.entry.routesFacet is true, and substrat.entry.scopes is not supervised: the routes facet is loaded through the scope supervisor's loader.\n" +
+      '  Remedy: declare substrat.entry.scopes: "supervised" (or "new-supervised") beside it, or remove substrat.entry.routesFacet.'
+    );
+  }
+  if (decl.routes === undefined) {
+    return "substrat.entry.routesFacet is true, and substrat.entry.routes names no routes module to run in it.\n  Remedy: name the app's routes module, or remove substrat.entry.routesFacet.";
+  }
+  return null;
+}
+
+/** Whether the project's `substrat.entry` runs its routes in their facet (25d A), a local run's opt-in. Throws a malformed one's refusal. */
+export function servesRoutesFacet(dirArg: string): boolean {
+  const decl = declaredEntry(resolve(dirArg));
+  const why = routesFacetDeclarationRefusal(decl);
+  if (why) throw new Error(`substrat serve refused: ${why}`);
+  return decl?.routesFacet === true;
+}
+
+/**
+ * Why a release whose routes run in their facet is refused where nobody can say the platform ships it
+ * (25d A), or null when the declaration does not ask for it. The push carries the routes as a Text
+ * module (`substrat-routes-facet.txt`), and only a control plane that puts its routes module in front of
+ * the entry serves it, behind a switch of its own, off by default (scope-facets.md §9). Without it the
+ * app's routes would answer nothing. `substrat push` asks the plane (`assertPlaneShipsRoutesFacet`);
+ * `--check` and a platform build not told so refuse.
+ */
+export function routesFacetRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.routesFacet === undefined) return null;
+  return (
+    "substrat.entry.routesFacet is true: the app's routes ship as a facet the platform's routes module loads, which a control plane " +
+    'uploads only behind a switch of its own, off by default (scope-facets.md §9). Nothing here can tell that this platform ships ' +
+    "it, and without it the app's own routes would answer nothing."
+  );
+}
+
 export function supervisedBrokerDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.broker === undefined) return null;
   if (decl.broker !== 'supervised') return 'substrat.entry.broker is "supervised" or absent';
@@ -637,15 +769,22 @@ export function servesBrokerSupervised(dirArg: string): boolean {
 }
 
 /**
- * Why a release whose entry serves its broker through the supervisor is refused on every push path
- * (#3466), or null when the declaration does not ask for it. No plane uploads the broker's facet or
- * binds its supervisor yet, so nothing can ship it: the opt-in is a local run's only.
+ * Why a release whose entry serves its broker through the supervisor is refused where nobody can say
+ * the platform ships it (#3466), or null when the declaration does not ask for it.
+ *
+ * The push carries the packaged broker as a Text module (`substrat-broker-facet.txt`), and the entry
+ * hands the platform's broker class the supervisor to forward to. Only a control plane that publishes
+ * the text serves the release, behind the switch that ships a scope's facet (scope-facets.md §8).
+ * `substrat push` asks it (`assertPlaneShipsBrokerFacet`); `--check` and a platform build not told so
+ * refuse.
  */
 export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.broker === undefined) return null;
   return (
-    'substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, and no platform ' +
-    'uploads the broker\'s facet yet (scope-facets.md §8).'
+    'substrat.entry.broker is "supervised": the platform\'s broker ships as a facet its supervisor loads, which a ' +
+    'control plane uploads only behind the switch that ships a scope\'s facet, off by default (scope-facets.md §8). ' +
+    'Nothing here can tell that this platform ships it, and without it every message after commit would fail to ' +
+    'reach its broker.'
   );
 }
 
@@ -718,8 +857,24 @@ export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): str
  * `substrat serve` runs neither: a local run binds the facet and the loader itself (`localConfigFor`).
  */
 export function assertScopesDeployable(dirArg: string): void {
-  assertNoSupervisedBroker(dirArg);
-  const why = supervisedScopesRefusal(declaredEntry(resolve(dirArg)));
+  const decl = declaredEntry(resolve(dirArg));
+  const routes = routesFacetRefusal(decl);
+  if (routes) {
+    throw new Error(
+      `substrat push --check refused: ${routes}\n` +
+        '  `substrat push` asks the control plane and uploads the facet when it ships one. ' +
+        'Otherwise remove substrat.entry.routesFacet, run `substrat entry`, commit the result, then push again.',
+    );
+  }
+  const broker = supervisedBrokerRefusal(decl);
+  if (broker) {
+    throw new Error(
+      `substrat push --check refused: ${broker}\n` +
+        '  `substrat push` asks the control plane and uploads the facet when it ships one. ' +
+        'Otherwise remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+    );
+  }
+  const why = supervisedScopesRefusal(decl);
   if (!why) return;
   throw new Error(
     `substrat push --check refused: ${why}\n` +
@@ -815,7 +970,7 @@ export interface EntryVerdict {
 export async function entryVerdict(
   dirArg: string,
   read: RevisionReader,
-  options: { readonly scopeFacets?: boolean } = {},
+  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
@@ -823,11 +978,19 @@ export async function entryVerdict(
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
   // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
   // switch, off by default). Told so, it is judged like any declared entry (#3466).
-  // #3466: the broker's opt-in is a local run's only, whatever the build is told about scope facets.
-  const brokerSupervised = supervisedBrokerRefusal(decl);
+  // #3466: the broker's facet rides the same switch, so a build not told the plane ships facets refuses it too.
+  // 25d A: the routes facet rides a switch of its own (`routesFacets`), which no build is told yet.
+  const routesFacet = options.routesFacets ? null : routesFacetRefusal(decl);
+  if (routesFacet) {
+    return {
+      line: 'entry: refused\n  ✗ substrat.entry.routesFacet is true, and this build is not told the platform ships it',
+      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} Remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
+    };
+  }
+  const brokerSupervised = options.scopeFacets ? null : supervisedBrokerRefusal(decl);
   if (brokerSupervised) {
     return {
-      line: 'entry: refused\n  ✗ substrat.entry.broker is "supervised", which no platform ships yet',
+      line: 'entry: refused\n  ✗ substrat.entry.broker is "supervised", and this build is not told the platform ships it',
       refusal: `the release's worker entry serves its broker through the supervisor: ${brokerSupervised} Remove substrat.entry.broker, run \`substrat entry\`, commit the result and push again.`,
     };
   }

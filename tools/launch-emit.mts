@@ -31,9 +31,8 @@
  * `process.env.<portEnv> ?? N`. Declaring the number instead would make the
  * declaration a second copy of it, and the copy that is wrong is the one nobody
  * runs. With `autoPort: false` (mandatory wherever auth is in the loop — our
- * OIDC-only demos redirect to a fixed callback and the shop's Better Auth trusts
- * two fixed origins) a stale port does not get quietly reassigned, it fails the
- * boot. For an agent, mid-session.
+ * OIDC-only demos redirect to a fixed callback) a stale port does not get quietly
+ * reassigned, it fails the boot. For an agent, mid-session.
  *
  *   pnpm lint:launch            re-emit every .claude/launch.json
  *   pnpm lint:launch --check    CI: exit 1 if any emitted file has drifted

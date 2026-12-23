@@ -131,7 +131,8 @@ cannot stand in for it.
 
 Each poll writes one row per connection, shown in Health › Connections:
 
-- **ok** — every bound scope synced, or was unchanged.
+- **ok** — every bound scope synced, was unchanged, or got further with a plan that takes
+  [several passes](#a-plan-too-large-for-one-pass).
 - **skipped** — the connection has no binding, so nothing was polled.
 - **failed** — a scope could not be landed in (the landing operation refused, the key was missing,
   Planima answered with an error), or a declared landing could not be granted or bound. The row
@@ -237,10 +238,40 @@ One sweep pass, per bound scope:
 4. Otherwise page the plan and `invoke` the consumer's operation once per page, as the connection
    itself.
 5. Write the cursor — but only **after** every page landed, so a failure mid-way leaves the
-   previous hash in place and the next sweep retries the whole plan rather than resuming into a
-   half-written one.
+   previous hash in place and the next sweep lands the same pages of the same sync again.
 
-### Four things the API will bite you with
+### A plan too large for one pass
+
+The platform ends one connection's poll after ten minutes. At ten requests per ten seconds that is
+some 600 requests, so past about 200 facilities a plan cannot be read in one pass. The connector
+stops by itself after eight minutes, stores how far it came, and goes on from there on the next
+pass, two hours later.
+
+Such a plan is read twice. The first read stores a fingerprint of each facility, never its rows;
+together they give the `syncId` and the `pageCount` that page 0 has to carry. The second read
+lands the pages. The consumer sees one ordinary sync, spread over time: one `syncId`, pages in order,
+and `final` only on the last page, once every facility has landed. **Until `final` arrives, the plan
+in force is the previous one**, so a half-read plan never reads as "the rest was deleted".
+
+- **How long it takes.** About 160 facilities a pass. A plan of 250 facilities is read in two passes
+  and landed in two more, so its first sync takes some eight hours. A later check that finds nothing
+  changed is one read, two passes.
+- **An edit while it lands.** A facility that no longer matches its fingerprint ends that sync
+  before its `final`. The connector reads the facilities it had not landed yet again, and lands the plan from
+  page 0 under a new `syncId`. Expect a sync that never finishes, and drop its pages when a new one starts.
+- **What you see.** Under the connection's activity, a scope whose plan is under way shows how many
+  facilities are read and how many have landed.
+- **Several scopes on one token** take turns: the one that has waited longest goes first.
+
+### Five things the API will bite you with
+
+**A number may arrive as a string.** `co2_equivalent` is documented as a number and has been sent as
+a string, so every numeric field reads both spellings. A decimal field (a price, a rate, a quantity,
+an area) reads a number or a plain decimal string (`"12.34"`) and lands as the same decimal string. A
+whole-number field (an id, a year) must be whole in either spelling and stays a number. In an optional
+numeric field an empty string is "not set" and lands as `null`; a required one, such as an action's
+`year`, refuses it. Anything else, a decimal comma included, is refused with the field named, and that
+scope lands nothing until it reads.
 
 **The `Authorization` header is the bare token.** No `Bearer` prefix. Planima's own example is
 `-H "Authorization: NotARealToken+tm6rdPsx23u+4/HiguLIFQw="`, and a prefix fails identically to a
@@ -267,7 +298,7 @@ binding is what keeps that visible.
 ### What the sweep does *not* save
 
 An unchanged plan skips the **writes**, not the round trips. Planima offers no collection-level
-`updated_at` or ETag to ask "has anything changed" cheaply, so every pass costs its full request
+`updated_at` or ETag to ask "has anything changed" cheaply, so every check costs its full request
 budget whether or not anything moved. Saying so is the point — a connector that implied otherwise
 would make the sweep interval look free.
 
@@ -311,11 +342,8 @@ moved to a status added last week.
   catalogue reads would cost three more requests per pass against a tight budget for data that
   changes rarely.
 - **No per-binding interval.** The platform pass runs every quarter hour, but Planima polls each
-  connection no more than once every two hours. For a token with 250 facilities and one binding,
-  each poll needs at least `1 + 3 × 250 = 751` calls. Twelve polls per day use at least 9,012 of
-  the 10,000-call daily allowance; a 105-minute interval could run 14 polls and use at least
-  10,514. The two-hour interval is the next quarter-hour multiple with room for some pagination.
-  More facilities, pages, or bindings can still exceed the allowance; a per-binding interval is
-  not built.
-- **No incremental sync.** The whole window is re-read every poll because the API offers no
+  connection no more than once every two hours. A pass stops after eight minutes, some 480 calls,
+  so twelve passes a day use at most some 5,800 of the 10,000 calls Planima allows, whatever the
+  plan's size. A larger plan is checked less often instead. A per-binding interval is not built.
+- **No incremental sync.** The whole window is re-read every round because the API offers no
   "changed since" filter. `updated_at` is on each row but cannot be filtered on.

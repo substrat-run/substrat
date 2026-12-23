@@ -1,4 +1,5 @@
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
+import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
 import type {
   FleetAppPlacement,
   FleetRegionSubmission,
@@ -31,7 +32,6 @@ import type {
   EdgeHealthReport,
   EntitlementGrant,
   EntitlementGrantInput,
-  ExportBreak,
   HostnameBinding,
   HostnameStatus,
   ImportCursorMove,
@@ -63,7 +63,9 @@ import type {
   RequestRollupReading,
   CostRollupReading,
   StaffPlatformCosts,
+  CostAnomalies,
   StaleScopeFindingKind,
+  FailingSyncReport,
   StaleScopesReading,
   ReconcileProgressReading,
   ReconcileParityQuery,
@@ -88,13 +90,23 @@ import type {
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
-import type { ClientProvisionScopeInput, RebindReview } from '@substrat-run/control-plane-client';
+import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
-import type { PlatformRuntime } from './platform-runtime.js';
+import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
+
+/** A backup whose stores a job is still moving (D-69): the 202 response. */
+export interface ScopeCopying {
+  status: 'copying';
+  capturedAt: string;
+  pages: number;
+  storesMoved: number;
+  stores: number;
+  startedAt: string;
+}
 
 /**
  * The staff surface of the control-plane API as one typed client — what the console
@@ -326,7 +338,7 @@ export interface IssuesQuery {
   limit?: number;
 }
 
-export type { ConnectorCallsBucket, PlatformRuntime };
+export type { ConnectorCallsBucket, PlatformRetention, PlatformRuntime };
 /** One Durable Object namespace as Cloudflare describes it. */
 export type DoNamespace = DoNamespaceRecord;
 
@@ -382,6 +394,13 @@ function query(params: Record<string, string | string[] | number | undefined>): 
 
 const seg = encodeURIComponent;
 
+/** `GET /assistant/status`. */
+export interface AssistantStatus {
+  available: boolean;
+  /** `provider/modelId`, or null when there is none. */
+  model: string | null;
+}
+
 export class ControlPlaneStaffClient extends ControlPlaneTransport {
   private json<T>(method: string, path: string, body?: unknown): Promise<T> {
     return this.call(path, {
@@ -427,6 +446,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // null on a control plane with no runtime configured (self-host): the views then show
   // the same identifiers, unlinked.
   platformRuntime = (): Promise<PlatformRuntime | null> => this.call('/platform/runtime');
+  // How long an archived scope and a stored backup are kept. Null: this plane did not say.
+  platformRetention = (): Promise<PlatformRetention | null> => this.call('/platform/retention');
   // The Durable Object namespaces one script defines, scope-class first — the ids the
   // dashboard addresses a namespace by. 501s when the control plane has no lookup
   // configured, which callers treat as "link to the list instead".
@@ -454,13 +475,30 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // billed dimension), attributed through the directory, over an inclusive window of UTC days (by
   // default the 31 days ending today), and which of those days the rollup has read. Quantities only.
   readCloudflareCosts = (
-    q: { tenantId?: TenantId; scopeId?: ScopeId; vertical?: string; attribution?: CostAttribution; since?: string; until?: string; limit?: number } = {},
+    q: { tenantId?: TenantId; scopeId?: ScopeId; vertical?: string; attribution?: CostAttribution; since?: string; until?: string; limit?: number; cursor?: string } = {},
   ): Promise<CostRollupReading> => this.call(`/meters/cloudflare-costs${query({ ...q })}`);
+  // The whole window of cost rows (#3316): one page after another with `nextCursor` until the plane
+  // says the window is whole, so no row is left behind a page's cap. `days` is the first page's.
+  readAllCloudflareCosts = async (
+    q: { tenantId?: TenantId; scopeId?: ScopeId; vertical?: string; attribution?: CostAttribution; since?: string; until?: string; limit?: number } = {},
+  ): Promise<CostRollupReading> => {
+    const first = await this.readCloudflareCosts(q);
+    const rows = [...first.rows];
+    for (let page = first; page.nextCursor; ) {
+      page = await this.readCloudflareCosts({ ...q, cursor: page.nextCursor });
+      rows.push(...page.rows);
+    }
+    return { ...first, rows, truncated: false, nextCursor: null };
+  };
   // Platform cost (#3316): per tenant and day, the attributed Cloudflare cost at list price, the
   // markup and the price, each tenant's costliest verticals and preview share, and the residual no
   // tenant is charged for, over `days` closed UTC days (default 30) ending `until` (default yesterday).
   readPlatformCosts = (q: { days?: number; until?: string } = {}): Promise<StaffPlatformCosts> =>
     this.call(`/meters/platform-costs${query({ ...q })}`);
+  // Cost anomalies (#3316): Durable Object rows read and written per class and closed UTC day, each
+  // against the day before and a ceiling, over `days` days (default 8) ending `until` (default yesterday).
+  readCostAnomalies = (q: { days?: number; until?: string } = {}): Promise<CostAnomalies> =>
+    this.call(`/meters/cost-anomalies${query({ ...q })}`);
   // #4374: the platform's mail over the last 24 hours against its daily quota; `null` while none is set.
   readMailQuota = (): Promise<PlatformMailQuota | null> => this.call('/mail-quota');
   // The daily stale-scopes report (#3313): every scope nothing will clean up, as the latest daily
@@ -496,6 +534,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // was never minted, invisible until the code touches it.
   scopeHealth = (tenantId: TenantId, scopeId: ScopeId): Promise<ScopeHealth> =>
     this.call(`/tenants/${tenantId}/scopes/${scopeId}/health`);
+
+  // How far one scope has migrated, asked of its app when the page is opened.
+  scopeMigrationStatus = (tenantId: TenantId, scopeId: ScopeId): Promise<ScopeMigrationStatus> =>
+    this.call(`/tenants/${tenantId}/scopes/${scopeId}/migration-status`);
 
   // The K-35 denial log (#867) — the scope's own record of every ENFORCED permission
   // refusal. Summary first: the raw log's volume is attacker-influenceable (a probing
@@ -653,9 +695,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   /** The copies held for a scope, newest first — readable after the reap (the tombstone survives). */
   listScopeBackups = (t: TenantId, s: ScopeId): Promise<ScopeBackup[]> =>
     this.call(`/tenants/${t}/scopes/${s}/backups`);
-  /** Take a copy without reaping — a pre-migration checkpoint, or an export to keep. */
-  backupScope = (t: TenantId, s: ScopeId): Promise<ScopeBackup> => this.post(`/tenants/${t}/scopes/${s}/backups`);
-
+  /**
+   * Take a copy without reaping. A 201 is the backup; a 202 (`status: 'copying'`) is one whose scope
+   * stores a job is still copying (D-69). Ask for that one again with its `capturedAt`: a call without
+   * it, once the job is done, takes a new backup.
+   */
+  backupScope = (t: TenantId, s: ScopeId, capturedAt?: string): Promise<ScopeBackup | ScopeCopying> =>
+    this.post(`/tenants/${t}/scopes/${s}/backups`, capturedAt === undefined ? undefined : { capturedAt });
   // The PLATFORM's own copies (#40) — the directory, not a tenant's scope. Read and
   // take-now only: `POST /directory/restore` is deliberately NOT on this client. A
   // one-click replace-the-whole-directory control is well past what a type-to-confirm
@@ -730,6 +776,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>
     this.call(`/sweep-runs${query({ ...q })}`);
+  // Syncs with no success for a day while attempted, oldest first. Derived from the sweep record.
+  listFailingSyncs = (q: { tenantId?: TenantId } = {}): Promise<FailingSyncReport> =>
+    this.call(`/failing-syncs${query({ ...q })}`);
   // The builder studio's turns, every team, newest first — how a turn ended, the gates
   // its last run left red, and (one turn opened) every event it recorded.
   listBuilderTurns = (q: BuilderTurnsListQuery = {}): Promise<BuilderTurnsPage> =>
@@ -844,7 +893,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     slug: string,
     channel: ChannelName,
     versionId: string,
-  ): Promise<{ affected: ExportBreak[]; otherTenants?: number }> =>
+  ): Promise<PromotionImpact> =>
     this.call(
       `/verticals/${seg(slug)}/channels/${channel}/promote-impact?versionId=${seg(versionId)}`,
     );
@@ -859,7 +908,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     slug: string,
     versionId: string,
     base?: string,
-  ): Promise<{ migrations: MigrationDiff | null; review?: PromotionReviewBinding }> =>
+  ): Promise<VersionMigrations<MigrationDiff>> =>
     this.call(
       `/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations${
         base === undefined ? '' : `?base=${seg(base)}`
@@ -918,4 +967,14 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // window, plus the pending count as of the sweep's last drain pass (#1840). See
   // `PlatformRequestBacklog`'s own doc.
   platformRequestBacklog = (): Promise<PlatformRequestBacklog> => this.call('/platform-requests/backlog');
+
+  // -- the console's assistant ----------------------------------------------
+  /** Whether this plane offers the assistant, and which model answers. */
+  assistantStatus = (): Promise<AssistantStatus> => this.call('/assistant/status');
+  /**
+   * One question with the conversation before it, answered as one turn's events. Takes up to 45 seconds.
+   * The time zone goes along, since a "this morning" in it is the asker's: this runs in their browser.
+   */
+  askAssistant = (messages: readonly AskMessage[], init: { signal?: AbortSignal } = {}): Promise<{ events: unknown[] }> =>
+    this.call('/assistant/ask', { method: 'POST', body: JSON.stringify({ messages, timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }), ...init });
 }

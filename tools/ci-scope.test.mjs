@@ -260,15 +260,15 @@ test('decide: a package that reads a changed file off disk joins the selection',
   assert.deepEqual(r.readers, readers);
   assert.deepEqual(r.lockfileImporters, []);
 });
-test('decide: a wrangler config selects contracts, the router source selects the adapter and the control plane', () => {
+test('decide: a wrangler config selects contracts, the router source selects the adapter, the control plane and the egress worker', () => {
   const ask = (files) => {
     let asked;
     decide({ event: 'pull_request', base: 'B', files, lockfile: () => assert.fail('not read'), all, selectChanged: (extra) => ((asked = extra), [all[1]]) });
     return asked;
   };
-  assert.deepEqual(ask(['apps/router/wrangler.jsonc', 'apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/contracts', '@substrat-run/control-plane']);
+  assert.deepEqual(ask(['apps/router/wrangler.jsonc', 'apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/contracts', '@substrat-run/control-plane', '@substrat-run/vertical-egress']);
   assert.deepEqual(ask(['demos/auth-server/wrangler.jsonc']), ['@substrat-run/contracts']);
-  assert.deepEqual(ask(['apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane']);
+  assert.deepEqual(ask(['apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane', '@substrat-run/vertical-egress']);
   assert.deepEqual(ask(['demos/todo/wrangler.jsonc', 'apps/router/test/a.test.ts', 'apps/router/src2/x.ts']), []);
 });
 test('decide: the adapter\'s scope DO selects the kernel and the store hops, other adapter source neither', () => {
@@ -427,16 +427,16 @@ test('a shard builds the apps nested under the packages it tests', () => {
 });
 
 test('a CLI shard builds the demos its push suite reads and their engine dependencies', () => {
-  const demoNames = ['@substrat-run/demo-meridian', '@substrat-run/demo-ticket0'];
+  const demoNames = ['@substrat-run/demo-ticket0', '@substrat-run/demo-tock'];
   const all = [{ name: '@substrat-run/cli', dir: 'packages/cli' },
-    { name: demoNames[0], dir: 'demos/meridian' },
-    { name: demoNames[1], dir: 'demos/ticket0' }];
+    { name: demoNames[0], dir: 'demos/ticket0' },
+    { name: demoNames[1], dir: 'demos/tock' }];
   const names = buildNames(['@substrat-run/cli'], all);
   assert.deepEqual(names, ['@substrat-run/cli', ...demoNames]);
   const selected = JSON.parse(execFileSync('pnpm', ['-r', ...names.map((name) => `--filter=${name}...`), 'list', '--depth', '-1', '--json'], {
     cwd: new URL('../', import.meta.url), encoding: 'utf8',
   })).map((p) => p.name);
-  for (const engine of ['absence', 'protocol', 'metering']) {
+  for (const engine of ['metering']) {
     assert.ok(selected.includes(`@substrat-run/engine-${engine}`), `build must include engine-${engine}`);
   }
 });

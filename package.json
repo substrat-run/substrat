@@ -115,7 +115,7 @@
     "test:broker-dataset": "tsx --test tools/broker-dataset-preflight.test.mts",
     "lint:broker-delivery-lake": "tsx tools/broker-delivery-lake-preflight.mts",
     "test:broker-delivery-lake": "tsx --test tools/broker-delivery-lake-preflight.test.mts",
-    "test:lake-pilot": "node --test scripts/lake/pilot-judge.test.mjs scripts/lake/pilot-preflight.test.mjs scripts/lake/seal-census.test.mjs scripts/lake/args.test.mjs",
+    "test:lake-seal": "node --test scripts/lake/seal-rules.test.mjs scripts/lake/seal-census.test.mjs scripts/lake/args.test.mjs scripts/lake/directory-datasets.test.mjs",
     "test:peer-preflight": "node --test scripts/routing/peer-test-preflight.test.mjs",
     "lint:secrets-coverage": "node tools/secrets-coverage.mjs",
     "test:docs-union": "node --test tools/docs-union-check.test.mjs",
@@ -144,6 +144,7 @@
     "test:pass-applications": "node --test tools/pass-applications.test.mjs",
     "test:dispatch-scripts": "node --test tools/dispatch-scripts.test.mjs",
     "test:version-label": "node --test tools/version-label.test.mjs",
+    "test:switch-watch": "node --test tools/switch-watch.test.mjs",
     "test:publish-packages": "node --test tools/publish-packages.test.mjs tools/registry-wait.test.mjs tools/scaffold-check.test.mjs",
     "test:attachment-writers": "node --test tools/attachment-writers.test.mjs",
     "test:review-checklist": "node --test tools/review-checklist.test.mjs",
@@ -156,7 +157,7 @@
     "test:problem-codes": "tsx --test tools/problem-codes-emit.test.mts"
   },
   "devDependencies": {
-    "@babel/parser": "^7.29.15",
+    "@babel/parser": "^7.29.21",
     "@babel/types": "^7.29.7",
     "@changesets/cli": "^2.31.0",
     "@substrat-run/contracts": "workspace:*",
@@ -172,11 +173,11 @@
     "concurrently": "^9.0.0",
     "esbuild": "^0.28.2",
     "npm-package-arg": "^13.0.2",
-    "oxlint": "1.96.0",
-    "oxlint-tsgolint": "7.0.2009",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.1.2000",
     "tsx": "^4.19.0",
     "turbo": "^2.11.14",
-    "typescript": "^7.0.0",
-    "wrangler": "^4.171.0"
+    "typescript": "^7.1.2",
+    "wrangler": "^4.176.0"
   }
 }

@@ -95,6 +95,12 @@ export const teamBillingAllowance = z.object({
    */
   servingCeiling: z.object({ ceilingUsd: usd, heldUntil: instant.nullable() }).optional(),
   /**
+   * D-88's hard cap at the free allowance (2026-12-21), present only while it is switched on and the
+   * read is the current month: when the team's paused background work resumes on its own, or null
+   * when it is not paused. Paused, its apps keep answering reads and nothing is deleted.
+   */
+  backgroundPause: z.object({ pausedUntil: instant.nullable() }).optional(),
+  /**
    * D-80: the tenants this team provisioned, each one's month at the platform's price, already in
    * `usedUsd`. Amounts only: no app, model or scope. Absent from a plane that predates it, and from a
    * managed tenant's own read.

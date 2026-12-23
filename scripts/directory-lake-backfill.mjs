@@ -9,9 +9,11 @@
  *   node scripts/directory-lake-backfill.mjs                       # dry run, every data set
  *   node scripts/directory-lake-backfill.mjs --dataset admin_log   # dry run, one
  *   node scripts/directory-lake-backfill.mjs --dataset ops_failures,sweep_runs --apply   # ship two
+ *   node scripts/directory-lake-backfill.mjs --archive             # dry run of the admin archive's walk
  *
- * A DRY RUN BY DEFAULT: it walks each data set and prints how many rows a real run would ship
- * and the span of their times; it ships and records nothing. `--apply` ships. A real run needs the
+ * A DRY RUN BY DEFAULT: it walks each data set and prints how many rows a real run would ship,
+ * the span of their times, and whether its walk has already ended (`backfilled at …`); it ships and
+ * records nothing. `--apply` ships. A real run needs the
  * data set to be capturing (the control plane's DIRECTORY_LAKE_CAPTURE_DEFAULT, or its
  * DIRECTORY_LAKE_CAPTURE override, applied by its next pass) and refuses otherwise, because rows
  * written after the walk passed would reach the lake only through the outbox. A data set outside
@@ -23,20 +25,27 @@
  * ended, so an interrupted run is finished by running it again; a data set already backfilled is
  * reported and skipped.
  *
+ * `--archive` walks the admin log's whole archive instead (K-70, `DIRECTORY_LAKE_ADMIN_ARCHIVE`):
+ * every admin row up to where the archive began, re-shipped with its whole copy sealed under its
+ * owner's archive key, under the archive's own mark. Refused, dry run included, until the archive is
+ * on and a pass has recorded it. It moves nothing out of the directory; the runbook is
+ * docs/architecture/directory-lake-archive.md.
+ *
+ * PROD BY DEFAULT: `--file` and `--cp` name another environment, both or neither
+ * (`--file secrets/platform.test.env --cp https://console-test.substrat.net` for TEST).
+ *
  * Credentials from the secrets file, never argv: `SERVICE_TOKEN`. The route is staff/service
  * only (on neither the builder nor the tenant-credential allowlist).
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { directoryLakeDatasetNames } from './lake/directory-datasets.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** `DIRECTORY_LAKE_DATASET_NAMES` in packages/kernel/src/directory-lake.ts. The route refuses any other. */
-const DATASETS = [
-  'admin_log', 'access_log', 'ops_failures', 'sweep_runs', 'model_usage', 'build_usage',
-  'request_days', 'cost_days', 'meter_days',
-];
+/** The kernel's `DIRECTORY_LAKE_DATASETS`, read from its source. The route refuses any other. */
+const DATASETS = directoryLakeDatasetNames();
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -51,7 +60,9 @@ const apply = has('apply');
 const secretsFile = flag('file') ?? 'secrets/platform.prod.env';
 const cpUrl = (flag('cp') ?? 'https://console.substrat.net').replace(/\/$/, '').replace(/\/api$/, '');
 const limit = Number(flag('limit') ?? 500);
-const only = flag('dataset')?.split(',').map((d) => d.trim()).filter(Boolean);
+const archive = has('archive');
+const only = archive ? ['admin_log'] : flag('dataset')?.split(',').map((d) => d.trim()).filter(Boolean);
+if (archive && flag('dataset') !== undefined) fail('--archive walks the admin log only; leave out --dataset.');
 
 function fail(msg) {
   console.error(`✗ ${msg}`);
@@ -88,7 +99,7 @@ async function page(dataset, after, dryRun = !apply) {
   const res = await fetch(`${cpUrl}/api/directory-lake/backfill`, {
     method: 'POST',
     headers: { 'x-service-token': token, 'content-type': 'application/json' },
-    body: JSON.stringify({ dataset, dryRun, after, limit }),
+    body: JSON.stringify({ dataset, dryRun, after, limit, ...(archive ? { archive: true } : {}) }),
   });
   const text = await res.text();
   let json = null;
@@ -101,7 +112,7 @@ async function page(dataset, after, dryRun = !apply) {
   return json;
 }
 
-console.log(`Directory lake backfill  (${cpUrl})${apply ? '' : '  [dry-run]'}\n`);
+console.log(`Directory lake backfill${archive ? ', admin archive' : ''}  (${cpUrl})${apply ? '' : '  [dry-run]'}\n`);
 
 let total = 0;
 const notCapturing = [];
@@ -132,7 +143,9 @@ for (const dataset of only ?? DATASETS) {
   }
   total += rows;
   const span = rows > 0 ? `  ${from} … ${to}` : '';
-  console.log(`  ${apply ? '✓' : '·'} ${dataset}  ${rows} row(s)${span}${out.capturing ? '' : '  (not capturing)'}`);
+  // A dry run says whether the walk it would resume already ended, which the runbook's preconditions read.
+  const walked = apply || !out.capturing ? '' : probe.backfilledAt ? `  (backfilled at ${probe.backfilledAt})` : '  (not backfilled)';
+  console.log(`  ${apply ? '✓' : '·'} ${dataset}  ${rows} row(s)${span}${out.capturing ? '' : '  (not capturing)'}${walked}`);
 }
 console.log(apply ? `\n${total} row(s) shipped.` : `\n${total} row(s) would be shipped. Run with --apply to ship.`);
 if (notCapturing.length > 0) {

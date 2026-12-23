@@ -525,7 +525,8 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       const selected = eligible || needs === null ? switches : priorSwitches;
       const paths = configuredPathsOf(selected, entry, deps.shipsLakeFromDrainObject);
       configured = { environment: paths.environment, intents: paths.intents, lake: paths.lake };
-      mode = issuer || paths.environment !== null ? selected.modeFor(q.tenantId, q.app) : 'off';
+      // The issuer is live where its mail is routed to its broker, as `deliveryOfScope` tells it.
+      mode = issuer ? (mail?.configured ? 'live' : 'off') : paths.environment !== null ? selected.modeFor(q.tenantId, q.app) : 'off';
     }
 
     // Eligibility is the directory's rule, the one the reconcile handler and the drain apply, read

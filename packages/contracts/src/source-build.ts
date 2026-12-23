@@ -1,3 +1,4 @@
+import type { StudioBuilderLogin } from './studio-builder.js';
 import { z } from 'zod';
 import { admissionStatus, versionOrigin } from './registry.js';
 import type { HostedChanges } from './changes.js';
@@ -115,6 +116,15 @@ export const repositoryAssociation = z.object({
 export type RepositoryAssociation = z.infer<typeof repositoryAssociation>;
 
 /**
+ * An association as it is asked for. Without `replaces`, a project that exists is kept as it is.
+ * `replaces` is the team owner's explicit answer to that (D-66, #2953): the id of the hosted project
+ * they were shown, which then builds from the named repository instead. It says nothing about a
+ * project that already builds from a GitHub repository, which stays refused.
+ */
+export const repositoryAssociationRequest = repositoryAssociation.extend({ replaces: z.string().min(1).max(100).optional() }).strict();
+export type RepositoryAssociationRequest = z.infer<typeof repositoryAssociationRequest>;
+
+/**
  * Which repository a vertical's project builds from. `none`: the vertical has no project yet, and a
  * submitted source's first build would create a hosted one. `github`: the team's own repository.
  * `artifacts`: a hosted repository, which a connected GitHub repository does not replace.
@@ -128,11 +138,12 @@ export type ProjectRepositoryStatus = z.infer<typeof projectRepositoryStatus>;
 
 /**
  * What an association did. `created`: the vertical had no project, and now has a `github` one.
- * `unchanged`: its project already builds from that repository, branch and directory. `refused`:
- * its project builds from another repository, which is kept as it is; `reason` names it.
+ * `unchanged`: its project already builds from that repository, branch and directory. `repointed`:
+ * its hosted project builds from that repository from now on, which only a request naming the project
+ * (`replaces`) does. `refused`: its project is kept as it is; `reason` says why.
  */
 export const repositoryAssociationResult = z.object({
-  outcome: z.enum(['created', 'unchanged', 'refused']),
+  outcome: z.enum(['created', 'unchanged', 'repointed', 'refused']),
   status: projectRepositoryStatus,
   reason: z.string().optional(),
 });
@@ -209,13 +220,26 @@ export const SOURCE_STREAM_END = 0x00;
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
   z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
   z.object({ status: z.literal('skipped'), why: z.string() }),
-  z.object({ status: z.literal('incomplete'), authored: z.number().int().nonnegative(), notReplayed: z.number().int().nonnegative(), key: z.string(), message: z.string() }),
+  z.object({
+    status: z.literal('incomplete'),
+    authored: z.number().int().nonnegative(),
+    notReplayed: z.number().int().nonnegative(),
+    key: z.string(),
+    message: z.string(),
+    /** Migrations passed over, the ones after them judged. A builder older than this names none. */
+    skipped: z.array(z.object({ key: z.string(), message: z.string() })).optional(),
+  }),
 ]);
 
 export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
   dataLoss: sourceDataLossCheck,
+  /**
+   * The heap the app's module scope leaves after a collection, in MB, when the build could measure it. It only feeds a warning,
+   * so a value that is no size is read as none and never refuses the release.
+   */
+  startupHeapMB: z.number().positive().optional().catch(undefined),
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -335,6 +359,7 @@ export interface BuiltSource {
   projectId: string;
   revision: string;
   dataLoss: z.infer<typeof sourceBuildResult>['dataLoss'];
+  startupHeapMB?: z.infer<typeof sourceBuildResult>['startupHeapMB'];
   usage?: z.infer<typeof sourceBuildResult>['usage'];
 }
 
@@ -359,6 +384,56 @@ export const sourceBuildRecord = z.object({
 export type SourceBuildRecord = z.infer<typeof sourceBuildRecord>;
 
 /**
+ * One build as its own team reads it (D-66, #2957): what a check run's link opens. It is the record
+ * without what is the platform's: what stopped an `interrupted` build is said by the outcome alone,
+ * and a step that keeps no output shows how long it took and not its commands, since those are the
+ * platform's own work on the repository. `detail` and a command's `output` carry what the team's
+ * code printed, so a reader who may not see that is given neither.
+ */
+export const teamBuild = z.object({
+  buildId: z.string().min(1),
+  slug: z.string().nullable(),
+  outcome: z.enum(['building', 'built', 'failed', 'interrupted']),
+  startedAt: z.string().nullable(),
+  steps: z.array(z.object({
+    step: z.string(),
+    startedAt: z.string(),
+    ms: z.number(),
+    failed: z.boolean(),
+    commands: z.array(z.object({ command: z.string(), exitCode: z.number(), ms: z.number(), output: z.string().nullable() })),
+  })),
+  /** Why a failed build failed, as the push that asked for it was told. */
+  detail: z.string().nullable(),
+  /** The version the build was published as, once it was. */
+  version: z.object({ id: z.string(), admitted: z.boolean() }).nullable(),
+});
+export type TeamBuild = z.infer<typeof teamBuild>;
+
+/** A build's record as its team reads it. */
+export function teamBuildOf(record: SourceBuildRecord): TeamBuild {
+  return {
+    buildId: record.buildId,
+    slug: record.slug,
+    outcome: record.outcome,
+    startedAt: record.steps[0]?.startedAt ?? null,
+    steps: record.steps.map(({ step, startedAt, commands }) => ({
+      step,
+      startedAt,
+      ms: commands.reduce((ms, c) => ms + c.ms, 0),
+      failed: commands.some((c) => c.exitCode !== 0),
+      commands: commands.flatMap(({ command, exitCode, ms, output }) => (output === undefined ? [] : [{ command, exitCode, ms, output }])),
+    })),
+    detail: record.outcome === 'failed' ? record.detail ?? null : null,
+    version: record.published ? { id: record.published.versionId, admitted: record.published.admission === 'admitted' } : null,
+  };
+}
+
+/** The dashboard path a build's page is at: what a check run links to, and the dashboard's router reads back. */
+export const BUILD_PAGE = 'build';
+export const buildPagePath = (tenantId: string, buildId: string): string =>
+  `/${BUILD_PAGE}?${new URLSearchParams({ team: tenantId, id: buildId }).toString()}`;
+
+/**
  * The packages a hosted build runs with (#3503). A source build runs the CLI and contracts the
  * builder was deployed with, never the ones in the commit it builds, so what the build decides —
  * the compatibility date, the platform entry, the push gates — is theirs. A deploy that must be
@@ -378,17 +453,42 @@ export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
 
 /**
+ * Sent with a build its caller waits for, by a control plane that says when it is over
+ * (`SourceBuildService.over`): the builder starts no newer build of the same vertical until then, so
+ * one whose publish waits on the app's answer (#4443) is not overtaken. Absent, a build's place ends
+ * with its answer.
+ */
+export const KEEPS_PLACE_HEADER = 'x-substrat-keeps-place';
+
+/**
  * The audited actor whose push an accepted build is: sent by the control plane that verified it, kept
  * with the build, and named back at the hand-over, so the release is recorded as published by them
  * and not by the builder. The control plane takes it from the platform's own service actor alone.
  */
 export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
 
+/**
+ * The id a build is known by. The control plane sends it when the caller's credential names the one
+ * build it starts (D-66): the builder accepts an id once and answers a repeat with the same build.
+ * Absent, the builder names the build itself.
+ */
+export const BUILD_ID_HEADER = 'x-substrat-build-id';
+
+/**
+ * How long after naming a build its id may be sent again: what the caller that named it holds itself
+ * to, and what the builder remembers an accepted id past, so an id never starts a second build.
+ */
+export const BUILD_ID_REUSE_MS = 7 * 24 * 60 * 60_000;
+
 /** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
 export interface SourcePush {
   actor: string;
   /** The one scope the pusher may build for (D-94); absent for anybody else. */
   builtForScope?: string;
+  /** With `builtForScope`: the login the app is asked about again before the release is published (#4443). */
+  login?: StudioBuilderLogin;
+  /** The id to accept the build under (D-66), so accepting it again starts nothing; absent, the builder picks one. */
+  buildId?: string;
 }
 
 export interface SourceBuildService {
@@ -444,17 +544,24 @@ export interface SourceBuildService {
    * whole (`build`).
    */
   buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>, builtForScope?: string): Promise<BuiltSource>;
+  /**
+   * Says a build made for a scope with `build` or `buildStream` is published, or ended without it
+   * (`KEEPS_PLACE_HEADER`). Optional: a service without it keeps no place past a build's answer.
+   */
+  over?(tenantId: string, buildId: string, builtForScope: string): Promise<void>;
   projects(tenantId: string, request: Request): Promise<Response>;
   /** Null when the tenant's builder, or the named scope's workspace, holds no record of that build. */
   record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
+  /** One tenant's project repository metadata, without access credentials or chat history. */
+  repositories?(tenantId: string): Promise<Array<{ slug: string; status: ProjectRepositoryStatus }> | undefined>;
   /**
    * Which repository the tenant's project for `slug` builds from (#2953), and, given an
    * association, the `github` project created for it when there was none. An existing project is
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
-  repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
+  repository?(tenantId: string, slug: string, association?: RepositoryAssociationRequest): Promise<RepositoryAssociationResult>;
   /**
    * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
    * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds

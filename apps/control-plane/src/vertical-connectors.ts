@@ -10,6 +10,7 @@ import type { ConnectionBinder } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import type { ConnectorScriptCallsBinding } from './connector-scripts.js';
 import { secretBoxFor } from './secret-box.js';
+import { typedHostsSentBy, type TypedHostEnv } from './typed-hosts.js';
 
 /**
  * The control plane's half of a vertical-defined connector (docs/architecture/vertical-connectors.md
@@ -35,19 +36,24 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  *
  * A typed credential is sealed for its trial (#3476) only where this control plane also answers the
  * fence that opens it (`CREDENTIAL_RESOLVER=on`).
+ *
+ * A call carries the host its connection's customer typed in (D-98, #4846) only where
+ * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
  */
 export function verticalConnectorDepsFor(
-  env: { CONNECTOR_CALLS?: ConnectorCallsBinding; VERTICAL_CONNECTOR_FAILURE_FACTS?: string; CREDENTIAL_RESOLVER?: string; SECRET_BOX_KEY?: string; SECRET_BOX_KEY_ID?: string },
+  env: { CONNECTOR_CALLS?: ConnectorCallsBinding; VERTICAL_CONNECTOR_FAILURE_FACTS?: string; CREDENTIAL_RESOLVER?: string; SECRET_BOX_KEY?: string; SECRET_BOX_KEY_ID?: string } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
+  const typedHosts = typedHostsSentBy(env);
   const box = env.CREDENTIAL_RESOLVER === 'on' ? secretBoxFor(env) : undefined;
   return {
     host,
     actor,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
+    ...(typedHosts ? { typedHosts } : {}),
     now: () => new Date().toISOString(),
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {

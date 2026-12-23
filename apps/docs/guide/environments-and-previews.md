@@ -135,6 +135,13 @@ The platform delivers those opted-in values on every push. Other settings are no
 the preview deployment's defaults. The preview's database data is retained across pushes. The
 per-install **Identity** choice (`substrat:auth`) is handled separately, as described below.
 
+The app's **service accounts** (`substrat.entry.services`) act on the preview too. On every push the
+preview is told which accounts your production app recorded, so it acts as the same ones, with the
+roles they hold in the copied data: a role you took from one in production stays taken. An account the
+pushed version adds is made for the preview alone. Nothing secret is part of this. Production has to
+run a version pushed with a `@substrat-run/vertical-host` that can answer; until it does, the push
+says which accounts the preview is missing.
+
 Deleting a preview clears the settings delivered into its current deployment; settings
 delivered into an earlier deployment can remain in that deployment's tenant store after a
 later push and reap.
@@ -277,7 +284,8 @@ substrat preview create . --tag sandbox --empty     # a source-less environment
 ```
 
 It follows the tenant-app hostname convention (`<vertical>-<tenant>--<tag>.<base>`) since there is no
-source URL to derive from. This is the "empty / seed data → clean-room preview" cell of the model —
+source URL to derive from; `<base>` is the domain the environment's router answers, so a TEST
+preview lands under TEST's own domain. This is the "empty / seed data → clean-room preview" cell of the model —
 a first environment before any prod exists (#514).
 
 Production promotion and bulk serving adoption exclude every preview, including clean-room
@@ -403,6 +411,13 @@ only the version. The [checkpoints](/concepts/deploying) are judged against **wh
 serves**, not against production: a permission or migration change is refused until you
 acknowledge it on this command (`--ack-permissions`, `--ack-migrations`, with the `--review` token
 the refusal prints), and production's acknowledgement does not count.
+
+**An old version may no longer be servable.** The platform keeps each pushed version's bundle for at
+least 14 days, and longer while anything runs or names it: production, an environment, a preview,
+an unfinished data copy, or one of the last five versions a channel was promoted to (so a backout
+target stays). Once a version's bundle has been removed, `environment serve`, `promote` and a
+backout to it are refused with a message that says so, and nothing moves. The version and its
+history stay. Push the same code again to serve it.
 
 **An environment has settings of its own.** A setting your app declares in its `envSpec`, other than
 a model choice, can be given a value for one environment:

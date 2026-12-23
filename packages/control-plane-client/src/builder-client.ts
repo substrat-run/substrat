@@ -1,4 +1,4 @@
-import type { EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
+import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
   ConnectionScopeBindingInput,
@@ -14,8 +14,8 @@ import type {
   HostnameRow,
   ListingRecord,
   PromoteAcknowledge,
-  PromoteReviewBinding,
   PromoteResult,
+  PromotionImpact,
   ProvisionScopeResult,
   PulledDump,
   RebindScopeBody,
@@ -23,6 +23,7 @@ import type {
   RebindReview,
   RestoreBody,
   ScopeHealthRecord,
+  ScopeMigrationStatus,
   ScopeRecord,
   ScopeRow,
   StoreDriverReleaseView,
@@ -34,6 +35,7 @@ import type {
   StoreDriverRebuildPassView,
   StoreDriverRebuildView,
   VersionRow,
+  VersionMigrations,
   ModelAccess,
   Whoami,
 } from './builder-types.js';
@@ -165,22 +167,25 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
 
   /**
    * The migrations a version adds over `base`, as the control plane diffs them, and the binding a
-   * promote's acknowledgement of them carries (#2333; absent from a control plane before it).
+   * promote's acknowledgement of them carries (#2333; absent from a control plane before it). Over a
+   * base it also answers the Durable Object classes that changed and the acknowledgements the
+   * promote will ask for.
    */
   getVersionMigrations<M>(
     slug: string,
     versionId: string,
-    base: string,
-  ): Promise<{ migrations: M | null; review?: PromoteReviewBinding }> {
-    return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations?base=${seg(base)}`);
+    base: string | null,
+  ): Promise<VersionMigrations<M>> {
+    return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations${base === null ? '' : `?base=${seg(base)}`}`);
   }
 
   /**
    * Which installed apps promoting `versionId` would break (#1705 PR 3), read BEFORE promoting:
    * the caller's own tenant's apps by name, any other tenant's only as a count. The same listing
-   * a refused promote carries, so `substrat promote --review-only` can show the whole review.
+   * a refused promote carries, so `substrat promote --review-only` can show the whole review. Also
+   * names the workspaces a renamed entitlement would strand.
    */
-  promotionImpact(slug: string, channel: string, versionId: string): Promise<ExportBreaks> {
+  promotionImpact(slug: string, channel: string, versionId: string): Promise<PromotionImpact> {
     return this.read(`/verticals/${seg(slug)}/channels/${seg(channel)}/promote-impact?versionId=${seg(versionId)}`);
   }
 
@@ -299,6 +304,11 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
     return this.read(`${this.scopePath(tenantId, scopeId)}/health`);
   }
 
+  /** Asks the app too, within a short deadline; an app that cannot say is `known: false`. */
+  getScopeMigrationStatus(tenantId: string, scopeId: string): Promise<ScopeMigrationStatus> {
+    return this.read(`${this.scopePath(tenantId, scopeId)}/migration-status`);
+  }
+
   exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {
     return this.read(`${this.scopePath(tenantId, scopeId)}/export${full ? '?full=true' : ''}`);
   }
@@ -322,6 +332,16 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   bindScopeVersion(tenantId: string, scopeId: string, body: BindScopeVersionBody): Promise<BoundScopeVersion> {
     const path = `${this.scopePath(tenantId, scopeId)}/version`;
     return this.read(path, this.write('POST', body));
+  }
+
+  /** #4599: install an app the workspace owns, as the signed-in person. Refused, before anything is made, for a choice it was not given. */
+  installApp(tenantId: string, body: AppInstallRequest): Promise<AppInstallAnswer> {
+    return this.read(`/tenants/${encodeURIComponent(tenantId)}/installs`, this.write('POST', body));
+  }
+
+  /** #4599: move an install to its app's current prod version. Refused with the export-break listing when it needs an acknowledgement. */
+  updateInstall(tenantId: string, scopeId: string, body: AppUpdateRequest): Promise<AppUpdateAnswer> {
+    return this.read(`/tenants/${encodeURIComponent(tenantId)}/installs/${encodeURIComponent(scopeId)}/update`, this.write('POST', body));
   }
 
   rebindScopeVertical(tenantId: string, scopeId: string, body: RebindScopeBody): Promise<RebindVerticalResult> {

@@ -18,7 +18,8 @@ import { hasTokenPrefix, openToken, signToken } from './token-codec.js';
  * Minted by the plane only when the app has just answered that the login may build there (the
  * admission `studioBuilderAnswerFor` writes), and it EXPIRES: a refused or withdrawn answer stops a
  * push within the answer's own lifetime, `STUDIO_BUILDER_ANSWER_TTL_MS`. The expiry is judged when
- * a request starts, so a build that outlasts it still publishes.
+ * a request starts. A build may outlast it, so the app is asked about the login again just before the
+ * release is published (`stillMayBuild`), which is why the claim carries the verified address as well.
  *
  * Its prefix is inside the signed input (`token-codec.ts`), so no other kind of token signed with
  * the same key is accepted as this one, or the reverse. The claim names no actor:
@@ -33,6 +34,7 @@ interface ScopeBuilderClaim {
   scopeId: string;
   issuer: string;
   sub: string;
+  verifiedEmail: string | null;
   /** Epoch milliseconds after which the token is refused. */
   exp: number;
 }
@@ -43,6 +45,7 @@ export interface ScopeBuilderGrant {
   scopeId: ScopeId;
   issuer: string;
   sub: string;
+  verifiedEmail: string | null;
 }
 
 /** Mint a scope-builder token valid for `ttlMs` from `now`. */
@@ -60,12 +63,14 @@ export async function verifyScopeBuilderToken(secret: string, token: string, now
     if (claim.v !== 1 || typeof claim.exp !== 'number' || now >= claim.exp) return null;
     if (typeof claim.tenantSlug !== 'string' || !claim.tenantSlug) return null;
     if (typeof claim.issuer !== 'string' || !claim.issuer || typeof claim.sub !== 'string' || !claim.sub) return null;
+    if (claim.verifiedEmail !== null && (typeof claim.verifiedEmail !== 'string' || !claim.verifiedEmail)) return null;
     return {
       tenantId: tenantIdSchema.parse(claim.tenantId),
       tenantSlug: claim.tenantSlug,
       scopeId: scopeIdSchema.parse(claim.scopeId),
       issuer: claim.issuer,
       sub: claim.sub,
+      verifiedEmail: claim.verifiedEmail,
     };
   } catch {
     return null;
@@ -87,7 +92,7 @@ export function scopeBuilderTokenAuth(secret: string, actor: PlatformActorId, no
       actor,
       tenantId: grant.tenantId,
       tenantSlug: grant.tenantSlug,
-      scope: { scopeId: grant.scopeId, issuer: grant.issuer, sub: grant.sub },
+      scope: { scopeId: grant.scopeId, issuer: grant.issuer, sub: grant.sub, verifiedEmail: grant.verifiedEmail },
     };
   };
 }

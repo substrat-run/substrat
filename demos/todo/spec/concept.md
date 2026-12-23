@@ -305,3 +305,28 @@ _No lifecycle is declared: nothing here moves through stages._
   checks nothing by declaration (the newcomer holds no role yet; the verified address is the
   authority, and the answer names nothing but that). A stranger's refusal writes no row. No key or
   role added.
+- 2026-12-12: Todo's `peers` names Notes by name only (D-89). Notes was allowed `todo/resolve-person`,
+  `todo/person-profile` and `todo/vouch-access` there; the person contract and `@todo/lists@1`, which
+  Todo already offers, serve the same three, so an install of Notes bound to this Todo for them keeps
+  everything it had, and one not bound is refused. The entry stays with no operation and no key, so a
+  Notes pushed pinned to its tenant is still read as `notes`, the name its bindings and any switch-off
+  are recorded under; it goes once the platform names a bound install by its binding (#4631). No key,
+  role or offer changed.
+- 2026-12-12: Todo's delegation to Notes names `@todo/lists@1` instead of Notes (D-89). An install bound
+  to this Todo for that contract may still read a list or an item as the person signed in to it, with
+  `list:contribute` alone, on a peer call; an install not bound for it may not. Todo now grants no app
+  anything by name, in its `peers` or its `delegations`. PERMISSIONS.md's Delegations row names the
+  contract. No key, role or offer changed.
+- 2026-12-16: Todo's `peers` no longer names Notes (D-89). The platform now reads a bound install under
+  the name its binding recorded (#4631), so the name-only entry had nothing left to keep. An install of
+  Notes bound to this Todo for the person contract and `@todo/lists@1` is admitted by that binding
+  alone, under the name it was bound under, and its switch-off is recorded under the same name; one not
+  bound is refused. Todo's `peers` is empty. No key, role or offer changed.
+- 2026-12-17: An install bound to this Todo whose use of the person contract acts as the person may
+  read here for the person signed in to it, with the keys Todo's offer holds and within what that
+  person holds here, writing only when one owner holds both apps (D-89, row 14 step 3-2; D-96). PERMISSIONS.md's Offers section says so in
+  three lines; the offer's keys are the ones it already listed. No key, role or offer changed.
+- 2026-12-21: Todo uses the Notes plugin's `@notes/notepad@1` as the person signed in here (D-89 part C),
+  optionally, since Todo runs with no Notes installed. The plugin routes (`src/notes-plugin-routes.ts`)
+  already call Notes as the person; the use says so, and a binding for it gives this app none of Notes'
+  keys as itself. PERMISSIONS.md lists the use. No key, role or offer of Todo's changed.

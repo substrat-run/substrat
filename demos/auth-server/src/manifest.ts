@@ -29,18 +29,18 @@ export const AUTH_SERVER_ENV: EnvVarSpec[] = [
   {
     key: 'ADMIN_EMAIL',
     label: 'Admin email',
-    description: 'Bootstrap administrator address. With ADMIN_PASSWORD, the first admin is seeded on init — no setup-screen race. Leave both blank to bootstrap via the setup screen instead.',
+    description: 'The installer sets the first administrator email and password together at install or later under Settings → Environment.',
     placeholder: 'admin@example.com',
-    required: false,
+    required: true,
     secret: false,
     group: 'Bootstrap',
   },
   {
     key: 'ADMIN_PASSWORD',
     label: 'Admin password',
-    description: 'Bootstrap administrator password (at least 8 characters). Delivered as a secret; change it after first sign-in.',
-    placeholder: 'at least 8 characters',
-    required: false,
+    description: 'Bootstrap administrator password (8–128 characters). Delivered as a secret; change it after first sign-in.',
+    placeholder: '8–128 characters',
+    required: true,
     secret: true,
     group: 'Bootstrap',
   },
@@ -190,7 +190,8 @@ export const AUTH_SERVER_ENV: EnvVarSpec[] = [
  * (RFC 7591), so an installing app that `requires: ['oidc-issuer']` can be bound to an
  * instance of it — issuer resolved from the instance's hostname, client minted by dynamic
  * registration — instead of hand-copied OIDC_* env (#427). MIRRORED in `package.json`
- * `substrat.provides` (what `substrat push` carries); the drift test guards the pair.
+ * `substrat.offers` as `@substrat/oidc-issuer@1`, which `substrat push` folds into `provides`
+ * (D-89); the drift test guards the pair.
  */
 export const AUTH_SERVER_PROVIDES = ['oidc-issuer'];
 

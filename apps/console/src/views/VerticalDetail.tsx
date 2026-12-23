@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, credentialsTheAppSees, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, connectorNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -472,8 +472,9 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // diff against, so nothing to acknowledge.
   const target = promote ? versionById(promote.versionId) : undefined;
   const current = promote ? channelVersion(promote.channel) : undefined;
-  const permChanged = !!(current && target && current.permissionDigest !== target.permissionDigest);
-  const migChanged = !!(current && target && current.migrationDigest !== target.migrationDigest);
+  const { permissionChange: permChanged, migrationChange: migChanged } = target
+    ? promotionNeeds(current, target)
+    : { permissionChange: false, migrationChange: false };
   const breaks = exportBreakAckNeeded(impact);
   // #1677: the diffs the digests only hint at. A changed digest needs the review binding.
   const [review, setReview] = useState<ReviewState>({ kind: 'loading' });
@@ -562,13 +563,18 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         const a = effectiveAdmission(v);
         return (
           <span
-            title={a === 'auto-admitted' ? (v.admissionNote ?? undefined) : undefined}
+            title={a === 'auto-admitted' || a === 'platform-built' ? (v.admissionNote ?? undefined) : undefined}
             style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}
           >
             <Badge status={admissionTone(a)}>{admissionLabel(a)}</Badge>
             {a === 'auto-admitted' && (
               <span style={{ color: 'var(--text-placeholder)', fontSize: 12 }}>
                 needs a vouch to list
+              </span>
+            )}
+            {a === 'platform-built' && (
+              <span style={{ color: 'var(--text-placeholder)', fontSize: 12 }}>
+                built from source, not reviewed
               </span>
             )}
           </span>
@@ -1284,7 +1290,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                       The SQL is shown only to the owner of both apps.
                     </span>
                   ) : (
-                    <MigrationDiffView review={migrationReviewOf(review.migrations)} />
+                    <MigrationDiffView review={migrationReviewOf(review.migrations, review.classes)} />
                   )}
                 </div>
               ))}
@@ -1480,6 +1486,7 @@ export function PermissionDiffView({ review }: { review: PermissionReview }) {
     ...diff.offerChanges.map((c) => `! ${offerNote(c)}`),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '−' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
+    ...diff.connectorChanges.map((c) => `! ${connectorNote(c)}`),
     ...unitemised.map((f) => `~ ${f} (not itemised)`),
   ];
   return (
@@ -1637,6 +1644,11 @@ export function InstallReviewView({ review }: { review: InstallReview }) {
                   <div key={c.provider} style={{ marginLeft: 12 }}>
                     <Tag mono>{reviewLine(c.provider)}</Tag> {reviewLine(c.label)}
                     {c.grants.length > 0 && <> — grants {tags(c.grants)}</>}
+                    {typedHostFieldOf(c) && (
+                      <div style={{ marginLeft: 12 }}>
+                        <Badge status="warning">any address</Badge> This connector {REACHES_TYPED_HOST_NOTE}: no host above names it.
+                      </div>
+                    )}
                     {credentialsTheAppSees(c).map((f) => (
                       <div key={f.key} style={{ marginLeft: 12 }}>
                         This app sees this credential: {reviewLine(f.label)}
@@ -1691,13 +1703,22 @@ function DeclarationLines({ entry }: { entry: MigrationEntry }) {
   );
 }
 
+/** The classes come first: they are the part no SQL shows, and the part that cannot be taken back. */
 export function MigrationDiffView({ review }: { review: MigrationReview }) {
+  const classes = review.classes.map((n) => (
+    <span key={n.text}>
+      {n.kind !== 'note' && <Tag>{n.kind === 'added' ? 'class added' : 'class removed'}</Tag>} {n.text}
+    </span>
+  ));
   if (review.kind === 'unavailable') {
     return (
-      <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-        The migration SQL is not available for this version, so it cannot be shown. That is not “no migrations”: the
-        digests differ.
-      </span>
+      <div style={diffBox}>
+        {classes}
+        <span style={{ color: 'var(--text-secondary)' }}>
+          The migration SQL is not available for this version, so it cannot be shown. That is not “no migrations”: the
+          digests differ.
+        </span>
+      </div>
     );
   }
   const { diff, scopeTypes } = review;
@@ -1716,6 +1737,7 @@ export function MigrationDiffView({ review }: { review: MigrationReview }) {
       <span style={{ color: 'var(--text-secondary)' }}>
         Migrations{diff.baseline === 'version' ? '' : ' (every one — nothing to compare against)'}
       </span>
+      {classes}
       {entries.length === 0 && (
         <span style={{ color: 'var(--text-tertiary)' }}>No migration is new or edited.</span>
       )}

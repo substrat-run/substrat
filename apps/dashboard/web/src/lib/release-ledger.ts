@@ -1,6 +1,7 @@
-import { reviewLine, type EmittedModel, type MigrationDiff } from '@substrat-run/contracts';
+import { reviewLine, storeClassNotes, type EmittedModel, type MigrationDiff } from '@substrat-run/contracts';
+import type { PromoteReviewWire } from './promote-review';
 import type { AppDeployments, ChannelHistoryEntry, DeploymentVersion, ReleaseRow } from './api';
-import { delegationNote, grantShapeHolderNotes, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
+import { connectorNote, delegationNote, grantShapeHolderNotes, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
 
 /**
  * The Deployments tab's derivations (#1767): the running → available comparison as
@@ -56,6 +57,9 @@ export function permissionDiffItems(diff: RegistryDiff, from: RegistryLike, to: 
   }
   for (const c of diff.offerChanges) {
     items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `offer ${c.contract}`, note: offerNote(c) });
+  }
+  for (const c of diff.connectorChanges) {
+    items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `connector ${c.provider}`, note: connectorNote(c) });
   }
   return items;
 }
@@ -134,6 +138,26 @@ export function migrationDiffItems(m: MigrationDiff): DiffItem[] {
           ? `${reviewLine(e.moduleId)} · declarations edited after it shipped${discardsNote(e)}`
           : `${reviewLine(e.moduleId)} · edited after it shipped; will not re-run where applied${discardsNote(e)}`,
     })),
+  ];
+}
+
+/**
+ * The Schema column of a comparison with prod: the Durable Object classes added or removed, then the
+ * SQL. Null when nothing serves yet, so there is nothing to compare. A part that cannot be read is a
+ * row that says so, never an empty column, which the card prints as "No change."
+ */
+export function promoteSchemaItems(r: Pick<PromoteReviewWire, 'serving' | 'migrations' | 'classes' | 'needs'>): DiffItem[] | null {
+  if (r.serving === null) return null;
+  const notes = storeClassNotes(r.classes, r.migrations?.total === 0 && r.needs?.migrationChange === true);
+  return [
+    ...notes.map((n, i): DiffItem => ({
+      kind: n.kind === 'note' ? 'changed' : n.kind,
+      name: n.className === null ? (i === 0 ? 'storage' : `storage ${i + 1}`) : `class ${n.className}`,
+      note: n.text,
+    })),
+    ...(r.migrations
+      ? migrationDiffItems(r.migrations)
+      : [{ kind: 'changed', name: 'migrations', note: 'not known: this version’s manifest carries no migrations to compare' } as const]),
   ];
 }
 

@@ -85,9 +85,11 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import {
   PEER_CLIENT_OPERATION,
+  SIGN_IN_UNAVAILABLE_DETAIL,
   entityRef,
   errorCodeOf,
   isStoreProofShape,
+  offerDelegations,
   peerClientAnswer,
   principalId,
   scopeId,
@@ -108,9 +110,12 @@ import {
   type PrincipalId,
   type ScopeId,
   type TenantId,
+  type CarriedServiceAccounts,
+  type CarryServiceAccountsBody,
 } from '@substrat-run/contracts';
 import {
   globalFetch,
+  copyServicePrincipal,
   personaPrincipal,
   samePeerVertical,
   seatWorldWith,
@@ -274,6 +279,18 @@ export interface WorkerDoorDeps<E extends object> {
    * refused. Not with `people`.
    */
   delegations?: DoorPeople['delegations'];
+  /**
+   * D-89 (row 14 step 3-2): this vertical's `offers`, every registered module's: `MODULES.flatMap((m) =>
+   * m.manifest.offers ?? [])`. An install a tenant bound here for one of the contracts may act for the
+   * person signed in to it with the keys the offer opens, on the `peer` channel, as a `delegations`
+   * entry naming the contract would let it (`offerDelegations`); a declared one for the same contract
+   * stands instead. The scope host counts the keys only for an install it finds bound, and the team's
+   * auth-server exchanges a person's token only for one whose use of the contract is as the person.
+   * Given alone, it is the only delegation this door takes. With `people` (D-89 part C), the master is the
+   * one caller a dependent takes a person's call from, and its install bound here for an offered contract
+   * may act with that contract's keys beside the ones `people.delegations` names for it.
+   */
+  offers?: readonly { readonly contract: string; readonly permissions: readonly string[] }[];
   /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so `peerAs`
    * can call another app as the signed-in person. Sign-in then also asks for `offline_access`.
@@ -507,7 +524,7 @@ export interface DoorPeople {
    * registered manifests. An entry of the person's own keys (`'own'`, #3360) caps nothing here: the
    * peer door has no per-tool gate, so they never reach it, as the issuer refuses a peer exchange for them.
    */
-  delegations: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
+  delegations: readonly { actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
 }
 
 /**
@@ -515,10 +532,27 @@ export interface DoorPeople {
  * names it there (absent `channels` is `mcp` alone, as for a delivered grant).
  */
 function peerDelegationCeiling(delegations: DoorPeople['delegations'], actor: string): ReadonlySet<string> | null {
+  // An entry naming a contract (D-89, row 14) names no app, so it is never this one's by name.
   const entries = delegations.filter(
     (d): d is typeof d & { permissions: readonly string[] } => d.actor === actor && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
   );
   return entries.length === 0 ? null : new Set(entries.flatMap((d) => d.permissions));
+}
+
+/**
+ * D-89 (row 14): the keys each contract this vertical delegates through may carry on the `peer`
+ * channel, one entry per contract. Whichever install a tenant bound here for it may act with them;
+ * the scope host is what checks the binding.
+ */
+function contractDelegations(delegations: DoorPeople['delegations']): { contract: string; keys: ReadonlySet<string> }[] {
+  const out = new Map<string, Set<string>>();
+  for (const d of delegations) {
+    if (d.contract === undefined || d.permissions === 'own' || !(d.channels ?? []).includes('peer')) continue;
+    const keys = out.get(d.contract) ?? new Set<string>();
+    for (const k of d.permissions) keys.add(k);
+    out.set(d.contract, keys);
+  }
+  return [...out].map(([contract, keys]) => ({ contract, keys }));
 }
 
 /** The scope-local verbs a dependent seats and unseats a person's roles with (#3161). */
@@ -566,6 +600,8 @@ export interface PersonaSeatHost {
    * without it predates the question, and every service role is seated as before.
    */
   scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
+  /** #4322: seat a role in a copy, leaving a revoked seat revoked; refused where the scope is not one. */
+  seatCopyScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<void>;
 }
 
 /**
@@ -583,6 +619,7 @@ type DoorHooks<E> = Required<
     | 'onProvision'
     | 'onConfigure'
     | 'onReadPreviewConfig'
+    | 'serviceAccounts'
     | 'onDeleteScope'
     | 'resolveOwner'
     | 'ownerSeat'
@@ -768,8 +805,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   /** Whether sessions keep their refresh token: declared (`refreshTokens`), or for a person's store call. */
   const keepsRefresh = (env: E): boolean => deps.refreshTokens === true || storeCallsPerson(env);
 
-  /** `delegation` admits a delegated token on the `peer` channel only: the dependent's call door. */
-  const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] }): Promise<InstanceAuth> => {
+  /**
+   * `delegation` admits a delegated token on the `peer` channel only: the dependent's call door.
+   * `headers` are the request's, where its session is what is being asked about.
+   */
+  const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] }, headers?: Headers): Promise<InstanceAuth> => {
     const directory = deps.directory(env, node);
     return instanceAuthFor({
       directory,
@@ -781,6 +821,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(deps.refreshTokens || deps.storeCalls ? { refreshStore: identityRefreshStore(directory) } : {}),
       ...(deps.refreshTokens || !deps.storeCalls || keepsRefresh(env) ? {} : { keepRefreshTokens: false as const }),
       ...(delegation ? { delegation } : {}),
+      ...(headers ? { headers } : {}),
     });
   };
 
@@ -889,17 +930,25 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     return routed;
   };
 
-  /** The provider a configuration selects; a refusal is its HTTP status, not a 500. */
-  const providerOf = (instance: InstanceAuth): AuthProvider => {
+  /**
+   * The provider a configuration selects; a refusal is its HTTP status, not a 500. Its message names
+   * settings and issuers, so it is logged for the operator and the caller reads a neutral one (#3462).
+   */
+  const providerOf = (instance: InstanceAuth, node: DoorNode): AuthProvider => {
     try {
       return instance.provider();
     } catch (err) {
-      if (err instanceof AuthConfigError) throw new HTTPException(err.status, { message: err.message });
-      throw err;
+      if (!(err instanceof AuthConfigError)) throw err;
+      console.error(
+        JSON.stringify({ host: 'door-sign-in-unavailable', tenantId: node.tenantId, scopeId: node.scopeId, status: err.status, message: err.message }),
+      );
+      throw new HTTPException(err.status, { message: SIGN_IN_UNAVAILABLE_DETAIL });
     }
   };
-  const authProvider = async (env: E, req: Request): Promise<AuthProvider> =>
-    providerOf(await wiring(env, deps.nodeFor(req, env)));
+  const authProvider = async (env: E, req: Request): Promise<AuthProvider> => {
+    const node = deps.nodeFor(req, env);
+    return providerOf(await wiring(env, node, undefined, req.headers), node);
+  };
 
   /**
    * The people who have arrived, per isolate. Arriving is safe to repeat, so this only saves the
@@ -934,9 +983,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const routed = deps.nodeFor(req, env);
     const node = await nodeOf(req, env, routed);
     // Sign-in is the routed scope's (`sites`): one login across a tenant's scopes.
-    const instance = await wiring(env, routed);
+    const instance = await wiring(env, routed, undefined, req.headers);
     const place = node.scopeId === routed.scopeId;
-    const subject = await providerOf(instance).resolve(req.headers);
+    const subject = await providerOf(instance, routed).resolve(req.headers);
     const directory = deps.directory(env, node);
     if (people) {
       // A dependent: the master's answer, never the owner seat or an invite.
@@ -1150,13 +1199,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * not say which client it is fails closed, as `unavailable`.
    */
   const delegatedPeer = (master: DoorPeople): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
-    async (env, node, caller, token) => {
+    async (env, node, caller, token, facts) => {
       // A push pinned to the tenant registers `<tenantSlug>/<slug>`: the same master, spelled as
       // `substrat.calls` and the peer door spell it.
       const callerVertical = samePeerVertical(caller.vertical, master.master, caller.tenantSlug ?? null) ? master.master : caller.vertical;
       // This version's own declaration caps the call (#3161), before the token is read.
       const ceiling = peerDelegationCeiling(master.delegations, master.master);
-      if (callerVertical === master.master && ceiling === null) return { admitted: false, reason: 'token-refused' };
+      // D-89 part C: a contract this app offers delegates its keys to the master's install bound here for
+      // it, as `bound`: the scope host counts them only once it finds that install's live marker.
+      const throughContracts = contractDelegations([...master.delegations, ...offerDelegations(master.delegations, deps.offers ?? [])]);
+      if (callerVertical === master.master && ceiling === null && throughContracts.length === 0) return { admitted: false, reason: 'token-refused' };
       let actors: string[] = [];
       if (callerVertical === master.master) {
         const asked = await actorsOf(node, master.master, 'door-master-client-unavailable', { master: master.master }, caller.scope);
@@ -1165,15 +1217,24 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         actors = asked.actors;
       }
       const instance = await wiring(env, node, { actors, channels: ['peer'] });
-      const provider = providerOf(instance);
+      const provider = providerOf(instance, node);
       // D-96: the install that made the call answers who the person is, and its answer is kept for its calls alone.
       const answer = await admitDelegated(peopleDeps(env, node, deps.directory(env, node), master, caller.scope), node.scopeId, { token, callerVertical, install: caller.scope }, {
         master: master.master,
         issuer: issuerOf(instance),
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),
       });
-      // Admitted only from the master, whose entry was found above.
-      return answer.admitted ? { ...answer, scope: answer.scope.filter((k) => ceiling!.has(k)) } : answer;
+      // Admitted only from the master, whose entry or contract was found above.
+      if (!answer.admitted) return answer;
+      const bound = throughContracts
+        .map((c) => ({ contract: c.contract, keys: answer.scope.filter((k) => c.keys.has(k)) }))
+        .filter((c) => c.keys.length > 0);
+      return {
+        ...answer,
+        scope: ceiling === null ? [] : answer.scope.filter((k) => ceiling.has(k)),
+        ...(bound.length > 0 ? { bound } : {}),
+        ...(facts?.boundHost === true || facts?.oneOwner === true ? {} : { readOnly: true as const }),
+      };
     };
 
   /**
@@ -1187,20 +1248,32 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   const delegatedToOwner = (delegations: DoorPeople['delegations']): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
     async (env, node, caller, token, facts) => {
       // The entry's own spelling, for a caller pushed pinned to the tenant, as above.
-      const actor = delegations.find((d) => samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
+      const actor = delegations.find((d) => d.actor !== undefined && samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
       const ceiling = actor === undefined ? null : peerDelegationCeiling(delegations, actor);
-      if (actor === undefined || ceiling === null) return { admitted: false, reason: 'not-delegated' };
-      const asked = await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor });
+      // D-89 (row 14): an entry naming a contract delegates to whichever install a tenant bound here for it.
+      // The door cannot read the bindings; it hands the keys on as `bound`, and the scope host counts them
+      // only once it finds this caller's install bound for that contract (`delegationThroughBindings`).
+      const throughContracts = contractDelegations(delegations);
+      if (ceiling === null && throughContracts.length === 0) return { admitted: false, reason: 'not-delegated' };
+      // The client to verify the token's actor against: the named app's, or, for a contract, the calling install's own.
+      const asked = actor !== undefined
+        ? await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor })
+        : await actorsOf(node, caller.vertical, 'door-caller-client-unavailable', { caller: caller.vertical }, caller.scope);
       if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'caller-conflict' : 'unavailable' };
-      const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }));
+      const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }), node);
       const subject = provider.resolveOnBehalf ? await provider.resolveOnBehalf(token) : null;
       if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
       const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
       if (principal === null) return { admitted: false, reason: 'unknown' };
+      const delegated = subject.delegation.scope;
+      const bound = throughContracts
+        .map((c) => ({ contract: c.contract, keys: delegated.filter((k) => c.keys.has(k)) }))
+        .filter((c) => c.keys.length > 0);
       return {
         admitted: true,
         principal: principalId.parse(principal),
-        scope: subject.delegation.scope.filter((k) => ceiling.has(k)),
+        scope: ceiling === null ? [] : delegated.filter((k) => ceiling.has(k)),
+        ...(bound.length > 0 ? { bound } : {}),
         actor: subject.delegation.actor,
         ...(facts?.oneOwner === true ? {} : { readOnly: true as const }),
       };
@@ -1280,6 +1353,14 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     return out;
   };
 
+  /** The service roles that exist on the scope's type (#2993). */
+  const serviceRolesAt = async (env: E, node: DoorNode, services: DoorServices): Promise<readonly string[]> => {
+    const host = deps.hostFor(env);
+    const has = host.scopeTypeHasRole;
+    if (!has) return services.roles;
+    return (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat();
+  };
+
   /**
    * Mint the service accounts a scope is missing, record them, then give each its role (#3524).
    * Recorded FIRST: the directory and the scope are two stores, and a principal granted with no
@@ -1293,8 +1374,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   const mintServices = async (env: E, node: DoorNode, services: DoorServices): Promise<void> => {
     const host = deps.hostFor(env);
     if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
-    const has = host.scopeTypeHasRole;
-    const roles = has ? (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat() : services.roles;
+    const roles = await serviceRolesAt(env, node, services);
     const existing = (await servicesOf(env, node)) ?? {};
     const missing = roles.filter((role) => !existing[role]);
     const all = { ...existing, ...Object.fromEntries(missing.map((role) => [role, principalId.parse(ulid())])) };
@@ -1302,6 +1382,28 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       await deps.directory(env, node).setScopeConfig(node.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
     }
     for (const role of roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
+  };
+
+  /**
+   * The service accounts of a copy (#4322), whose data holds its source's seats while this version's
+   * directory starts empty: the source's record, so the copy acts as the principals its data names.
+   * Only a role the source has no account for is minted, as a promote's reconcile would, derived so
+   * every push of the copy finds the same one. A seat the source revoked stays revoked. A source that
+   * could not say which it has (`accounts` null) gives the copy nothing new: a principal minted beside
+   * one it does have could hold a role that one lost.
+   */
+  const carryServices = async (env: E, body: CarryServiceAccountsBody, services: DoorServices): Promise<CarriedServiceAccounts> => {
+    const host = deps.hostFor(env);
+    if (!host.seatCopyScopeRole) throw substratError('unavailable', 'this scope host cannot seat a copy\'s service account — redeploy it');
+    const roles = await serviceRolesAt(env, body, services);
+    const existing = (await servicesOf(env, body)) ?? {};
+    const all: Record<string, PrincipalId> = { ...body.accounts, ...existing };
+    if (body.accounts) for (const role of roles) all[role] ??= await copyServicePrincipal(body.scopeId, role);
+    if (Object.keys(all).some((role) => !existing[role])) {
+      await deps.directory(env, body).setScopeConfig(body.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
+    }
+    for (const role of roles) if (all[role]) await host.seatCopyScopeRole(body.scopeId, all[role], role);
+    return { missing: roles.filter((role) => !all[role]) };
   };
 
   /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */
@@ -1524,6 +1626,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       },
       onConfigure: (env, b) => deps.directory(env, b).setScopeConfig(b.scopeId, b.entries),
       onReadPreviewConfig: (env, b) => deps.directory(env, b).getScopeConfig(b.scopeId),
+      serviceAccounts: {
+        read: async (env, node) => (await servicesOf(env, node)) ?? {},
+        carry: async (env, body) => (deps.services ? carryServices(env, body, deps.services) : { missing: [] }),
+      },
       onDeleteScope: async (env, scopeId, tenantId) => {
         if (tenantId) await deps.directory(env, { tenantId, scopeId }).deleteScopeConfig(scopeId);
       },
@@ -1549,8 +1655,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
       ...(people
         ? { delegatedPeer: delegatedPeer(people) }
-        : deps.delegations
-          ? { delegatedPeer: delegatedToOwner(deps.delegations) }
+        : deps.delegations || deps.offers
+          ? { delegatedPeer: delegatedToOwner([...(deps.delegations ?? []), ...offerDelegations(deps.delegations ?? [], deps.offers ?? [])]) }
           : {}),
       // K-67: the logins a person signs in with here, which an erasure turns into their store actors.
       loginsOf: (env: E, node: DoorNode, principal: PrincipalId, limit: number) =>

@@ -42,6 +42,38 @@ tracking: ["#3325", "#3326", "#1343"]
 >   behind `LOGIN_TEAMS_FROM_KV`, off, with the team it lands in confirmed by that tenant's own reads
 >   (`apps/dashboard/src/account.ts`), and a namespace of the dashboard's own directory bound to it
 >   (`substrat-dashboard-routes`, inert until that switch).
+>
+> **Owner's answers, 2026-12-17, on retiring the dashboard's `ControlPlaneDO`
+> ([#1343](https://github.com/substrat-run/substrat/issues/1343)).** The plan is
+> [briefs/dashboard-control-plane-retirement.md](../briefs/dashboard-control-plane-retirement.md).
+>
+> 1. The dashboard reaches the tenant objects through the shared directory now, since a tenant object has
+>    one writer, and points at the object after step 3f.
+>
+> 2. The dashboard's roles, tuples and entitlements stay owned by the dashboard scope. They never become
+>    tenant-wide rows.
+>
+> 3. The new cross-script Durable Object binding stays out of wrangler config until the owner says go.
+>
+> 4. A GitHub connection stays with the dashboard scope, sealed under the dashboard's own key, and never
+>    enters the shared directory or the tenant's object. This replaces an earlier answer of the same day, to
+>    re-seal it under the control plane's key during the copy, which could not be built
+>    ([#4765](https://github.com/substrat-run/substrat/pull/4765)).
+>
+> 5. The work is code behind switches that are off, plus docs. Every run, flip and binding is the owner's
+>    step.
+>
+> 6. The dashboard's later permission writes are made in the dashboard scope itself, by a scope-level
+>    membership executor. Its shape is a decision record proposed before any code
+>    ([#4765](https://github.com/substrat-run/substrat/pull/4765)).
+>
+> **Owner's answer, 2026-12-21: the installations are indexed per app, and history is read from the lake.**
+> What a walk over one app's installs needs (a promote's reconcile, a notice to every install) is read from an
+> index kept for that app, never found by looking across tenants. What was installed and when is history, and
+> it is read from the lake, not kept in the directory. This is in step with the cross-tenant reads of the
+> decision of 2026-12-10, which have no database of their own. Not built; what is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
+
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and
@@ -112,8 +144,9 @@ staff, which is what D1 is good at.
 - Whether the due index (K-69, no scheduled walk over tenants) lives in the registry or in the D1 index.
 - How long a tenant's reads stay on its object with the old directory dual-written as the fallback,
   before writes cut over (rfc §12, step 3e).
-- Whether #1343's dashboard directory is moved straight into the tenant objects (recommended) or
-  first into today's shared directory as its brief planned.
+- ~~Whether #1343's dashboard directory is moved straight into the tenant objects or first into
+  today's shared directory~~ — decided 2026-12-17: through the shared directory now, and at the
+  tenant object after 3f.
 
 ## Not built
 

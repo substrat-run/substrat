@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { deadLetterView, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
   mintTenantToken,
@@ -98,6 +98,14 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("shows a mail's addresses and never its text, even to the tenant's own credential", () => {
+    const body = JSON.stringify({ id: '1', kind: 'send-email', payload: JSON.stringify({ to: 'ada@example.com', text: 's3cr3t' }) });
+    const mail = { ...entry, kind: 'intent', type: 'send-email', body };
+    const [seen] = deadLetterView({ entries: [mail] }, true).entries;
+    expect(seen!.body).toContain('ada@example.com');
+    expect(seen!.body).not.toContain('s3cr3t');
   });
 
   it("gives the tenant's own credential content, and staff none even when the deployment sent it", async () => {
@@ -197,20 +205,5 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     } finally {
       broker = true;
     }
-  });
-});
-
-describe('VerticalClient.deliveryComparison for a named environment (#3639)', () => {
-  const answering = (body: unknown) =>
-    new VerticalClient({ fetch: (async () => Response.json(body)) as unknown as typeof fetch, platformSecret: 'secret' });
-  const T = tenantId.parse(ulid());
-
-  it("refuses an answer that does not say it is the environment's, and takes production's as before", async () => {
-    // A deployment from before #3639 ignores `environment` and answers production's comparison.
-    await expect(answering({ tenantId: T, app: 'shop' }).deliveryComparison(T, undefined, 'staging')).rejects.toMatchObject({ status: 501 });
-    expect(await answering({ tenantId: T, app: 'shop', environment: 'staging' }).deliveryComparison(T, undefined, 'staging')).toMatchObject({
-      environment: 'staging',
-    });
-    expect(await answering({ tenantId: T, app: 'shop' }).deliveryComparison(T)).toEqual({ tenantId: T, app: 'shop' });
   });
 });

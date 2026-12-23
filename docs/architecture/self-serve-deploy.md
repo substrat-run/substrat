@@ -346,6 +346,11 @@ direct third-party egress* is the correct default: connectors run platform-side
 relay (`emailSender` grant), and cross-app calls ride the router. Most apps need
 to declare nothing.
 
+**One exception is decided.** A connection of an app's own connector may reach the address its customer
+typed in, for its own calls only
+([D-98](../decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md);
+what is built is in [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors)).
+
 **The enforcement path.** The router's directory read (`readHostname`) joins the declared
 list of **the version whose code the dispatch runs** — the registry's serving version when
 the stable serving script wins, the scope's bound version on the per-version fallback (the
@@ -377,6 +382,22 @@ tenant hostnames — it would answer 404 for the control plane's own. Being allo
 reachability, not authorization: the relay authenticates its own callers and checks the
 `emailSender` grant exactly as before. With `PLATFORM_CP_URL` unset there is no exemption,
 so a missing var can never silently widen a policy.
+
+**The address a connection's customer typed in (#4846).** A connector call's dispatch may carry one
+more host, `connectionHost`, beside the version's list: the address the customer of that one
+connection typed in. The router takes it from the control plane's target and refuses a call whose
+credential does not name it. The egress worker admits that exact host over https on port 443, refuses
+an IP address, a private name and every domain of the platform, and meters it as `connection`. It
+belongs to the one dispatch, so no other call and no request the app serves has it. A redirect is
+judged as a new request.
+
+The control plane names the host in the target only while the running version declares the field and the
+address in the credential that call carries is the one a person typed in on the dashboard or the
+platform's own form (`vc:host` in the connection's state). It does so only where
+`CONNECTION_TYPED_HOSTS=on`, which production's configuration sets and TEST's does not. A router older than
+the field refuses a call that carries it, and a release deploys the control plane before the router. So
+it is turned on only once the router and the egress worker that take the field are live, and off again before
+either is rolled back past it.
 
 **Legacy is unenforced, never broken — and never invisible.** A version pushed by a
 pre-#303 CLI has no `outbound` field, resolves `hosts: null`, and passes through

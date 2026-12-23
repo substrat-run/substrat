@@ -9,7 +9,9 @@ import {
 } from '@substrat-run/contracts';
 import { isConnectorRefusal, settleConnectionUse, type FetchLike } from '@substrat-run/kernel';
 import { bindingKey } from './binding.js';
+import { walkKey } from './walk.js';
 import {
+  passClock,
   planimaBindingFromCall,
   planimaBindingOptions,
   probePlanimaConnection,
@@ -20,6 +22,7 @@ import {
   type PlanimaPlanPage,
   type PlanimaReadOptions,
   type PlanimaSyncResult,
+  type PlanimaUnfinishedRead,
 } from './index.js';
 
 /**
@@ -31,15 +34,15 @@ import {
  * through and, in a test, the clocks.
  *
  * A `sweep-connection` answers the role's result (per changed scope, the pages and the cursor write
- * that follows them; `more: false`) with Planima's own `report` beside it: what each scope read, which
+ * that follows them; `more` while a plan is still to be read or landed) with Planima's own `report` beside it: what each scope read, which
  * plans were unchanged, which scopes failed to read. That is the in-process answer, up to 100 bindings
  * a call, with no cap on landings.
  *
  * Over a hop (`hop: true`, the connector's own script, `PLANIMA_SCRIPT_ROLES`) the answer is the wire's,
  * which is strict and has no place for one scope's failure beside another's landings, so a call carries
- * ONE binding: a read that fails is the call's own failure, its status and origin kept, and an answer
- * stays under the wire's cap on landings (500 pages of up to 500 actions; a plan past it fails its call,
- * named). Planima meters per token, so the pass's rate window travels between calls as connection state
+ * ONE binding: a read that fails is the call's own failure, its status and origin kept (and what that
+ * call read is read again), and an answer stays under the wire's cap on landings (500 pages of up to 500
+ * actions; a plan past it lands over several calls, one to a pass). Planima meters per token, so the pass's rate window travels between calls as connection state
  * (`PLANIMA_RATE_WINDOW_KEY`), carried in and written back by each call that ran.
  *
  * Planima has no dispatch (it never writes to the provider) and no bind hook.
@@ -85,22 +88,23 @@ export function planimaCallConfig(options: { apiBase?: string }): Record<string,
 
 /**
  * What a `sweep-connection` call answers (#3376's result, #3377): per scope whose plan changed, the
- * pages its binding's operation lands in order and the cursor write that applies once every one of
- * them landed; `more` is always false, since one call reads every binding's whole plan. `report` is
- * Planima's own, for the sweep's record: what each changed scope read (`changed`), the plans that were
- * unchanged, and the scopes whose read failed or whose binding did not read as Planima's.
+ * pages its binding's operation lands in order and the state write that applies once every one of
+ * them landed (its cursor, or how far a plan too large for one pass has come); `more` is true while a
+ * plan is still to be read or landed. `report` is Planima's own, for the sweep's record: what each scope
+ * whose whole plan landed read (`changed`), the plans that were unchanged, those the pass ended in
+ * (`unfinished`), and the scopes whose read failed or whose binding did not read as Planima's.
  */
 export interface PlanimaConnectionSweepResult {
   scopes: { scopeId: string; land: PlanimaPlanPage[]; state: { key: string; value: unknown }[] }[];
-  more: false;
-  report: { changed: PlanimaSyncResult[]; unchanged: PlanimaSyncResult[]; failed: { scopeId: string; error: string }[] };
+  more: boolean;
+  report: { changed: PlanimaSyncResult[]; unchanged: PlanimaSyncResult[]; unfinished: PlanimaUnfinishedRead[]; failed: { scopeId: string; error: string }[] };
 }
 
 export interface PlanimaCallDeps {
   /** The fetch the provider is called through. Each call is collected as a use in the answer. */
   fetch: FetchLike;
-  /** Tests only: the clocks a sweep's reads date and throttle by. Never the provider host, which the call carries. */
-  clocks?: Pick<PlanimaReadOptions, 'now' | 'sleep'>;
+  /** Tests only: the clocks a sweep's reads date and throttle by, and its share of a pass. Never the provider host, which the call carries. */
+  clocks?: Pick<PlanimaReadOptions, 'now' | 'sleep' | 'passMs'>;
   /**
    * The call crossed a hop (the connector's script): a `sweep-connection` answers the wire's strict
    * result, for the one binding it carries, and its rate window as a state write. Absent in process.
@@ -163,9 +167,10 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
       return { status: 200, body: { ok: true, result, state: [{ key: PLANIMA_RATE_WINDOW_KEY, value: window }], uses } };
     }
     if (req.role === 'sweep-connection') {
-      const result = await sweepConnectionCall(req, fetch, { ...deps.clocks, ...options });
-      // Every write is a scope's cursor, applied only once that scope landed: the answer writes none itself.
-      return { status: 200, body: { ok: true, result, state: [], uses } };
+      const { result, attempted } = await sweepConnectionCall(req, fetch, { ...deps.clocks, ...options });
+      // A scope's cursor and progress are its own writes, applied only once it landed. The answer itself
+      // writes whose turn it was, which holds whether or not the landing does.
+      return { status: 200, body: { ok: true, result, state: Object.entries(attempted).map(([key, value]) => ({ key, value })), uses } };
     }
     const result =
       req.role === 'probe-candidate'
@@ -194,7 +199,7 @@ async function sweepConnectionCall(
   req: Extract<ConnectorScriptCallRequest, { role: 'sweep-connection' }>,
   fetch: FetchLike,
   options: PlanimaReadOptions,
-): Promise<PlanimaConnectionSweepResult> {
+): Promise<{ result: PlanimaConnectionSweepResult; attempted: Record<string, unknown> }> {
   const rows = new Map(req.state.map((e) => [e.key, e.value]));
   const bindings: PlanimaBinding[] = [];
   const unread: { scopeId: string; error: string }[] = [];
@@ -207,11 +212,14 @@ async function sweepConnectionCall(
     }
     bindings.push(planimaBindingFromCall(req.connection, b, parsed.data, rows.get(bindingKey(b.scopeId))));
   }
-  const swept = await sweepPlanimaConnection({ connection: req.connection, secret: req.connection.secret, fetch, bindings }, options);
+  const swept = await sweepPlanimaConnection({ connection: req.connection, secret: req.connection.secret, fetch, bindings, walks: new Map(bindings.map((b) => [b.scopeId, rows.get(walkKey(b.scopeId))])) }, options);
   return {
-    scopes: swept.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: Object.entries(s.state).map(([key, value]) => ({ key, value })) })),
-    more: false,
-    report: { changed: swept.scopes.map((s) => s.sync), unchanged: swept.unchanged, failed: [...unread, ...swept.failed] },
+    result: {
+      scopes: swept.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: Object.entries(s.state).map(([key, value]) => ({ key, value })) })),
+      more: swept.more,
+      report: { changed: swept.scopes.map((s) => s.sync).filter((s) => s.changed), unchanged: swept.unchanged, unfinished: swept.unfinished, failed: [...unread, ...swept.failed] },
+    },
+    attempted: swept.attempted,
   };
 }
 
@@ -231,7 +239,7 @@ async function sweepOneOverHop(
   req: Extract<ConnectorScriptCallRequest, { role: 'sweep-connection' }>,
   fetch: FetchLike,
   options: PlanimaReadOptions,
-): Promise<{ result: { scopes: { scopeId: string; land: PlanimaPlanPage[]; state: { key: string; value: unknown }[] }[]; more: false }; window: number[] }> {
+): Promise<{ result: { scopes: { scopeId: string; land: PlanimaPlanPage[]; state: { key: string; value: unknown }[] }[]; more: boolean }; window: number[] }> {
   const b = req.bindings[0]!;
   const parsed = planimaBindingOptions.safeParse(b.options);
   if (!parsed.success) {
@@ -241,23 +249,30 @@ async function sweepOneOverHop(
   const rows = new Map(req.state.map((e) => [e.key, e.value]));
   const binding = planimaBindingFromCall(req.connection, b, parsed.data, rows.get(bindingKey(b.scopeId)));
   const rateWindow = carriedWindow(req);
-  const read = await readPlanimaScope({ connection: req.connection, secret: req.connection.secret, fetch }, binding, { ...options, rateWindow });
+  const read = await readPlanimaScope({ connection: req.connection, secret: req.connection.secret, fetch }, binding, {
+    ...options,
+    rateWindow,
+    pass: { row: rows.get(walkKey(b.scopeId)), spent: passClock(options), maxPages: CONNECTOR_CONNECTION_SWEEP_MAX_LANDS },
+  });
+  if (read.error !== undefined) throw read.error;
   if (read.land.length > CONNECTOR_CONNECTION_SWEEP_MAX_LANDS) {
     throw new Error(
-      `the plan of scope ${b.scopeId} is ${read.land.length} pages, and a call over a hop answers at most ${CONNECTOR_CONNECTION_SWEEP_MAX_LANDS}; nothing of it was landed`,
+      `one facility of scope ${b.scopeId} is ${read.land.length} pages, and a call over a hop answers at most ${CONNECTOR_CONNECTION_SWEEP_MAX_LANDS}; nothing of it was landed`,
     );
   }
-  const scopes = read.sync.changed ? [{ scopeId: b.scopeId, land: read.land, state: Object.entries(read.state).map(([key, value]) => ({ key, value })) }] : [];
-  return { result: { scopes, more: false }, window: rateWindow.slice(-RATE_WINDOW_MAX) };
+  const state = Object.entries(read.state).map(([key, value]) => ({ key, value }));
+  const scopes = read.sync.changed || state.length > 0 ? [{ scopeId: b.scopeId, land: read.land, state }] : [];
+  return { result: { scopes, more: read.unfinished !== undefined }, window: rateWindow.slice(-RATE_WINDOW_MAX) };
 }
 
 /**
  * What one scope's sync was, read back off the pages a hop's answer landed (the wire carries no
- * `report`): the plan's hash, its window, and how many facilities, actions and pages it held.
+ * `report`): the plan's hash, its window, and how many facilities, actions and pages this answer held.
+ * `null` for an answer that did not land the plan's last page: that sync is not done.
  */
 export function planimaSyncOfPages(scopeId: string, land: readonly PlanimaPlanPage[]): PlanimaSyncResult | null {
   const first = land[0];
-  if (!first) return null;
+  if (!first || !land.at(-1)!.final) return null;
   return {
     scopeId,
     changed: true,

@@ -10,6 +10,7 @@ declare namespace Cloudflare {
     /** K-68 (directory split), step 3a: the registry and the per-tenant directory object. */
     DIRECTORY_REGISTRY: DurableObjectNamespace<import('../src/directory-objects.js').DirectoryRegistryDO>;
     TENANT_DIRECTORY: DurableObjectNamespace<import('../src/directory-objects.js').TenantDirectoryDO>;
+    APP_INSTALL_INDEX: DurableObjectNamespace<import('../src/app-install-index.js').AppInstallIndexDO>;
     /** #3395: the directory with the routing read model on, and the KV namespace it publishes to. */
     ROUTES_CONTROL_PLANE: DurableObjectNamespace;
     TEST_ROUTES: KVNamespace;
@@ -47,6 +48,7 @@ declare namespace Cloudflare {
     LISTED_LIVE_SCOPE: DurableObjectNamespace;
     /** #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts. */
     SIGNALS_SCOPE: DurableObjectNamespace;
+    OWN_ROLES_SCOPE: DurableObjectNamespace;
     /** #2055: the scope class carrying only `causedByMod` — the caused-by contract suite. */
     CAUSED_BY_SCOPE: DurableObjectNamespace;
     /** #1705: the cross-vertical suite's two deployments and their own directory. */
@@ -74,6 +76,7 @@ declare namespace Cloudflare {
     /** K-69's safety net (#3540): the tenant due index, and due-work objects noting into it (tenant-due-index.test.ts). */
     TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
     TENANT_DUE_INDEXED_WORK: DurableObjectNamespace;
+    TENANT_DUE_METER_WORK: DurableObjectNamespace;
     TENANT_DUE_BROKEN_INDEX_WORK: DurableObjectNamespace;
     /** …and the nudge's two fleets, each noting into an index of its own (tenant-due-nudge.test.ts). */
     TENANT_DUE_NUDGE_FLEET: DurableObjectNamespace;

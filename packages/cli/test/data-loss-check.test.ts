@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sourceDataLossCheck } from '@substrat-run/contracts';
 import {
   checkMigrationDataLoss,
   dataLossCheckRequired,
@@ -175,19 +176,43 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     expect(existsSync(file)).toBe(false);
   });
 
-  it('INCOMPLETE says how many migrations went unchecked after the one that could not run, and goes on', async () => {
-    const { result, warn } = await run(
-      inputs([
-        INIT,
-        { version: '0002', sql: "UPDATE notes SET body = json_extract(body, '$.text');" },
-        { version: '0003', sql: 'DROP TABLE notes;' },
-      ]),
-    );
-    await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 3, notReplayed: 2, key: 'notes@0002' });
+  const EXTRACT: Migration = { version: '0002', sql: "UPDATE notes SET body = json_extract(body, '$.text');" };
+
+  it('INCOMPLETE names the one migration that was skipped, and says the rest were replayed', async () => {
+    const { result, warn } = await run(inputs([INIT, EXTRACT, { version: '0003', sql: 'ALTER TABLE notes ADD COLUMN title TEXT;' }]));
+    await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 3, notReplayed: 1, key: 'notes@0002', skipped: [{ key: 'notes@0002' }] });
     expect(warn[0]).toMatch(/^⚠ notes@0002 could not be replayed on synthetic data: .*json/i);
     expect(warn.at(-1)).toBe(
-      '⚠ data-loss check: INCOMPLETE (2 of 3 authored migration(s) were not replayed after notes@0002 failed) — the fence still refuses at promote',
+      '⚠ data-loss check: INCOMPLETE (1 of 3 authored migration(s) were not replayed: notes@0002 skipped) — the fence still refuses at promote',
     );
+  });
+
+  it('a loss after a skipped migration is still a refusal', async () => {
+    await expect((await run(inputs([INIT, EXTRACT, { version: '0003', sql: 'DROP TABLE notes;' }]))).result).rejects.toThrow(/REFUSED — migration notes@0003/);
+  });
+
+  it('INCOMPLETE tells a migration the replay stopped at from one it skipped', async () => {
+    const { result, warn } = await run(
+      inputs([INIT, EXTRACT, { version: '0003', sql: 'INSERT INTO notes (id) SELECT id FROM _substrat_things;' }, { version: '0004', sql: 'DROP TABLE notes;' }]),
+    );
+    await expect(result).resolves.toMatchObject({ status: 'incomplete', notReplayed: 3, key: 'notes@0003' });
+    expect(warn.at(-1)).toContain('(3 of 4 authored migration(s) were not replayed after notes@0003 failed, with notes@0002 skipped)');
+  });
+
+  it("a hosted build's check reads the same after the platform's schema, and without `skipped` from an older platform", () => {
+    const check = { status: 'incomplete', authored: 7, notReplayed: 1, key: 'notes@0004', message: 'malformed JSON' } as const;
+    const line = (parsed: unknown) => formatDataLossCheck(sourceDataLossCheck.parse(parsed));
+    expect(line({ ...check, skipped: [{ key: 'notes@0004', message: 'malformed JSON' }] })).toContain('(1 of 7 authored migration(s) were not replayed: notes@0004 skipped)');
+    expect(line(check)).toContain('(1 of 7 authored migration(s) were not replayed after notes@0004 failed)');
+  });
+
+  it("reads an older kernel's answer, which stops at the first failure and names no skipped one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-old-kernel-'));
+    const old = join(dir, 'kernel.mjs');
+    writeFileSync(old, "export const replayMigrations = () => ({ authored: 3, passed: 1, failed: { key: 'notes@0002', message: 'malformed JSON' }, declared: [] });\n");
+    const { result, warn } = await run({ ...inputs([INIT]), kernelUrl: pathToFileURL(old).href });
+    await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 3, notReplayed: 2, skipped: [] });
+    expect(warn.at(-1)).toContain('(2 of 3 authored migration(s) were not replayed after notes@0002 failed)');
   });
 
   it('INCOMPLETE refuses under --require-data-loss-check', async () => {
@@ -199,14 +224,16 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     const forever: Migration = { version: '0002', sql: 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c;' };
     const child = pidRecordingChild();
     const started = Date.now();
-    const { result, warn } = await run(inputs([INIT, forever, { version: '0003', sql: 'DROP TABLE notes;' }]), {
+    // One skipped before it: a skipped migration is not counted as checked when the time runs out.
+    const skipped = { ...EXTRACT, version: '0001b' };
+    const { result, warn } = await run(inputs([INIT, skipped, forever, { version: '0003', sql: 'DROP TABLE notes;' }]), {
       timeoutMs: 1500,
       childPath: child.path,
       timer: fromFirstMigration(),
     });
-    await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 3, notReplayed: 2, key: 'notes@0002' });
+    await expect(result).resolves.toMatchObject({ status: 'incomplete', authored: 4, notReplayed: 3, key: 'notes@0002', skipped: [{ key: 'notes@0001b' }] });
     expect(Date.now() - started).toBeLessThan(15_000);
-    expect(warn[0]).toMatch(/notes@0002 could not be replayed on synthetic data: it did not finish within 1\.5 s and was stopped/);
+    expect(warn[1]).toMatch(/notes@0002 could not be replayed on synthetic data: it did not finish within 1\.5 s and was stopped/);
     // Killed, not abandoned: the answer comes once the replay process is gone.
     const pid = child.pid();
     expect(pid).toBeGreaterThan(0);

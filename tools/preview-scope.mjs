@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The judge of the deploy workflows (meridian-deploy.yml, start-deploy.yml and
+// The judge of the deploy workflows (start-deploy.yml and
 // substrat-deploy.yml): whether a PR changes anything a deployed vertical's preview would be
 // built from (`preview` is skipped when it says no), and whether a closed PR can have a preview
 // to reap (`preview_cleanup` is skipped when it says no; see `decideReap`).
@@ -38,7 +38,7 @@
 // contracts and the cli (#3254). A preview is asked for with the `preview` label, so the
 // builds it adds are ones somebody wants.
 //
-//   node tools/preview-scope.mjs --vertical demos/meridian --workflow .github/workflows/meridian-deploy.yml
+//   node tools/preview-scope.mjs --vertical demos/start --workflow .github/workflows/start-deploy.yml
 //   node tools/preview-scope.mjs … --base <ref> --head <ref>   # a dry run between two commits
 //   node tools/preview-scope.mjs --reap <pr number>             # reads the PR's label history
 //
@@ -150,7 +150,7 @@ export function rootManifestChange(baseText, headText, memberScripts) {
  * The verdict for one PR. Pure: everything it reads from git or pnpm is passed in.
  *
  *   files        changed paths (`git diff --name-only --no-renames base head`)
- *   vertical     the vertical's directory, e.g. `demos/meridian`
+ *   vertical     the vertical's directory, e.g. `demos/start`
  *   workflow     the workflow file that runs the preview
  *   dirs         closureDirs(…) at head
  *   show(path)   { base, head } file texts (undefined where absent)

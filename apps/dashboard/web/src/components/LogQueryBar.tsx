@@ -30,7 +30,8 @@ export function LogQueryBar({
   const [error, setError] = useState('');
   const chips: LogChip[] = [
     ...logChips(query, mode),
-    ...(cursor ? [{ key: 'time', value: windowLabel(cursor.from, cursor.to), clears: ['from', 'to'] as (keyof ObsQuery)[] }] : []),
+    // Without its window the version label would claim a time it no longer names.
+    ...(cursor ? [{ key: 'time', value: windowLabel(cursor.from, cursor.to), clears: ['from', 'to', 'version'] as (keyof ObsQuery)[] }] : []),
   ];
   const submit = () => {
     const parsed = parseBarText(text, mode);
@@ -74,7 +75,7 @@ export function LogQueryBar({
               data-chip={c.key}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 24, maxWidth: 360, padding: '0 4px 0 8px', borderRadius: 999, background: 'var(--surface-brand-subtle)', border: '1px solid var(--border-brand)', fontSize: 12 }}
             >
-              <span style={{ color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>{c.key}</span>
+              <span style={{ color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }} title={c.key === 'version' ? 'The window is the time this version was live. Logs are read by time, not filtered by version.' : undefined}>{c.key}</span>
               <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.value}>
                 {c.value}
               </span>

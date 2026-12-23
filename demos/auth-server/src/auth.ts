@@ -1,9 +1,10 @@
-import { betterAuth, type BetterAuthOptions } from 'better-auth';
+import { betterAuth, type BetterAuthOptions, type DBAdapter } from 'better-auth';
 import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api';
 import type { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { oauthProvider, type ClientMetadataResourceFetch } from '@better-auth/oauth-provider';
 import { cimd } from '@better-auth/cimd';
-import { jwt } from 'better-auth/plugins/jwt';
+import { base64url } from 'jose';
+import { jwt, signJWT } from 'better-auth/plugins/jwt';
 import { admin } from 'better-auth/plugins/admin';
 import { genericOAuth, type GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
 import type { EmailAddress, EmailTransport } from '@substrat-run/adapter-email';
@@ -26,6 +27,7 @@ import { policyAdmits, signInMethodOfPath, type SignInPolicy } from './sign-in-p
 import { USER_DELEGATED_SCOPES } from './settings.js';
 import { isPlaceholderAddress } from './placeholder-address.js';
 import { basicCredentialsOf } from './token-exchange.js';
+import type { EndedHere } from './app-logouts.js';
 import { diagnoseSignInCallback, recordRefusedCallback, recordSignInException } from './sign-in-diagnostics.js';
 import {
   DIRECT_SIGN_IN_PATHS,
@@ -198,7 +200,13 @@ export interface AuthDeps {
    * (`user-activity.ts`, #3107): when each application last got a token for somebody. A callback
    * for the reason `recordSignIn` is one. Undefined ⇒ nothing is recorded.
    */
-  recordToken?: (userId: string, clientId: string) => void;
+  recordToken?: (userId: string, clientId: string) => void | Promise<void>;
+  /**
+   * Where a session's end is noted, for the apps the platform runs to be told of it once the request
+   * is done (`app-logouts.ts`). A callback for the reason `recordSignIn` is one. Undefined ⇒ the
+   * plugin's own sender, to clients that registered an address, is all there is.
+   */
+  ended?: Pick<EndedHere, 'sessionEnded' | 'personEnded'>;
   /** Runtime HTTP transport for the bounded GitHub email diagnostic. Omit to skip that check. */
   fetchSignInDiagnostic?: typeof fetch;
   /**
@@ -745,6 +753,29 @@ export function selectAccountAsLogin(
   return { ...query, prompt: ['login', ...rest].join(' ') };
 }
 
+/** The built-in upstreams, all of which show an account chooser for `select_account`. */
+const ACCOUNT_CHOOSERS: ReadonlySet<string> = new Set(['github', 'google', 'microsoft']);
+
+/**
+ * An application that asked for a fresh sign-in (`prompt=login`, or the `select_account` and
+ * `create` that became it above) is asking the PERSON, and this issuer is only half of the
+ * answer: an upstream with a session of its own signs the same person back in without a screen.
+ * So the ask goes on to the upstream, in the word it honours. An operator's own OIDC provider
+ * gets `login`, which OpenID Connect Core obliges it to honour.
+ *
+ * Judged on `/sign-in/social`, the one endpoint both ways out of here go through: the login
+ * screen's button, and `straightToUpstream` with no screen at all. A request that asked for
+ * nothing gets nothing, so an ordinary sign-in is as quiet as it was. The query's signature is
+ * the plugin's to check, on this same request, before anything is started.
+ */
+function upstreamAsksAgain(body: Record<string, unknown> | undefined): { context: { body: Record<string, unknown> } } | undefined {
+  if (typeof body?.provider !== 'string' || typeof body.oauth_query !== 'string') return undefined;
+  const prompts = (new URLSearchParams(body.oauth_query).get('prompt') ?? '').split(' ');
+  if (!prompts.includes('login')) return undefined;
+  const prompt = ACCOUNT_CHOOSERS.has(body.provider) ? 'select_account' : 'login';
+  return { context: { body: { ...body, additionalParams: { prompt, ...(body.additionalParams as Record<string, string> | undefined) } } } };
+}
+
 async function verificationReturnsToClient(ctx: {
   path: string;
   body?: Record<string, unknown>;
@@ -790,7 +821,9 @@ function betterAuthFor(deps: AuthDeps) {
     ...(deps.emailBrand ? { brand: deps.emailBrand } : {}),
   });
   const machineScopes = deps.machineScopes ?? [];
-  return betterAuth({
+  // Better Auth hands `onPasswordReset` no context, so it reads the one built below.
+  const context = (): Promise<SignInStore> => auth.$context;
+  const auth = betterAuth({
     database: deps.database,
     // Better Auth's own lines, version-stamped like the issuer's (`src/log.ts`). It filters by
     // level before calling this, so only warnings and errors arrive.
@@ -819,6 +852,15 @@ function betterAuthFor(deps: AuthDeps) {
       // Imported people keep the bcrypt hash their old issuer gave them until they next set a
       // password (`src/legacy-password.ts`); everything written here is still scrypt.
       password: legacyAwarePassword,
+      // A completed reset ends every session of the person, on every device: whoever was signed in
+      // to the account before it is signed out by it. Ending a session also tells each application
+      // that registered a back-channel logout address (`@better-auth/oauth-provider`).
+      revokeSessionsOnPasswordReset: true,
+      // ...and what the applications hold for them, which outlives a session by design.
+      onPasswordReset: async ({ user }) => {
+        await deps.ended?.personEnded(user.id);
+        await endIssuedTokens((await context()).adapter, user.id);
+      },
       // The primary ask: password reset via the email adapter. Better Auth builds the
       // one-time reset URL; we wrap it in the transactional template and send it.
       sendResetPassword: async ({ user, url }, request) => {
@@ -920,6 +962,9 @@ function betterAuthFor(deps: AuthDeps) {
          * After the window, reuse is detected and revokes the family as before.
          */
         refreshTokenReuseInterval: 30,
+        // Whom the grant is for, for the after-hook to judge (`refuseEnded`), which takes it off
+        // the answer again. An opaque access token without `openid` names nobody the hook could read.
+        customTokenResponseFields: ({ user }) => (user ? { [ISSUED_FOR]: user.id } : {}),
         /**
          * RESOURCE INDICATORS (RFC 8707), for the MCP endpoint every vertical mounts (#1619).
          *
@@ -1084,7 +1129,37 @@ function betterAuthFor(deps: AuthDeps) {
       },
     },
     databaseHooks: {
+      user: {
+        update: {
+          /**
+           * A ban ends everything the person is signed in with, whichever endpoint wrote it:
+           * `/admin/ban-user` and `/admin/update-user` both end the sessions alone. It runs once
+           * the row says banned, which `refuseEnded` relies on. SCIM writes its ban in SQL and
+           * ends the same rows in the same transaction (`scim-store.ts`).
+           */
+          after: async (user) => {
+            if ((user as { banned?: boolean | null }).banned) await endSignIns(await context(), user.id, deps.ended);
+          },
+        },
+      },
       session: {
+        delete: {
+          /**
+           * Every session that ends through Better Auth passes here, before its row goes: a sign-out
+           * by any door, one revoked, all of a person's. What an app is told differs by which
+           * (`app-logouts.ts`). One that had already run out ended by itself, so nobody is told.
+           */
+          before: async (session, ctx) => {
+            if (!deps.ended) return;
+            if (ctx?.path === '/revoke-sessions') return deps.ended.personEnded(session.userId);
+            if (session.expiresAt <= new Date()) return;
+            const othersStay = ctx?.path === '/change-password' || ctx?.path === '/revoke-other-sessions';
+            // These replace the session they were made from with a new one: the person stays.
+            const rotates = othersStay || ctx?.path === '/phone/verify' || ctx?.path === '/invitation/password';
+            if (rotates && session.id === ctx.context.session?.session.id) return;
+            await deps.ended.sessionEnded(session, othersStay);
+          },
+        },
         create: {
           /**
            * The stamp itself. `ctx` is the endpoint context Better Auth carries ambiently, so
@@ -1153,6 +1228,7 @@ function betterAuthFor(deps: AuthDeps) {
         if (deps.requireEmailVerification && (ctx.path === '/sign-up/email' || ctx.path === '/sign-in/email')) {
           return verificationReturnsToClient(ctx);
         }
+        if (ctx.path === '/sign-in/social') return upstreamAsksAgain(ctx.body as Record<string, unknown> | undefined);
         if (ctx.path !== '/oauth2/authorize') return;
         const asked = ctx.query as Record<string, string | undefined> | undefined;
         const clientId = asked?.client_id;
@@ -1200,8 +1276,17 @@ function betterAuthFor(deps: AuthDeps) {
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path === '/oauth2/userinfo') return withoutPlaceholderEmail(ctx);
         if (ctx.path === '/oauth2/token') {
+          const answer = await refuseEnded(ctx, deps.ended);
           if (deps.recordToken) await recordTokenIssued(ctx, deps.recordToken);
-          return;
+          return answer;
+        }
+        if (ctx.path === '/admin/revoke-user-sessions') {
+          // The endpoint ends the sessions alone. Only once it has: a refusal ends nothing.
+          if ((ctx.context.returned as { success?: unknown } | undefined)?.success !== true) return;
+          const { userId } = ctx.body as { userId: unknown };
+          // Said for the person as well as for each session: one with none left still has apps open.
+          await deps.ended?.personEnded(String(userId));
+          return endIssuedTokens(ctx.context.adapter, String(userId));
         }
         const record = deps.recordSignIn;
         if (!record) return;
@@ -1288,6 +1373,108 @@ function betterAuthFor(deps: AuthDeps) {
     baseURL: deps.baseURL,
     trustedOrigins: deps.trustedOrigins,
   });
+  return auth;
+}
+
+type TokenStore = Pick<DBAdapter, 'findOne' | 'updateMany' | 'deleteMany'>;
+type SignInStore = { adapter: TokenStore; internalAdapter: { deleteUserSessions(userId: string): Promise<void> } };
+
+/**
+ * End every token the OAuth plugin stored for a person, whichever session it came from; or, given
+ * `refreshId`, that refresh token of theirs and the access tokens issued with it.
+ *
+ * Ending a session leaves a refresh token with `offline_access` standing, on purpose: it is what an
+ * application acts with while the person is away. After a password reset, a ban or an administrator's
+ * revoke of all their sessions it must not stand.
+ *
+ * A refresh token is deleted, not marked: presenting a marked one reads as a replay, and the plugin
+ * answers that by deleting everything the person holds at that application, so an old device trying
+ * again would end the sign-in made since. An access token is marked, and lets go of its
+ * refresh token first (a foreign key): its row is also the issuer's record that the person signed
+ * in to that application (`subjectsIssuedTo` in `places.ts`).
+ *
+ * A JWT access token is not stored. A resource server that verifies one by itself accepts it until
+ * it expires, at most an hour.
+ *
+ * Two statements, and no transaction over them (`partitioned-adapter.ts`). A grant writing its pair
+ * between them leaves an access token holding its refresh token, and the delete is refused whole.
+ * Both can be repeated, so they are.
+ */
+async function endIssuedTokens(adapter: TokenStore, userId: string, refreshId?: string): Promise<void> {
+  const theirs = { field: 'userId', value: userId };
+  const only = (field: string) => (refreshId === undefined ? [theirs] : [theirs, { field, value: refreshId }]);
+  for (let attempt = 1; ; attempt++) {
+    await adapter.updateMany({ model: 'oauthAccessToken', where: only('refreshId'), update: { revoked: new Date(), refreshId: null } });
+    try {
+      await adapter.deleteMany({ model: 'oauthRefreshToken', where: only('id') });
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+  }
+}
+
+/**
+ * End everything a person is signed in with. The sessions first: which applications to tell is read
+ * from the tokens each session issued.
+ */
+async function endSignIns(store: SignInStore, userId: string, ended: AuthDeps['ended']): Promise<void> {
+  await ended?.personEnded(userId);
+  await store.internalAdapter.deleteUserSessions(userId);
+  await endIssuedTokens(store.adapter, userId);
+}
+
+/** A person's stored refresh token: the plugin keeps its SHA-256, as `storeTokens` is left at its default. */
+async function refreshTokenRow(adapter: TokenStore, userId: string, token: string): Promise<{ id: string } | null> {
+  const stored = base64url.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
+  return adapter.findOne<{ id: string }>({ model: 'oauthRefreshToken', where: [{ field: 'userId', value: userId }, { field: 'token', value: stored }] });
+}
+
+/** The field of a token response carrying whom it was issued for, from the plugin to `refuseEnded`. */
+const ISSUED_FOR = 'substrat_issued_for';
+
+/**
+ * A blocked person gets no token, by any grant of the plugin's token endpoint, which itself reads
+ * no ban. Answers the response without `ISSUED_FOR`, or throws the refusal that replaces it.
+ *
+ * Judged AFTER the plugin has written its rows, on a fresh read of the person. A block writes its
+ * flag and then ends what is stored; a grant writes its row and then reads the flag. So whichever
+ * way the two interleave, either the block ends the row or this does, and lifting the block finds
+ * nothing left to work again. Judged before the write, a row landing after the block's sweep would
+ * stay, refused for now and good again the day the block is lifted.
+ *
+ * A timed ban that has run out still counts: the flag stays until the person next signs in, which
+ * clears it (the `admin` plugin, as it creates the session), and nothing they were issued before
+ * that sign-in may stand.
+ *
+ * A password reset and a revoke of all sessions end the same rows and leave no flag, so a refresh is
+ * also held to the token it presented. The plugin keeps a spent one, so if it is gone, they were
+ * ended while this grant ran, and what the grant wrote since goes too: that alone, because the
+ * person may have signed in again already. A code needs no such check. Its rows name its session,
+ * which ends first, and a row naming an ended session is refused (a foreign key).
+ */
+async function refuseEnded(ctx: {
+  body?: unknown;
+  context: SignInStore & { returned?: unknown; internalAdapter: { findUserById(id: string): Promise<object | null> } };
+}, ended: AuthDeps['ended']): Promise<Record<string, unknown> | undefined> {
+  const returned = ctx.context.returned as Record<string, unknown> | null | undefined;
+  const userId = returned?.[ISSUED_FOR];
+  if (typeof userId !== 'string') return undefined;
+  const user = (await ctx.context.internalAdapter.findUserById(userId)) as { banned?: boolean | null } | null;
+  const refusal = () => new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: 'the grant is no longer valid' });
+  if (user?.banned) {
+    await endSignIns(ctx.context, userId, ended);
+    throw refusal();
+  }
+  const { grant_type, refresh_token: presented } = (ctx.body ?? {}) as { grant_type?: unknown; refresh_token?: unknown };
+  if (grant_type === 'refresh_token' && typeof presented === 'string' && !(await refreshTokenRow(ctx.context.adapter, userId, presented))) {
+    const issued = returned!.refresh_token;
+    const row = typeof issued === 'string' ? await refreshTokenRow(ctx.context.adapter, userId, issued) : null;
+    if (row) await endIssuedTokens(ctx.context.adapter, userId, row.id);
+    throw refusal();
+  }
+  const { [ISSUED_FOR]: _issuedFor, ...answer } = returned!;
+  return answer;
 }
 
 /**
@@ -1360,7 +1547,7 @@ async function refusedAccountOf(
  */
 async function recordTokenIssued(
   ctx: { body?: unknown; headers?: Headers; context: { returned?: unknown } },
-  recordToken: (userId: string, clientId: string) => void,
+  recordToken: (userId: string, clientId: string) => void | Promise<void>,
 ): Promise<void> {
   const body = ctx.body as { grant_type?: unknown } | undefined;
   if (body?.grant_type === 'client_credentials') return;
@@ -1372,7 +1559,20 @@ async function recordTokenIssued(
   const { id_token: idToken, access_token: accessToken } = answer as { id_token?: unknown; access_token?: unknown };
   // An opaque access token is no JWT; `assertionSubject` reads nothing from it.
   const sub = assertionSubject(idToken) ?? assertionSubject(accessToken);
-  if (sub && sub !== claimed.clientId) recordToken(sub, claimed.clientId);
+  // Never costs the token: a person's store that cannot be reached records nothing.
+  if (sub && sub !== claimed.clientId) await Promise.resolve(recordToken(sub, claimed.clientId)).catch(() => undefined);
 }
 
 export type Auth = ReturnType<typeof betterAuthFor>;
+
+/**
+ * Sign a logout token's claims, `iss` and `exp` among them, with the key ID tokens are signed with,
+ * so an app checks it against the keys it already reads. The plugin's own endpoint sets no `typ`,
+ * which the specification asks for (Back-Channel Logout 1.0 §2.4).
+ */
+export async function signLogoutToken(auth: Auth, claims: Record<string, unknown>): Promise<string> {
+  return signJWT({ context: await auth.$context } as unknown as Parameters<typeof signJWT>[0], {
+    payload: claims,
+    header: { typ: 'logout+jwt' },
+  });
+}

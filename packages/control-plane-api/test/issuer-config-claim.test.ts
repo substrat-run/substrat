@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
   mintTenantToken,
@@ -41,6 +41,7 @@ describe('issuer-only config keys need the issuerConfig claim', () => {
 
   let dir: string;
   let host: SqliteScopeHost;
+  let setup: unknown;
   const delivered: { key: string; value: string }[][] = [];
   const planes = {} as Record<'on' | 'off', ReturnType<typeof createControlPlaneApi>>;
   let plain: Record<string, string>;
@@ -50,7 +51,8 @@ describe('issuer-only config keys need the issuerConfig claim', () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-issuer-config-'));
     host = new SqliteScopeHost({ dir });
     const vertical = {
-      configureInstance: async (input: { entries: { key: string; value: string }[] }) => {
+      configureInstance: async (input: { installerSetup?: unknown; entries: { key: string; value: string }[] }) => {
+        setup = input.installerSetup;
         delivered.push(input.entries);
       },
     } as unknown as VerticalClient;
@@ -86,6 +88,28 @@ describe('issuer-only config keys need the issuerConfig claim', () => {
   const configure = (plane: 'on' | 'off', headers: Record<string, string>, entries: { key: string; value: string }[]) =>
     planes[plane].request(`/tenants/${tA}/scopes/${sA}/configure`, { method: 'POST', headers, body: JSON.stringify({ entries }) });
 
+  it('binds installer delivery to the dashboard credential, person and destination', async () => {
+    const principal = principalId.parse(ulid());
+    const send = async (installer: string, issuerConfig: boolean) => {
+      const token = await mintTenantToken(SECRET, { tenantId: tA, principal, issuerConfig });
+      const res = await planes.off.request(`/tenants/${tA}/scopes/${sA}/configure`, {
+        method: 'POST',
+        headers: { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' },
+        body: JSON.stringify({ installer, installerSetup: { principal }, entries: [{ key: 'ADMIN_PASSWORD', value: SECRET_VALUE }] }),
+      });
+      expect(res.status).toBe(200);
+    };
+    await send(principal, false);
+    expect(setup).toBeUndefined();
+    await send(ulid(), true);
+    expect(setup).toBeUndefined();
+    const start = Date.now();
+    await send(principal, true);
+    expect(setup).toEqual({ scopeId: sA, principal, expiresAt: expect.any(Number) });
+    expect((setup as { expiresAt: number }).expiresAt).toBeGreaterThan(start);
+    expect((setup as { expiresAt: number }).expiresAt).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
   it('refuses each issuer-only key from a credential without the claim, naming the prefix and never the value', async () => {
     for (const [prefix, key] of ISSUER_ONLY) {
       delivered.length = 0;
@@ -117,6 +141,28 @@ describe('issuer-only config keys need the issuerConfig claim', () => {
     const res = await configure('on', plain, entries);
     expect(res.status).toBe(200);
     expect(delivered).toEqual([entries]);
+  });
+
+  it('refuses the partition switch from every credential but staff, whatever the switch says (K-71)', async () => {
+    const entries = [{ key: 'substrat:partitions', value: '256' }];
+    for (const headers of [claimed, plain]) {
+      delivered.length = 0;
+      const res = await configure('off', headers, entries);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { detail: string }).detail).toContain("'substrat:partitions' is set by staff only");
+      expect(delivered).toEqual([]);
+    }
+    delivered.length = 0;
+    expect((await configure('off', staffHeaders, entries)).status).toBe(200);
+    expect(delivered).toEqual([entries]);
+    // The install's own config is the other door, and it is closed before anything is provisioned.
+    const res = await planes.off.request('/verticals/demo-vert/instances', {
+      method: 'POST',
+      headers: claimed,
+      body: JSON.stringify({ tenantId: tA, scopeId: ulid(), owner: ulid(), slug: 'auth', name: 'Auth', config: { 'substrat:partitions': '256' } }),
+    });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { detail: string }).detail).toContain("'substrat:partitions' is set by staff only");
   });
 
   it('carries the claim through the token: minted only when asked, and a forged value fails the token', async () => {

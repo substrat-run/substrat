@@ -45,6 +45,9 @@ export const MIRROR_TARGET_DDL = [
      parked_at TEXT NOT NULL,
      PRIMARY KEY (tbl, row_key)
    ) WITHOUT ROWID`,
+  // The retry after every batch that applied reads the oldest parked changes. Without this it read and
+  // sorted the whole table on every call, so its cost grew with the queue rather than with `MIRROR_PARKED_RETRY`.
+  `CREATE INDEX IF NOT EXISTS directory_mirror_parked_oldest ON directory_mirror_parked (version, tbl, row_key)`,
 ];
 
 /** How long a tombstone is kept, and how many one batch prunes. */
@@ -112,7 +115,7 @@ function readRow(sql: SqlStorage, change: MirrorChange): Record<string, MirrorVa
 
 /** Write one change (row or delete) into its table. Throws what the schema refuses. Also 3e's fallback apply. */
 export function writeMirrorChange(sql: SqlStorage, change: MirrorChange): number {
-  const { where, keyValues } = keyWhere(sql, change);
+  const { where, keyValues, keys } = keyWhere(sql, change);
   const table = quoteIdent(change.table);
   if (change.row === null) return sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...keyValues).rowsWritten;
   const columns = Object.keys(change.row);
@@ -122,7 +125,12 @@ export function writeMirrorChange(sql: SqlStorage, change: MirrorChange): number
   const values = columns.map((c) => change.row![c]!);
   const exists = sql.exec(`SELECT 1 FROM ${table} WHERE ${where}`, ...keyValues).toArray().length > 0;
   if (exists) {
-    const set = columns.filter((c) => c !== 'rowid');
+    // Never the key's own columns: the WHERE already holds them equal. Assigning a column a foreign key
+    // points at makes SQLite check every child row of the old value, and with no index on the child's
+    // column that reads the child table whole: the registry's `tenants` (children by `provisioned_by_tenant`)
+    // was read whole for every tenant change it applied, about 0.43 million rows a batch in production.
+    const keySet = new Set(keys);
+    const set = columns.filter((c) => c !== 'rowid' && !keySet.has(c));
     if (set.length === 0) return 0;
     return sql.exec(`UPDATE ${table} SET ${set.map((c) => `${quoteIdent(c)} = ?`).join(', ')} WHERE ${where}`, ...set.map((c) => change.row![c]!), ...keyValues).rowsWritten;
   }
@@ -180,6 +188,25 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Ou
   }
 }
 
+/**
+ * Remove a page of the tombstones older than `MIRROR_TOMBSTONE_MS`: the page read off its partial index,
+ * then one delete per key. Never as one `DELETE … WHERE (tbl, row_key) IN (SELECT …)`: the SQLite Cloudflare
+ * runs plans that as a SCAN of the whole table with the page as a filter, so every apply read every version
+ * row the object holds, with nothing to prune (13 359 rows read in a table of 13 358). The workerd the
+ * suites run plans the same statement as a key search, so no local measurement shows it.
+ */
+function pruneMirrorTombstones(target: MirrorTarget): number {
+  const before = new Date(target.now() - MIRROR_TOMBSTONE_MS).toISOString();
+  return target.transaction(() => {
+    const page = target.sql
+      .exec('SELECT tbl, row_key FROM directory_mirror_rows WHERE deleted = 1 AND at < ? ORDER BY at LIMIT ?', before, MIRROR_TOMBSTONE_PRUNE)
+      .toArray() as { tbl: string; row_key: string }[];
+    let rowsWritten = 0;
+    for (const row of page) rowsWritten += target.sql.exec('DELETE FROM directory_mirror_rows WHERE tbl = ? AND row_key = ?', row.tbl, row.row_key).rowsWritten;
+    return rowsWritten;
+  });
+}
+
 /** What a batch flagged `first` with no `firstTables` names: the first family, as step 3e shipped it. */
 export const LEGACY_FIRST_TABLES: readonly string[] = ['_substrat_roles'];
 
@@ -200,14 +227,7 @@ export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): Mirr
     if (r.kind === 'parked') parkedNow.add(`${change.table}\u0000${change.key}`);
   }
   if (out.applied > 0) {
-    const before = new Date(target.now() - MIRROR_TOMBSTONE_MS).toISOString();
-    out.rowsWritten += target.transaction(() =>
-      target.sql.exec(
-        `DELETE FROM directory_mirror_rows WHERE (tbl, row_key) IN (
-           SELECT tbl, row_key FROM directory_mirror_rows WHERE deleted = 1 AND at < ? ORDER BY at LIMIT ?)`,
-        before, MIRROR_TOMBSTONE_PRUNE,
-      ).rowsWritten,
-    );
+    out.rowsWritten += pruneMirrorTombstones(target);
     const parked = target.sql
       .exec('SELECT tbl, row_key, version, change FROM directory_mirror_parked ORDER BY version, tbl, row_key LIMIT ?', MIRROR_PARKED_RETRY)
       .toArray() as { tbl: string; row_key: string; version: number; change: string }[];

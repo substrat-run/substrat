@@ -14,27 +14,25 @@
  * gives nothing instead, and says why. The state given is `dual`, unless the caller hands in the flip's
  * verdict (follow-on 7, `wire-down-channel.ts`): then a deployment whose own bundle can serve
  * `signed-only` (`wireSignedOnlyHolds`), and that nothing else holds, is given it, and any other is
- * given `dual`, with why. Beside the
- * lists, and only while the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to
- * refuse version 1 (K-66).
+ * given `dual`, with why.
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import {
-  wireEnvelopeMinOf,
-  wireEnvelopeTag,
   wireUploadSettings,
   wireVerificationKeys,
+  WIRE_ENVELOPE_TAG,
   WIRE_ENVELOPE_VERSION,
   WIRE_STREAM_MARKER_TAG,
   WIRE_UPLOAD_STATE,
   type WireGivenState,
 } from '@substrat-run/contracts/wire-signing';
 import { WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
-import { PLATFORM_ENTRY_MODULE, platformEntrySkipReason, withPlatformEntry } from './platform-entry.js';
+import { ownScripts, platformEntrySkipReason, registersScopeHost, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
 /** The control plane's own settings for what its uploads give, as its env holds them. */
@@ -45,12 +43,6 @@ export interface WireUploadSettings {
   readonly routerKeys?: string;
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
-  /**
-   * `WIRE_ENVELOPE_MIN`: exactly `2` refuses version 1 (K-66), by giving every deployment the rollout
-   * gives lists to the setting its entry reads (`SUBSTRAT_WIRE_ENVELOPE_MIN`). Unset or anything else
-   * gives nothing more. A person's step, once every signer has sent only version 2 for a week.
-   */
-  readonly envelopeMin?: string;
   /**
    * `WIRE_DOWN_CHANNEL` (RFC wire-signing §5, follow-on 7): unset, empty or `dual` keeps every
    * deployment `dual`; `signed-only` asks for the flip, which the uploader and the fleet walk give only
@@ -76,24 +68,28 @@ export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readon
 /** Why a script is given `dual` though the flip's gate holds: what its own bundle cannot serve. Fixed sentences. */
 export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
   envelope: 'it was uploaded without the platform entry, so it verifies nothing: push it again',
+  versionOne:
+    'its entry verifies version 1 only, so it would refuse every call the signers send on version 2, which today it serves on the shared credential beside it: push it again',
   streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
   nonceStore:
-    'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
+    'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in `dual` if it registers no host to keep them',
   /** An upload's alone: the counts are judged by a walk, so an upload keeps the state a walk left. */
   notWalked: 'an upload does not move a script from `dual`: the next applied walk does, on the script’s own counts',
 } as const;
 
 /**
  * What keeps one script's bundle from serving `signed-only`, from what its record states (or its
- * upload read): the platform's entry, one that verifies the stream marker, and the scope's nonce store.
- * Empty when it can. The lists, the same for every script, are the gate's. An entry that verifies
- * version 1 only serves `signed-only` while the signers send version 1, and the version 2 preflight
- * holds them there while any live script records it (K-66), so it is not held here.
+ * upload read): a platform entry that verifies version 2, the only one signed (K-66), and the
+ * stream marker, and the scope's nonce store. Empty when it can. The lists, the same for every
+ * script, are the gate's. An entry that verifies version 1 only is held as one: the signers send
+ * version 2 in both environments, which such an entry refuses as malformed, so the shared credential
+ * beside the call is all that serves it today. An idle one writes no line its own counts could hold it on.
  */
 export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'streamMarker' | 'nonceStore'>): string[] {
   const H = WIRE_SIGNED_ONLY_SCRIPT_HOLDS;
   const held: string[] = [];
   if (entry.envelope === null) held.push(H.envelope);
+  else if (entry.envelope !== WIRE_ENVELOPE_VERSION) held.push(H.versionOne);
   if (entry.streamMarker !== 1) held.push(H.streamMarker);
   if (entry.nonceStore !== 1) held.push(H.nonceStore);
   return held;
@@ -193,25 +189,34 @@ export function wireEntryOf(
   };
 }
 
-/** The text a scope host that keeps nonces carries: the claim the entry calls, and the table it spends them in. */
-const NONCE_STORE_MARKS = ['claimWireNonceLocal', WIRE_NONCE_TABLE_NAMES[0]] as const;
+/** The claim as a scope host defines it, body and all: a comment or a string naming the method is not one. */
+const DEFINES_THE_CLAIM = /\bclaimWireNonceLocal\s*\([^()]*\)\s*\{/;
+/** The statement that builds the table it spends a nonce in, which the table's name alone is not. */
+const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?${WIRE_NONCE_TABLE_NAMES[0]}\\b`);
 
 /**
- * Whether the vertical's own modules carry the scope's nonce store (RFC wire-signing §4): its scope host
- * has the claim the platform's entry asks for (`claimWireNonceLocal`) and builds the table it spends a
- * nonce in. The platform's entry module is never read: it names the claim itself, and would vouch for a
- * host it only asks. Text only, as `wireUpCallsOf` reads up-calls: the method and the table keep their
- * names through a bundler, since one is a property the entry looks up and the other is SQL text.
+ * Whether the vertical keeps the nonces a signed call spends (RFC wire-signing §4), read from its own
+ * modules as the platform's entry finds out at run time: the entry asks the scope host the bundle
+ * registered (`nonceStoreOf`) for its claim. So a bundle has the store when all three are in it:
+ *
+ * - it registers a host (`registersScopeHost`): the registry key reaches a bundle only with
+ *   `mountPlatformSurface`, or with an app's own registration, as the auth server's of its issuer object;
+ * - the host defines the claim (`claimWireNonceLocal`);
+ * - and the table it spends a nonce in is built.
+ *
+ * Names alone are no evidence. `@substrat-run/contracts` and the kernel name the method (in a comment a
+ * bundler keeps) and the table in every bundle, so an auth server from before it
+ * registered a store of its own read as keeping nonces, and in `signed-only` would have refused every
+ * platform call that changes state.
+ *
+ * Text only, as `wireUpCallsOf` reads up-calls: a bundler keeps all three, a property the entry looks
+ * up, a registry key and SQL text. A build that loses one reads as having no store, which keeps the
+ * script in `dual`. The platform's own modules are never read: its entry and sweeper name the claim and
+ * the key themselves, and would vouch for a host they only ask.
  */
-export function wireNonceStoreOf(modules: readonly VerticalBundle['modules'][number][]): boolean {
-  const decoder = new TextDecoder();
-  const seen = new Set<string>();
-  for (const m of modules) {
-    if (m.name === PLATFORM_ENTRY_MODULE || !isScriptModule(m)) continue;
-    const text = decoder.decode(m.content);
-    for (const mark of NONCE_STORE_MARKS) if (text.includes(mark)) seen.add(mark);
-  }
-  return seen.size === NONCE_STORE_MARKS.length;
+export function wireNonceStoreOf(modules: VerticalBundle['modules']): boolean {
+  const own = [...ownScripts({ modules })];
+  return registersScopeHost({ modules }) && own.some((text) => DEFINES_THE_CLAIM.test(text)) && own.some((text) => BUILDS_THE_TABLE.test(text));
 }
 
 const isScriptModule = (m: VerticalBundle['modules'][number]) => m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
@@ -227,7 +232,7 @@ const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegE
  *
  * The container passes module (`PLATFORM_PASSES_MODULE`, D-85) is not read either. The worker imports
  * it only to publish each pass's source as text; the pass runs in a container that reaches nothing but
- * its door, so it makes no up-call. A pass that imports the contracts root carries their up-call table,
+ * its door, so it makes no up-call. A pass built on a contracts root from before `/wire-up-calls` carries the up-call table,
  * every path in it, and read here it listed every family, the drain prompt beside the binding included.
  *
  * With `scopePrompts`, the script is given the drain door (#3374), and a module that names the door's
@@ -254,7 +259,7 @@ export const WIRE_UPLOAD_WARNINGS = {
   drainPrompt:
     'this version asks for its scope drains with the shared credential, not over the drain binding the platform gives it: its bundle was built on an @substrat-run/adapter-cloudflare before 0.260. Push it again built on a current release',
   nonceStore:
-    'this version keeps no nonces, so it cannot be moved to signed calls only and holds the platform there: its bundle was built on an @substrat-run/adapter-cloudflare before 0.163. Push it again built on a current release',
+    'this version keeps no nonces, so it cannot be moved to signed calls only and holds the platform there: either its bundle was built on an @substrat-run/adapter-cloudflare before 0.163, and pushing it again built on a current release mends it, or it registers no host to keep them (mountPlatformSurface registers one), and it stays as it is until it does',
 } as const;
 
 /**
@@ -275,13 +280,13 @@ export function wireUploadWarnings(
 
 /**
  * The newest envelope version an already-uploaded entry module verifies, read from its own text: an
- * entry built to parse version 2 carries that version's tag (`wireEnvelopeTag(2)`), and one uploaded
- * before version 2 existed never does. For a script the walk reads back with no record, so it never
+ * entry built to parse version 2 carries its tag ({@link WIRE_ENVELOPE_TAG}), and one uploaded before
+ * version 2 existed never does. For a script the walk reads back with no record, so it never
  * records an older entry as verifying version 2 (K-66, #3372). An upload knows its bundle carries the
  * current entry and records {@link WIRE_ENVELOPE_VERSION} without reading it.
  */
 export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
-  return new TextDecoder().decode(content).includes(wireEnvelopeTag(2)) ? 2 : 1;
+  return new TextDecoder().decode(content).includes(WIRE_ENVELOPE_TAG) ? 2 : 1;
 }
 
 /**
@@ -354,7 +359,6 @@ export async function wireUploadGiven(
   if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
-  const envelopeMin = wireEnvelopeMinOf(settings?.envelopeMin);
   // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve, and what holds it.
   const signedOnlyHeld = downChannel?.give === 'signed-only' ? [...wireSignedOnlyHolds(entry), ...held] : [];
   const state: WireGivenState = downChannel?.give === 'signed-only' && signedOnlyHeld.length === 0 ? 'signed-only' : WIRE_UPLOAD_STATE;
@@ -363,7 +367,6 @@ export async function wireUploadGiven(
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
-      envelopeMin,
       state,
     });
     return {
@@ -378,8 +381,6 @@ export async function wireUploadGiven(
         routerKids: given.routerKids,
         platformKids: given.platformKids,
         withheld: null,
-        // Recorded, so the walk's shortcut and the readiness report see a change of the setting (K-66).
-        ...(envelopeMin === 2 ? { envelopeMin } : {}),
       },
       refusal: null,
       ...(signedOnlyHeld.length > 0 ? { signedOnlyHeld } : {}),

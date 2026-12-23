@@ -20,11 +20,23 @@
  * once more. Which notice went is the payer's `serving_notice` (`'YYYY-MM:warn'`, `'YYYY-MM:stop'`),
  * so each is sent once however many checks see it. A staff clear writes `'YYYY-MM:cleared'`, which
  * keeps the check from holding the team again before the month turns.
+ *
+ * D-88's hard cap at the free allowance (2026-12-21), the same check behind its own switch
+ * (`pauseAtAllowance`): at the allowance a payer with no card has its background work paused until the
+ * next month's first instant (`setBackgroundPause`, on every tenant it pays for), and its owners are
+ * told once (`'pause'`). Its apps keep serving reads and nothing is deleted. The pause's notice is not
+ * kept in `serving_notice`, which holds one value a month: a pause recorded there would overwrite a
+ * warning or a stop, and the next check would send that one again. The pause's own lapse instant
+ * names its month instead, so the check tells the owners when it writes it: the claim lets one check
+ * at a time run for a payer, so a month's pause is told once each time it is set (one a card lifted
+ * and the month reached again is told again). A card lifts it, as it lifts the hold, and so does a
+ * staff clear, whose `cleared` keeps the check from pausing the team again that month.
  */
 import {
   compareDecimal,
   mulDecimal,
   PAYMENT_METHOD_ENTITLEMENT,
+  UNBILLED_ATTRIBUTIONS,
   type PlatformActorId,
   type teamBillingAllowance,
   type TenantId,
@@ -52,18 +64,27 @@ export const SERVING_DAY_BUDGET_MS = 10_000;
 /** What a team's owners are told, and why. */
 export interface ServingNotice {
   payer: TenantId;
-  kind: 'warn' | 'stop';
+  /** A warning at 80% of the ceiling, the stop at it, or the pause at the free allowance. */
+  kind: 'warn' | 'stop' | 'pause';
   month: string;
   /** The month's usage at the platform's price, at least this much while the month is not whole. */
   usedUsd: string;
   ceilingUsd: string;
-  /** When serving resumes on its own: the next month's first instant. Set on a stop only. */
+  /** The month's free allowance. Set on a pause only. */
+  allowanceUsd?: string;
+  /**
+   * When the stop or the pause lapses on its own: the next month's first instant. Null on a warning.
+   */
   heldUntil: string | null;
 }
 
 export interface ServingCeilingOptions {
   /** The ceiling in USD, a decimal string. */
   ceilingUsd: string;
+  /** Whether the check warns and holds at the ceiling. Default true; false while only the pause is switched on. */
+  holdAtCeiling?: boolean;
+  /** Whether the check pauses a payer's background work at its free allowance. Default false. */
+  pauseAtAllowance?: boolean;
   /** The payer's month against its allowance, or null when this plane cannot read it. */
   readAllowance(admin: HostAdmin, actor: PlatformActorId, payer: TenantId, window: AllowanceWindow, now: Date): Promise<TeamBillingAllowance | null>;
   /** Tells the payer's owners. A notice that fails is logged and not sent again this month. */
@@ -87,6 +108,8 @@ export type ServingCheckOutcome =
   | 'unread'
   | 'under'
   | 'warned'
+  /** At the allowance: the payer's background work is paused (and it is under the ceiling). */
+  | 'paused'
   | 'held';
 
 const monthStartAfter = (month: string): string => {
@@ -113,13 +136,19 @@ export async function checkServingCeiling(
   now: Date,
 ): Promise<{ outcome: ServingCheckOutcome; payer?: TenantId }> {
   if (!admin.claimServingCheck || !admin.recordServingNotice || !admin.setServingHold) return { outcome: 'unsupported' };
+  const holds = options.holdAtCeiling !== false;
+  const pauses = options.pauseAtAllowance === true && admin.setBackgroundPause !== undefined;
+  if (!holds && !pauses) return { outcome: 'unsupported' };
   const at = now.toISOString();
   const notBefore = new Date(now.getTime() - (options.intervalMs ?? SERVING_CHECK_INTERVAL_MS)).toISOString();
   const claim = await admin.claimServingCheck(actor, tenantId, at, notBefore);
   if (!claim) return { outcome: 'throttled' };
   const { payer } = claim;
+  const pausedUntil = claim.pausedUntil ?? null;
   if (holdsCard(await admin.listEntitlements(actor, payer), at)) {
     if (claim.heldUntil !== null && claim.heldUntil > at) await admin.setServingHold(actor, payer, null);
+    // Whether or not the pause is switched on now: a pause set before it was switched off still ends.
+    if (admin.setBackgroundPause && pausedUntil !== null && pausedUntil > at) await admin.setBackgroundPause(actor, payer, null);
     return { outcome: 'card', payer };
   }
   const window = allowanceWindow(at.slice(0, 7), now);
@@ -128,19 +157,35 @@ export async function checkServingCeiling(
   const allowance = await options.readAllowance(admin, actor, payer, window, now);
   if (!allowance) return { outcome: 'unread', payer };
   const used = allowance.usedUsd;
-  const tell = async (kind: 'warn' | 'stop', heldUntil: string | null): Promise<void> => {
-    if (!(await admin.recordServingNotice!(actor, payer, servingNoticeFor(window.month, kind)))) return;
+  const send = async (notice: ServingNotice): Promise<void> => {
+    const { kind } = notice;
     if (!options.notify) {
       // No sender bound (the dashboard's `BillingNotices`): the notice is recorded, and goes nowhere.
       console.log(JSON.stringify({ event: 'serving-ceiling.notice-unsent', payer, kind, month: window.month, reason: 'no notice sender is bound' }));
       return;
     }
     try {
-      await options.notify({ payer, kind, month: window.month, usedUsd: used, ceilingUsd: options.ceilingUsd, heldUntil });
+      await options.notify(notice);
     } catch (e) {
       console.warn(JSON.stringify({ event: 'serving-ceiling.notify-failed', payer, kind, error: e instanceof Error ? e.message : String(e) }));
     }
   };
+  const tell = async (kind: 'warn' | 'stop', heldUntil: string | null): Promise<void> => {
+    if (!(await admin.recordServingNotice!(actor, payer, servingNoticeFor(window.month, kind)))) return;
+    await send({ payer, kind, month: window.month, usedUsd: used, ceilingUsd: options.ceilingUsd, heldUntil });
+  };
+  // The pause first: it is reached first (the allowance is below the ceiling), and a hold below does
+  // not lift it. Never early: `used` is a lower bound.
+  let paused = false;
+  if (pauses && allowance.allowanceUsd !== null && compareDecimal(used, allowance.allowanceUsd) >= 0) {
+    const until = monthStartAfter(window.month);
+    if (pausedUntil !== until) {
+      await admin.setBackgroundPause!(actor, payer, until);
+      await send({ payer, kind: 'pause', month: window.month, usedUsd: used, ceilingUsd: options.ceilingUsd, allowanceUsd: allowance.allowanceUsd, heldUntil: until });
+    }
+    paused = true;
+  }
+  if (!holds) return { outcome: paused ? 'paused' : 'under', payer };
   if (compareDecimal(used, options.ceilingUsd) >= 0) {
     const until = monthStartAfter(window.month);
     if (claim.heldUntil !== until) await admin.setServingHold(actor, payer, until);
@@ -149,9 +194,9 @@ export async function checkServingCeiling(
   }
   if (compareDecimal(used, mulDecimal(options.ceilingUsd, SERVING_CEILING_WARN_SHARE)) >= 0) {
     if (claim.notice !== servingNoticeFor(window.month, 'stop')) await tell('warn', null);
-    return { outcome: 'warned', payer };
+    return { outcome: paused ? 'paused' : 'warned', payer };
   }
-  return { outcome: 'under', payer };
+  return { outcome: paused ? 'paused' : 'under', payer };
 }
 
 /** The check as a usage write calls it: never throws, and says in one line what it did. */
@@ -169,7 +214,7 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
   const afterUsage = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void> => {
     try {
       const { outcome, payer } = await checkServingCeiling(options, admin, actor, tenantId, clock());
-      if (outcome === 'warned' || outcome === 'held') console.log(JSON.stringify({ event: 'serving-ceiling.checked', payer, outcome }));
+      if (outcome === 'warned' || outcome === 'held' || outcome === 'paused') console.log(JSON.stringify({ event: 'serving-ceiling.checked', payer, outcome }));
     } catch (e) {
       console.warn(JSON.stringify({ event: 'serving-ceiling.check-failed', tenantId, error: e instanceof Error ? e.message : String(e) }));
     }
@@ -181,7 +226,10 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
       let payers: TenantId[];
       try {
         const { totals } = await admin.sumCostDays(actor, { since: day, until: day });
-        const tenants = [...new Set(totals.flatMap((t) => (t.tenantId ? [t.tenantId as TenantId] : [])))];
+        // Only a tenant the day bills is a payer to check: a cost attributed to a tenant without
+        // billing it (`UNBILLED_ATTRIBUTIONS`, its directory object, an installation's sweeper) is in
+        // no month the check reads, and would take the walk's places from payers that are.
+        const tenants = [...new Set(totals.flatMap((t) => (t.tenantId && !UNBILLED_ATTRIBUTIONS.has(t.attribution) ? [t.tenantId as TenantId] : [])))];
         const notBefore = new Date(clock().getTime() - (options.intervalMs ?? SERVING_CHECK_INTERVAL_MS)).toISOString();
         payers = await admin.servingPayersDue(actor, tenants, notBefore);
       } catch (e) {
@@ -206,14 +254,23 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
 }
 
 /**
- * A card on file ends the team's serving hold at once, when the card is the payer's own: a card
- * granted to a managed tenant does not release the team its manager pays for, since the check judges
- * the payer's card. A hold already lapsed is left as it is.
+ * A card on file ends the team's serving hold and its background pause at once, when the card is the
+ * payer's own: a card granted to a managed tenant does not release the team its manager pays for,
+ * since the check judges the payer's card. A hold or a pause already lapsed is left as it is.
  */
 export async function releaseServingHoldOnCard(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, now: Date = new Date()): Promise<void> {
-  if (!admin.setServingHold || !admin.servingHoldOf) return;
+  const hold = admin.setServingHold && admin.servingHoldOf;
+  const pause = admin.setBackgroundPause && admin.backgroundPauseOf;
+  if (!hold && !pause) return;
   const tenant = await admin.getTenant(actor, tenantId);
   if (!tenant || tenant.provisionedByTenant) return;
-  const until = await admin.servingHoldOf(actor, tenantId);
-  if (until !== null && until > now.toISOString()) await admin.setServingHold(actor, tenantId, null);
+  const at = now.toISOString();
+  if (hold) {
+    const until = await admin.servingHoldOf!(actor, tenantId);
+    if (until !== null && until > at) await admin.setServingHold!(actor, tenantId, null);
+  }
+  if (pause) {
+    const until = await admin.backgroundPauseOf!(actor, tenantId);
+    if (until !== null && until > at) await admin.setBackgroundPause!(actor, tenantId, null);
+  }
 }

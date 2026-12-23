@@ -18,7 +18,7 @@ instead of being re-invented. The Vercel analogy maps almost one-to-one:
 | Vercel | Substrat |
 |---|---|
 | Team / account | **Tenant** |
-| Project | **App instance** — "Acme HR" is a Meridian instance |
+| Project | **App instance** — "Acme Support" is a ticket0 instance |
 | Deployment / version | a registered **app version** bound to a scope |
 | Environment | **Scope** — a tenant holds several |
 | Team members | **principals + role assignments** |
@@ -41,7 +41,8 @@ handful of groups:
 - **Environment** — `set-app-env`, `list-app-env`, `delete-app-env`.
 - **Identity** — `set-app-auth`, `get-app-auth`.
 - **Members & invites** — `init-team`, `invite-member`, `accept-invite`, `preview-invite`,
-  `resend-invite`, `revoke-invite`, `list-members`, `remove-member`, `leave-self`, `delete-team`.
+  `resend-invite`, `revoke-invite`, `list-members`, `remove-member`, `leave-self`, `delete-team`
+  ([what deleting a team does](#deleting-a-team)).
 - **Connections** — `begin-connection`.
 
 Provisioning an app is `assertAllowed(ctx.check('dashboard:provision-app'))` then a
@@ -61,6 +62,25 @@ Login is [OIDC](/concepts/identity#two-real-choices-made-differently) through th
 [`@substrat-run/oidc-rp`](/reference/oidc-rp) relying party. Unlike the Console's staff-roster
 gate, the Dashboard does a **JIT tenant bootstrap**: a new user's first sign-in provisions their
 own tenant and dashboard scope, and makes them its owner.
+
+## Addresses {#addresses}
+
+Every page is addressed under the team, so a link opens the same page for anyone in that team:
+
+| Page | Address |
+|---|---|
+| The team's apps | `/<team>/apps` |
+| Install an app | `/<team>/apps/new`, or `/<team>/apps/new?app=<slug>` to open on that app's Configure step |
+| One install | `/<team>/apps/<app_scope_id>/<tab>`, `<tab>` one of `overview`, `deployments`, `data`, `settings` |
+| One install, a named environment | `/<team>/apps/<app_scope_id>/<tab>?env=<name>` (no `env` is production) |
+| A trace another team lets your app's developer read | `/<team>/support-trace?grantor=<team id>&grant=<grant id>`, the link that team sends ([support access](#support-access)) |
+
+`<team>` is the dashboard's own slug for the team: its name and the tail of its workspace id
+(`acme-x1y2z3`), which is not the workspace slug the control plane uses. `substrat whoami`
+prints each workspace's dashboard address, and `substrat installs <slug>` prints each install's
+`app_scope_id`. `?app=` takes an app's slug as the catalog lists it, or the name after the
+team's own prefix when only one app has it. An app that is not installable yet opens the
+picker instead.
 
 ## The app detail: four tabs
 
@@ -126,7 +146,9 @@ is enforced below the seam — raw writes would bypass the event log and forge i
 read is audited. Both read the app's data **as stored, personal data included**: the app's own
 rows and the payloads of events classed as personal, which the Observability **Events** explorer
 withholds from its payload groupings. That is deliberate. They are the owning team's own query
-tools, and the same personal data sits in the domain tables anyway. Every table read and every
+tools, and the same personal data sits in the domain tables anyway. One thing is withheld from both: what a request
+to the platform carries, such as the text of a mail waiting to be sent. Its kind, state, attempts and error
+show. Every table read and every
 console query is recorded in the platform's access log, statement included. The explorer has two
 known limits: the PII class is per event, so an event classed `none` that carries personal data is
 still grouped by payload field, and grouping by actor lists principals, which are pseudonymous
@@ -241,7 +263,9 @@ its own URL (`settings/environment` …) so deep links survive:
 - **General** — rename the app, read its kind, and the danger zone (deleting an app takes it offline and
   deletes its data, along with every snapshot and test environment copied from it; a backup is taken
   first where the platform has a backup store, and the audit history is retained; where that backup would not
-  hold all the data, the data is kept, and the dashboard says why and whom to ask). It also carries the **Identity** card: the
+  hold all the data, the data is kept, and the dashboard says why and whom to ask). That backup, and any
+  taken earlier of the app or its copies, are deleted within 30 days of the delete. Until then Substrat support can restore the
+  data into a new app. Uploaded files are not in a backup. It also carries the **Identity** card: the
   `substrat:auth` choice made at install (which issuer the app trusts), readable and editable after
   the fact — the client secret is write-only.
 - **Environment** — the former *Env* tab. Not a free-form key/value editor, but a form **generated
@@ -261,7 +285,9 @@ its own URL (`settings/environment` …) so deep links survive:
 - **Integrations** — third-party **[connections](/connectors/)** the app uses, begun with
   `dashboard/begin-connection` and its signed handshake, and the connectors the app itself
   declares. Where an app takes payments, *Use for checkouts* chooses which connected account its
-  checkouts go through. The app's [mail-in address](/connectors/mail-in) is here too, with its
+  checkouts go through. A connection whose sync has had no success for 24 hours while it was
+  attempted is marked **Sync failing**, with since when, the number of attempts and the last reason,
+  here and on the team's Integrations page and Overview. The app's [mail-in address](/connectors/mail-in) is here too, with its
   counts: an owner or admin can get one, replace it, turn it off and set who may send.
 - **Members** — who works in this installed app: invite, move between its roles, and remove. Every
   change is bounded in the app by what the signed-in person holds there, so a teammate who holds
@@ -306,6 +332,24 @@ Entitlements are not on this page: the team's own grants are under **Settings �
 which an owner or admin can read. The HTTP read behind Billing is in the
 [control-plane API reference](/reference/control-plane-api).
 
+## Deleting a team {#deleting-a-team}
+
+**Settings → Danger zone** deletes the whole organization. Only its owner can, after typing its name, and
+they cannot undo it.
+
+- **At once**, every member loses access, open invitations are withdrawn, every app goes offline and its
+  addresses stop working. If the platform does not answer, the Dashboard says so and the organization
+  stays: try again to finish.
+- **An organization that manages other tenants cannot be deleted** while any of them is not deleted: their
+  people sign in through it, and it pays for them. The Dashboard names them and changes nothing. Ask Substrat
+  to delete them first. Handing them over to another organization is not possible yet.
+- **After that**, nobody can publish to the organization, from the CLI or from CI.
+- **The apps' data stays for now**, out of everyone's reach, until Substrat deletes it. There is no fixed
+  date for that yet. The backups are deleted within 30 days after the data. To have an app's data deleted
+  at once, [delete the app](#settings) before the team.
+- **Billing**: usage past the free allowance in the month of the delete may still be charged. Later months
+  are not.
+
 ## Team-level pages: Observability and Audit
 
 Two views are about the team's apps rather than one instance, so they are pages in the left menu
@@ -316,7 +360,24 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   menu children are **Pulse · Processes · Logs · Findings**, and each answers in the mode it makes sense in:
   on *All apps* Pulse draws one line per installation, followed by a row per app and the
   worst-first health list; narrowed to one app it is the same chart at tenant grain, and Logs and
-  Processes open for that app. **Processes** has two views. *State machines* draws each lifecycle
+  Processes open for that app. Each app row in Pulse, and the app page's traffic card, has a
+  **Logs** link for exactly the period shown: the card's window, or the bar you pinned. Over one
+  app's traffic, a band shows **which version ran when**: a box per version, on the chart's clock,
+  with small bars under it for pushes. Versions too close together to read share a dashed box.
+  Choosing a box marks its period and lists its versions, each with its logs. On a phone there is
+  no band: one box under the chart shows the tapped bar, its numbers and its logs, then the version
+  that ran during it, with the logs of that version's own time. Its arrows step from bar to bar. The
+  band and the versions need the app's promotion history, so an app installed from another team's
+  published app has neither. They also show only while the app runs what `prod` was last moved to:
+  an app bound to an older version, or held on an earlier major, shows its pushes and how many
+  releases went to `prod`, and says that no versions are named. The check is against what the app
+  runs today, so one that moved onto the latest partway through the window shows `prod`'s history
+  for the time before that too. The address carries the app, the
+  period and, where one was marked, the version, so it can be shared and reloaded; logs are read by
+  time, so the version names the period and does not filter it. The menu's **Logs** opens the app
+  you looked at last (kept in this browser, as an id, and cleared at sign-out), with the app named
+  at the top beside the way to another. A link to an app that has been deleted, or that belongs to a
+  team you are not in, says so. **Processes** has two views. *State machines* draws each lifecycle
   the running version declares, with what moved through it over 24 hours, 7 days or 30 days:
   moves per transition and who made them, how many instances sit in each state and how long they
   stay (median and p90), the ones stuck longest, and the share of starts that reached each state,
@@ -354,6 +415,20 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   All apps, Refused asks you to pick one: refusals are kept in each app's own log. It is a team page
   because the log is written at the tenant grain and some entries — role changes, entitlements —
   name no app at all, which a per-app tab could never show.
+
+### Support access {#support-access}
+
+The developer of an app your team installed reads none of your traces by default. When something
+goes wrong in their app and you want them to look, an owner or admin opens **Settings → Support
+access**, picks the app, how far back the developer may read (at most 7 days) and how long the
+access lasts (at most 7 days), and writes a reason. The page then shows a link to send the
+developer. The access ends on its own; **End now** ends it sooner.
+
+An owner or admin of the developer's team opens the link there, types the trace id and when the request was made,
+and the trace opens in the same panel as your own. They see only their app's part of it: the
+operations it ran, their outcomes, durations and times, never what a record holds, and nothing
+from your other apps. A trace from before the window you picked, or a read after the access
+ended, is refused. Giving, ending and every read are entries in your team's **Audit** page.
 
 ### Process map: duration targets and edge latency
 

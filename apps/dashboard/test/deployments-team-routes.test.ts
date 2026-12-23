@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sourceBuildService } from '@substrat-run/control-plane-api';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { channelHistoryRow, dashboardRoutes, deployFailureRow } from '../src/routes.js';
@@ -76,8 +77,10 @@ let env: Record<string, unknown>;
 let effects: string[];
 /** EVERY request that reached the plane's service binding. */
 let planeCalls: string[];
+let legacyCatalog: boolean;
 /** Answers a plane request itself (a plane newer than this dashboard), or declines with undefined. */
-let planeAnswers: ((method: string, path: string) => Response | undefined) | null;
+const builder = vi.fn(async (_req: Request) => Response.json([]));
+let planeAnswers: ((method: string, path: string, url: URL) => Response | undefined) | null;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'substrat-deployments-team-'));
@@ -88,10 +91,12 @@ beforeEach(async () => {
   effects = [];
   planeCalls = [];
   planeAnswers = null;
+  legacyCatalog = false;
   for (const m of MODULES) host.registerModule(m);
   await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
 
-  const plane = tenantPlane(host, staff);
+  builder.mockReset();
+  const plane = tenantPlane(host, staff, { sourceBuilds: sourceBuildService({ fetch: builder }, SERVICE_TOKEN) });
   const stripApi = (u: URL) => u.pathname.replace(/^\/api/, '');
   env = {
     SCOPE: {},
@@ -106,7 +111,7 @@ beforeEach(async () => {
         const path = stripApi(u);
         planeCalls.push(`${method} ${path}${u.search}`);
         const record = () => effects.push(`${method} ${path}`);
-        const newer = planeAnswers?.(method, path);
+        const newer = planeAnswers?.(method, path, u);
         if (newer) {
           if (method !== 'GET') record();
           return newer;
@@ -135,6 +140,7 @@ beforeEach(async () => {
         if (method === 'GET' && /^\/verticals\/[^/]+\/previews$/.test(path)) {
           return Response.json([{ scopeId: ulid(), tag: 'pr-1', versionId: 'v1', forkedFrom: null, expiresAt: null, hostname: null, url: null }]);
         }
+        if (legacyCatalog) u.searchParams.delete('deployments');
         const res = await plane.request(path + u.search, init);
         if (method === 'DELETE' && res.ok) record();
         return res;
@@ -149,6 +155,7 @@ afterEach(async () => {
 });
 
 interface Team {
+  versionId: string;
   tenant: TenantId;
   dashScope: ScopeId;
   /** The vertical the team pushed. */
@@ -166,8 +173,9 @@ async function team(ownerSub: string, vertical: string): Promise<Team> {
   await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: ownerSub, principal: owner, tenantId: tenant, scopeId: dashScope });
   signIn(ownerSub);
   await host.admin.registerVertical(staff, { slug: vertical, name: vertical, source: 'cli', ownerTenant: tenant });
+  const versionId = ulid();
   await host.admin.publishVersion(staff, {
-    id: ulid(),
+    id: versionId,
     verticalSlug: vertical,
     version: '1.0.0',
     manifestDigest: 'manifest-1',
@@ -175,7 +183,7 @@ async function team(ownerSub: string, vertical: string): Promise<Team> {
     migrationDigest: 'mig-1',
     deploymentRef: null,
   });
-  return { tenant, dashScope, vertical };
+  return { tenant, dashScope, vertical, versionId };
 }
 
 /** `sub` is also an owner of `t` (one login, two teams). */
@@ -214,12 +222,12 @@ interface RouteCall {
 }
 
 /** Every declared deployments route, with a path and a body that would otherwise be accepted. */
-const routesFor = (slug: string, scope: string = ulid()): RouteCall[] => {
+const routesFor = (slug: string, scope: string = ulid(), versionId = 'v1'): RouteCall[] => {
   const d = slugPath(slug);
   return [
     { name: 'list-deployments', method: 'GET', rest: '/deployments' },
     { name: 'promote-deployment', method: 'POST', rest: `${d}/promote`, body: { channel: 'prod', versionId: 'v1' } },
-    { name: 'get-promotion-review', method: 'GET', rest: `${d}/promote-review?versionId=v1` },
+    { name: 'get-promotion-review', method: 'GET', rest: `${d}/promote-review?versionId=${versionId}` },
     { name: 'list-channel-history', method: 'GET', rest: `${d}/channels/prod/history` },
     { name: 'list-deployment-failures', method: 'GET', rest: `${d}/failures` },
     { name: 'get-deployment-releases', method: 'GET', rest: `${d}/releases` },
@@ -266,6 +274,134 @@ async function teams() {
   await alsoOwner('sub-a', b);
   return { a, b, c };
 }
+
+describe('GET /api/workspaces/deployments', () => {
+  it('keeps repository status in the grouped response with one lookup per team', async () => {
+    const { a, b } = await teams();
+    const status = { state: 'artifacts', projectId: 'one', branch: 'published' };
+    builder.mockImplementation(async (request) => Response.json(
+      request.headers.get('x-substrat-tenant') === a.tenant ? [{ slug: a.vertical, status }] : [],
+    ));
+    const res = await req('GET', '/api/workspaces/deployments');
+    expect(await res.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: a.tenant, deployments: [expect.objectContaining({ repository: { ...status, kind: 'artifacts' } })] }),
+      expect.objectContaining({ id: b.tenant, deployments: [expect.objectContaining({ repository: { state: 'none', kind: 'none' } })] }),
+    ]));
+    expect(builder).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses only current memberships and dashboard:read, ignoring client workspace selectors', async () => {
+    const { a, b, c } = await teams();
+    const denied = await team('sub-other', 'other/hidden');
+    const principal = principalId.parse(ulid());
+    await host.admin.linkIdentity(staff, {
+      provider: PROVIDER, externalId: 'sub-a', principal, tenantId: denied.tenant, scopeId: denied.dashScope,
+    });
+    const res = await req('GET', '/api/workspaces/deployments?tenant=' + c.tenant, { cookieTeam: c.tenant });
+    expect(res.status).toBe(200);
+    const groups = await res.json() as { id: string }[];
+    expect(groups).toHaveLength(2);
+    for (const t of [a, b]) {
+      const tenant = await host.admin.getTenant(staff, t.tenant);
+      expect(groups.find((g) => g.id === t.tenant)).toMatchObject({
+        id: t.tenant, slug: tenant!.slug, name: tenant!.name, deployments: [{ slug: t.vertical }],
+      });
+    }
+    for (const t of [c, denied]) {
+      expect(JSON.stringify(groups)).not.toContain(t.tenant);
+      expect(JSON.stringify(groups)).not.toContain(t.vertical);
+      expect(planeCalls.join()).not.toContain(t.tenant);
+    }
+    expect(planeCalls.filter((call) => call.startsWith('POST /tenant-tokens'))).toHaveLength(2);
+    expect((await host.admin.accessLog(staff, { method: 'listVerticals' }))
+      .map((r) => r.onBehalfOf?.tenantId).sort()).toEqual([a.tenant, b.tenant].sort());
+  });
+
+  it('refuses a membership removed after enumeration even with a warm team node', async () => {
+    const { a, b } = await teams();
+    expect((await req('GET', inTeam(b, '/deployments'))).status).toBe(200);
+    planeCalls = [];
+    const list = host.admin.listIdentityMemberships.bind(host.admin);
+    vi.spyOn(host.admin, 'listIdentityMemberships').mockImplementationOnce(async (...args) => {
+      const memberships = await list(...args);
+      await host.admin.unlinkIdentity(staff, b.tenant, memberships.find((m) => m.tenant.id === b.tenant)!.principal);
+      return memberships;
+    });
+    const res = await req('GET', '/api/workspaces/deployments');
+    expect(await res.json()).toMatchObject([{ id: a.tenant, deployments: [{ slug: a.vertical }] }]);
+    expect(planeCalls.join()).not.toContain(b.tenant);
+  });
+
+  it.each(['catalog', 'versions', 'channels'])('isolates a failed %s read and never echoes backend details', async (read) => {
+    const { a, b, c } = await teams();
+    legacyCatalog = read !== 'catalog';
+    planeAnswers = (_, path, url) => {
+      const fail = legacyCatalog
+        ? path === `/verticals/${encodeURIComponent(b.vertical)}/${read}`
+        : path === '/verticals' && url.searchParams.get('ownerTenant') === b.tenant;
+      return fail ? new Response(c.vertical + ' ' + c.tenant, { status: 503 }) : undefined;
+    };
+    const res = await req('GET', '/api/workspaces/deployments');
+    expect(res.status).toBe(200);
+    const groups = await res.json() as { id: string }[];
+    expect(groups).toHaveLength(2);
+    expect(groups.find((g) => g.id === a.tenant)).toMatchObject({ deployments: [{ slug: a.vertical }] });
+    expect(groups.find((g) => g.id === b.tenant)).toMatchObject({ deployments: [], error: 'Could not load deployments' });
+    expect(JSON.stringify(groups)).not.toContain(c.vertical);
+    expect(JSON.stringify(groups)).not.toContain(c.tenant);
+  });
+
+  function trackConcurrency(match: string) {
+    let active = 0;
+    let peak = 0;
+    const binding = env.CONTROL_PLANE_SVC as { fetch(url: string, init?: RequestInit): Promise<Response> };
+    const fetch = binding.fetch;
+    binding.fetch = async (url, init) => {
+      if (!String(url).includes(match)) return fetch(url, init);
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return await fetch(url, init);
+      } finally {
+        active--;
+      }
+    };
+    return () => peak;
+  }
+
+  it('keeps the older-plane fallback bounded within each workspace', async () => {
+    legacyCatalog = true;
+    const a = await team('sub-a', 'acme/a');
+    for (const slug of ['acme/b', 'acme/c']) {
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant });
+    }
+    const peak = trackConcurrency('/verticals/');
+    const res = await req('GET', '/api/workspaces/deployments');
+    expect(await res.json()).toMatchObject([{
+      id: a.tenant, deployments: [{ slug: 'acme/a' }, { slug: 'acme/b' }, { slug: 'acme/c' }],
+    }]);
+    expect(peak()).toBe(2); // One app's versions and channels.
+  });
+
+  it('bounds concurrent reads and reports only elapsed stages on the aggregate', async () => {
+    const teams = [];
+    for (let i = 0; i < 13; i++) teams.push(await team('sub-a', 'acme/app' + i));
+    const peak = trackConcurrency('deployments=1');
+    const res = await req('GET', '/api/workspaces/deployments');
+    const groups = await res.json() as { id: string; deployments: unknown[] }[];
+    expect(groups.map(g => g.id).sort()).toEqual(teams.map(t => t.tenant).sort());
+    expect(groups.every(g => g.deployments.length === 1)).toBe(true);
+    expect(peak()).toBe(12);
+    const header = res.headers.get('server-timing');
+    expect(header).toMatch(/^login;dur=\d+, enumeration;dur=\d+, permission;dur=\d+, deployments;dur=\d+, total;dur=\d+$/);
+    const [login, enumeration, permission, deployments, total] = header!.match(/\d+/g)!.map(Number);
+    // Stages overlap across workers. Only the finishing worker contributes, with ms rounding.
+    expect(deployments!).toBeGreaterThan(0);
+    expect(login! + enumeration! + permission! + deployments!).toBeLessThanOrEqual(total! + 2);
+    const single = await req('GET', inTeam(teams[0]!, '/deployments'));
+    expect(single.headers.has('server-timing')).toBe(false);
+  });
+});
 
 describe('the declared deployments surface', () => {
   it('is exactly these seventeen routes, each under /api/teams/:teamId', async () => {
@@ -361,7 +497,7 @@ describe('the team in the path is the authority', () => {
       'move-scopes': 404,
       'retire-scopes': 404,
     };
-    for (const r of routesFor(a.vertical).filter((x) => x.name !== 'delete-deployment')) {
+    for (const r of routesFor(a.vertical, undefined, a.versionId).filter((x) => x.name !== 'delete-deployment')) {
       const res = await req(r.method, inTeam(a, r.rest), { body: r.body });
       expect(res.status, `${r.name}: ${await res.clone().text()}`).toBe(expected[r.name] ?? 200);
     }
@@ -564,6 +700,14 @@ describe('previews', () => {
     expect(effects).toEqual([]);
   });
 
+  it.each(['x.substrat.run', 'X.Global.Substrat.run', 'x.platform.example', 'x.substrat.run.'])('a preview domain refuses %s (409), as an app does, and nothing is bound', async (domain) => {
+    const { a } = await teams();
+    env.PLATFORM_BASE_DOMAINS = 'platform.example';
+    const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/previews/pr-1/domain`), { body: { domain } });
+    expect(res.status).toBe(409);
+    expect(effects).toEqual([]);
+  });
+
   it('a preview domain needs the preview to exist under the team’s own vertical', async () => {
     const { a, b } = await teams();
     const res = await req('POST', inTeam(a, `${slugPath(b.vertical)}/previews/pr-1/domain`), { body: { domain: 'x.example.com' } });
@@ -591,6 +735,185 @@ describe('a plane newer than this dashboard (version skew)', () => {
     // The write happened, and the answer says what the plane said instead of reporting a failure.
     expect(await res.json()).toMatchObject({ reused: false, auth: { status: 'quarantined', note: 'a state from a newer plane' } });
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(a.vertical)}/previews`]);
+  });
+
+  it('retains individual and grouped deployments during a repository outage', async () => {
+    const { a, b } = await teams();
+    builder.mockRejectedValue(new Error('offline'));
+    const repository = { state: 'unknown', kind: 'unknown' };
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ slug: a.vertical, repository }]);
+    const grouped = await req('GET', '/api/workspaces/deployments');
+    expect(await grouped.json()).toEqual(expect.arrayContaining([a, b].map((t) =>
+      expect.objectContaining({ id: t.tenant, deployments: [expect.objectContaining({ slug: t.vertical, repository })] }))));
+  });
+
+  it.each(['', '?versions=2', '?versions=all'])('never joins team metadata to a scope project %s', async (query) => {
+    const { a } = await teams();
+    const slug = 'acme/scoped';
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant, builtForScope: a.dashScope });
+    builder.mockResolvedValueOnce(Response.json([{ slug, status: { state: 'artifacts', projectId: 'draft', branch: 'main' } }]));
+    const response = await req('GET', inTeam(a, '/deployments' + query));
+    expect(await response.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug, repository: { state: 'unknown', kind: 'unknown' } }),
+    ]));
+    expect(builder).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps listing when the older builder requires a slug', async () => {
+    const { a } = await teams();
+    builder.mockResolvedValueOnce(new Response('slug is required', { status: 400 }));
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ repository: { state: 'unknown', kind: 'unknown' } }]);
+    expect(builder).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a missing projection from an older plane distinct from no project', async () => {
+    const { a } = await teams();
+    planeAnswers = (_, path) => path === '/verticals' ? Response.json({
+      deployments: true, nextCursor: null, entries: [{
+        slug: a.vertical, ownerTenant: a.tenant, name: 'Demo', source: 'cli', listed: false,
+        versions: [], channels: [], versionsTotal: 0, gitRepo: null,
+      }],
+    }) : undefined;
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ repository: { state: 'unknown', kind: 'unknown' } }]);
+  });
+
+  it('accepts a future repository kind without returning unrecognized fields', async () => {
+    const { a } = await teams();
+    planeAnswers = (_, path) => path === '/verticals' ? Response.json({
+      deployments: true, nextCursor: null, entries: [{
+        slug: a.vertical, ownerTenant: a.tenant, name: 'Demo', source: 'cli', listed: false,
+        versions: [], channels: [], versionsTotal: 0, gitRepo: null,
+        repository: { state: 'future', branch: 'published', remote: 'private' },
+      }],
+    }) : undefined;
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(response.status).toBe(200);
+    const [row] = await response.json() as Array<{ repository: unknown }>;
+    expect(row!.repository).toEqual({ state: 'future', kind: 'future', branch: 'published' });
+  });
+
+  it.each(['', '?versions=2', '?versions=all'])('joins project metadata once per team page %s', async (query) => {
+    const { a, b } = await teams();
+    for (const slug of ['acme/connected', 'acme/legacy']) {
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant });
+    }
+    const hosted = { state: 'artifacts', projectId: 'one', branch: 'published' };
+    const connected = { state: 'github', projectId: 'two', owner: 'acme', repo: 'demo', branch: 'main', directory: 'app' };
+    builder.mockResolvedValueOnce(Response.json([
+      { slug: a.vertical, status: { ...hosted, remote: 'private', authorization: 'private' } },
+      { slug: 'acme/connected', status: connected },
+      { slug: b.vertical, status: hosted },
+    ]));
+    const response = await req('GET', inTeam(a, '/deployments' + query));
+    expect(response.status).toBe(200);
+    const rows = await response.json() as Array<{ slug: string; repository: unknown }>;
+    expect(Object.fromEntries(rows.map((r) => [r.slug, r.repository]))).toEqual({
+      [a.vertical]: { ...hosted, kind: 'artifacts' },
+      'acme/connected': { ...connected, kind: 'github' },
+      'acme/legacy': { state: 'none', kind: 'none' },
+    });
+    expect(builder).toHaveBeenCalledTimes(1);
+    const [request] = builder.mock.calls[0]!;
+    expect(request.method).toBe('GET');
+    expect(request.headers.get('x-substrat-tenant')).toBe(a.tenant);
+    expect(request.url).toBe('https://builder/internal/project-repository?list=1');
+    if (!query) expect(planeCalls.filter((call) => call.startsWith('GET'))).toHaveLength(1);
+  });
+
+  it('matches the old plane across sparse, numeric and full history and attributes each read', async () => {
+    const { a } = await teams();
+    const publish = async (version: string, digest: string) => {
+      const id = ulid();
+      const ref = 'app-' + id.toLowerCase();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: a.vertical, version, manifestDigest: 'm', permissionDigest: 'p',
+        migrationDigest: digest === 'b' ? await migrationDigestOf({ doClasses: [], migrations: [] }) : digest,
+        ...(digest === 'b' ? { manifestJson: JSON.stringify({ migrations: [] }) } : {}),
+        deploymentRef: ref,
+        ...(version === '1.2.0' ? { origin: { source: 'git' as const, gitRepo: 'acme/app' } } : {}),
+      });
+      return { id, ref };
+    };
+    const serving = await publish('1.1.0', 'a');
+    await host.admin.admitVersion(staff, serving.id);
+    await host.admin.setVerticalServing(staff, a.vertical, {
+      ref: serving.ref, versionId: serving.id, doClasses: [], migrationTag: 'v1',
+    });
+    await publish('1.2.0', 'b');
+    const promoted = await publish('1.3.0', 'b');
+    await host.admin.admitVersion(staff, promoted.id);
+    await host.admin.promoteVersion(staff, a.vertical, 'prod', promoted.id);
+    await publish('1.4.0', 'c');
+    const read = async (query: string) => {
+      const res = await req('GET', inTeam(a, '/deployments' + query));
+      expect(res.status, await res.clone().text()).toBe(200);
+      return res.json();
+    };
+    const current = await read('');
+    expect(current).toMatchObject([{
+      slug: a.vertical, versionsTotal: 5, gitRepo: 'acme/app',
+      versions: [{ version: '1.4.0' }, { id: promoted.id, schemaChange: false }, { id: serving.id }],
+    }]);
+    expect(planeCalls.filter((call) => call.startsWith('GET'))).toEqual([expect.stringContaining('deployments=1')]);
+    const attributed = (await host.admin.accessLog(staff)).filter((row) => row.onBehalfOf);
+    expect(attributed.map((row) => row.method).sort()).toEqual([
+      'getVersion', 'getVersion', 'listChannels', ...Array(5).fill('listVersions'), 'listVerticals',
+    ]);
+    for (const query of ['', '?versions=1', '?versions=2', '?versions=all']) {
+      legacyCatalog = false;
+      const actual = await read(query);
+      legacyCatalog = true;
+      expect(actual).toEqual(await read(query));
+    }
+  });
+
+  it('pages by UTF-8 bytes and requests fallback when a single deployment exceeds the budget', async () => {
+    const a = await team('sub-a', 'acme/a');
+    const publish = async (slug: string, version: string, length: number) => {
+      await host.admin.publishVersion(staff, {
+        id: ulid(), verticalSlug: slug, version, manifestDigest: 'm', permissionDigest: 'p',
+        migrationDigest: 'g', deploymentRef: null, origin: { source: 'git', gitRepo: 'é'.repeat(length) },
+      });
+    };
+    await host.admin.registerVertical(staff, { slug: 'acme/b', name: 'B', source: 'cli', ownerTenant: a.tenant });
+    // The repo appears in the origin and the summary, so each row is just over half a MiB.
+    await publish(a.vertical, '2.0.0', 140_000);
+    await publish('acme/b', '2.0.0', 140_000);
+    const page = (cursor: string) => host.admin.deploymentPage!(staff, a.tenant, cursor, 50);
+    expect(await page('')).toMatchObject({ entries: [{ slug: a.vertical }], nextCursor: a.vertical });
+    expect(await page(a.vertical)).toMatchObject({ entries: [{ slug: 'acme/b' }], nextCursor: null });
+    const repositories = new Map([[a.vertical, { state: 'artifacts' as const, projectId: 'one', branch: 'é'.repeat(250_000) }]]);
+    expect(await host.admin.deploymentPage!(staff, a.tenant, '', 50, repositories)).toBeNull();
+    await publish(a.vertical, '3.0.0', 270_000);
+    expect(await page('')).toBeNull();
+  });
+
+  it('counts the last slug twice only when it is also the continuation cursor', async () => {
+    const a = await team('sub-a', 'acme/a');
+    const slug = 'acme/' + 'b'.repeat(600 * 1024);
+    await host.admin.registerVertical(staff, { slug, name: 'B', source: 'cli', ownerTenant: a.tenant });
+    const page = () => host.admin.deploymentPage!(staff, a.tenant, a.vertical, 1);
+    expect((await page())?.entries).toHaveLength(1);
+    await host.admin.registerVertical(staff, { slug: 'acme/c', name: 'C', source: 'cli', ownerTenant: a.tenant });
+    expect(await page()).toBeNull();
+  });
+
+  it('walks bounded deployment pages without losing or repeating an app with no pushes', async () => {
+    const { a } = await teams();
+    const slugs = [a.vertical];
+    for (let i = 0; i < 50; i++) {
+      const slug = 'acme/app' + i;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant });
+      slugs.push(slug);
+    }
+    const res = await req('GET', inTeam(a, '/deployments'));
+    const rows = await res.json() as { slug: string }[];
+    expect(rows.map((row) => row.slug)).toEqual(slugs.sort());
+    expect(rows[0]).toMatchObject({ versions: [], channels: [], versionsTotal: 0, gitRepo: null });
+    expect(planeCalls.filter((call) => call.includes('deployments=1'))).toHaveLength(2);
   });
 
   it('defaults to newest plus served versions, retaining the newest git repo across history', async () => {
