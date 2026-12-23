@@ -59,6 +59,7 @@ async function metadataOf(
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
     scopeFacetMoveApps?: ReadonlySet<string> | 'all';
+    facetEgressApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -91,6 +92,7 @@ async function metadataOf(
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
     ...(extra.scopeFacetMoveApps !== undefined ? { scopeFacetMoveApps: extra.scopeFacetMoveApps } : {}),
+    ...(extra.facetEgressApps !== undefined ? { facetEgressApps: extra.facetEgressApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -447,6 +449,50 @@ describe('createWfpUploader — version identity (#1242)', () => {
     // Nowhere to move to: an app that runs one class, or ships no facet.
     expect(await switched('all', { facet: true })).toEqual([]);
     expect(await switched('all', { both: true })).toEqual([]);
+  });
+
+  it('D-91: points a named app\'s scope facets at the gate, and refuses an upload that would leave them cut off or undeclared', async () => {
+    const gate = { service: 'substrat-egress-gate-test' };
+    const facetEgress = async (
+      apps: ReadonlySet<string> | 'all' | undefined,
+      { facet = true, egressGate = gate as { service: string } | null, outbound = '["api.example.com"]' as string | null, entry = 'worker.js' } = {},
+    ) => {
+      const meta = await metadataOf({}, {
+        bundle: {
+          ...bundle,
+          entry,
+          versionId: '01V',
+          bindings: [
+            ...bundle.bindings,
+            ...scopeWorkBindings('acme/todo', 'live'),
+            ...(outbound === null ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text: outbound }]),
+          ],
+          ...(facet ? { supplyScopeFacet: true } : {}),
+        },
+        ...(egressGate ? { egressGate } : {}),
+        ...(apps ? { facetEgressApps: apps } : {}),
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_FACET_EGRESS');
+    };
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_FACET_EGRESS', text: 'gate' }];
+    expect(await facetEgress(new Set(['acme/todo']))).toEqual(on);
+    expect(await facetEgress('all')).toEqual(on);
+    // Not named, the default, or a release whose scopes are not facets: nothing is switched.
+    expect(await facetEgress(new Set(['other/todo']))).toEqual([]);
+    expect(await facetEgress(undefined)).toEqual([]);
+    expect(await facetEgress('all', { facet: false })).toEqual([]);
+    // Refused, with nothing uploaded, where the facets would have no network or one no declaration narrows.
+    for (const [why, shape] of [
+      [/names no egress gate/, { egressGate: null }],
+      [/no valid declared outbound hosts/, { outbound: null }],
+      [/predates declared outbound hosts/, { outbound: 'null' }],
+      [/carries no facet exit/, { entry: 'missing.js' }],
+    ] as const) {
+      await expect(facetEgress('all', shape), String(why)).rejects.toThrow(why);
+      expect(fetch).not.toHaveBeenCalled();
+      // The same release of an app the setting does not name uploads as before.
+      expect(await facetEgress(undefined, shape)).toEqual([]);
+    }
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {

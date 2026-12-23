@@ -244,6 +244,7 @@ import {
   intentCapsBrokerApps,
   readSignalsApps,
   scopeFacetMoveApps,
+  facetEgressApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -2147,6 +2148,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
   SCOPE_FACET_MOVE_APPS?: string;
   /**
+   * §8 of the target architecture (D-91): `all`, or exact registry app IDs, comma-separated, whose
+   * scope facets reach the network through the egress gate (`SUBSTRAT_FACET_EGRESS=gate` on their
+   * scripts). Such an app's upload of a supervised release is refused unless the gate is bound with the
+   * version's declared hosts. Unset ⇒ none: a facet has no network. Takes effect at the app's next upload
+   * or serve; taken out, a facet already loaded keeps its exit until it reloads there. No wrangler config sets it.
+   */
+  FACET_EGRESS_APPS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -2417,6 +2426,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...readSignalsUploadOptions(env),
     // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
     ...scopeFacetMoveUploadOptions(env),
+    // §8 (D-91): no app unless named; no wrangler config sets it.
+    ...facetEgressUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -2569,6 +2580,18 @@ function scopeFacetMoveUploadOptions(env: Env): { scopeFacetMoveApps?: ReadonlyS
     console.warn(`No pushed app moves a scope into a facet. SCOPE_FACET_MOVE_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { scopeFacetMoveApps: selection.apps } : {};
+}
+
+let facetEgressRefusalLogged = false;
+
+/** §8 (D-91): the apps whose scripts get `SUBSTRAT_FACET_EGRESS=gate`; a refused setting names none, once logged. */
+function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetEgressApps?: ReadonlySet<string> | 'all' } {
+  const selection = facetEgressApps(env.FACET_EGRESS_APPS);
+  if (selection.state === 'refused' && !facetEgressRefusalLogged) {
+    facetEgressRefusalLogged = true;
+    console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

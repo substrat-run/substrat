@@ -71,8 +71,16 @@ The exit is the platform's code, not the app's: for a release carrying a scope f
 it beside the platform entry as its own module (`substrat-platform-facet-egress.js`, built from
 `facet-egress.ts` by `tools/platform-entry-emit.mts`), and the entry exports it under contracts'
 `PLATFORM_FACET_EGRESS_ENTRYPOINT`, standing over any export of that name in the app's own entry. A
-release with no scope facet carries none. No upload sets `SUBSTRAT_FACET_EGRESS`, so nothing reaches
-the exit from a facet yet. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
+release with no scope facet carries none. The uploader writes `SUBSTRAT_FACET_EGRESS=gate` only on a
+release carrying a scope facet of an app the control plane's `FACET_EGRESS_APPS` names (`all`, or registry
+app IDs), which no environment sets, so no facet has a network today. For such an app the upload is
+refused, with nothing uploaded and the serving version unchanged, when this control plane names no gate,
+when the version carries no declared outbound hosts or predates them (the gate would then admit any
+host the platform does not deny), or when the release carries no facet exit. A routes facet in the same
+release reads the same switch. The variable is plain text, so it follows the setting at each upload and
+serve: naming an app takes effect at its next upload or serve, and taking it out takes effect only when
+its facets reload there, in practice on its next version; a facet already loaded keeps the exit it was
+loaded with until then. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
 with the gate as the platform packages it: with the switch on, a facet's call reaches the gate and
 never the script's own network, the gate's line names the pinned tenant as claimed where the facet
 wrote another, and an undeclared host and an address are refused at the gate with nothing sent; with
