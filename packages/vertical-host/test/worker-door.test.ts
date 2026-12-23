@@ -49,6 +49,7 @@ vi.mock('@substrat-run/vertical-auth/session-route', async () => ({
 }));
 
 const { workerDoor } = await import('../src/worker-door.js');
+const { routesWorldBuild } = await import('../src/routes-door.js');
 const { mountPlatformSurface } = await import('../src/index.js');
 const { reportScopeMembers } = await import('@substrat-run/vertical-auth');
 const { mountSession } = await import('@substrat-run/vertical-auth/session-route');
@@ -515,6 +516,35 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     // The retry a lost answer brings: the people hold their roles, so nothing is built again.
     await expect(hook.seat({}, { ...node, build: true })).rejects.toMatchObject(refusal);
     expect(world.build).toHaveBeenCalledTimes(1);
+  });
+
+  // The other way a build fails partway: the routes facet's build (25d A) runs past its bound. The
+  // people are seated by then, so it is answered as the throw is, and its retry is refused too.
+  it('answers a routes-facet build past its bound with WORLD_BUILD_FAILED', async () => {
+    const roles = new Set<string>();
+    const host = {
+      assignScopeRole: vi.fn(async (_s: string, principal: string) => void roles.add(principal)),
+      grantEntityShapeLocal: vi.fn(async () => undefined),
+      hasScopeRoleLocal: vi.fn(async (_t: string, _s: string, principal: string) => roles.has(principal)),
+      getScope: vi.fn(),
+    };
+    const facetBuild = vi.fn(() => new Promise<never>(() => undefined)); // never settles
+    const built = workerDoor<object>({
+      directory: () => ({ boundPrincipal: async () => null, bindPersona: async () => undefined }) as never,
+      nodeFor: () => node,
+      hostFor: () => host as never,
+      envSpec: [],
+      world: { personas: world.personas },
+      worldBuild: routesWorldBuild({ hooksFor: () => ({ worldBuild: facetBuild }) as never, target: (calls) => calls, timeoutMs: 5 }),
+    });
+    const seat = (b: boolean) => built.platform.seedWorld!.seat({}, { ...node, build: b });
+    await expect(seat(true)).rejects.toMatchObject({
+      code: 'conflict',
+      extensions: { reason: WORLD_BUILD_FAILED },
+      message: expect.stringContaining('did not settle within 5 ms'),
+    });
+    await expect(seat(true)).rejects.toMatchObject({ code: 'conflict', extensions: { reason: WORLD_BUILD_FAILED } });
+    expect(facetBuild).toHaveBeenCalledTimes(1);
   });
 });
 
