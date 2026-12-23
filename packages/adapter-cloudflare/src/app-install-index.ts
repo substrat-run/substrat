@@ -496,13 +496,16 @@ export function requestInstallProjectionIn(sql: SqlStorage, config: Pick<Install
  * app it sent only after the bookmark is one it no longer knows. `apps` is what it had sent before (read
  * by the directory's door before the rewind); an app it holds no rows of now is sent empty. The index
  * takes the resend, since a version is at least the time it was sent.
+ *
+ * It counts as a change, as a write to `scopes` does: a pass that is sending while this arrives records
+ * the count it started from, so what is forced here is still owed when that pass finishes.
  */
 export function forceInstallProjectionIn(sql: SqlStorage, apps: readonly string[], nowMs: number): void {
   sql.exec(`UPDATE ${INSTALL_PROJECTED_TABLE} SET digest = ''`);
   for (const vertical of apps) {
     sql.exec(`INSERT OR IGNORE INTO ${INSTALL_PROJECTED_TABLE} (vertical, version, digest, installs, sent_at) VALUES (?, 0, '', 0, ?)`, vertical, new Date(nowMs).toISOString());
   }
-  sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET projected_at = NULL WHERE id = 1`);
+  sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET change_seq = change_seq + 1, projected_at = NULL WHERE id = 1`);
   setDue(sql, nowMs);
 }
 
