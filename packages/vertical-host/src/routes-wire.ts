@@ -14,7 +14,7 @@
  */
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { fromWireFailure, scopeId, tenantId, toWireFailure, wireFailure, z, type ScopeId, type TenantId, type WireFailure } from '@substrat-run/contracts';
+import { fromWireFailure, scopeId, tenantId, toWireFailure, wireFailure, z, type EntityRef, type ScopeId, type TenantId, type WireFailure } from '@substrat-run/contracts';
 
 /** The name the door handle has in a routes facet's env. */
 export const ROUTES_FACET_DOOR_BINDING = 'SUBSTRAT_DOOR';
@@ -172,6 +172,22 @@ export interface RoutesScopeTarget {
   invoke(operation: string, input: unknown, options: RoutesInvokeOptions): Promise<RoutesAnswer<unknown>>;
 }
 
+/**
+ * The sample world the platform is seating, handed to the world's `build` in the routes isolate (25d A):
+ * an invoke as one of the personas seated there, and the bootstrap grant of a declared shape from one
+ * seated persona to another. A `sub` not seated here is refused, as the kernel's builder refuses it.
+ */
+export interface RoutesWorldTarget {
+  invoke(sub: string, operation: string, input: unknown): Promise<RoutesAnswer<unknown>>;
+  grantShape(input: { to: string; entity: EntityRef; permissions: readonly string[]; grantedBy: string }): Promise<RoutesAnswer<null>>;
+}
+
+/** Who `build` is told is seated: the personas, as data, and each one's principal. */
+export interface RoutesWorldSeated {
+  readonly personas: readonly Readonly<Record<string, unknown>>[];
+  readonly principals: Readonly<Record<string, string>>;
+}
+
 /** A node, as the hooks are told it. */
 export interface RoutesHookNode {
   readonly tenantId: string;
@@ -192,4 +208,6 @@ export interface RoutesHooksHandle {
   ): Promise<RoutesAnswer<null>>;
   send(scope: RoutesScopeTarget, node: RoutesHookNode, invitation: Readonly<Record<string, unknown>>): Promise<RoutesAnswer<unknown>>;
   cancel(scope: RoutesScopeTarget, node: RoutesHookNode, invitation: Readonly<Record<string, unknown>>): Promise<RoutesAnswer<unknown>>;
+  /** The world module's `build`, over the world the platform is seating. An app with none answers `null`. */
+  worldBuild(world: RoutesWorldTarget, seated: RoutesWorldSeated): Promise<RoutesAnswer<null>>;
 }

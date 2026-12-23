@@ -38,7 +38,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { LOAD_STAMP_HEADER, WRITE_REVISION_HEADER } from '@substrat-run/contracts/wire-headers';
-import { appDeclarationsOf, checkedWithin, declaredApp, ulid } from '@substrat-run/kernel';
+import { appDeclarationsOf, checkedWithin, declaredApp, personaPrincipal, ulid } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
   defineScopeDO,
@@ -48,6 +48,7 @@ import {
   SUPERVISOR_MARKER_TABLE,
 } from '@substrat-run/adapter-cloudflare';
 import { MODULES, permissions, ROLES } from '../../src/provision.js';
+import { PERSONAS } from '../../src/personas.js';
 
 interface SupervisedEnv {
   SCOPE: DurableObjectNamespace;
@@ -589,6 +590,31 @@ describe('Todo\'s routes in their facet (25d A)', () => {
     const anyId = (b: object) => ({ ...b, requestId: expect.any(String) });
     expect([res.status, res.headers.get('content-type'), body]).toEqual([inScript.status, inScript.headers.get('content-type'), anyId(scriptBody)]);
     expect(scriptBody.requestId).toEqual(expect.any(String));
+  });
+
+  it('seats Todo\'s world from its declaration, and builds its records in the routes facet', async () => {
+    // The entry imports no world module (the config refuses one that does): the cast is data, and the
+    // world's `build`, which joins each persona and grants them their owner record, runs in the facet.
+    const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+    await provisionAt('routes.test', at);
+    const platform = (path: string, body: object) =>
+      SELF.fetch(`https://routes.test${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
+        body: JSON.stringify(body),
+      });
+    // A world is seated only in a clean-room preview, as `substrat serve` marks its dev node.
+    expect((await platform('/internal/mark-copy', { scopeId: at.s, lineage: { kind: 'preview', forkedFrom: null } })).status).toBe(200);
+    const seeded = await platform('/internal/seed-world', { tenantId: at.t, scopeId: at.s, build: true });
+    expect(seeded.status).toBe(200);
+    const home = PERSONAS.filter((p) => !p.elsewhere);
+    expect(((await seeded.json()) as { personas: { sub: string }[] }).personas.map((p) => p.sub)).toEqual(home.map((p) => p.sub));
+    // What `build` made: each persona joined, as itself, under the name the world gives it.
+    const ada = home.find((p) => p.role === 'admin')!;
+    const scope = await host.getScope(await personaPrincipal(at.s, ada.sub), at.t, at.s, { verifiedEmail: ada.email });
+    const members = await scope.invoke<Page<{ id: string; display_name: string }>>('todo/list-members', {});
+    expect(members.entries.map((m) => m.display_name).sort()).toEqual(home.map((p) => p.name).sort());
+    expect(members.entries.map((m) => m.id).sort()).toEqual((await Promise.all(home.map((p) => personaPrincipal(at.s, p.sub)))).sort());
   });
 
   it('serves a scope from a host that holds Todo\'s modules as their declarations, running their code only in the facet', async () => {

@@ -198,6 +198,35 @@ class RoutesScopeTargetRpc extends RpcTarget {
   }
 }
 
+/** What a world's `build` calls back: vertical-host's `routesWorldCalls` over the kernel's builder. */
+export interface RoutesWorldCallsLike {
+  invoke(sub: string, operation: string, input: unknown): Promise<unknown>;
+  grantShape(input: unknown): Promise<unknown>;
+}
+
+/** The world handed to `build` in the routes isolate, as RPC carries it: its two calls, made back here. */
+class RoutesWorldTargetRpc extends RpcTarget {
+  readonly #calls: RoutesWorldCallsLike;
+  constructor(calls: RoutesWorldCallsLike) {
+    super();
+    this.#calls = calls;
+  }
+  invoke(sub: string, operation: string, input: unknown): Promise<unknown> {
+    return this.#calls.invoke(sub, operation, input);
+  }
+  grantShape(input: unknown): Promise<unknown> {
+    return this.#calls.grantShape(input);
+  }
+}
+
+/**
+ * The world for RPC: `routesWorldBuild`'s `target`. Made for one build; the routes isolate holds it only
+ * while `build` runs.
+ */
+export function routesWorldTarget<T extends RoutesWorldCallsLike>(calls: T): T {
+  return new RoutesWorldTargetRpc(calls) as unknown as T;
+}
+
 /**
  * A hook's scope for RPC: `routesDoorHooks`' `target`. Made for one hook call; the routes isolate holds
  * it only while the hook runs.

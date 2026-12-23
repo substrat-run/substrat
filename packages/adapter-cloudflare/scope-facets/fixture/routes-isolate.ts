@@ -18,6 +18,7 @@ import {
   loadRoutesFacet,
   loadRoutesFacetHooks,
   routesScopeTarget,
+  routesWorldTarget,
   type RoutesDoorProps,
   type RoutesLiveProps,
 } from '../../src/routes-facet.js';
@@ -101,6 +102,18 @@ export async function routesDispatch(request: Request, env: DispatchEnv, ctx: Ex
     });
     const who = { node: { tenantId: tenant, scopeId: url.searchParams.get('scope') }, principal: url.searchParams.get('principal') };
     return Response.json({ answer: await hooks.me(target, who), invoked });
+  }
+  if (url.pathname === `${ROUTES_PREFIX}/world`) {
+    // The platform seating a sample world, as `routesWorldBuild` does: the world handed over as an RPC
+    // target made for this build, which the app's `build` calls back through.
+    const called: unknown[] = [];
+    const hooks = loadRoutesFacetHooks(env.SCOPE_LOADER, pin, code, handles, null);
+    const target = routesWorldTarget({
+      invoke: async (sub, operation, input) => (called.push({ sub, operation, input }), { ok: true, value: { tenant, sub } }),
+      grantShape: async (input) => (called.push(input), { ok: true, value: null }),
+    });
+    const answer = await hooks.worldBuild(target, { personas: [{ sub: 'ada', name: 'Ada', email: 'ada@example.test' }], principals: { ada: 'p' } });
+    return Response.json({ answer, called });
   }
   const routes = loadRoutesFacet(env.SCOPE_LOADER, pin, code, handles, null);
   const inner = new URL(url);

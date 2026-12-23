@@ -25,11 +25,12 @@ const pin = (root: string, name: string, version: string, body: string, subpath 
 };
 
 /** renderRoutesFacet's shape (model-emit's own is pinned by its suite), marked with its version. */
-const EMITTER = `export function renderRoutesFacet({ name, routes, door }) {
+const EMITTER = `export function renderRoutesFacet({ name, routes, door, world }) {
   return "export const rendered = " + JSON.stringify(name + "'s routes facet, by model-emit 9.9.9-pinned") + ";\\n" +
     "import { routesFacetApp } from '@substrat-run/vertical-host/routes-facet';\\n" +
     "import { mountRoutes } from " + JSON.stringify(routes) + ";\\n" +
     (door ? "import { DOOR } from " + JSON.stringify(door) + ";\\nexport const hooks = DOOR;\\n" : "") +
+    (world ? "import { WORLD } from " + JSON.stringify(world) + ";\\nexport const build = WORLD;\\n" : "") +
     "export default routesFacetApp(mountRoutes);\\n";
 }\n`;
 
@@ -57,6 +58,19 @@ describe('bundleRoutesFacet', () => {
     for (const mark of ['model-emit 9.9.9-pinned', 'vertical-host 8.8.8-pinned', 'route-from-the-vertical', 'door-from-the-vertical']) expect(text).toContain(mark);
     expect(text).not.toContain('the-entry-itself');
     expect(text).not.toMatch(/\bimport\b/);
+  });
+
+  it('packs the world module only where every scope runs in its facet, the one entry that runs its build there', async () => {
+    write(root, 'src/world.ts', `export const WORLD = { personas: [], build: async () => 'world-from-the-vertical' };\n`);
+    const declaring = (scopes: string) =>
+      write(root, 'package.json', JSON.stringify({ name: 'acme-desk', type: 'module', substrat: { name: 'Acme Desk', slug: 'acme-desk', entry: { ...ENTRY, scopes, world: 'src/world.ts' } } }));
+    declaring('supervised');
+    expect(await bundleRoutesFacet(root)).toContain('world-from-the-vertical');
+    // `new-supervised` runs its world in the script, so its facet carries none of it.
+    declaring('new-supervised');
+    expect(await bundleRoutesFacet(root)).not.toContain('world-from-the-vertical');
+    // A suite rendering the opt-in the app does not declare says so.
+    expect(await bundleRoutesFacet(root, { scopes: 'supervised' })).toContain('world-from-the-vertical');
   });
 
   it.each([

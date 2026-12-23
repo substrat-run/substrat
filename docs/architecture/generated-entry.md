@@ -195,7 +195,9 @@ platform's version. The generated entry is the app's, at the version it pinned.
   off them (`operationSurfaceOf`), and the entry mounts the routes, the MCP tools and the reference from
   that (`readOperationSurface`), importing neither the model nor the document module. And the door
   module's options, each hook marked for the routes facet, which runs them from the module
-  (`doorDeclarationOf`, `readDoorDeclaration`), so it imports no door module. Refused beside
+  (`doorDeclarationOf`, `readDoorDeclaration`), so it imports no door module. And the world: its cast as
+  data, seated by the script, and its `build` run in the routes facet, which imports the world module
+  (`worldDeclarationOf`, `readWorldDeclaration`), so such an entry imports none of the app's modules. Refused beside
   `people`, whose `rolesFromMaster` is code, and beside `host`, whose `configureHost` is too. No app declares it, and the uploader ships it only behind a
   switch that is off everywhere.
 

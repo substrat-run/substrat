@@ -27,6 +27,8 @@ const DECLARATIONS = { format: 1, modules: [{ format: 1, manifest: { id: 'todo' 
 const SURFACE = { kind: 'substrat.operation-surface', version: 1, base: '/api', operations: {}, tools: [], answers: {}, document: { openapi: '3.1.0' } };
 /** What `doorDeclarationOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
 const DOOR_DECLARATION = { kind: 'substrat.door-declaration', version: 1, door: { sites: true, me: 'substrat:routes-facet-hook' } };
+/** What `worldDeclarationOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
+const WORLD_DECLARATION = { kind: 'substrat.world-declaration', version: 1, personas: [{ sub: 'ada', name: 'Ada', email: 'ada@example.test' }], build: true };
 const FACETS: EntryConfig = {
   ...BASE,
   operations: [],
@@ -94,6 +96,22 @@ describe('renderEntry with the routes facet (25d A)', () => {
     expect(out.indexOf('const DOOR =')).toBeLessThan(out.indexOf('const door = workerDoor'));
   });
 
+  it('holds the world as data, importing no world module, and runs its build in the routes facet', () => {
+    const out = renderEntry({ ...FACETS, world: './world.js', worldDeclaration: WORLD_DECLARATION });
+    expect(out).not.toContain("from './world.js'");
+    expect(out).toContain('  readWorldDeclaration,\n');
+    expect(out).toContain('  routesWorldTarget,\n');
+    expect(out).toContain(`const WORLD = readWorldDeclaration(${JSON.stringify(WORLD_DECLARATION, null, 2)});\n`);
+    expect(out).toContain('const WORLD_BUILD = routesWorldBuild({\n  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,\n  target: routesWorldTarget,\n});');
+    expect(out).toContain('  world: { personas: WORLD.personas },\n  ...(WORLD.build ? { worldBuild: WORLD_BUILD } : {}),\n');
+    expect(out.indexOf('const WORLD_BUILD')).toBeLessThan(out.indexOf('const door = workerDoor'));
+    // An app with existing scopes imports its world module, as before.
+    const both = renderEntry({ ...BASE, world: './world.js', supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } });
+    expect(both).toContain("import { WORLD } from './world.js';");
+    expect(both).toContain('  world: WORLD,\n');
+    expect(both).not.toMatch(/readWorldDeclaration|WORLD_BUILD|routesWorld/);
+  });
+
   it('holds the modules as their declarations, importing no provision module, when every scope runs as a facet too', () => {
     const out = renderEntry({ ...FACETS, envSpec: true, services: 'desk-services' });
     expect(out).not.toContain("from './provision.js'");
@@ -149,6 +167,13 @@ describe('renderEntry with the routes facet (25d A)', () => {
       { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true }, declarations: undefined, operationSurface: undefined, operations: BASE.operations, door: './door.js', doorDeclaration: DOOR_DECLARATION },
       /doorDeclaration: only an entry that holds its modules as data/,
     ],
+    ['a world module without its declaration', { world: './world.js' }, /worldDeclaration: every scope and the routes run in their facets/],
+    ['a world declaration without a world module', { worldDeclaration: WORLD_DECLARATION }, /worldDeclaration: only an entry that holds its modules as data/],
+    [
+      'a world declaration beside a scope class in the script',
+      { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true }, declarations: undefined, operationSurface: undefined, operations: BASE.operations, world: './world.js', worldDeclaration: WORLD_DECLARATION },
+      /worldDeclaration: only an entry that holds its modules as data/,
+    ],
     ['a host module', { host: './host.js' }, /host: an entry whose scopes and routes all run in their facets runs none of the app's code/],
   ])('refuses %s', (_case, patch, message) => {
     const config = { ...FACETS, ...patch } as EntryConfig;
@@ -171,5 +196,12 @@ describe('renderRoutesFacet', () => {
     expect(bare).not.toMatch(/DOOR/);
     expect(bare).toContain('export const RoutesHooks = defineRoutesHooks(routesFacetHooks({}));');
     expect(() => renderRoutesFacet({ name: 'Todo', routes: 'src/export-routes.ts' })).toThrow(/relative import ending in \.js/);
+    // The world's build, beside the hooks or alone.
+    const world = renderRoutesFacet({ name: 'Todo', routes: '../src/export-routes.js', door: '../src/door.js', world: '../src/world.js' });
+    expect(world).toContain("import { DOOR } from '../src/door.js';\nimport { WORLD } from '../src/world.js';\n");
+    expect(world).toContain('cancel: DOOR.invites?.cancel, worldBuild: WORLD.build } as never));');
+    const alone = renderRoutesFacet({ name: 'Todo', routes: '../src/export-routes.js', world: '../src/world.js' });
+    expect(alone).toContain('export const RoutesHooks = defineRoutesHooks(routesFacetHooks({ worldBuild: WORLD.build } as never));');
+    expect(alone).not.toMatch(/DOOR/);
   });
 });

@@ -200,6 +200,13 @@ export interface WorkerDoorDeps<E extends object> {
    */
   world?: SeedWorld;
   /**
+   * The world's `build` for the scope being seated, run elsewhere than in this script (25d A): an entry
+   * that holds the world as data (`readWorldDeclaration`) names its cast in `world` with no `build`, and
+   * hands the routes facet's here (`routesWorldBuild`), handed the node the platform's seeding call names.
+   * Refused beside a `world` that has a `build` of its own: which one runs would be a guess.
+   */
+  worldBuild?: (node: { tenantId: TenantId; scopeId: ScopeId }) => NonNullable<SeedWorld['build']>;
+  /**
    * Member invites through the door (K-61 phase 3): the two routes above, and the vertical's own
    * operations they run as the caller. Omit it and neither route is mounted; a person a member
    * invite names (made by the dashboard, say) is still admitted by their verified address.
@@ -782,6 +789,9 @@ export interface WorkerDoor<E extends object> {
 }
 
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
+  if (deps.worldBuild && (!deps.world || deps.world.build)) {
+    throw new Error('workerDoor: worldBuild runs a world\'s build elsewhere, so it goes beside a `world` that names its cast and no build of its own');
+  }
   if (deps.people && (deps.invites || deps.inviteLinks || deps.members || deps.join)) {
     throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it names neither `invites`, `inviteLinks`, `members` nor `join`');
   }
@@ -1323,7 +1333,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           invoke: async (persona, principal, operation, input) =>
             (await host.getScope(principal, b.tenantId, b.scopeId, { verifiedEmail: persona.email })).invoke(operation, input),
         },
-        { world, build },
+        { world: deps.worldBuild ? { personas: world.personas, build: deps.worldBuild({ tenantId: b.tenantId, scopeId: b.scopeId }) } : world, build },
       );
     },
   });
