@@ -695,8 +695,17 @@ export interface VerticalScopeHost {
   summarizeDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<DenialSummary>;
   /** The operator's capability read (#1686): records, never a secret or a hash. */
   listCapabilitiesLocal(scopeId: ScopeId, filter?: CapabilityFilter): Promise<CapabilityPage>;
-  /** The far end of the operator's revoke (#1686): the record as it stood before, or null. */
-  revokeCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null>;
+  /**
+   * The far end of the operator's revoke (#1686): the record as it stood before, or null. `tenantId`,
+   * when the platform names it, is the tenant the scope must be held for: a host refuses a scope it
+   * does not hold for that tenant, with nothing revoked, and never as a 404.
+   */
+  revokeCapabilityLocal(
+    scopeId: ScopeId,
+    capabilityId: CapabilityId,
+    actor: PlatformActorId,
+    tenantId?: TenantId,
+  ): Promise<CapabilityRecord | null>;
   /**
    * The far end of staff's revoke of a per-entity grant (#4586): whether a live grant was tombstoned.
    * Optional: a host without it answers the route 404, which the control plane reads as an app that
@@ -2868,15 +2877,23 @@ export function mountPlatformSurface<Env extends object>(
   // the tenant check before calling and writes the admin row after; the record names the
   // platform actor as its revoker. A capability the scope does not hold is `{ before: null }`,
   // never a 404, which is how a deployment built before this route answers.
+  // The tenant the platform revokes for rides the query (`?tenantId=`), not the body: the body is
+  // strict, so a deployment built before it would refuse a body carrying it, while it ignores the
+  // query. With it, the host holds the scope to that tenant (a 409, nothing revoked, for a scope it
+  // does not hold for it); without it, from a control plane built before, it is answered as before.
   app.post('/internal/capabilities/revoke', async (c) => {
     const body = capabilityRevokeRequest.parse(await c.req.json());
-    const before = await deps.hostFor(c.env).revokeCapabilityLocal(body.scopeId, body.capabilityId, body.actor);
+    const tenant = c.req.query('tenantId');
+    const before = await deps
+      .hostFor(c.env)
+      .revokeCapabilityLocal(body.scopeId, body.capabilityId, body.actor, tenant === undefined ? undefined : tenantIdOf.parse(tenant));
     return c.json(capabilityRevokeAnswer.parse({ before }));
   });
 
   // Staff's revoke of one per-entity grant (#4586), for a scope whose tuples are in THIS
   // deployment: the shared control plane's copy of the scope is a placeholder. The control plane
-  // made the K-3 check before calling and writes the admin rows around it. A grant never made, or
+  // made the K-3 check before calling and writes the admin rows around it, and the host holds the
+  // scope to the body's tenant too (a 409, nothing revoked, never a 404). A grant never made, or
   // already revoked, is `{ changed: false }`, never a 404, which is how a deployment built before
   // this route (or on a host without the verb) answers.
   app.post('/internal/entity-grants/revoke', async (c) => {

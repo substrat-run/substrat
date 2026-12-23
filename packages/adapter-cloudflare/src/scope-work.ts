@@ -86,6 +86,7 @@ export const SCOPE_WORK_ORIGINS = {
     'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
     'discardKeptCopy', 'wipeCarried', 'loadMarker', 'markCopy', 'clearCopyMark', 'isCopy', 'isCleanRoomCopy',
+    'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild',
   ],
   lifecycle: ['lifecycle', 'setLifecycle'],
   sweep: [

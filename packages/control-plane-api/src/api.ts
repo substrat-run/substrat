@@ -415,7 +415,7 @@ import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type Prev
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
-import { WORLD_BUILD_FAILED, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
+import { WORLD_BUILD_FAILED, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -2482,6 +2482,10 @@ const createPreviewBody = z.object({
   // A SEEDED clean room (#3108): the version's sample world is seated in the empty scope, and its
   // people sign in by picking a persona at the control plane's persona issuer. Needs `empty`.
   seed: z.boolean().optional(),
+  // 25d A: keep a seeded preview's world as it stands — a build left open in it is closed without
+  // building, every record kept. The way forward for a named environment whose build never recorded
+  // its end, which is never discarded. Needs `seed`.
+  keepWorld: z.boolean().optional(),
   // Hours until the GC sweep may reap the fork. Absent = the 72h default; an explicit
   // `null` pins the fork until it is deliberately deleted — a long-lived preview
   // environment (a `--tag dev` scope CI re-pushes to). The deadline is (re)applied on
@@ -19206,7 +19210,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // A FORK copies this scope's data; `null` provisions an empty clean-room scope (#509 (b)).
     source: Scope | null,
     opts: {
-      tag: string; versionId: string; ttlHours?: number | null; surface?: string; refresh?: boolean; async?: boolean; poll?: boolean; seed?: boolean;
+      tag: string; versionId: string; ttlHours?: number | null; surface?: string; refresh?: boolean; async?: boolean; poll?: boolean; seed?: boolean; keepWorld?: boolean;
       sample?: number; maxRows?: number; sampleOverCap?: number;
       /** #3530 step 4: serve the environment `tag` from a script of its own, starting one if it has none. */
       serveInPlace?: boolean;
@@ -19600,8 +19604,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       try {
         // A retry over a build that did not finish is refused by the deployment (`WORLD_BUILD_FAILED`),
         // which reads its people's roles, so retrying a blip here never builds the world twice.
-        personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
+        personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh, ...(opts.keepWorld ? { keepWorld: true as const } : {}) }));
       } catch (e) {
+        // Another seating, a push racing this one, is building the world right now: nothing is wrong
+        // with the preview, so nothing is discarded, a fresh one included, and this push is made again.
+        if (e instanceof ControlPlaneError && problemReasonOf(e.body) === WORLD_BUILD_RUNNING) {
+          throw new ControlPlaneError(
+            409,
+            `the sample world of preview '${opts.tag}' is being built by another push right now (${e.message}): ` +
+              'push again once that push has finished',
+            undefined,
+            { cause: e },
+          );
+        }
         if (!(e instanceof ControlPlaneError) || e.status !== 501) {
           // A fresh preview holds nothing but what this seeding put there, and one whose build did
           // not finish holds part of a world that a later seating would read as built. Neither is
@@ -19652,8 +19667,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ControlPlaneError(
           status,
           `${failed}. The environment '${opts.tag}' keeps serving and its data is kept: nothing was suspended or deleted. ` +
-            "A later push seats the world's people again and builds the world only where none of them holds a role yet, " +
-            'so add what is missing through the app.',
+            (unfinished
+              ? 'Its world build stays open, so later pushes are refused the same way until it is closed: to keep the world ' +
+                'as it stands, every record included, push again with keepWorld, which closes the build without building, ' +
+                'and add what is missing through the app.'
+              : 'Push again once the app answers.'),
           undefined,
           { cause: e },
         );
@@ -20441,6 +20459,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3108: a sample world is seated only in a clean room; never in a fork of someone's data.
     if (body.seed && !body.empty) {
       return refuse(c, 'validation_failed', 'seed needs empty: a sample world is seated only in a clean-room preview');
+    }
+    if (body.keepWorld && !body.seed) {
+      return refuse(c, 'validation_failed', 'keepWorld needs seed: it keeps a seeded preview\'s sample world as it stands');
+    }
+    // A refresh reaps the preview before anything is seated, so the world keepWorld asks to keep would be
+    // gone by then: the two are refused together here, before any reap.
+    if (body.keepWorld && body.refresh) {
+      return refuse(c, 'validation_failed', 'keepWorld keeps the preview\'s world as it stands, and refresh replaces the preview: pass one, not both');
     }
     // #3232: a sample and a cap shape a FORK's copy; a clean room copies nothing.
     if (body.empty && (body.sample !== undefined || body.maxRows !== undefined || body.sampleOverCap !== undefined)) {

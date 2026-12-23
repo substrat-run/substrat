@@ -24,6 +24,14 @@ export const SEED_WORLD_PATH = '/internal/seed-world';
  */
 export const WORLD_BUILD_FAILED = 'world_build_failed';
 /**
+ * The `reason` of the 409 `conflict` a deployment answers `/internal/seed-world` with when a world
+ * build is open in the scope and began less than its bound ago: another seating, a push racing this
+ * one, is still building it. Nothing is wrong with the preview, so the platform discards nothing and
+ * the push is made again once that build has finished. Past the bound, an open build reads as one that
+ * never finished (`WORLD_BUILD_FAILED`).
+ */
+export const WORLD_BUILD_RUNNING = 'world_build_running';
+/**
  * Where the control plane's persona issuer lives: one issuer per preview, at
  * `<control plane origin>/persona/<preview scope id>`, so a token minted for one preview names an
  * issuer no other preview trusts.
@@ -55,10 +63,19 @@ export const seedWorldBody = z
     /**
      * The platform's word that the scope is new, so the world's records are built too. A deployment
      * also builds a reused scope whose data holds none of the world's people yet; a build is not
-     * idempotent, so it never builds where they are already seated. Asked to build where they are,
-     * it refuses with `WORLD_BUILD_FAILED` rather than build twice or skip a half-built world.
+     * idempotent, so it never builds where they are already seated. Asked to build where they are, a
+     * deployment whose scope keeps the world-build marker (25d A) only seats them, since a build that
+     * recorded its end ran there; one without it refuses with `WORLD_BUILD_FAILED` rather than build
+     * twice or skip a half-built world.
      */
     build: z.boolean(),
+    /**
+     * Keep the world as it stands (25d A): a build left open in the scope (one that never recorded its
+     * end, `WORLD_BUILD_FAILED`) is closed without building, and the people are seated again. Every
+     * record stays. The way forward for a named environment, which is never discarded. Sent only when
+     * asked for, so a deployment from before it, whose parse refuses an unknown field, is never sent it.
+     */
+    keepWorld: z.literal(true).optional(),
   })
   .strict();
 export type SeedWorldBody = z.infer<typeof seedWorldBody>;

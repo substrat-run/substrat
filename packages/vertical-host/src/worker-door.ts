@@ -95,6 +95,7 @@ import {
   scopeId,
   substratError,
   WORLD_BUILD_FAILED,
+  WORLD_BUILD_RUNNING,
   type BecomeLinkState,
   type BoundedBecomeMint,
   type BoundedBecomeRevoke,
@@ -207,6 +208,18 @@ export interface WorkerDoorDeps<E extends object> {
    * Refused beside a `world` that has a `build` of its own: which one runs would be a guess.
    */
   worldBuild?: (node: { tenantId: TenantId; scopeId: ScopeId }) => NonNullable<SeedWorld['build']>;
+  /**
+   * How long an open world build reads as still running (25d A), before it reads as one that never
+   * finished. Default `WORLD_BUILD_RUNNING_MS`: past the routes facet's own bound, with room for a
+   * build run in this script.
+   */
+  worldBuildRunningMs?: number;
+  /**
+   * The waits between tries at closing a completed world build (25d A), by the instant it was opened
+   * with, so a repeat closes nothing else. Default `WORLD_BUILD_CLOSE_DELAYS_MS`. Past the last, the
+   * seating answers `unavailable` and the build stays open, read as never finished once it is old.
+   */
+  worldBuildCloseDelaysMs?: readonly number[];
   /**
    * Member invites through the door (K-61 phase 3): the two routes above, and the vertical's own
    * operations they run as the caller. Omit it and neither route is mounted; a person a member
@@ -603,6 +616,14 @@ export interface PersonaSeatHost {
   grantEntityShapeLocal?(scopeId: ScopeId, principal: PrincipalId, entity: EntityRef, permissions: readonly PermissionKey[]): Promise<void>;
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
   /**
+   * 25d A: the world build open in a scope, read from and written to the scope's own storage. When
+   * it began (null for none open), open one (false when one is open already), close the one opened
+   * at `at`. A host without them seats as before: the people's roles are the only sign of a build.
+   */
+  worldBuildOpenedAtLocal?(scopeId: ScopeId): Promise<string | null>;
+  openWorldBuildLocal?(scopeId: ScopeId, at: string): Promise<boolean>;
+  closeWorldBuildLocal?(scopeId: ScopeId, at: string): Promise<boolean>;
+  /**
    * #2993: whether `roleKey` exists on `scopeId`'s type — true on a host that declares no types, and for
    * a role no type names. The service accounts are minted and seated only for the roles that do. A host
    * without it predates the question, and every service role is seated as before.
@@ -789,7 +810,19 @@ export interface WorkerDoor<E extends object> {
     Pick<PlatformSurfaceDeps<E>, 'delegatedPeer' | 'erasePerson' | 'loginsOf'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
 }
 
+/**
+ * How long an open world build reads as still running (25d A): five minutes, past the routes facet's
+ * bound (`WORLD_BUILD_TIMEOUT_MS`, a minute) with room for a build run in the script, which has none of
+ * its own. After it, an open build is one that never finished.
+ */
+export const WORLD_BUILD_RUNNING_MS = 5 * 60_000;
+
+/** The waits between tries at closing a completed world build (25d A): three tries in all. */
+export const WORLD_BUILD_CLOSE_DELAYS_MS: readonly number[] = [100, 500];
+
 export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoor<E> {
+  const worldBuildRunningMs = deps.worldBuildRunningMs ?? WORLD_BUILD_RUNNING_MS;
+  const worldBuildCloseDelaysMs = deps.worldBuildCloseDelaysMs ?? WORLD_BUILD_CLOSE_DELAYS_MS;
   if (deps.worldBuild && (!deps.world || deps.world.build)) {
     throw new Error('workerDoor: worldBuild runs a world\'s build elsewhere, so it goes beside a `world` that names its cast and no build of its own');
   }
@@ -1312,19 +1345,84 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       // is built too while none of the world's role holders holds a role in it yet, as a preview
       // created before it was first seeded has none. Read before seating, which gives them one.
       //
-      // A build is not idempotent, and the people are seated before it runs, so a scope where they
-      // already hold a role may hold part of a build that did not finish (an attempt whose answer was
-      // lost, retried). Asked to build there, it is refused, never built over or skipped as done: the
-      // platform discards the preview. That is read from the roles, so it needs no stored marker.
-      let build = b.build;
+      // A build is not idempotent, and the people are seated before it runs, so their roles alone
+      // cannot tell a completed build from one still running or one that never finished (an attempt
+      // whose answer was lost, a push racing this one). A host that keeps the scope's world-build
+      // marker says which: it is opened before anyone is seated and closed once the build completes,
+      // so an open one is refused, as running while it is younger than its bound and as never
+      // finished after, and a scope whose people are seated with none open was built. A host without
+      // it refuses a build asked over seated people, the most the roles can say. A host with it, asked to
+      // build over seated people with none open, only seats them: a build completed there.
+      //
+      // `keepWorld` is the way past a build that never finished, for a scope whose data must stay (a named
+      // environment): the open build is closed by its own instant and nothing is built, so every record
+      // stays as it is. A build still within its bound is refused as running even so.
+      //
+      // The build in this script has no bound of its own: one running past `worldBuildRunningMs` is read
+      // by the next seating as never finished.
+      const marker = host.worldBuildOpenedAtLocal && host.openWorldBuildLocal && host.closeWorldBuildLocal
+        ? { read: host.worldBuildOpenedAtLocal, open: host.openWorldBuildLocal, close: host.closeWorldBuildLocal }
+        : null;
+      const isRunning = (opened: string) => Date.now() - Date.parse(opened) < worldBuildRunningMs;
+      const openRefusal = (opened: string) =>
+        isRunning(opened)
+          ? substratError(
+              'conflict',
+              `seed world: a build of the sample world began in scope ${b.scopeId} at ${opened} and is still running ` +
+                '(another seating, such as a push racing this one): seat it again once that build has finished',
+              { reason: WORLD_BUILD_RUNNING },
+            )
+          : substratError(
+              'conflict',
+              `seed world: a build of the sample world began in scope ${b.scopeId} at ${opened} and never finished, so the ` +
+                'scope may hold part of it. It is not built again over it',
+              { reason: WORLD_BUILD_FAILED },
+            );
+      const closeBuild = async (at: string) => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await marker!.close.call(host, b.scopeId, at);
+            return;
+          } catch (e) {
+            if (attempt >= worldBuildCloseDelaysMs.length) {
+              throw substratError(
+                'unavailable',
+                `seed world: the sample world in scope ${b.scopeId} was built, and recording that failed ` +
+                  `(${e instanceof Error ? e.message : String(e)}), so a later seating reads it as never finished`,
+              );
+            }
+            await new Promise((r) => setTimeout(r, worldBuildCloseDelaysMs[attempt]));
+          }
+        }
+      };
+      if (marker) {
+        const opened = await marker.read.call(host, b.scopeId);
+        if (opened !== null) {
+          if (!b.keepWorld || isRunning(opened)) throw openRefusal(opened);
+          await closeBuild(opened); // kept as it stands: closed by its own instant, and nothing built
+        }
+      }
+      let build = b.build && !b.keepWorld;
       const holders = world.personas.filter((p) => p.role && !p.elsewhere && !p.invited);
-      if (holders.length > 0 && host.hasScopeRoleLocal) {
-        const held = (
+      const anyHeld = async () =>
+        holders.length > 0 && !!host.hasScopeRoleLocal &&
+        (
           await Promise.all(
             holders.map(async (p) => host.hasScopeRoleLocal!(b.tenantId, b.scopeId, await personaPrincipal(b.scopeId, p.sub))),
           )
         ).some(Boolean);
-        if (build && held) {
+      if (holders.length > 0 && host.hasScopeRoleLocal) {
+        const held = await anyHeld();
+        // Seated people read as a completed build only while no build is open: a seating racing this one
+        // may have opened one and seated its people since the read above, and its build may still run.
+        // Asked again now, after the roles, for a build asked over them and the ordinary reuse alike.
+        if (held && marker) {
+          const openNow = await marker.read.call(host, b.scopeId);
+          if (openNow !== null) throw openRefusal(openNow);
+        }
+        if (build && held && marker) {
+          build = false; // seated with no build open: a build completed here, so only the people are seated again
+        } else if (build && held) {
           throw substratError(
             'conflict',
             `seed world: scope ${b.scopeId} was asked to build its sample world, and its people are already seated, so an ` +
@@ -1332,7 +1430,20 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
             { reason: WORLD_BUILD_FAILED },
           );
         }
-        if (!build) build = !held;
+        if (!b.build && !b.keepWorld) build = !held;
+      }
+      let opened: string | null = null;
+      if (build && marker) {
+        const at = new Date().toISOString();
+        if (!(await marker.open.call(host, b.scopeId, at))) throw openRefusal((await marker.read.call(host, b.scopeId)) ?? at);
+        opened = at;
+        // A seating racing this one may have opened, built and closed between the read above and this
+        // open: its people are seated now, so this one closes what it opened and only seats them.
+        if (await anyHeld()) {
+          await closeBuild(at);
+          opened = null;
+          build = false;
+        }
       }
       try {
         await seatWorldWith(
@@ -1364,6 +1475,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           { reason: WORLD_BUILD_FAILED },
         );
       }
+      // The build completed: closed, so the next seating reads it as built. Left open by a throw above.
+      if (opened !== null) await closeBuild(opened);
     },
   });
 

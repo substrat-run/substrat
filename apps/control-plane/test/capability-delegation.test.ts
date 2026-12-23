@@ -23,15 +23,16 @@ describe('capabilityDelegationOver (#1686)', () => {
     const delegation = capabilityDelegationOver(async (who, scope) => {
       asked.push([who, scope]);
       return {
-        revokeCapability: async (input) => {
-          sent.push(input);
+        revokeCapability: async (input, tenant) => {
+          sent.push([input, tenant]);
           return null;
         },
       };
     });
     await expect(delegation.revoke({ tenantId: t, scopeId: s, served, capabilityId: id, actor })).resolves.toBeNull();
     expect(asked).toEqual([[actor, { tenantId: t, id: s, ...served }]]);
-    expect(sent).toEqual([{ scopeId: s, capabilityId: id, actor }]);
+    // The scope's tenant rides along, for the deployment to hold the scope to it.
+    expect(sent).toEqual([[{ scopeId: s, capabilityId: id, actor }, t]]);
   });
 
   it('twin: a vertical the platform has no deployment for is a 501 — it proves nothing changed — and nothing is sent', async () => {

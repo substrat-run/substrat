@@ -1113,23 +1113,49 @@ its effect there would need a marker the scope stores, and it is not needed, bec
 is the one being discarded. Shown in vertical-host (`test/worker-door.test.ts`, `test/surface.test.ts`) and
 control-plane-api (`test/preview-auth.test.ts`).
 
-**Two cases still read an unfinished world as built.** Both start from a seating the platform sends with
-`build: false`, where the door decides to build itself because none of the world's people holds a role yet:
+**A world build the scope remembers** ([CHECKPOINT]). Two cases used to read an unfinished world as built,
+both from a seating the platform sends with `build: false` where the door builds itself: a retry on a reused
+preview after a lost answer (an isolate reset under a heavy build, a dropped connection), which found the
+people seated and skipped the build; and two pushes to one tag at once, the second finding the first one's
+people seated while its build still ran. The seated roles were the door's only signal, and they are written
+before the build. So the scope now keeps one more value: the `_substrat_meta` key `world_build`, holding the
+instant a build began. The door opens it before anyone is seated (`openWorldBuildLocal`, a check and a write
+in one transaction, so two seatings never both build) and closes it once the build has completed
+(`closeWorldBuildLocal`, only the build that opened it). Every seating reads it first: an open build younger
+than `WORLD_BUILD_RUNNING_MS` (five minutes, past the routes facet's one-minute bound, with room for a build
+in the script) is refused as `WORLD_BUILD_RUNNING`, which the control plane answers by failing the push with
+nothing discarded; an older one is a build that never finished, refused as `WORLD_BUILD_FAILED`. What the
+control plane does with that depends on whose data the scope holds. An unnamed clean-room preview holds only
+the world, so it is discarded and the next push starts empty. A named environment may hold a person's work,
+so it is never suspended or expired for its world: the push is refused, the environment keeps serving, and the
+refusal names the way past that keeps every record, a push with `keepWorld`, which closes the open build by
+its own instant, builds nothing and seats the people again (a build still within its bound is refused as
+running even so). The close is tried three times by the same instant (`WORLD_BUILD_CLOSE_DELAYS_MS`), so a
+completed build rarely leaves the key open; past the last try the seating answers `unavailable`. After the
+open, the door reads the roles again: a push whose open came after a racing push had opened, built and closed
+finds that push's people seated, closes what it opened, and only seats them. And people found seated are read as
+built only once the marker is read again after them and found closed: a push that opened a build and
+seated its people between this seating's first read and its read of the roles is still building, so this
+seating is refused as running. The key is the scope's data,
+not its store's bookkeeping: it advances the write revision and a carry takes it to the next script, where
+the next push's door reads it. Module code may read it through `ctx.sql`, as it may any spine table, and never
+write it: `ctx.sql` refuses a write to `_substrat_*`, so only the door's three verbs change it.
 
-- *A retry on a reused preview.* The first attempt seats the people and starts the build, and its answer is
-  lost (an isolate reset under a heavy build, a dropped connection). The control plane retries a lost answer,
-  and the retry finds the people seated and skips the build, so the push reports a half-built preview good.
-  If the retries run out instead, nothing is discarded, since the failure names no unfinished build, and the
-  next push reads the preview as built.
-- *Two pushes to one tag at once.* A fresh preview is active before it is seeded, so a second push reuses it,
-  finds the first push's people seated while its build is still running, and reports the preview good. If
-  that build then fails, the first push discards the preview the second one reported good.
-
-The seated roles are the only signal the door reads, and they are written before the build. A lost answer
-leaves no step that could undo them, so neither case can be told apart without a value the scope stores
-before the build and clears when it completes. That marker is proposed separately, for the owner to decide
-([CHECKPOINT]). Discarding a reused preview on any failed seating would close the first case, but it would
-also throw away a good preview on a short network fault, so it is not done.
+- *Asked to build where people are seated and no build is open*: on a host with the verbs the door only
+  seats them, since a build completed there and building again would duplicate it. This is the safe side:
+  it never builds twice, and the only way to that state is a build that recorded its end.
+- *Without the key*, as every scope seeded before it is, a scope reads as no build open, and is read by the
+  rule above: seated people mean built, nobody seated means build.
+- *A host without the verbs* (an older adapter) has only the roles, so a seating asked to build over seated
+  people is refused as `WORLD_BUILD_FAILED`, the most they can say; an older door ignores the key.
+- *The build in the script has no bound of its own*: the routes facet's has a minute, but a build the door
+  runs in its own isolate runs until it ends or the isolate goes. One running past `WORLD_BUILD_RUNNING_MS`
+  is read by the next seating as never finished, though it may still complete.
+- *The way back*: nothing to migrate, since the key needs no table. Reverting the code leaves at most one key
+  in a seeded scope, which nothing else reads, and a reap takes it with the preview.
+- *Costs*: a build whose close failed all three tries, or whose isolate was cancelled, leaves the key open:
+  past the bound an unnamed preview is discarded, and a named environment refuses pushes until one carries
+  `keepWorld`. A push racing a build fails and is made again.
 
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;
