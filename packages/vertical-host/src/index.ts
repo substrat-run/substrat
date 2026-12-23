@@ -4314,6 +4314,17 @@ export function mountPlatformSurface<Env extends object>(
 }
 
 export * from './operations-routes.js';
+// 25d A (scope-facets.md §9): the declared operations as data, for an entry that runs none of the app's code.
+export {
+  isOperationSurface,
+  operationSurfaceOf,
+  readOperationSurface,
+  OPERATION_SURFACE_KIND,
+  OPERATION_SURFACE_VERSION,
+  type OperationSurface,
+  type OperationSurfaceOptions,
+  type OperationSurfaceRoute,
+} from './operation-surface.js';
 export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';
