@@ -388,6 +388,7 @@ import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRe
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
+import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -1065,6 +1066,12 @@ export interface ControlPlaneApiOptions {
    * in the namespace, empty, and the response says so (`scriptKept`).
    */
   deleteVerticalScript?: DeleteVerticalScriptFn;
+  /**
+   * Every script name the dispatch namespace holds now, throwing when the list cannot be shown to be
+   * whole (`listAllDispatchScripts`). What `POST /verticals/:slug/pruned-marks` compares the catalog
+   * with. Absent ⇒ that route 501s.
+   */
+  listNamespaceScripts?: ListNamespaceScriptsFn;
   /**
    * The environment's default Workers trace rates (#3358), each a head sampling rate in 0–1: for a
    * vertical's serving script, and for each version's own archive script, where its previews run.
@@ -14839,6 +14846,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const { retiresAt } = await readJsonBody(c, versionRetirementInput);
     await c.var.admin.setVersionRetirement(c.get('actor'), slug, id, retiresAt);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
+  });
+
+  // Marks the versions whose archive script is already gone from the dispatch namespace
+  // (`pruned-marks.ts`). Staff only, by the builder and tenant default-deny, and asked again here. A dry
+  // run unless `apply` is true, one app and one bounded batch a request; each mark writes its own
+  // `pruneVersionBundle` admin row. Deletes no script: the handler has only a list of names.
+  app.post('/verticals/:slug/pruned-marks', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.listNamespaceScripts) return refuseStatus(c, 501, 'this control plane cannot list the dispatch namespace');
+    const input = await readJsonBody(c, prunedMarksInput);
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const vertical = (await c.var.admin.listVerticals(c.get('actor'))).find((v) => v.slug === slug);
+    if (!vertical) return refuse(c, 'not_found', 'not found');
+    let scripts: readonly string[];
+    try {
+      scripts = await options.listNamespaceScripts();
+    } catch (err) {
+      // An empty, partial or refused list says nothing about which scripts are gone.
+      return refuseStatus(c, 502, `nothing was marked: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (scripts.length === 0) return refuseStatus(c, 502, 'nothing was marked: the dispatch namespace answered no scripts');
+    return c.json(await markPrunedVersions({ admin: c.var.admin, actor: c.get('actor'), scripts, now: Date.now() }, vertical, input));
+  });
+
+  // Its undo: takes back marks by the dates the route answered, one `unpruneVersionBundle` row each.
+  app.post('/verticals/:slug/pruned-marks/undo', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    const { marks } = await readJsonBody(c, prunedMarksUndoInput);
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    return c.json(await undoPrunedMarks({ admin: c.var.admin, actor: c.get('actor') }, slug, marks));
   });
 
   app.post('/verticals/:slug/versions/:id/reject', async (c) => {

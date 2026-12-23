@@ -169,6 +169,7 @@ export {
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
+export { PRUNED_MARKS_MAX, type ListNamespaceScriptsFn, type PrunedMarksResult, type PrunedMarksUndoResult } from './pruned-marks.js';
 export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
 } from './catalog-scripts.js';
@@ -664,6 +665,7 @@ export {
   createCloudflareUsageDayReader,
   createRouterRequestDayReader,
   listDispatchScripts,
+  listAllDispatchScripts,
   COST_USAGE_PAGE,
   REQUEST_ROLLUP_ROW_LIMIT,
 } from './cf-observability.js';
