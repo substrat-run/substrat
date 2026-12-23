@@ -73,7 +73,7 @@ export async function sweepScopeAttachments(
 }
 
 /** The `reason` a refusal's problem document carries, or undefined. */
-function problemReasonOf(body: string | undefined): string | undefined {
+export function problemReasonOf(body: string | undefined): string | undefined {
   try {
     const reason = (JSON.parse(body ?? '') as { reason?: unknown } | null)?.reason;
     return typeof reason === 'string' ? reason : undefined;

@@ -1093,6 +1093,44 @@ Todo's modules, and a world seated through it leaves each persona joined, as its
 (`demos/todo/test/workerd/supervised.test.ts`). Manyfold's entry rendered the same way imports none of its
 modules either (`demos/manyfold/vitest.supervised.config.ts`).
 
+A build that does not finish is not left reading as done, on either path (in the script or in the routes
+facet). The people are seated before the build, so a scope where a build threw or ran past its time holds
+part of the world while a later seating, which reads the people's roles, would take it as built; and a build
+is not idempotent. So the door answers such a seating with a 409 `conflict` whose reason is contracts'
+`WORLD_BUILD_FAILED`, and asked to build where the world's people already hold a role (an earlier attempt
+whose answer was lost, retried), it refuses with the same reason rather than build again. The control plane
+does not retry that refusal: it suspends the preview, so nothing serves it, expires it, so the sweep reaps it
+if no push comes, and fails the push saying the next one replaces it with an empty preview, which the next
+create does, a preview that is not active being stale. A fresh preview whose seeding fails for any other
+reason is discarded the same way, since it holds nothing but what that seating put there. A named
+environment is never suspended or expired for its sample world, since its data is the point of it and may
+hold a person's work: the push fails saying the environment keeps serving with its data kept, and that a later
+push builds the world only where none of its people holds a role yet. Only an operator's suspension holds an
+environment's pushes off, and no push reaps one. A
+suspension that fails is said as such, with the delete to run, never as a preview that serves nobody. A
+call through the world target already in flight when the build ends may still commit in the scope: refusing
+its effect there would need a marker the scope stores, and it is not needed, because the scope it lands in
+is the one being discarded. Shown in vertical-host (`test/worker-door.test.ts`, `test/surface.test.ts`) and
+control-plane-api (`test/preview-auth.test.ts`).
+
+**Two cases still read an unfinished world as built.** Both start from a seating the platform sends with
+`build: false`, where the door decides to build itself because none of the world's people holds a role yet:
+
+- *A retry on a reused preview.* The first attempt seats the people and starts the build, and its answer is
+  lost (an isolate reset under a heavy build, a dropped connection). The control plane retries a lost answer,
+  and the retry finds the people seated and skips the build, so the push reports a half-built preview good.
+  If the retries run out instead, nothing is discarded, since the failure names no unfinished build, and the
+  next push reads the preview as built.
+- *Two pushes to one tag at once.* A fresh preview is active before it is seeded, so a second push reuses it,
+  finds the first push's people seated while its build is still running, and reports the preview good. If
+  that build then fails, the first push discards the preview the second one reported good.
+
+The seated roles are the only signal the door reads, and they are written before the build. A lost answer
+leaves no step that could undo them, so neither case can be told apart without a value the scope stores
+before the build and clears when it completes. That marker is proposed separately, for the owner to decide
+([CHECKPOINT]). Discarding a reused preview on any failed seating would close the first case, but it would
+also throw away a good preview on a short network fault, so it is not done.
+
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;
 the gate trusting the claim once it does; then TEST.

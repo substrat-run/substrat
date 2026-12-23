@@ -415,7 +415,8 @@ import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type Prev
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
-import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
+import { WORLD_BUILD_FAILED, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
+import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { scopeMigrationStatus } from './scope-migration-status.js';
@@ -19390,6 +19391,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // its sign-in only while the preview is bound to it. One served in place goes to the script the
     // scope serves, and names none.
     const deliveredVersion = environmentRef === null ? opts.versionId : undefined;
+    // A named environment's suspended preview is refused on every push, whichever script it serves
+    // from: a push that is not in place would otherwise read it as stale and reap it with its data.
+    // Only an operator suspends one (a seeded world that did not finish never does): lifting it is theirs.
+    if (environment && existing?.status === 'suspended') {
+      throw new ControlPlaneError(409,
+        `the preview of the environment '${opts.tag}' is suspended by an operator: a push neither serves nor replaces it ` +
+        'while it is, and its data is kept. Ask an operator to lift the suspension, then push again');
+    }
     // Refused before any branch below reaches `target`, which is the environment's script here: an
     // environment's preview is reused in place or not at all, never forked afresh into it.
     if (environmentRef !== null) {
@@ -19564,9 +19573,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!seedInto) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
       let personas: SeededPersona[];
       try {
+        // A retry over a build that did not finish is refused by the deployment (`WORLD_BUILD_FAILED`),
+        // which reads its people's roles, so retrying a blip here never builds the world twice.
         personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
       } catch (e) {
-        if (!(e instanceof ControlPlaneError) || e.status !== 501) throw e;
+        if (!(e instanceof ControlPlaneError) || e.status !== 501) {
+          // A fresh preview holds nothing but what this seeding put there, and one whose build did
+          // not finish holds part of a world that a later seating would read as built. Neither is
+          // left serving: it is discarded, and the push says so.
+          const unfinished = e instanceof ControlPlaneError && problemReasonOf(e.body) === WORLD_BUILD_FAILED;
+          if (fresh || unfinished) await discardSeeded(previewId, e, unfinished);
+          throw e;
+        }
         return {
           status: 'unseeded',
           callbackUrl,
@@ -19591,6 +19609,45 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `Sign-in: pick one of the sample world's ${offered.length} people (${offered.map((p) => p.name).join(', ')}). ` +
           'Anyone on the team can, once signed in to Substrat.',
       };
+    };
+    /**
+     * Take a seeded preview whose world may be half-built out of service, and fail the push saying so.
+     * Suspended, so nothing serves it and the next create reaps it (a row that is not active is
+     * stale) and starts again from an empty scope; expired too, so the GC sweep reaps it if no push
+     * comes. A named environment's preview is pinned, so it is only suspended. Best-effort: the
+     * refusal below is what the push reads either way.
+     */
+    const discardSeeded = async (previewId: ScopeId, e: unknown, unfinished: boolean): Promise<never> => {
+      const status = unfinished ? 409 : e instanceof ControlPlaneError && e.status !== 0 ? e.status : 502;
+      const failed = `seeding the sample world of preview '${opts.tag}' failed (${e instanceof Error ? e.message : String(e)}), ` +
+        'so it may hold part of the world';
+      // A named environment is never taken out of service for its sample world: its data is the point
+      // of it, and may hold a person's work. It keeps serving, and the push says what it may hold.
+      if (environment) {
+        throw new ControlPlaneError(
+          status,
+          `${failed}. The environment '${opts.tag}' keeps serving and its data is kept: nothing was suspended or deleted. ` +
+            "A later push seats the world's people again and builds the world only where none of them holds a role yet, " +
+            'so add what is missing through the app.',
+          undefined,
+          { cause: e },
+        );
+      }
+      // Said as contained only once it is: a preview still active would be reused by the next push,
+      // which renews its expiry and seats without building, reading the half-built world as done.
+      try {
+        await c.var.admin.suspendScope(actor, tenantId, previewId);
+      } catch (suspendFailed) {
+        throw new ControlPlaneError(
+          status,
+          `${failed}. Suspending it failed too (${suspendFailed instanceof Error ? suspendFailed.message : String(suspendFailed)}), ` +
+            `so it may still serve that world: delete it (substrat preview delete --tag ${opts.tag}) before pushing again.`,
+          undefined,
+          { cause: e },
+        );
+      }
+      await c.var.admin.setScopeExpiresAt(actor, tenantId, previewId, new Date().toISOString()).catch(() => undefined);
+      throw new ControlPlaneError(status, `${failed}. The preview is suspended and serves nobody: the next push replaces it with an empty one.`, undefined, { cause: e });
     };
     /** #3232: what this create decided to copy, said where the person pushing reads it. */
     let copyNote: string | null = null;

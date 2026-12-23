@@ -75,3 +75,6 @@ apps/*/wrangler.generated.jsonc
 
 # Build input from the pinned Scalar distribution; emitted into the published dist.
 /packages/vertical-host/src/docs-renderer.generated.ts
+
+# Orchestrator session scratch (attachments, notes); never part of the repository.
+.ao/
