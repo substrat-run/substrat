@@ -456,6 +456,8 @@ describe('platform source releases', () => {
       sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy, ...extra,
     });
     // The switch is off by default: a client that does not ask is still built for while it waits.
+    const log = vi.spyOn(console, 'log');
+    const lines = () => log.mock.calls.map(([l]) => (typeof l === 'string' && l.startsWith('{') ? JSON.parse(l) : null)).filter((l) => l?.substrat === 'deploy-build');
     app = plane({});
     expect((await push({ version: '1.0.0', revision })).status).toBe(201);
 
@@ -465,13 +467,18 @@ describe('platform source releases', () => {
     expect(refused.status).toBe(426);
     const detail = ((await refused.json()) as { detail?: string }).detail;
     expect(detail).toContain('0.89.0');
-    expect(detail).toContain('unset SUBSTRAT_ASYNC_BUILD=0');
+    expect(detail).toContain('SUBSTRAT_ASYNC_BUILD');
+    expect(detail).toContain('Prefer: respond-async');
+    expect(detail).toContain('STUDIO_ASYNC_BUILD');
     expect(build).not.toHaveBeenCalled();
+    // The refusal is its own line, not a build that waited: the retirement is counted on `waited`.
+    expect(lines().map((l) => l.build)).toEqual(['waited', 'refused']);
     // A client that asks is accepted as before, and one that asks but cannot be accepted (no builder
     // able to keep the source) is still built for rather than refused for what it did right.
     expect((await push({ version: '1.0.2', revision }, { ...builderHeaders, prefer: 'respond-async' })).status).toBe(202);
     app = plane({ waitedDeploys: 'refuse', sourceBuilds: { build, projects, record, changes } });
     expect((await push({ version: '1.0.3', revision }, { ...builderHeaders, prefer: 'respond-async' })).status).toBe(201);
+    log.mockRestore();
   });
 
   it('writes one line per deploy build, accepted or waited for, naming the client that asked (D-66)', async () => {

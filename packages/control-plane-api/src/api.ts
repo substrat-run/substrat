@@ -536,13 +536,13 @@ function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<
   return problem(c, coded(code, detail), carried);
 }
 
+/** The CLI release that asks for an accepted build by default (D-66), named when a waited-for deploy is refused. */
+const WAITED_DEPLOY_RETIRED_CLI = '0.89.0';
+
 /**
  * A refusal answered by status alone, as `about:blank`: one relayed from downstream (a
  * `ControlPlaneError`'s status), or one the closed taxonomy has no code for (501, 422, 502).
  */
-/** The CLI release that asks for an accepted build by default (D-66), named when a waited-for deploy is refused. */
-const WAITED_DEPLOY_RETIRED_CLI = '0.89.0';
-
 function refuseStatus(
   c: Context,
   status: number,
@@ -17643,7 +17643,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
-      const logDeployBuild = (build: 'accepted' | 'waited', vertical: string, tenantId: string | null) =>
+      const logDeployBuild = (build: 'accepted' | 'waited' | 'refused', vertical: string, tenantId: string | null) =>
         console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
@@ -17732,10 +17732,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
-        logDeployBuild('waited', sourceSlug, sourceTenant);
+        // A refused push is its own outcome: the `waited` lines are what the retirement is counted on,
+        // and a push that was not built for did not wait.
         if (options.waitedDeploys === 'refuse' && !asked) {
-          return refuseStatus(c, 426, `this push waits on the platform's build, which is no longer served: upgrade the CLI to ${WAITED_DEPLOY_RETIRED_CLI} or later (npm i -g @substrat-run/cli@latest), which has the platform accept the build and follows it, and unset SUBSTRAT_ASYNC_BUILD=0 if it is set, since that makes the CLI wait`);
+          logDeployBuild('refused', sourceSlug, sourceTenant);
+          return refuseStatus(c, 426, `this push asked to wait on the platform's build, which is no longer served. Send \`Prefer: respond-async\` (a direct HTTP client), or use the CLI at ${WAITED_DEPLOY_RETIRED_CLI} or later (npm i -g @substrat-run/cli@latest) with SUBSTRAT_ASYNC_BUILD unset or not 0; in the studio, an administrator turns STUDIO_ASYNC_BUILD on`);
         }
+        logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))
           : sourceBuilds.build(buildTenant, sourceSlug, input, received, builtForScope);
