@@ -26,6 +26,8 @@
  *   list, and judged on that. Only where each statement that reads JSON is a plain `INSERT` over a
  *   whole list ({@link readsJsonListsOnly}): an INSERT only adds rows, so no loss can hide in what
  *   the list was made up to hold. A `DELETE … WHERE json_extract(…)` would match nothing and pass.
+ *   A refusal there of a migration declaring `moves` is not believed, and it is skipped: made-up
+ *   elements cannot show whether a move is short.
  * - Any other is SKIPPED: its schema change is made on emptied tables, so the migrations after it
  *   are still judged, and it is named in {@link ReplayOutcome.skipped}. Never counted as passed.
  * - One that cannot run on empty tables either (it reads a table that is not there) leaves no
@@ -236,7 +238,7 @@ export function replayMigrations(
         if (isAuthored) fill();
       });
       if (isAuthored && result.failed && /malformed JSON/i.test(result.failed.message) && readsJsonListsOnly(migration)) {
-        result = attempt(
+        const onLists = attempt(
           () => {
             fill();
             jsonLists(db, sql, 'list');
@@ -244,6 +246,11 @@ export function replayMigrations(
           // Back to text, so a later migration is judged on the values every other one is.
           () => jsonLists(db, sql, 'text'),
         );
+        // A move is verified by counting what arrived, and a made-up element matches no row of
+        // another table: a join on it arrives short here and whole in a real scope. That refusal
+        // proves nothing, so the migration stays unchecked.
+        const declaresMoves = Object.keys(migration.moves ?? {}).length > 0;
+        if (!(onLists.refused && declaresMoves)) result = onLists;
       }
       if (result.refused) return outcome(result);
       if (result.failed) {

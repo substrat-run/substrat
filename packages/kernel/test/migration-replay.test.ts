@@ -118,6 +118,21 @@ describe('replayMigrations', () => {
     });
 
     it.each([
+      ['a join', 'JOIN people p ON p.id = je.value'],
+      ['a WHERE', 'WHERE je.value IN (SELECT id FROM people)'],
+    ])('is skipped, not refused, when a declared move keeps only the ids that exist, by %s', (_, only) => {
+      const init = { version: '0001', sql: 'CREATE TABLE people (id TEXT PRIMARY KEY); CREATE TABLE stop (id TEXT PRIMARY KEY, people TEXT);' };
+      const sql = `CREATE TABLE stop_person (stop_id TEXT, person_id TEXT);
+        INSERT INTO stop_person SELECT s.id, je.value FROM stop s, json_each(s.people) je ${only};
+        ALTER TABLE stop DROP COLUMN people;`;
+      const out = replay([init, { version: '0002', sql, moves: { 'stop.people': 'stop_person.person_id' } }]);
+      expect(out.refused).toBeUndefined();
+      expect(out).toMatchObject({ authored: 2, passed: 1, skipped: [{ key: 'notes@0002', message: expect.stringMatching(/malformed JSON/i) }] });
+      // Undeclared, the drop is a loss whatever the list held.
+      expect(replay([init, { version: '0002', sql }]).refused).toMatchObject({ key: 'notes@0002', reason: 'data_loss' });
+    });
+
+    it.each([
       ['a DELETE that JSON decides', "DELETE FROM stop WHERE json_extract(items, '$.done') = 1;"],
       ['a DELETE over the elements', 'DELETE FROM stop WHERE id IN (SELECT je.value FROM stop s, json_each(s.items) je);'],
       ['an INSERT OR REPLACE', 'INSERT OR REPLACE INTO stop (id) SELECT je.value FROM stop s, json_each(s.items) je;'],
