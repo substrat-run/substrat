@@ -108,7 +108,7 @@ export const COMPUTED_TARGETS = {
   'packages/adapter-cloudflare/src/directory-mirror-apply.ts':
     { sites: 1, reason: "K-68 step 3b: a directory row copied into the registry or a tenant directory object, which hold no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-backfill.ts':
-    { sites: 3, reason: "K-68 step 3c: the backfill's own run and per-owner progress rows, and the dual-write's claims-due list, in the control plane, which holds no scope's attachments" },
+    { sites: 4, reason: "K-68 step 3c: the backfill's own run and per-owner progress rows (a walk's and a restore's refill), and the dual-write's claims-due list, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-verify.ts':
     { sites: 2, reason: "K-68 step 3d: the comparison's own run and per-owner report rows, in the control plane, which holds no scope's attachments" },
   'scripts/lake/lakes.mjs': { sites: 1, reason: 'an R2 SQL pipeline statement for the lake, not SQLite' },
