@@ -1356,7 +1356,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       //
       // `keepWorld` is the way past a build that never finished, for a scope whose data must stay (a named
       // environment): the open build is closed by its own instant and nothing is built, so every record
-      // stays as it is. A build still within its bound is refused as running even so.
+      // stays as it is. A build still within its bound is refused as running even so. It keeps only what
+      // a build left: with no build open (a fresh scope among them) it asks nothing, and the seating is
+      // the one it would be without it. And a build open with none of the world's people seated never
+      // reached its records, since a seating seats everyone before it builds: there is no world to keep,
+      // so it is built under a key of its own rather than people seated over an unbuilt one.
       //
       // The build in this script has no bound of its own: one running past `worldBuildRunningMs` is read
       // by the next seating as never finished.
@@ -1395,14 +1399,17 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           }
         }
       };
+      /** Whether `keepWorld` closed a build left open here, which is all it keeps. */
+      let kept = false;
       if (marker) {
         const opened = await marker.read.call(host, b.scopeId);
         if (opened !== null) {
           if (!b.keepWorld || isRunning(opened)) throw openRefusal(opened);
           await closeBuild(opened); // kept as it stands: closed by its own instant, and nothing built
+          kept = true;
         }
       }
-      let build = b.build && !b.keepWorld;
+      let build = b.build && !kept;
       const holders = world.personas.filter((p) => p.role && !p.elsewhere && !p.invited);
       const anyHeld = async () =>
         holders.length > 0 && !!host.hasScopeRoleLocal &&
@@ -1420,6 +1427,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           const openNow = await marker.read.call(host, b.scopeId);
           if (openNow !== null) throw openRefusal(openNow);
         }
+        // The build kept never seated anyone, so it never built: nothing of the world is here to keep.
+        if (kept && !held) {
+          kept = false;
+          build = true;
+        }
         if (build && held && marker) {
           build = false; // seated with no build open: a build completed here, so only the people are seated again
         } else if (build && held) {
@@ -1430,7 +1442,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
             { reason: WORLD_BUILD_FAILED },
           );
         }
-        if (!b.build && !b.keepWorld) build = !held;
+        if (!b.build && !kept) build = !held;
       }
       let opened: string | null = null;
       if (build && marker) {

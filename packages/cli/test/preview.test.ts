@@ -295,6 +295,18 @@ describe('preview create retries a transient platform fault (#1918)', () => {
     return r.v;
   };
 
+  // 25d A: --keep-world asks a seeded clean room to keep its world, so the seeding it rides on is sent with it.
+  it('--keep-world sends a seeded clean room asking to keep its world', async () => {
+    vi.useFakeTimers();
+    const bodies = script([() => Response.json(ok, { status: 201 })]);
+    await run(createPreview({ ...args, keepWorld: true }));
+    expect(bodies[0]).toMatchObject({ tag: 'pr-7', empty: true, seed: true, keepWorld: true });
+    const without = script([() => Response.json(ok, { status: 201 })]);
+    await run(createPreview(args));
+    expect(without[0]).not.toHaveProperty('keepWorld');
+    expect(without[0]).not.toHaveProperty('seed');
+  });
+
   it('a 502 then success succeeds, saying so with the reference, and re-sends the same tag', async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

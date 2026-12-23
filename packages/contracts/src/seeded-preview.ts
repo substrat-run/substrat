@@ -72,8 +72,11 @@ export const seedWorldBody = z
     /**
      * Keep the world as it stands (25d A): a build left open in the scope (one that never recorded its
      * end, `WORLD_BUILD_FAILED`) is closed without building, and the people are seated again. Every
-     * record stays. The way forward for a named environment, which is never discarded. Sent only when
-     * asked for, so a deployment from before it, whose parse refuses an unknown field, is never sent it.
+     * record stays. The way forward for a named environment, which is never discarded. It keeps only what
+     * a build left: with no build open it asks nothing, and a build open with nobody seated never built
+     * (people are seated first), so the world is built. Sent only when asked for, and never for a fresh
+     * scope, so a deployment from before it, whose parse refuses an unknown field, is sent it only by a
+     * person asking for it, and the platform says which release takes it.
      */
     keepWorld: z.literal(true).optional(),
   })

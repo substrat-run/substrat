@@ -287,6 +287,12 @@ export async function createPreview(opts: {
    * call that binds the version is judged with it.
    */
   acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; review?: { base: string | null; digest: string } };
+  /**
+   * 25d A: `--keep-world`. A seeded clean room (`seed`, which needs `empty`) whose world build never
+   * recorded its end has that build closed and every record kept; nothing is built. Sent on every call,
+   * since the call that binds the version is the one that seats.
+   */
+  keepWorld?: boolean;
 }): Promise<PreviewCreated> {
   try {
     return await createPreviewCalls(opts);
@@ -339,6 +345,7 @@ async function createPreviewCalls(opts: Parameters<typeof createPreview>[0]): Pr
             ...(opts.refresh && call === 1 ? { refresh: true } : {}),
             // #3638: every call, since the one that binds the version is judged with it.
             ...(opts.acknowledge ? { acknowledge: opts.acknowledge } : {}),
+            ...(opts.keepWorld ? { empty: true, seed: true, keepWorld: true } : {}),
             // #2450 step 2: this client takes a 202 and calls again, so a copy too large for one
             // request runs in the background. A control plane that predates it ignores the field.
             async: true,

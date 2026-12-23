@@ -491,6 +491,14 @@ Usage:
                                               a --review token. --version-id binds the version
                                               already pushed instead of pushing again, so the
                                               acknowledgement answers the review it printed
+                    [--keep-world]            for a seeded preview (its sample world seated, as
+                                              the builder studio pushes it) whose world build
+                                              never recorded its end: closes that build and
+                                              keeps every record as it stands, its people
+                                              seated again. It builds nothing: add what is
+                                              missing through the app. With no build left open
+                                              it changes nothing, and one that seated nobody
+                                              never built, so it is built. Implies --empty
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
   substrat preview ls [--slug <s>]            list an app's active previews
   substrat environment ls [--slug <s>]        list the app's environments: production, which
@@ -1824,7 +1832,7 @@ async function cmdPreview(): Promise<void> {
   const usage =
     'usage: substrat preview create [dir] --tag <tag> [--source-scope <id>] [--empty] [--ttl 72h|none] [--surface <s>] [--refresh]\n' +
     '                               [--sample <n>] [--max-rows <n>] [--sample-over-cap <n>]\n' +
-    '                               [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]\n' +
+    '                               [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>] [--keep-world]\n' +
     '       substrat preview delete --tag <tag> [--slug <slug>]\n' +
     '       substrat preview ls [dir] [--slug <slug>]';
   const isDelete = sub === 'delete' || sub === 'rm' || sub === 'down';
@@ -1868,10 +1876,17 @@ async function cmdPreview(): Promise<void> {
       console.error('no --slug given and none in package.json');
       process.exit(1);
     }
+    // 25d A: keeps a seeded clean room's world as it stands, so it is a clean room, and it keeps the preview a
+    // refresh would replace. Checked before the push, as the copy flags are.
+    const keepWorld = argv.includes('--keep-world');
+    if (keepWorld && (argv.includes('--refresh') || flag('source-scope'))) {
+      console.error('--keep-world keeps a seeded clean room\'s world as it stands: it takes neither --refresh, which replaces the preview, nor --source-scope');
+      process.exit(1);
+    }
     // #3232: checked before the push, so a mistyped flag costs no build.
     let copy: PreviewCopy;
     try {
-      copy = parsePreviewCopy({ sample: flag('sample'), maxRows: flag('max-rows'), sampleOverCap: flag('sample-over-cap'), empty: argv.includes('--empty') });
+      copy = parsePreviewCopy({ sample: flag('sample'), maxRows: flag('max-rows'), sampleOverCap: flag('sample-over-cap'), empty: argv.includes('--empty') || keepWorld });
     } catch (e) {
       console.error(e instanceof Error ? e.message : String(e));
       process.exit(1);
@@ -1937,7 +1952,7 @@ async function cmdPreview(): Promise<void> {
     };
     const pushed = pushedId ? { id: pushedId, verticalSlug: undefined as string | undefined } : await pushForPreview(linted!);
     if (pushedId) console.log(`binding the pushed version ${pushedId} to preview '${tag}' …`);
-    const empty = argv.includes('--empty');
+    const empty = argv.includes('--empty') || keepWorld;
     const created = await createPreview({
       controlPlaneUrl, header,
       slug: pushed.verticalSlug ?? slug,
@@ -1951,6 +1966,7 @@ async function cmdPreview(): Promise<void> {
       refresh: argv.includes('--refresh'),
       ...(Object.keys(copy).length > 0 ? { copy } : {}),
       ...(acknowledge ? { acknowledge } : {}),
+      ...(keepWorld ? { keepWorld: true } : {}),
     });
     console.log(`✓ preview '${tag}' ${created.reused ? 'updated' : 'created'} → ${created.url}`);
     console.log(

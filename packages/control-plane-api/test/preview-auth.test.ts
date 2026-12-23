@@ -1781,7 +1781,7 @@ describe('a seeded preview (#3108)', () => {
       expect(res.status, text).toBe(fail.status);
       if (fail.status === 409) {
         expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
-        expect(text).toContain('push again with keepWorld');
+        expect(text).toContain('push again with --keep-world (substrat preview create --tag staging --keep-world)');
       }
       expect(text).not.toContain('--delete-data');
       expect(text).not.toContain('preview delete');
@@ -1799,6 +1799,31 @@ describe('a seeded preview (#3108)', () => {
     expect(held.status).toBe(409);
     expect(await held.text()).toContain('suspended by an operator');
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
+  });
+
+  // keepWorld keeps what a build left in the scope: a fresh preview holds nothing, so it is never sent, and
+  // its world is built as any fresh preview's is.
+  it('keepWorld on a fresh preview is not sent: its world is built', async () => {
+    app = api({ personaIssuer });
+    const out = await created({ tag: 'fresh', versionId: versions[1], empty: true, seed: true, keepWorld: true });
+    expect(out.auth.status).toBe('personas');
+    expect(deployments.seeds.at(-1)).toEqual({ version: versions[1], scopeId: out.scopeId, build: true });
+  });
+
+  // A deployment from before keepWorld parses the seating strictly and refuses the field before it seats
+  // anyone: said as that, with the release that takes it, never as a blip to push through.
+  it('keepWorld sent to a deployment from before it says which release takes it, and keeps the preview', async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'older', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    deployments.seedFails.push(new ControlPlaneError(400, 'app refused seed-world (400): Unrecognized key: "keepWorld"'));
+    const res = await create({ tag: 'older', versionId: versions[1], empty: true, seed: true, keepWorld: true, ttlHours: null });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('does not take --keep-world');
+    expect(text).toContain('@substrat-run/vertical-host 0.286.0 or later');
+    expect(text).not.toContain('Push again once the app answers');
+    expect(deployments.seeds.at(-1)).toMatchObject({ scopeId: first.scopeId, keepWorld: true });
+    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
   });
 
   // CodeRabbit on #5065: a refresh reaps the preview before anything is seated, so keepWorld beside it would

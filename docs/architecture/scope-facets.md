@@ -1128,9 +1128,14 @@ nothing discarded; an older one is a build that never finished, refused as `WORL
 control plane does with that depends on whose data the scope holds. An unnamed clean-room preview holds only
 the world, so it is discarded and the next push starts empty. A named environment may hold a person's work,
 so it is never suspended or expired for its world: the push is refused, the environment keeps serving, and the
-refusal names the way past that keeps every record, a push with `keepWorld`, which closes the open build by
-its own instant, builds nothing and seats the people again (a build still within its bound is refused as
-running even so). The close is tried three times by the same instant (`WORLD_BUILD_CLOSE_DELAYS_MS`), so a
+refusal names the way past that keeps every record, a push with `keepWorld` (`substrat preview create --tag
+<name> --keep-world`), which closes the open build by its own instant, builds nothing and seats the people
+again (a build still within its bound is refused as running even so). It keeps only what a build left. With no
+build open it asks nothing, so a fresh preview is built as any is, and the control plane does not send it to
+one. A build open with none of the world's people seated never reached the world's records, since a seating
+seats everyone before it builds, so `keepWorld` there builds the world under a key of its own rather than seat
+people over an unbuilt one. A deployment from before it refuses the field before it seats anyone, and the
+push says which `@substrat-run/vertical-host` release takes it. The close is tried three times by the same instant (`WORLD_BUILD_CLOSE_DELAYS_MS`), so a
 completed build rarely leaves the key open; past the last try the seating answers `unavailable`. After the
 open, the door reads the roles again: a push whose open came after a racing push had opened, built and closed
 finds that push's people seated, closes what it opened, and only seats them. And people found seated are read as
@@ -1155,7 +1160,8 @@ write it: `ctx.sql` refuses a write to `_substrat_*`, so only the door's three v
   in a seeded scope, which nothing else reads, and a reap takes it with the preview.
 - *Costs*: a build whose close failed all three tries, or whose isolate was cancelled, leaves the key open:
   past the bound an unnamed preview is discarded, and a named environment refuses pushes until one carries
-  `keepWorld`. A push racing a build fails and is made again.
+  `keepWorld`. The builder studio sends none: its `studio` preview is unnamed and expiring, so a build that
+  did not finish there is discarded and its next push starts empty. A push racing a build fails and is made again.
 
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;

@@ -627,14 +627,43 @@ describe('workerDoor — a seeded preview (#3108)', () => {
       d.age();
       await expect(d.seat(false)).rejects.toMatchObject(failed);
       await expect(d.seat(true)).rejects.toMatchObject(failed);
-      d.roles.clear(); // the strongest case: nobody holds a role, which would otherwise build,
-      d.links.clear(); // and a new script's directory is empty
+      d.links.clear(); // a new script's directory is empty: its people are seated again, by the same principals
       await d.seat(false, true);
       expect(d.opened()).toBeNull();
-      expect(d.roles.size).toBe(1); // Anna, seated again
+      expect(d.roles.size).toBe(1); // Anna
+      expect(d.links.size).toBeGreaterThan(0);
       expect(d.build).toHaveBeenCalledTimes(1);
       await d.seat(false); // and the next ordinary push reads it as built
       expect(d.build).toHaveBeenCalledTimes(1);
+    });
+
+    // The reviewer of #5065: keepWorld keeps what a build left, and nothing else. A seating seats everyone
+    // before it builds, so a build left open with nobody seated never reached the world's records: there is
+    // no world to keep, and people are never seated over an unbuilt one. It is built, under a key of its own.
+    it('keepWorld over a build left open with nobody seated builds the world under a key of its own', async () => {
+      const d = marked();
+      await d.openBuild(node.scopeId, '2026-01-01T00:00:00.000Z'); // the seating that opened it died before seating anyone
+      const kept = d.seat(false, true);
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      expect(d.opened()).not.toBe('2026-01-01T00:00:00.000Z'); // closed, and a key of its own opened
+      expect(d.opened()).not.toBeNull();
+      d.finish();
+      await kept;
+      expect(d.opened()).toBeNull();
+      expect(d.roles.size).toBe(1);
+    });
+
+    it.each([
+      ['a fresh preview', true],
+      ['a reused preview nobody is seated in', false],
+    ] as const)('keepWorld with no build open asks nothing: %s is built as without it', async (_case, build) => {
+      const d = marked();
+      const seated = d.seat(build, true);
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      d.finish();
+      await seated;
+      expect(d.opened()).toBeNull();
+      expect(d.roles.size).toBe(1);
     });
 
     // CodeRabbit on #5065: a racing push opens its build and seats its people between this seating's read

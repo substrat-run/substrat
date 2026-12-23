@@ -543,6 +543,12 @@ function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<
 const WAITED_DEPLOY_RETIRED_CLI = '0.89.0';
 
 /**
+ * The first `@substrat-run/vertical-host` whose seating takes `keepWorld` (25d A, #5065), named when an older
+ * deployment refuses it. Released in the fixed group's minor after 0.285.0.
+ */
+const KEEP_WORLD_SINCE = '0.286.0';
+
+/**
  * A refusal answered by status alone, as `about:blank`: one relayed from downstream (a
  * `ControlPlaneError`'s status), or one the closed taxonomy has no code for (501, 422, 502).
  */
@@ -19575,12 +19581,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!issuer) throw new ControlPlaneError(501, 'this control plane runs no persona issuer, so a seeded preview has nobody to sign in with');
       const seedInto = target;
       if (!seedInto) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
+      const keepWorld = !!opts.keepWorld && !fresh;
       let personas: SeededPersona[];
       try {
         // A retry over a build that did not finish is refused by the deployment (`WORLD_BUILD_FAILED`),
         // which reads its people's roles, so retrying a blip here never builds the world twice.
-        personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh, ...(opts.keepWorld ? { keepWorld: true as const } : {}) }));
+        // keepWorld keeps what a build left in the scope, so a fresh one, which holds nothing, is never sent it:
+        // its world is built as any fresh preview's is.
+        personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh, ...(keepWorld ? { keepWorld: true as const } : {}) }));
       } catch (e) {
+        // A deployment from before keepWorld parses the seating strictly and refuses the field, before it
+        // seats or builds anything. Said as that, not as a fault to push through.
+        if (keepWorld && e instanceof ControlPlaneError && (e.status === 400 || /\bkeepWorld\b/.test(e.message))) {
+          throw new ControlPlaneError(
+            409,
+            `the deployment of version ${opts.versionId} does not take --keep-world (${e.message}): it runs ` +
+              `@substrat-run/vertical-host older than ${KEEP_WORLD_SINCE}, which records no world build to keep and refuses ` +
+              'the field before seating anyone, so nothing was seated or built. Push a version built with ' +
+              `@substrat-run/vertical-host ${KEEP_WORLD_SINCE} or later with --keep-world, or push without it`,
+            undefined,
+            { cause: e },
+          );
+        }
         // Another seating, a push racing this one, is building the world right now: nothing is wrong
         // with the preview, so nothing is discarded, a fresh one included, and this push is made again.
         if (e instanceof ControlPlaneError && problemReasonOf(e.body) === WORLD_BUILD_RUNNING) {
@@ -19644,7 +19666,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `${failed}. The environment '${opts.tag}' keeps serving and its data is kept: nothing was suspended or deleted. ` +
             (unfinished
               ? 'Its world build stays open, so later pushes are refused the same way until it is closed: to keep the world ' +
-                'as it stands, every record included, push again with keepWorld, which closes the build without building, ' +
+                `as it stands, every record included, push again with --keep-world (substrat preview create --tag ${opts.tag} ` +
+                '--keep-world), which closes the build without building, ' +
                 'and add what is missing through the app.'
               : 'Push again once the app answers.'),
           undefined,
