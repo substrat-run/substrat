@@ -1,5 +1,45 @@
 # @substrat-run/control-plane
 
+## 0.22.23
+
+### Patch Changes
+
+- 278aeee: A connector sweep no longer reads a provider for an app that is archived or otherwise not active; it starts again by itself once the app is active.
+- 6d3c8bb: The control plane's worker deploys minified, so an idle isolate holds about 15 MB less of its 128 MB.
+- df25a54: The platform-request pass names the scopes whose drain failed, and an expiring snapshot fork its deployment refuses no longer fails every pass (#4140).
+- 3e1fdd1: A connector sweep or a schedule with no success for 24 hours while it was attempted now shows in the console and, for a connection, on the integration in the dashboard (`GET /failing-syncs`).
+- eef773d: A Fortnox supplier invoice the connector cannot read no longer stops the ones after it: it is set aside, named with its field in the failed sync, and tried again each pass until it lands.
+- 8a13764: The MCP endpoint speaks protocol revisions `2025-11-25` and `2026-07-28`, and asks a caller to sign in before it judges the version. The invocation line names the version, method and error code of an MCP request.
+- dc523d4: A WooCommerce or Shopify record too large for a whole pass no longer stops a store's sync for good: it is listed as skipped after three passes, the records after it land, and its hourly retry no longer keeps the delete check from starting.
+- 2192b57: Every host a scheduled pass builds joins the pass's one access-log row (K-73); the drains used to write a row per read. A pass that dies leaves its record, which a later pass writes marked `unfinished`. A read made for a person always keeps its own row.
+- e17a61e: A maintenance plan too large to read in one pass (some 200 facilities or more) now syncs: a pass stops before the platform's ten-minute limit, stores how far it came, and the next one goes on from there. Pages still land as one sync, with `final` on the last. A plan that is already synced lands once more after the upgrade.
+- c8375c3: A preview acts as the app's service accounts: each push gives it the ones production recorded, and one the pushed version adds is made for the preview. Before, every route that acts as a service account answered 503 on a preview. The app's production version must run this release first.
+- 2d94f66: A promotion-history row from a retired channel no longer stops the archive-script retention or the pruned-marks route. Both keep every version such a row names. `HostAdmin` gains `listStoredChannelHistory`, the history as stored.
+- cd8377e: A Shopify sync that meets an app which is not active stops there and skips no products or orders; they all land once the app is active again.
+- bc1c317: Speech-to-text usage sums to the list price of all the audio sent (#4724). Each line now carries the rate it was priced at (`listUsdPer1TUnits`), and the usage summary prices the summed quantity once instead of adding rounded lines, so many short clips are no longer $0. Lines recorded before this keep their recorded price. An app picks it up when it upgrades `@substrat-run/vertical-host` and is pushed again.
+- 1e26a01: A WooCommerce removal the app refuses no longer holds back every later one: it is listed on the connection with its error and reported again at each hourly check, while the removals after it land.
+- Updated dependencies [278aeee]
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [df25a54]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [eef773d]
+- Updated dependencies [8a13764]
+- Updated dependencies [2192b57]
+- Updated dependencies [e17a61e]
+- Updated dependencies [c8375c3]
+- Updated dependencies [ead517d]
+- Updated dependencies [2d94f66]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/kernel@0.284.0
+  - @substrat-run/control-plane-api@0.284.0
+  - @substrat-run/contracts@0.275.0
+  - @substrat-run/adapter-cloudflare@0.284.0
+  - @substrat-run/connector-fortnox@0.17.0
+  - @substrat-run/vertical-host@0.284.0
+  - @substrat-run/connector-planima@0.9.0
+  - @substrat-run/model-providers@0.7.0
+
 ## 0.22.22
 
 ### Patch Changes
