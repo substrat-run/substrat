@@ -104,6 +104,11 @@ pnpm add @substrat-run/adapter-cloudflare
   A provider's callback and a delivered mail name no tenant, only a connection id or a minted
   address; `DIRECTORY_CONNECTION_LOOKUP` says whether the one directory answers whose it is (the
   default) or the registry, where each tenant's object claims them.
+  Staff recover one split object by a point-in-time rewind, or a tenant's object from its export
+  (D-78); either way the backfill then sends again what the directory wrote since. A rewind of a
+  tenant that is cut over holds the tenant's first writes while it is asked, and numbers every later
+  one above both what the directory applied and what the object's ledger had reached, so none is
+  skipped. Its answer counts the writes the object still owed, which the rewind loses (`owedLost`).
 - **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
   and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
   whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope

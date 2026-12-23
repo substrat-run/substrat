@@ -141,12 +141,18 @@ refill a restore does:
   object's own first writes that the directory had already applied before the rewind, since the directory
   holds its copy of them.
 - **Not refilled, and lost:** the writes the object had made first and the directory had not yet applied
-  (its owed ledger). The rewind takes them out of the object, and the directory never had them.
+  (its owed ledger). The rewind takes them out of the object, and the directory never had them, unless
+  the point is late enough to still hold them. The answer counts them as `owedLost`, and the control
+  plane logs the count.
 - **Not refilled:** a row the directory deleted since the point. It comes back in the object and is
   reported as extra, as after a restore.
-- **And the ledger's number goes back with it.** The object numbers its next writes from where its ledger
-  stood at the point, while the directory drops every owed write numbered at or below the last one it
-  applied. Writes the object makes after the rewind can therefore be dropped by the directory as already
-  applied, until the object's numbers pass that point. A restore from an export does not have this,
-  since it sets the number above what the directory applied; a rewind does not. Flip the tenant off before
-  any rewind you can plan.
+- **Writes after the rewind are not lost to the ledger going back.** The rewind takes the object's ledger
+  back to the point, below what the directory applied, and the directory skips every owed write numbered
+  at or below that. So the directory numbers each first write above the higher of what it applied and the
+  number the object's ledger had reached when the rewind was armed. While the rewind is asked, the
+  tenant's first writes are held, and refused with "try again". The instance that took the rewind refuses
+  any first write until it restarts. A write is refused or numbered high enough, never skipped. A rewind
+  that finds first writes still running for five seconds is refused, to be asked again.
+
+Flip the tenant off before any rewind you can plan anyway: the writes it still owes are lost only while it
+is `on`.

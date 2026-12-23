@@ -2996,7 +2996,7 @@ export class ControlPlaneDO extends DurableObject {
     | {
         stub: {
           bookmarks(): Promise<DirectoryObjectBookmarks>;
-          rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+          rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound>;
           rewindState(): Promise<{ session: string }>;
           exports: TenantDirectoryDO['exports'];
           restoreExport: TenantDirectoryDO['restoreExport'];
@@ -3035,7 +3035,7 @@ export class ControlPlaneDO extends DurableObject {
     target: string,
     input: DirectoryObjectRewindInput,
     actor: string,
-  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection }) | { refused: string }> {
+  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
     if (object.tenantId !== null && !input.force) {
@@ -3062,13 +3062,48 @@ export class ControlPlaneDO extends DurableObject {
       }
       // K-68 step 3f, part B: the apps the object had sent, read before its record of them goes back.
       const sent = await this.installAppsSent(object.stub);
-      const rewound = await object.stub.rewind(input);
+      const rewound = await this.rewindTenantObject(object.tenantId, object.stub, input);
+      if ('refused' in rewound) return rewound;
       await this.refill(owner);
       return { ...rewound, installs: await this.reprojectInstalls(() => this.tenantObjectStub(object.tenantId!), sent, rewound.session) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
       throw err;
+    }
+  }
+
+  /**
+   * Rewind a tenant's object. One that is cut over (its flag not `off`) numbers the writes this directory
+   * applies, and a rewind takes its ledger back to the point, below what was applied; the drain skips every
+   * entry at or below that. So its first writes are held while the rewind is asked (`holdForRewind`), the
+   * object is told the applied mark, and the number its ledger had reached is what its next writes are
+   * numbered above (`raiseOwedFloor`). The rewound instance refuses any first write until it restarts.
+   * The writes it owed and this directory had not applied are lost unless the point holds them: the
+   * answer counts them (`owedLost`). A tenant that is not cut over is rewound as it always was.
+   */
+  private async rewindTenantObject(
+    tenantId: string,
+    stub: { rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound> },
+    input: DirectoryObjectRewindInput,
+  ): Promise<(DirectoryObjectRewound & { owedLost?: number }) | { refused: string }> {
+    const cutover = this.directoryCutover;
+    const cut = cutover && (cutoverFlagIn(this.sql, tenantId)?.state ?? 'off') !== 'off' ? cutover : null;
+    if (!cut) return stub.rewind(input);
+    const release = await cut.holdForRewind(tenantId);
+    if (!release) return { refused: `tenant ${tenantId} has first writes still running in its object; try again` };
+    try {
+      // Read once the writes are held: nothing applies past it but a drain, which the floor covers.
+      const applied = cutoverFlagIn(this.sql, tenantId)?.appliedSeq ?? 0;
+      const rewound = await stub.rewind(input, undefined, applied);
+      if (!rewound.ledger) return rewound;
+      cut.raiseOwedFloor(tenantId, rewound.ledger.seq);
+      if (rewound.ledger.unapplied > 0) {
+        console.error(JSON.stringify({ directoryObjectRewind: tenantId, owedLost: rewound.ledger.unapplied, appliedSeq: applied, ledgerSeq: rewound.ledger.seq }));
+      }
+      return { ...rewound, owedLost: rewound.ledger.unapplied };
+    } finally {
+      release();
     }
   }
 
