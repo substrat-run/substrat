@@ -408,6 +408,12 @@ export interface DefineRoleFirst {
   reservation: RoleReservation;
   seatedInScopes: boolean;
   audit: CutoverAdminEntry | null;
+  /**
+   * Number the write's owed entry above this: the last write the directory applied, or more after a rewind
+   * (`DirectoryCutover.firstWrite`). A rewound object's ledger goes back to the point, and the directory
+   * skips every entry at or below what it applied, so an entry numbered from the ledger alone is lost.
+   */
+  owedAbove?: number;
 }
 
 export type RoleOutcome = { before: RoleDefinition | null } | { refused: string };
@@ -420,6 +426,12 @@ export interface TupleFirst {
   op: TupleOp;
   /** What the directory writes beside the unit's rows when it applies them (`CarriedWrite`). */
   carried?: CarriedWrite[];
+  /**
+   * Number the write's owed entry above this: the last write the directory applied, or more after a rewind
+   * (`DirectoryCutover.firstWrite`). A rewound object's ledger goes back to the point, and the directory
+   * skips every entry at or below what it applied, so an entry numbered from the ledger alone is lost.
+   */
+  owedAbove?: number;
 }
 
 /** How the directory reaches a tenant's object and the registry (`durableCutoverSender`). */
@@ -491,11 +503,17 @@ export const CUTOVER_REGISTRY_COLUMNS: readonly (readonly [table: string, column
 ];
 
 /**
- * In the first write's transaction: record it owed, and answer its `seq`. The `audit` column holds
+ * In the first write's transaction: record it owed, and answer its `seq`, the next above both this
+ * object's ledger and `above` (what the directory has applied, `owedAbove`). The `audit` column holds
  * `{ audits, carried }`; a row the first family's build wrote holds one admin row there, or null.
  */
-export function recordOwedIn(sql: SqlStorage, changes: MirrorChange[], audits: readonly CutoverAdminEntry[], nowIso: string, carried: readonly CarriedWrite[] = []): number {
-  sql.exec(`INSERT INTO directory_mirror_owed_seq (id, seq) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET seq = seq + 1`);
+export function recordOwedIn(
+  sql: SqlStorage, changes: MirrorChange[], audits: readonly CutoverAdminEntry[], nowIso: string, carried: readonly CarriedWrite[] = [], above = 0,
+): number {
+  sql.exec(
+    `INSERT INTO directory_mirror_owed_seq (id, seq) VALUES (1, MAX(1, ? + 1)) ON CONFLICT (id) DO UPDATE SET seq = MAX(seq + 1, ? + 1)`,
+    above, above,
+  );
   const seq = Number((sql.exec(`SELECT seq FROM directory_mirror_owed_seq WHERE id = 1`).one() as { seq: number }).seq);
   sql.exec(`INSERT INTO directory_mirror_owed (seq, changes, audit, at) VALUES (?, ?, ?, ?)`, seq, JSON.stringify(changes), JSON.stringify({ audits, carried }), nowIso);
   return seq;
@@ -510,6 +528,16 @@ function owedExtrasOf(stored: string | null): { audits: CutoverAdminEntry[]; car
 
 /** An owed write's admin rows, as either build of the object answers them. */
 export const owedAuditsOf = (w: OwedWrite): CutoverAdminEntry[] => w.audits ?? (w.audit ? [w.audit] : []);
+
+/** A tenant object's owed ledger: its last number, and how many owed writes are numbered above `appliedSeq`. */
+export function owedLedgerIn(sql: SqlStorage, appliedSeq: number): { seq: number; unapplied: number } {
+  const seq = Number((sql.exec(`SELECT seq FROM directory_mirror_owed_seq WHERE id = 1`).toArray()[0] as { seq: number } | undefined)?.seq ?? 0);
+  const unapplied = Number((sql.exec(`SELECT COUNT(*) AS n FROM directory_mirror_owed WHERE seq > ?`, appliedSeq).one() as { n: number }).n);
+  return { seq, unapplied };
+}
+
+/** How long a rewind waits for a cut-over tenant's running first writes before it is refused. */
+export const REWIND_HOLD_WAIT_MS = 5_000;
 
 /** Owed writes one answer carries at most; the directory asks again until none is left. */
 export const OWED_PAGE = 50;
@@ -1304,6 +1332,38 @@ export class DirectoryCutover {
   private readonly sql: SqlStorage;
   /** First writes running in this directory, per tenant: a flip off completes only at zero. */
   private readonly running = new Map<string, number>();
+  /** Tenants whose object a rewind is being asked of: no first write starts (`holdForRewind`). */
+  private readonly rewinding = new Set<string>();
+  /**
+   * The last number a rewound object had given an owed write when its rewind was armed, per tenant: what
+   * a first write is numbered above until the directory has applied past it (`raiseOwedFloor`). Held in
+   * memory on purpose. What it guards against is a drain still running here with an answer the object
+   * gave before its restore, which may apply entries numbered above what was applied when the rewind was
+   * asked; a reset of this directory ends any such drain with it, and the applied mark alone is the floor.
+   */
+  private readonly owedFloor = new Map<string, number>();
+
+  /**
+   * Hold the tenant's first writes for a rewind of its object: none starts from now, and the ones running
+   * are waited for, up to `waitMs`. Answers the release, or null when some were still running (nothing is
+   * held then). Both live in this instance, so a reset of the directory releases them with the writes.
+   */
+  async holdForRewind(tenantId: string, waitMs = REWIND_HOLD_WAIT_MS): Promise<(() => void) | null> {
+    this.rewinding.add(tenantId);
+    const until = this.now() + waitMs;
+    while ((this.running.get(tenantId) ?? 0) > 0 && this.now() < until) await new Promise((r) => setTimeout(r, 10));
+    const release = () => void this.rewinding.delete(tenantId);
+    if ((this.running.get(tenantId) ?? 0) > 0) {
+      release();
+      return null;
+    }
+    return release;
+  }
+
+  /** A rewind of the tenant's object was armed when its ledger stood at `seq`: number first writes above it. */
+  raiseOwedFloor(tenantId: string, seq: number): void {
+    this.owedFloor.set(tenantId, Math.max(this.owedFloor.get(tenantId) ?? 0, seq));
+  }
   /** Adoptions of the registry's wants, one at a time per tenant: the tail of each tenant's queue. */
   private readonly adoptions = new Map<string, Promise<unknown>>();
   /**
@@ -1823,19 +1883,30 @@ export class DirectoryCutover {
     return false;
   }
 
-  /** Run `first` as a first write of `tenantId` (counted while it runs), then drain its fallback. */
-  private async firstWrite<T>(tenantId: string, first: (owner: string, version: number) => Promise<T>, marksBehind = false): Promise<T> {
+  /**
+   * Run `first` as a first write of `tenantId` (counted while it runs), then drain its fallback. The write's
+   * owed entry is numbered above `owedAbove`, read in the same transaction as its version: the last entry
+   * this directory applied, or the floor a rewind of the object set (`raiseOwedFloor`), whichever is higher.
+   * A rewound object's ledger restarts from the point's number, and the drain skips every entry at or below
+   * what it applied, so a write numbered from that ledger alone would be dropped. Refused while a rewind
+   * of the tenant is being asked (`holdForRewind`).
+   */
+  private async firstWrite<T>(tenantId: string, first: (owner: string, version: number, owedAbove: number) => Promise<T>, marksBehind = false): Promise<T> {
     const owner = tenantOwnerOf(tenantId);
-    const version = this.options.transaction(() => {
+    if (this.rewinding.has(tenantId)) throw substratError('unavailable', `tenant ${tenantId}'s directory object is being rewound; try again`);
+    const { version, owedAbove } = this.options.transaction(() => {
       // Set before the object is asked: a reply lost, or this directory reset mid-call, leaves it standing.
       if (marksBehind) this.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, tenantId, this.iso());
-      return takeMirrorVersion(this.sql);
+      return {
+        version: takeMirrorVersion(this.sql),
+        owedAbove: Math.max(Number(this.flag(tenantId)?.applied_seq ?? 0), this.owedFloor.get(tenantId) ?? 0),
+      };
     });
     this.running.set(tenantId, (this.running.get(tenantId) ?? 0) + 1);
     try {
       let out: T;
       try {
-        out = await first(owner, version);
+        out = await first(owner, version, owedAbove);
       } catch (err) {
         // The object may have committed before its reply was lost: arm the alarm, which drains what it owes.
         await this.rearm(this.now() + CUTOVER_RETRY_MS).catch(() => undefined);
@@ -1859,8 +1930,8 @@ export class DirectoryCutover {
   // -- the first family: role definitions ------------------------------------
 
   async defineRole(tenantId: string, role: RoleDefinition, reservation: RoleReservation, seatedInScopes: boolean, audit: CutoverAdminEntry | null): Promise<RoleOutcome> {
-    return this.firstWrite(tenantId, async (owner, version) =>
-      (await this.options.sender.defineRoleFirst(owner, { version, tenantId, role, reservation, seatedInScopes, audit })).outcome,
+    return this.firstWrite(tenantId, async (owner, version, owedAbove) =>
+      (await this.options.sender.defineRoleFirst(owner, { version, tenantId, role, reservation, seatedInScopes, audit, owedAbove })).outcome,
     );
   }
 
@@ -1880,8 +1951,8 @@ export class DirectoryCutover {
    * writes (a system switch, a connection) is run inside `ControlPlaneDO`'s exclusive step.
    */
   async tupleWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp, carried?: CarriedWrite[]): Promise<R> {
-    return this.firstWrite(tenantId, async (owner, version) =>
-      (await this.options.sender.tupleFirst(owner, { version, tenantId, op, ...(carried && carried.length > 0 ? { carried } : {}) })).result as R,
+    return this.firstWrite(tenantId, async (owner, version, owedAbove) =>
+      (await this.options.sender.tupleFirst(owner, { version, tenantId, op, owedAbove, ...(carried && carried.length > 0 ? { carried } : {}) })).result as R,
     );
   }
 
@@ -1959,7 +2030,7 @@ export class DirectoryCutover {
   async scopeWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp, carried?: CarriedWrite[]): Promise<R> {
     return this.firstWrite(
       tenantId,
-      async (owner, version) => (await this.options.sender.tupleFirst(owner, { version, tenantId, op, ...(carried && carried.length > 0 ? { carried } : {}) })).result as R,
+      async (owner, version, owedAbove) => (await this.options.sender.tupleFirst(owner, { version, tenantId, op, owedAbove, ...(carried && carried.length > 0 ? { carried } : {}) })).result as R,
       true,
     );
   }

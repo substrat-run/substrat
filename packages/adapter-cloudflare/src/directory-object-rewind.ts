@@ -148,6 +148,12 @@ export interface DirectoryObjectRewound {
    * it restarts, so an answer carrying this id came from the storage as it was before the restore.
    */
   session?: string;
+  /**
+   * A tenant's object: its owed ledger when the rewind was armed (K-68 step 3e). `seq` is the last number
+   * it gave an owed write; `unapplied` the owed writes numbered above what the directory had applied,
+   * which the restore takes out of the object unless the point still holds them.
+   */
+  ledger?: { seq: number; unapplied: number };
 }
 
 function refuse(why: string): never {
