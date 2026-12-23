@@ -449,6 +449,29 @@ describe('platform source releases', () => {
     expect((await push({ version: '1.0.3', revision })).status).toBe(201);
   });
 
+  it('refuses a deploy whose client does not ask to have the build accepted, once the waited-for path is retired (D-66)', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    const plane = (extra: Partial<Parameters<typeof createControlPlaneApi>[0]>) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy, ...extra,
+    });
+    // The switch is off by default: a client that does not ask is still built for while it waits.
+    app = plane({});
+    expect((await push({ version: '1.0.0', revision })).status).toBe(201);
+
+    app = plane({ waitedDeploys: 'refuse' });
+    build.mockClear();
+    const refused = await push({ version: '1.0.1', revision });
+    expect(refused.status).toBe(426);
+    expect(((await refused.json()) as { detail?: string }).detail).toContain('0.89.0');
+    expect(build).not.toHaveBeenCalled();
+    // A client that asks is accepted as before, and one that asks but cannot be accepted (no builder
+    // able to keep the source) is still built for rather than refused for what it did right.
+    expect((await push({ version: '1.0.2', revision }, { ...builderHeaders, prefer: 'respond-async' })).status).toBe(202);
+    app = plane({ waitedDeploys: 'refuse', sourceBuilds: { build, projects, record, changes } });
+    expect((await push({ version: '1.0.3', revision }, { ...builderHeaders, prefer: 'respond-async' })).status).toBe(201);
+  });
+
   it('writes one line per deploy build, accepted or waited for, naming the client that asked (D-66)', async () => {
     const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
     app = createControlPlaneApi({

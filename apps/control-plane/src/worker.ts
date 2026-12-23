@@ -2058,6 +2058,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * (`billingAllowancePause` in control-plane-api). Its apps keep serving. Unset, nobody is paused.
    */
   BILLING_ALLOWANCE_PAUSE?: string;
+  /** D-66: `refuse` retires the waited-for deploy. Off (absent) until the `deploy-build` lines show no client that waits. */
+  WAITED_DEPLOYS?: string;
   /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
@@ -8559,6 +8561,8 @@ export default {
         authenticate: authFor(env),
         // The console's assistant: absent while its switch is off, and its routes say so.
         assistant: assistantFor(env),
+        // D-66: off until set. `on` refuses a deploy whose client does not ask to have the build accepted.
+        ...(env.WAITED_DEPLOYS === 'refuse' ? { waitedDeploys: 'refuse' as const } : {}),
         // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
         // edge reads `unavailable`.
         crossVertical: crossVerticalFor(env, apiHost),
