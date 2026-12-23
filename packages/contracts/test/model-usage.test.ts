@@ -5,7 +5,7 @@
  * so anything the schema merely documents is something a caller can ignore.
  */
 import { describe, expect, it } from 'vitest';
-import { marginFactor, modelAttribution, modelUsageLine } from '../src/model-usage.js';
+import { marginFactor, modelAttribution, modelUsageEntry, modelUsageLine } from '../src/model-usage.js';
 
 const attribution = {
   tenant: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
@@ -93,6 +93,26 @@ describe('modelUsageLine', () => {
       ['a quantity on an unreported line', { ...unitLine, reported: false, listUsd: null }],
     ] as const) {
       expect(modelUsageLine.safeParse(bad).success, why).toBe(false);
+    }
+  });
+
+  it('takes the rate a unit line was priced at, and only one that prices the line at its listUsd (#4724)', () => {
+    const rated = { ...line, inputTokens: 0, outputTokens: 0, unit: 'audio-byte', quantity: 320_000, listUsd: '0.00015', listUsdPer1TUnits: '468.75' };
+    expect(modelUsageLine.safeParse(rated).success).toBe(true);
+    // A short clip is $0 alone; its rate and quantity are what the sum is priced from.
+    expect(modelUsageLine.safeParse({ ...rated, quantity: 1_000, listUsd: '0' }).success).toBe(true);
+    for (const [why, bad] of [
+      ['a rate that prices the line higher', { ...rated, listUsdPer1TUnits: '4687.5' }],
+      ['a rate on an unpriced line', { ...rated, listUsd: null }],
+      ['a rate on a token line', { ...line, listUsdPer1TUnits: '468.75' }],
+      // Refused, never thrown: the drain settles a bad line on `safeParse`, and retries a throw.
+      ['a rate that is no number', { ...rated, listUsdPer1TUnits: 'abc' }],
+      ['a price that is no number beside a rate', { ...rated, listUsd: 'free' }],
+      ['a quantity past the safe integers', { ...rated, quantity: 1e21 }],
+      ['a negative rate', { ...rated, listUsd: '-0.00015', listUsdPer1TUnits: '-468.75' }],
+    ] as const) {
+      expect(modelUsageLine.safeParse(bad).success, why).toBe(false);
+      expect(modelUsageEntry.safeParse({ ...bad, id: 'e', requestId: 'r' }).success, why).toBe(false);
     }
   });
 

@@ -9,6 +9,8 @@
  * of its own. It goes with the pass, which K-69 removes.
  */
 
+import type { AccessSummaryKeeper, KeptAccessSummary } from '@substrat-run/kernel';
+
 /**
  * How long a claim holds without being released. A pass that exhausts its isolate never releases, so
  * this has to end before the next slot, fifteen minutes on, with room for a slot that starts late.
@@ -18,6 +20,43 @@ export const SCHEDULED_PASS_CLAIM_MS = 13 * 60_000;
 
 /** The instance that holds the claim, which no scope's drain object can be named. */
 export const SCHEDULED_PASS_OBJECT = 'scheduled-pass';
+
+/** K-73: a running pass's access summary, one key per pass, in the instance that holds the claim. */
+export const PASS_SUMMARY_PREFIX = 'access-summary:';
+
+/**
+ * How old an open summary's start is before its pass counts as dead. Cloudflare ends a cron invocation
+ * after fifteen minutes, so past this no pass can still be running and about to write its own row.
+ * A pass that died early is therefore found by the second pass after it, not always the first.
+ */
+export const PASS_SUMMARY_DEAD_MS = 16 * 60_000;
+
+/** How many dead passes one pass writes the row of. */
+const PASS_SUMMARY_UNFINISHED_MAX = 20;
+
+/** The claim object's half of a pass's kept summary (`PlatformDrainKickDO`). */
+export interface PassSummaryStore {
+  keepPassSummary(summary: KeptAccessSummary): Promise<void>;
+  dropPassSummary(id: string): Promise<void>;
+  listPassSummaries(): Promise<KeptAccessSummary[]>;
+}
+
+/** The kept summaries whose pass is dead at `now`, oldest first. */
+export function deadPassSummaries(kept: readonly KeptAccessSummary[], now: number): KeptAccessSummary[] {
+  return kept
+    .filter((k) => now - Date.parse(k.since) >= PASS_SUMMARY_DEAD_MS)
+    .sort((a, b) => a.since.localeCompare(b.since))
+    .slice(0, PASS_SUMMARY_UNFINISHED_MAX);
+}
+
+/** Keeps a pass's summary in the claim object. A stub per call, never held. */
+export function passSummaryKeeper(store: () => PassSummaryStore): AccessSummaryKeeper {
+  return {
+    keep: async (summary) => store().keepPassSummary(summary),
+    drop: async (id) => store().dropPassSummary(id),
+    unfinished: async () => deadPassSummaries(await store().listPassSummaries(), Date.now()),
+  };
+}
 
 export interface ScheduledPassState {
   /** The newest slot a pass was started for, epoch ms. Null until a claim names one. */

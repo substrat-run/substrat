@@ -56,6 +56,8 @@ export const INDEX_VALUE_EXPORTS = [
   'AUDITED_CHANGE_ACTIONS',
   // K-73: the summary both adapters keep while it is open.
   'AccessSummary',
+  // K-73: the slot every host of one pass shares, so the pass writes one row.
+  'AccessSummarySlot',
   'BACKFILL_MOVE_ID',
   'BILLING_ROLLUP_RETENTION_MONTHS',
   'BIND_EXPORT_BREAK_REFUSAL',
@@ -1803,6 +1805,7 @@ export const INDEX_VALUE_EXPORTS = [
   'undrainedReadOf',
   'unknownOutcomeOf',
   'unknownRoleError',
+  'unknownScopeRefusal',
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
   'verifiedStream',

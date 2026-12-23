@@ -2209,6 +2209,17 @@ export interface ServingCheckClaim {
 /** What `HostAdmin.seatScopeRoleUnlessRemoved` did: seated, or refused at the removal record it read. */
 export type ScopeSeatResult = { seated: true } | { seated: false; removedAt: string };
 
+/** One row of the promotion timeline as stored: its channel may be one that no longer exists. */
+export interface StoredChannelMove {
+  readonly id: string;
+  readonly verticalSlug: string;
+  readonly channel: string;
+  readonly versionId: string;
+  readonly fromVersionId: string | null;
+  readonly actor: string;
+  readonly at: string;
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -2997,6 +3008,13 @@ export interface HostAdmin {
   ): Promise<ChannelHistoryEntry[]>;
   // ^ newest first is the shipped order, so `page.order` DEFAULTS to 'desc' here;
   //   the cursor is an entry id.
+
+  /**
+   * The vertical's whole promotion timeline as the directory stores it, newest first and checked
+   * against no schema. `listChannelHistory` refuses a row from before a channel was retired; a caller
+   * deciding what may be destroyed reads this one, so that such a row still says what it names.
+   */
+  listStoredChannelHistory(actor: PlatformActorId, verticalSlug: string): Promise<StoredChannelMove[]>;
 
   /**
    * Point a scope at a version.

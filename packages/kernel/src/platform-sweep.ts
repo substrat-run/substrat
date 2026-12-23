@@ -816,6 +816,11 @@ export interface PlatformSweepReport {
   /** Platform-intent drain outcomes summed across scopes (platform-intents.md). */
   platformRequestTotals: PlatformRequestDrainTotals;
   /**
+   * Scopes whose drain threw `ScopeNotHeld` (#4140): a standing condition, so not in `errors`, and
+   * nothing of theirs is in `platformRequestTotals`. Each is still asked on every pass.
+   */
+  platformRequestNotHeld?: { tenantId: TenantId; scopeId: ScopeId }[];
+  /**
    * WHERE `platformRequestTotals.unsettleable` stands (#1637): one entry per scope whose queue
    * holds a row nothing can settle — ABSENT when no scope's does. Like `eventDrain.skipped`, a
    * standing condition, so it is reported on every pass and never an `errors` entry.
@@ -1039,8 +1044,9 @@ export class StorageReadUnsupported extends Error {
 
 /**
  * What a delegated event read throws when the scope's deployment says it does not hold the scope
- * (#2544). Standing, like `StorageReadUnsupported`: the drain counts it in `EventDrainReport.notHeld`
- * and keeps it out of `report.errors`. Recognised by its flag, not `instanceof`, for the same reason.
+ * (#2544), and what the platform-intent drain throws for the same standing condition (#4140).
+ * Standing, like `StorageReadUnsupported`: the event drain counts it in `EventDrainReport.notHeld`,
+ * the intent drain in `platformRequestNotHeld`, and both keep it out of `report.errors`. Recognised by its flag, not `instanceof`, for the same reason.
  */
 export class ScopeNotHeld extends Error {
   readonly notHeld = true as const;
@@ -2164,6 +2170,10 @@ async function runPlatformSweepPass(
         }
         tallyPlatformDrain(report, s, r);
       } catch (err) {
+        if (isNotHeld(err)) {
+          (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
+          return;
+        }
         report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
       }
     });

@@ -52,6 +52,7 @@ export {
 	listCostOf,
 	listCostOfSteps,
 	listCostOfUnits,
+	listRateOfUnits,
 	rateFor,
 	unitRateFor,
 	type ModelRate,

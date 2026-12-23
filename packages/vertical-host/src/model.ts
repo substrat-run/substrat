@@ -42,6 +42,7 @@ import {
   providerRow,
   listCostOfSteps,
   listCostOfUnits,
+  listRateOfUnits,
   normalizeModelSpec,
   parseModelSpec,
   ProviderError,
@@ -447,6 +448,7 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
       unit: 'audio-byte',
       quantity: bytes,
       listUsd: listCostOfUnits(model, 'audio-byte', bytes),
+      listUsdPer1TUnits: listRateOfUnits(model, 'audio-byte'),
       at: finished.toISOString(),
       elapsedMs: Math.max(0, finished.getTime() - started.getTime()),
     });

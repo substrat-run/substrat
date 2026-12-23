@@ -367,9 +367,10 @@ export interface VerticalScopeHost {
      *  Absent leaves the markers as they are. A host built before it ignores the field and answers none. */
     contractBindings?: readonly z.infer<typeof contractBindingTo>[];
   }): Promise<void | {
-    /** #2993 part 3: the type the scope holds, when the call named one. A host built before it answers none. */
+    /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137, what a
+     *  reconcile tells the `onProvision` hook). A host built before it answers none. */
     scopeType?: string;
-    /** #2995: the parent the scope holds, when the call named one. A host built before it answers none. */
+    /** #2995: the parent the scope holds, whether or not the call named it (#4137). A host built before it answers none. */
     parentScopeId?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: with `entityGrants`, how many shapes' retirements the reconcile left open (0: all
@@ -1693,6 +1694,11 @@ export interface PlatformSurfaceDeps<Env> {
    * Vertical-specific provision side effect — the pending-owner TOFU claim, and for a
    * multi-site vertical the site-registry write. Runs after the scope's own state is set
    * up. Optional: a vertical with no owner-of-record store omits it.
+   *
+   * A reconcile runs it too, without `slug` and `name`. For a scope of another type than `home` it names the
+   * `scopeType`, and for a child its parent (`childOf`, and `parentScopeId` as at its provision), so a
+   * hook that treats them apart does the same both times (#4137). A sibling's `parentScopeId` is the
+   * scope that asked, which nothing keeps, so a reconcile of a sibling names none.
    *
    * A body naming `ownerEmail` (#3202) must be answered `{ ownerAddressReserved: true }`, or the
    * route refuses the provision (501): pass the address to vertical-auth's `setPendingOwner` and
@@ -3820,13 +3826,20 @@ export function mountPlatformSurface<Env extends object>(
      * are absent — the platform does not carry them on a reconcile, and both are
      * optional for exactly this kind of caller.
      *
+     * #4137: the scope's type and parent are carried, as the scope itself holds them, in the fields
+     * its provision named them in. A hook that seats by them would otherwise read every child as the
+     * install's home scope, seat the wrong type's roles, and be refused on every reconcile.
+     *
      * The platform's sweeper is noted here for the same reason (#1902): a scope provisioned
      * before its vertical's upload carried a sweeper joins the roster on its next reconcile.
      */
+    const parent = reconciled?.parentScopeId === undefined ? undefined : scopeIdOf.parse(reconciled.parentScopeId);
     await deps.onProvision?.(c.env, {
       tenantId: body.tenantId,
       scopeId: body.scopeId,
       owner,
+      ...(reconciled?.scopeType === undefined ? {} : { scopeType: reconciled.scopeType }),
+      ...(parent === undefined ? {} : { parentScopeId: parent, childOf: parent }),
       ...(body.entitlements ? { entitlements: body.entitlements } : {}),
       ...(body.identityLinks ? { identityLinks: body.identityLinks } : {}),
       ...(body.connectionGrants ? { connectionGrants: body.connectionGrants } : {}),

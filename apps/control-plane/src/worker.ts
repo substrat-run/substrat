@@ -158,6 +158,8 @@ import {
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
   retryOwedDependentErasures,
+  AccessSummarySlot,
+  type KeptAccessSummary,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -461,7 +463,7 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
-import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
+import { drainedOrNotHeld, fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
 import { publishRegionDirectories } from './region-directory.js';
@@ -519,7 +521,10 @@ import {
 } from './scope-wake.js';
 import {
   SCHEDULED_PASS_OBJECT,
+  PASS_SUMMARY_PREFIX,
   claimScheduledPass,
+  passSummaryKeeper,
+  type PassSummaryStore,
   decideScheduledPass,
   type ScheduledPassClaim,
   type ScheduledPassClaims,
@@ -552,6 +557,7 @@ import {
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
+  DRAIN_ROW_ERROR_CHARS,
 } from './constants.js';
 
 /**
@@ -741,6 +747,19 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   async releaseScheduledPass(holder: string): Promise<void> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
     if (held?.running?.holder === holder) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, { ...held, running: null });
+  }
+
+  /** K-73: the running pass's access summary, kept beside its claim until its row is written. */
+  async keepPassSummary(summary: KeptAccessSummary): Promise<void> {
+    await this.ctx.storage.put(PASS_SUMMARY_PREFIX + summary.id, summary);
+  }
+
+  async dropPassSummary(id: string): Promise<void> {
+    await this.ctx.storage.delete(PASS_SUMMARY_PREFIX + id);
+  }
+
+  async listPassSummaries(): Promise<KeptAccessSummary[]> {
+    return [...(await this.ctx.storage.list<KeptAccessSummary>({ prefix: PASS_SUMMARY_PREFIX, limit: 100 })).values()];
   }
 }
 
@@ -1116,6 +1135,7 @@ export { ReviewJobDO };
 export { RelayGateway } from './relay-gateway.js';
 
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
+  [PASS_ACCESS_SUMMARY]?: AccessSummarySlot;
   SOURCE_BUILDER?: Fetcher;
   STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
@@ -3533,7 +3553,7 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
   const clientFor = async (tenantId: TenantId, scopeId: ScopeId): Promise<VerticalClient> => {
     // A bare directory host (no delegation) — this is a read of our own directory,
     // not a connector call; constructed per invocation like every other host here.
-    const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const directory = directoryHostFor(env);
     const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
     if (!rec?.vertical) {
       throw new Error(`scope ${scopeId} has no app — cannot delegate a connector call`);
@@ -3570,7 +3590,7 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
         // The delivery fails as it always did; staff also see it, since the guard is what stands in for
         // the body binding the stream's envelope does not carry.
         if (err instanceof StreamedUploadMismatch) {
-          const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+          const directory = directoryHostFor(env);
           await directory.admin
             .recordOpsFailure({
               actor: SWEEP_ACTOR,
@@ -3650,7 +3670,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
   if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
   return {
     switch: async (a) => {
-      const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const directory = directoryHostFor(env);
       const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId);
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
@@ -3662,7 +3682,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
       return client.systemSwitch({ scopeId: a.scopeId, moduleId: a.moduleId, to: a.to, tenantHeld: a.tenantHeld, fence: a.fence });
     },
     status: async (a) => {
-      const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const directory = directoryHostFor(env);
       const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId);
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
@@ -3682,7 +3702,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
  * serves both, over the same ladder the switch itself takes.
  */
 async function switchFenceOf(env: Env, a: { tenantId: TenantId; scopeId: ScopeId }, what: string): Promise<boolean> {
-  const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const directory = directoryHostFor(env);
   const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId);
   const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
   if (!client) {
@@ -3704,7 +3724,7 @@ async function switchFenceOf(env: Env, a: { tenantId: TenantId; scopeId: ScopeId
 function lifecycleDelegationFor(env: Env): LifecycleDelegation | undefined {
   if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
   return lifecycleDelegationOver(
-    (t, s) => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(SWEEP_ACTOR, t, s),
+    (t, s) => directoryHostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
     resolveVerticalForScopeFor(env),
   );
 }
@@ -3748,7 +3768,7 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
   if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
   return {
     switch: async (a) => {
-      const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const directory = directoryHostFor(env);
       const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId);
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
@@ -3760,7 +3780,7 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
       return client.peerSwitch({ scopeId: a.scopeId, vertical: a.vertical, to: a.to, tenantHeld: a.tenantHeld, fence: a.fence });
     },
     status: async (a) => {
-      const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const directory = directoryHostFor(env);
       const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId);
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
@@ -3785,7 +3805,7 @@ function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined
   if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
   return {
     move: async (a) => {
-      const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+      const directory = directoryHostFor(env);
       const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId);
       const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
       if (!client) {
@@ -4013,6 +4033,9 @@ export function capabilityDelegationOver(
   };
 }
 
+/** #4140: the intent drain's cache of the same, for the ledger's `sweep.platform-request` rows. */
+const platformRequestNotHeldRecorded = new Set<string>();
+
 /** Where a scope routes, as the drain tells a carry's bind from a scope its deployment lost (#2544). */
 const drainRouteKey = (s: Scope): string => `${s.servingRef ?? ''}|${s.verticalVersionId ?? ''}`;
 
@@ -4036,7 +4059,7 @@ const eventDrainNotHeldRecorded = new Set<string>();
  */
 function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
-  const directory = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const directory = directoryHostFor(env);
   const resolved = async (tenantId: TenantId, scopeId: ScopeId, vertical: string): Promise<{ client: VerticalClient; rec: Scope }> => {
     const rec = await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
     const client = rec ? await resolveVerticalForScopeFor(env)(rec) : undefined;
@@ -4047,17 +4070,23 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   };
   const clientFor = async (tenantId: TenantId, scopeId: ScopeId, vertical: string): Promise<VerticalClient> =>
     (await resolved(tenantId, scopeId, vertical)).client;
+  // The pass reads a scope's events and then prunes it, on every pass: the prune uses the deployment
+  // that read resolved. The stamp does not: it has to land where the rows are now, or they ship again.
+  // A prune at a deployment the scope just left removes only rows the lake already has.
+  const readAt = env[PASS_ACCESS_SUMMARY] ? new Map<ScopeId, VerticalClient>() : undefined;
   return {
     readUndrained: async (a) => {
       const { client, rec } = await resolved(a.tenantId, a.scopeId, a.vertical);
       // #2544: a deployment that does not hold an active scope is a standing condition, judged here.
-      return undrainedOrNotHeld({
+      const events = await undrainedOrNotHeld({
         scopeId: a.scopeId,
         read: () => client.undrainedEvents(a.scopeId, a.limit, a.offset),
         record: () => directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId),
         routeAtRead: drainRouteKey(rec),
         routeOf: drainRouteKey,
       });
+      readAt?.set(a.scopeId, client);
+      return events;
     },
     markDrained: async (a) =>
       (await clientFor(a.tenantId, a.scopeId, a.vertical)).markEventsDrained(a.scopeId, a.eventIds, a.drainedAt),
@@ -4065,8 +4094,11 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
     // reopened by the far end, and the client picks the read-only path from this flag.
     redrain: async (a) =>
       (await clientFor(a.tenantId, a.scopeId, a.vertical)).redrainEvents(a.scopeId, a.drainedBefore, a.countOnly),
-    prune: async (a) =>
-      (await clientFor(a.tenantId, a.scopeId, a.vertical)).pruneDrainedEvents(a.scopeId, a.drainedBefore, a.limit, a.due),
+    prune: async (a) => {
+      const client = readAt?.get(a.scopeId) ?? (await clientFor(a.tenantId, a.scopeId, a.vertical));
+      readAt?.delete(a.scopeId);
+      return client.pruneDrainedEvents(a.scopeId, a.drainedBefore, a.limit, a.due);
+    },
   };
 }
 
@@ -4261,12 +4293,37 @@ async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: 
   return verdict;
 }
 
+/**
+ * K-73: the access summary of the scheduled pass this env belongs to. A symbol, so no binding or var
+ * can be it. The pass runs on a copy of the worker's env that carries it (`passEnvOf`), and every host
+ * built from that copy joins the pass's one access-log row. A request, a kick or a drain object runs
+ * on the worker's own env, which has none, so its reads are a row each.
+ */
+const PASS_ACCESS_SUMMARY = Symbol('pass access summary');
+
+/** The env one scheduled pass runs on: the worker's, and the summary its hosts share. */
+function passEnvOf(env: Env): Env {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  const keeper = ns
+    ? passSummaryKeeper(() => ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as PassSummaryStore)
+    : undefined;
+  return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper) };
+}
+
+const passSummaryOf = (env: Env) => (env[PASS_ACCESS_SUMMARY] ? { accessSummary: env[PASS_ACCESS_SUMMARY] } : {});
+
+/** A host over the directory alone, with no reach into a vertical: what the delegations read scopes through. */
+function directoryHostFor(env: Env): CloudflareScopeHost {
+  return new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, ...passSummaryOf(env) });
+}
+
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
 function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
   return new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
+    ...passSummaryOf(env),
     // Per-tenant relational (#301) and blob (#473) stores, on the same platform
     // credential the WfP uploader holds.
     tenantStores: stores.tenantStores,
@@ -5843,6 +5900,12 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
       `${totals.unsettleable} pending intent(s) cannot be run or settled — the row did not decode and its stored id is not an id; the platform-sweep log names each scope`,
     );
   }
+  // #4140: the ids go last, in the room the other facts left.
+  if (undrained > 0) {
+    const lead = 'failed scopes — ';
+    const room = DRAIN_ROW_ERROR_CHARS - [...errors, lead].join('; ').length;
+    errors.push(`${lead}${failedDrainsByReason(report.errors, room)}`);
+  }
   return {
     kind: 'platform-request',
     unit: 'fleet',
@@ -5851,6 +5914,72 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
     platformRequests: totals,
     at,
   };
+}
+
+/** How much of one failure's text a drain row carries. */
+const DRAIN_ROW_REASON_CHARS = 160;
+
+/**
+ * Which scopes' drains failed and why (#4140), in at most `room` characters: the ids under each
+ * distinct reason, ids sorted, the room shared by taking one id per reason in turn. What does not
+ * fit is counted (the pass's `platform-sweep` log line carries every error). A problem document is
+ * reduced to its status and `detail`, and every id in a reason is replaced, so scopes refused alike
+ * share one. The row is staff's alone (no tenant).
+ */
+export function failedDrainsByReason(errors: PlatformSweepReport['errors'], room: number): string {
+  const byReason = new Map<string, string[]>();
+  for (const e of errors) {
+    if (e.kind !== 'platform-request') continue;
+    const reason = drainFailureReason(e.error);
+    byReason.set(reason, [...(byReason.get(reason) ?? []), e.id]);
+  }
+  const groups = [...byReason]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, ids]) => ({ reason, ids: ids.sort(), named: 0 }));
+  let listed = 0;
+  const render = (): string => {
+    const parts = groups.slice(0, listed).map(({ reason, ids, named }) => {
+      if (named === 0) return `${reason}: ${ids.length} scope(s)`;
+      const rest = ids.length - named;
+      return `${reason}: ${[...ids.slice(0, named), ...(rest > 0 ? [`and ${rest} more`] : [])].join(', ')}`;
+    });
+    const unlisted = groups.slice(listed).reduce((n, g) => n + g.ids.length, 0);
+    if (unlisted > 0) parts.push(`and ${unlisted} more scope(s) under other reasons`);
+    return parts.join(' | ');
+  };
+  // As many reasons as fit with their counts, then ids, while the whole still fits.
+  while (listed < groups.length) {
+    listed += 1;
+    if (render().length > room) {
+      listed -= 1;
+      break;
+    }
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of groups.slice(0, listed)) {
+      if (g.named === g.ids.length) continue;
+      g.named += 1;
+      if (render().length > room) g.named -= 1;
+      else grew = true;
+    }
+  }
+  return render();
+}
+
+/** One failure's text as a reason scopes can share. The text is a deployment's own, so it may be anything. */
+function drainFailureReason(error: string): string {
+  let said = error;
+  const detail = /"detail":("(?:[^"\\]|\\.)*")/.exec(error)?.[1];
+  if (detail) {
+    const status = /\((\d{3})\):/.exec(error)?.[1];
+    try {
+      said = `${status ? `${status} ` : ''}${JSON.parse(detail) as string}`;
+    } catch {
+      // not a JSON string after all: the raw text stands
+    }
+  }
+  return said.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, '<id>').slice(0, DRAIN_ROW_REASON_CHARS);
 }
 
 /**
@@ -6431,7 +6560,8 @@ export default {
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
-  async scheduled(_controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void> {
+  async scheduled(_controller: ScheduledController, workerEnv: Env, ctx?: ExecutionContext): Promise<void> {
+    const env = passEnvOf(workerEnv);
     // Independent of the quarter-hour sweep and its slot claim. Leave delivery
     // headroom inside D-77's five-minute target, even on a sweep boundary.
     if (_controller.cron === '*/3 * * * *') {
@@ -6469,7 +6599,9 @@ export default {
     const host = hostFor(env);
     // K-73 (amends K-24; #3326): every read this pass makes as the sweep actor is bookkeeping, and
     // lands as ONE access-log row for the pass, written when it ends however it ends. The phases
-    // outside `runPlatformSweep` (copies, reaps, the digest, the connector sweep) are in it too.
+    // outside `runPlatformSweep` (copies, reaps, the digest, the connector sweep) are in it too, and
+    // so is every other host the pass builds from this `env`. A pass killed before it ends leaves the
+    // copy `passEnvOf`'s keeper holds, and a later pass writes its row.
     await host.admin.summarizeAccess?.(SWEEP_ACTOR);
     try {
       const resolveVersion = resolveVerticalVersionFor(env);
@@ -6536,9 +6668,15 @@ export default {
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
         // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
-        const r = await drainOneScope(env, t, s, {
-          ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
-          deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+        // #4140: an expiring snapshot fork its deployment refuses is standing, not a failed drain.
+        const r = await drainedOrNotHeld({
+          tenantId: t,
+          scopeId: s,
+          record: () => host.admin.getScopeRecord(SWEEP_ACTOR, t, s),
+          drain: () => drainOneScope(env, t, s, {
+            ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
+            deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+          }),
         });
         intentCheck?.add(r);
         retiredCheck?.add(r);
@@ -6731,6 +6869,18 @@ export default {
       // while it lasts and filed as an ops-failure once, when it appears; never an `errors` entry.
       const notHeld = report.eventDrain?.notHeld;
       await fileNotHeld({ admin: host.admin, actor: SWEEP_ACTOR, recorded: eventDrainNotHeldRecorded, notHeld });
+      // #4140: the same for the intent drain, which reports only expiring forks.
+      const intentsNotHeld = report.platformRequestNotHeld;
+      await fileNotHeld({
+        admin: host.admin,
+        actor: SWEEP_ACTOR,
+        recorded: platformRequestNotHeldRecorded,
+        notHeld: intentsNotHeld?.map((s) => ({ ...s, expiringFork: true as const })),
+        drain: {
+          operation: 'sweep.platform-request',
+          message: 'the deployment serving this snapshot fork refuses it as unknown for its tenant, so its platform requests cannot be read',
+        },
+      });
       // #4364: scopes with more events than a pass ships, and how far behind the worst is. Counts and a
       // time only: one scope was three days behind before anybody could see it here.
       const behind = report.eventDrain?.behindSince === undefined ? undefined : {
@@ -6772,6 +6922,7 @@ export default {
         (al !== null && (al.shipped > 0 || al.pruned > 0)) ||
         skipped !== undefined ||
         notHeld !== undefined ||
+        intentsNotHeld !== undefined ||
         behind !== undefined ||
         unsettleable !== undefined ||
         cvActive ||
@@ -6793,6 +6944,9 @@ export default {
           ...(skipped ? { eventDrainSkipped: skipped } : {}),
           ...(behind ? { eventDrainBehind: behind } : {}),
           ...(notHeld ? { eventDrainNotHeld: { count: notHeld.length, scopeIds: notHeld.slice(0, 20).map((n) => n.scopeId) } } : {}),
+          ...(intentsNotHeld
+            ? { platformRequestNotHeld: { count: intentsNotHeld.length, scopeIds: intentsNotHeld.slice(0, 20).map((n) => n.scopeId) } }
+            : {}),
           ...(unsettleable ? { platformRequestUnsettleable: unsettleable } : {}),
           ...(cvActive
             ? {

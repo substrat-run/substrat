@@ -28,7 +28,7 @@
  * pre-divided to a per-token rate ($0.19/1M per-token would be 1.9e-7, below
  * the 6 dp floor).
  */
-import { addDecimal, mulDecimal, mulDivDecimal, type ModelUsageUnit } from '@substrat-run/contracts';
+import { addDecimal, listUsdOfUnits, mulDecimal, mulDivDecimal, type ModelUsageUnit } from '@substrat-run/contracts';
 import { RATE_CARD } from './rate-card.generated.js';
 import { UNIT_RATE_CARD } from './unit-rate-card.generated.js';
 import { parseModelSpec } from './spec.js';
@@ -167,13 +167,26 @@ export function unitRateFor(model: string): UnitRate | null {
 }
 
 /**
- * USD list price of `quantity` of `unit` on `model`, half-up at 6 dp and rounded once: bytes ×
- * (USD per 1M seconds) ÷ (bytes per second × 1M). null when the card has no row for the model,
- * or its row counts another unit — unpriced, never guessed.
+ * The list rate of `unit` on `model`, in USD per 10^12 units: (USD per 1M seconds) × 1M ÷ (bytes
+ * per second). What a unit line carries beside its price, so that a sum of lines is priced from
+ * their summed quantity (#4724). null when the card has no row for the model, or its row counts
+ * another unit.
  */
-export function listCostOfUnits(model: string, unit: ModelUsageUnit, quantity: number): string | null {
+export function listRateOfUnits(model: string, unit: ModelUsageUnit): string | null {
 	const rate = unitRateFor(model);
 	if (!rate || rate.unit !== unit) return null;
+	return mulDivDecimal(rate.perMillionAudioSeconds, '1000000', rate.bytesPerSecond);
+}
+
+/**
+ * USD list price of `quantity` of `unit` on `model`, one line on its own: half-up at 6 dp, so a
+ * line under half a millionth of a dollar is 0. Lines are summed by quantity at `listRateOfUnits`,
+ * never by adding these. null when the card has no row for the model, or its row counts another
+ * unit — unpriced, never guessed.
+ */
+export function listCostOfUnits(model: string, unit: ModelUsageUnit, quantity: number): string | null {
+	const rate = listRateOfUnits(model, unit);
+	if (rate === null) return null;
 	if (!Number.isInteger(quantity) || quantity < 0) throw new RangeError(`quantity must be a non-negative integer, got ${quantity}`);
-	return mulDivDecimal(String(quantity), rate.perMillionAudioSeconds, BigInt(rate.bytesPerSecond) * 1_000_000n);
+	return listUsdOfUnits(quantity, rate);
 }

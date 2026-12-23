@@ -1,4 +1,4 @@
-import type { AppEnvironment, PlatformActorId, Scope, Vertical, VerticalVersion } from '@substrat-run/contracts';
+import { channelHistoryEntry, type AppEnvironment, type ChannelHistoryEntry, type PlatformActorId, type Scope, type Vertical, type VerticalVersion } from '@substrat-run/contracts';
 import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { deploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
@@ -13,7 +13,8 @@ import { deploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
  *
  * The owner's rule (2026-12-21): a script is kept for {@link ARCHIVE_SCRIPT_GRACE_DAYS} days after its
  * push, and the versions of the last {@link ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of each channel
- * are kept whatever their age, so a backout always has its bundle.
+ * are kept whatever their age, so a backout always has its bundle. A history row this release cannot
+ * read, one on a retired channel, keeps every version it names, whatever its age or rank.
  */
 export const ARCHIVE_SCRIPT_GRACE_DAYS = 14;
 export const ARCHIVE_SCRIPT_KEEP_PROMOTED = 5;
@@ -41,6 +42,8 @@ export interface ArchiveScriptHolds {
   readonly vertical: Pick<Vertical, 'servingRef' | 'servingVersionId' | 'earlierMajors'>;
   /** The version ids of the last {@link ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of each channel. */
   readonly recentlyPromoted: ReadonlySet<string>;
+  /** The version ids named by history rows that fail today's schema. */
+  readonly unreadablyPromoted: ReadonlySet<string>;
   /** Every scope of the app, in every tenant and status; a reaped one holds nothing. */
   readonly scopes: readonly Pick<Scope, 'id' | 'status' | 'servingRef' | 'verticalVersionId' | 'provisionedVersionId'>[];
   /** The owner tenant's named environments. */
@@ -64,6 +67,7 @@ export interface ArchiveScriptHolds {
  *   the version or provisioned at it. Archived and suspended scopes keep their data, so they count.
  * - **No environment names it**, as its serving script or a script it left for a newer major.
  * - **No copy is left on it.** No copy-ledger entry in any state but `done` names it.
+ * - **No unreadable history row names it** ({@link ArchiveScriptHolds.unreadablyPromoted}).
  * - **It is past its grace**: pushed more than {@link ARCHIVE_SCRIPT_GRACE_DAYS} days ago.
  * - **It is not a recent rollback point**: its version is not among the last
  *   {@link ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of any channel.
@@ -93,6 +97,9 @@ export function archiveScriptDeleteRefusal(input: {
   }
   const copy = holds.copies.find((c) => c.scriptRef === ref && c.state !== 'done');
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
+  if (holds.unreadablyPromoted.has(version.id)) {
+    return `${kept}: the channel history names the version in a row this release cannot read, such as a promotion onto a retired channel`;
+  }
   const graceMs = (input.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
   if (input.now - Date.parse(version.createdAt) < graceMs) return `${kept}: it was pushed less than ${input.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS} days ago`;
   if (holds.recentlyPromoted.has(version.id)) return `${kept}: the version is among the last ${ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of a channel`;
@@ -117,18 +124,36 @@ export function bundlePrunedRefusal(
   );
 }
 
-/** The version ids of the last `keep` promotions of each channel, from its history (newest first). */
-export async function recentlyPromotedVersions(
+/**
+ * The version ids the channel history holds: those of the last `keep` promotions of each channel, and
+ * both ids of every row that fails today's schema. Such a row cannot be ranked, so it keeps what it
+ * names; dropping it, or failing on it, would respectively free the version or stop the whole read.
+ */
+async function promotionHoldsOf(
   admin: HostAdmin, actor: PlatformActorId, slug: string, keep = ARCHIVE_SCRIPT_KEEP_PROMOTED,
-): Promise<Set<string>> {
-  const history = await admin.listChannelHistory(actor, slug);
+): Promise<{ recent: Set<string>; unreadable: Set<string> }> {
+  const readable: ChannelHistoryEntry[] = [];
+  const unreadable = new Set<string>();
+  for (const row of await admin.listStoredChannelHistory(actor, slug)) {
+    const entry = channelHistoryEntry.safeParse(row);
+    if (entry.success) readable.push(entry.data);
+    else for (const id of [row.versionId, row.fromVersionId]) if (id) unreadable.add(id);
+  }
   const perChannel = new Map<string, string[]>();
-  for (const entry of [...history].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))) {
+  for (const entry of readable.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))) {
     const ids = perChannel.get(entry.channel) ?? [];
     if (ids.length < keep && !ids.includes(entry.versionId)) ids.push(entry.versionId);
     perChannel.set(entry.channel, ids);
   }
-  return new Set([...perChannel.values()].flat());
+  return { recent: new Set([...perChannel.values()].flat()), unreadable };
+}
+
+/** Every version id the channel history holds ({@link promotionHoldsOf}). */
+export async function recentlyPromotedVersions(
+  admin: HostAdmin, actor: PlatformActorId, slug: string, keep = ARCHIVE_SCRIPT_KEEP_PROMOTED,
+): Promise<Set<string>> {
+  const { recent, unreadable } = await promotionHoldsOf(admin, actor, slug, keep);
+  return new Set([...recent, ...unreadable]);
 }
 
 /** Every copy-ledger entry not `done` of the given scopes, read scope by scope. */
@@ -159,9 +184,11 @@ export async function archiveScriptHoldsOf(
 ): Promise<ArchiveScriptHolds> {
   const scopes = read ?? await admin.listScopes(actor, { vertical: vertical.slug });
   const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
+  const promoted = await promotionHoldsOf(admin, actor, vertical.slug);
   return {
     vertical,
-    recentlyPromoted: await recentlyPromotedVersions(admin, actor, vertical.slug),
+    recentlyPromoted: promoted.recent,
+    unreadablyPromoted: promoted.unreadable,
     scopes,
     environments,
     copies: await heldCopies(admin, actor, scopes.filter((s) => s.status !== 'reaped')),

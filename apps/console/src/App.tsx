@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ScopeId, TenantId, Vertical } from '@substrat-run/contracts';
+import type { FailingSyncReport, ScopeId, TenantId, Vertical } from '@substrat-run/contracts';
 import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import { AssistantModel } from '@substrat-run/elements/assistant-model';
 import { RequestError, Skeleton, SkeletonRegion } from '@substrat-run/ui/wa';
@@ -28,6 +28,7 @@ import { Regions } from './views/Regions';
 import { Members } from './views/Members';
 import { OpsFailures } from './views/OpsFailures';
 import { SweepRuns } from './views/SweepRuns';
+import { FailingSyncs } from './views/FailingSyncs';
 import { BuilderTurns } from './views/BuilderTurns';
 import { Issues } from './views/Issues';
 import { ConnectionsHealth } from './views/ConnectionsHealth';
@@ -180,6 +181,21 @@ export function App() {
       setSession(s);
     });
   }, []);
+
+  // On a timer, not per page change: each read is recorded in the access log.
+  const [failingSyncs, setFailingSyncs] = useState<{ report?: FailingSyncReport; error?: string }>({});
+  const loadFailingSyncs = useCallback(
+    () =>
+      api.listFailingSyncs().then(
+        (report) => setFailingSyncs({ report }),
+        (e: unknown) => setFailingSyncs({ error: (e as Error).message }),
+      ),
+    [api],
+  );
+  useEffect(() => {
+    if (authed) void loadFailingSyncs();
+  }, [authed, loadFailingSyncs]);
+  useAutoRefresh(loadFailingSyncs, { enabled: authed, intervalMs: 5 * 60_000 });
 
   useEffect(() => {
     document.documentElement.dataset['theme'] = dark ? 'dark' : 'light';
@@ -557,6 +573,17 @@ export function App() {
           ask={assistant ? { model: conversation, onOpen: goTo } : null}
         />
       )}
+
+      <FailingSyncs
+        report={failingSyncs.report}
+        error={failingSyncs.error}
+        tenants={tenantMap}
+        full={view === 'sweeps'}
+        onOpen={() => {
+          setView('sweeps');
+          clearDetail();
+        }}
+      />
 
       {fleet.state === 'error' ? (
         <Card padding={0} style={{ marginBottom: 16 }}>

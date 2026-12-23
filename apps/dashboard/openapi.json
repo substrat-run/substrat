@@ -10210,6 +10210,51 @@
                         },
                         "createdAt": {
                           "type": "string"
+                        },
+                        "failing": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "since": {
+                                  "type": "string"
+                                },
+                                "attempts": {
+                                  "type": "number"
+                                },
+                                "lastSuccessAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "since",
+                                "attempts",
+                                "lastSuccessAt",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -12642,6 +12687,51 @@
                         },
                         "createdAt": {
                           "type": "string"
+                        },
+                        "failing": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "since": {
+                                  "type": "string"
+                                },
+                                "attempts": {
+                                  "type": "number"
+                                },
+                                "lastSuccessAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "since",
+                                "attempts",
+                                "lastSuccessAt",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -13140,6 +13230,51 @@
                                   },
                                   "createdAt": {
                                     "type": "string"
+                                  },
+                                  "failing": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "since": {
+                                            "type": "string"
+                                          },
+                                          "attempts": {
+                                            "type": "number"
+                                          },
+                                          "lastSuccessAt": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "reason": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "since",
+                                          "attempts",
+                                          "lastSuccessAt",
+                                          "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -13237,6 +13372,51 @@
                                 },
                                 "createdAt": {
                                   "type": "string"
+                                },
+                                "failing": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "since": {
+                                          "type": "string"
+                                        },
+                                        "attempts": {
+                                          "type": "number"
+                                        },
+                                        "lastSuccessAt": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reason": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "since",
+                                        "attempts",
+                                        "lastSuccessAt",
+                                        "reason"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -13297,6 +13477,9 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "syncCheckFailed": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -25776,6 +25959,51 @@
                                 "createdAt": {
                                   "type": "string"
                                 },
+                                "failing": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "since": {
+                                          "type": "string"
+                                        },
+                                        "attempts": {
+                                          "type": "number"
+                                        },
+                                        "lastSuccessAt": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reason": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "since",
+                                        "attempts",
+                                        "lastSuccessAt",
+                                        "reason"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "vertical": {
                                   "type": "string"
                                 },
@@ -25905,6 +26133,9 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "syncCheckFailed": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -35930,6 +36161,51 @@
                         },
                         "createdAt": {
                           "type": "string"
+                        },
+                        "failing": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "since": {
+                                  "type": "string"
+                                },
+                                "attempts": {
+                                  "type": "number"
+                                },
+                                "lastSuccessAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "since",
+                                "attempts",
+                                "lastSuccessAt",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -36221,6 +36497,51 @@
                         },
                         "createdAt": {
                           "type": "string"
+                        },
+                        "failing": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "since": {
+                                  "type": "string"
+                                },
+                                "attempts": {
+                                  "type": "number"
+                                },
+                                "lastSuccessAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "since",
+                                "attempts",
+                                "lastSuccessAt",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [

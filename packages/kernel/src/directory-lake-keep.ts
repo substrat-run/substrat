@@ -453,8 +453,9 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   sumCostDays: FILTER,
   summarizeDenials: FILTER,
   summarizeModelUsage: FILTER,
-  // K-73's one row a pass: the window, counts, and reads per method (method names are code).
-  summarizedReads: ['since', 'until', 'tenants', 'scopes', 'reads', 'otherMethods'],
+  // K-73's one row a pass: the window, counts, and reads per method (method names are code), and
+  // whether the pass died before it ended.
+  summarizedReads: ['since', 'until', 'tenants', 'scopes', 'reads', 'otherMethods', 'unfinished'],
   systemGrantsStatus: FILTER,
   tenantHeldSystemModules: FILTER,
   versionManifest: FILTER,

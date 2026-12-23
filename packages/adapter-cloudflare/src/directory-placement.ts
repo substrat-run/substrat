@@ -430,6 +430,8 @@ const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [
   // #3321: a model-usage line counting something other than tokens.
   ['_substrat_model_usage', 'unit TEXT'],
   ['_substrat_model_usage', 'quantity INTEGER'],
+  // #4724: the rate a unit line was priced at.
+  ['_substrat_model_usage', 'list_usd_per_1t_units TEXT'],
 ];
 /** The indexes `ensureDirectoryColumns` creates after its columns (a copy, held as the columns are). */
 const INDEXES_ADDED: readonly string[] = [

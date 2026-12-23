@@ -539,7 +539,7 @@ import {
   METER_DAYS_DDL,
   DIRECTORY_LAKE_DDL,
   ACCESS_SUMMARY_METHOD,
-  AccessSummary,
+  AccessSummarySlot,
   openAccessSummary,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
@@ -2623,6 +2623,8 @@ interface ModelUsageRow {
   /** #3321: NULL on a token line. */
   unit: string | null;
   quantity: number | null;
+  /** #4724: NULL on a token line, an unpriced one, and a unit line recorded before it. */
+  list_usd_per_1t_units: string | null;
 }
 
 /** A ledger row → the wire entry, the attribution re-nested. Shared by both adapters' shape. */
@@ -2650,6 +2652,7 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
     elapsedMs: r.elapsed_ms,
     unit: r.unit ?? null,
     quantity: r.quantity ?? null,
+    listUsdPer1TUnits: r.list_usd_per_1t_units ?? null,
   });
 }
 
@@ -3125,7 +3128,7 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private readonly onBehalfOf: OnBehalfOf | null = null;
   /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
-  private readonly accessSummary: { current: AccessSummary | null } = { current: null };
+  private readonly accessSummary = new AccessSummarySlot();
   private readonly systemPrincipal: PrincipalId = principalId.parse(ulid());
   private readonly secretBox: SecretBox;
   /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
@@ -11015,8 +11018,9 @@ export class SqliteScopeHost implements ScopeHost {
     resultCount: number,
   ): void {
     // K-73: an actor being summarized adds to its pass's one row instead of writing its own.
-    const open = this.accessSummary.current;
-    if (open && open.actor === actor) {
+    // One made for a person (#2860) keeps its row, which names them; the summary has no place to.
+    const open = this.accessSummary.for(actor, this.onBehalfOf);
+    if (open) {
       open.add(method, target, resultCount);
       return;
     }
@@ -14044,6 +14048,21 @@ export class SqliteScopeHost implements ScopeHost {
             at: r.at,
           }),
         );
+      },
+      listStoredChannelHistory: async (actor, verticalSlug: string) => {
+        const rows = this.directory
+          .prepare('SELECT * FROM vertical_channel_history WHERE vertical_slug = ? ORDER BY id DESC')
+          .all(verticalSlug) as ChannelHistoryRow[];
+        this.recordAccess(actor, 'listChannelHistory', {}, { verticalSlug }, rows.length);
+        return rows.map((r) => ({
+          id: r.id,
+          verticalSlug: r.vertical_slug,
+          channel: r.channel,
+          versionId: r.version_id,
+          fromVersionId: r.from_version_id,
+          actor: r.actor,
+          at: r.at,
+        }));
       },
       bindingImpact: async (actor, tenantId, scopeId, versionId: string, opts): Promise<ExportBreak[]> => {
         const { v, scope } = await bindTarget(tenantId, scopeId, versionId);
@@ -17791,8 +17810,8 @@ export class SqliteScopeHost implements ScopeHost {
             `INSERT OR IGNORE INTO _substrat_model_usage
                (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
                 reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-                unit, quantity)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                unit, quantity, list_usd_per_1t_units)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             ulid(),
@@ -17815,6 +17834,7 @@ export class SqliteScopeHost implements ScopeHost {
             l.elapsedMs,
             l.unit ?? null,
             l.quantity ?? null,
+            l.listUsdPer1TUnits ?? null,
           );
         const horizon = new Date(Date.now() - MODEL_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
         this.directory.prepare('DELETE FROM _substrat_model_usage WHERE at < ?').run(horizon);
@@ -18388,6 +18408,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #3321: a line counting something other than tokens; NULL on every token line.
     this.ensureColumn(this.directory, '_substrat_model_usage', 'unit', 'unit TEXT');
     this.ensureColumn(this.directory, '_substrat_model_usage', 'quantity', 'quantity INTEGER');
+    // #4724: the rate a unit line was priced at; NULL on every line recorded before it.
+    this.ensureColumn(this.directory, '_substrat_model_usage', 'list_usd_per_1t_units', 'list_usd_per_1t_units TEXT');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.ensureColumn(this.directory, 'store_driver_approvals', 'foundation', 'foundation INTEGER');
     // builder-plane.md Phase 1b: who owns a vertical (NULL = platform-owned).

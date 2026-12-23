@@ -141,6 +141,15 @@ export const scopeNotHeldRefusal = (scopeId: string): string =>
   `scope ${scopeId} is not held by this deployment: it was never provisioned here, was reaped, or was carried away`;
 
 /**
+ * The refusal text of a door that will not hold a (tenant, scope) pair (K-3): the same words for a
+ * scope that does not exist, one of another tenant, and one whose store records no tenant (#2035).
+ * Deployed verticals answer these words, and the platform's intent drain recognises them (#4140),
+ * so they do not change.
+ */
+export const unknownScopeRefusal = (tenantId: string, scopeId: string): string =>
+  `unknown scope for tenant: (${tenantId}, ${scopeId})`;
+
+/**
  * The directory's record of what a deployment last acknowledged, compared with the directory's
  * own lifecycle by the heal sweep: the statuses AND the full revision, so a restore that left the
  * statuses as they were still reads as drift, and the scope is brought onto the new epoch. Never

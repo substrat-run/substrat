@@ -552,7 +552,11 @@ The one fact a platform-provided model call produces, and the meter built from i
   the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`. A model
   billed by something other than tokens sends a unit line instead: `unit`
   (`modelUsageUnit`, today `audio-byte`) and `quantity` together, with every token count
-  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`).
+  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`). A priced unit line also carries its rate,
+  `listUsdPer1TUnits` (USD per 10^12 units), which must price its `quantity` at its `listUsd`
+  (`unitRateIsTheLines`, refused with `UNIT_RATE_MESSAGE`). `listUsd` is one line rounded to
+  six decimals, so a short clip is $0. To sum lines, sum `quantity` per rate and price that
+  once with `listUsdOfUnits`.
   `UNREPORTED_MESSAGE` is what refuses a line that claims tokens it also says were
   unreported.
 - `modelAttribution` / `ModelAttribution` — **fixed at five keys**: `tenant`, `scope`,

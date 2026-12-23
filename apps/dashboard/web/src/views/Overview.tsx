@@ -73,6 +73,7 @@ export function Overview({
 }) {
   const [health, setHealth] = useState<Read<AppHealthRow[]>>(null);
   const [integrations, setIntegrations] = useState<Read<AccountIntegration[]>>(null);
+  const [syncUnchecked, setSyncUnchecked] = useState(false);
   const [audit, setAudit] = useState<Read<AuditEntry[]>>(null);
   const [auditUnavailable, setAuditUnavailable] = useState(false);
   const [landedAt, setLandedAt] = useState<number | null>(null);
@@ -88,7 +89,11 @@ export function Overview({
     }
     let live = true;
     api.fleetHealth(teamId).then((r) => live && setHealth(r.rows)).catch(() => live && setHealth('failed'));
-    api.integrations(teamId).then((v) => live && setIntegrations(v.providers)).catch(() => live && setIntegrations('failed'));
+    api.integrations(teamId).then((v) => {
+      if (!live) return;
+      setSyncUnchecked(!!v.syncCheckFailed);
+      setIntegrations(v.providers);
+    }).catch(() => live && setIntegrations('failed'));
     api
       // A scope permission change can have intent, unknown and eventual outcome rows.
       // Eighteen raw rows cover six attempts; activityRows collapses each operation.
@@ -127,7 +132,7 @@ export function Overview({
   if (!loading && apps.length === 0) return <Onboarding onCreate={onCreate} />;
 
   const ready = !loading && !walking && health !== null && integrations !== null;
-  const sentence = ready ? statusSentence({ apps: rows, healthRead: health === 'failed' ? 'failed' : 'ok', integrations: integrations === 'failed' ? 'failed' : integrations!, partial }) : null;
+  const sentence = ready ? statusSentence({ apps: rows, healthRead: health === 'failed' ? 'failed' : 'ok', integrations: integrations === 'failed' ? 'failed' : integrations!, partial, syncUnchecked }) : null;
   const attention = ready ? attentionRows({ apps: rows, integrations }) : null;
   const shown = filterApps(rows, q, filter);
 
@@ -186,6 +191,7 @@ export function Overview({
             </Go>
           ))
         )}
+        {syncUnchecked && <div style={quiet}>Whether any sync has been failing could not be checked.</div>}
         {integrations === 'failed' && <div style={quiet}>Integrations could not be read, so connection problems are not listed here.</div>}
       </div>
 

@@ -206,7 +206,7 @@ export const ALLOWED = [
   {
     area: 'vertical-host',
     path: 'packages/vertical-host/src/mcp.ts',
-    sites: 5,
+    sites: 4,
     kind: 'protocol',
     reason: 'the MCP endpoint: JSON-RPC 2.0 error objects, the body an MCP client parses',
   },

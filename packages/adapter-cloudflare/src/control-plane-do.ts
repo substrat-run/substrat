@@ -1246,6 +1246,8 @@ export interface ModelUsageRow {
   /** #3321: NULL on a token line. */
   unit: string | null;
   quantity: number | null;
+  /** #4724: NULL on a token line, an unpriced one, and a unit line recorded before it. */
+  list_usd_per_1t_units: string | null;
 }
 
 /** The model-usage filter, flattened for the RPC hop (#1054). */
@@ -3558,6 +3560,8 @@ export class ControlPlaneDO extends DurableObject {
     // #3321: a line counting something other than tokens; NULL on every token line.
     this.addColumn('_substrat_model_usage', 'unit TEXT');
     this.addColumn('_substrat_model_usage', 'quantity INTEGER');
+    // #4724: the rate a unit line was priced at; NULL on every line recorded before it.
+    this.addColumn('_substrat_model_usage', 'list_usd_per_1t_units TEXT');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.addColumn('store_driver_approvals', 'foundation INTEGER');
     // K-68 A2: a tenant's page of a mirrored table is an index range (3c, 3d). The directory's alone.
