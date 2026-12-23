@@ -66,8 +66,8 @@ properties do the heavy lifting:
   normally forks again at once. If it died without reporting back (or could not record its own
   failure), the tag frees itself 15 minutes after that create started. `--refresh` replaces it sooner, and stops a create still running.
   A **named environment** is never replaced by a push: `--refresh` on one is refused, and so is a push
-  while an operator has it suspended or archived. Its data goes only with `substrat environment rm
-  <name> --delete-data`.
+  while an operator has it suspended or archived. Its data goes only with
+  `substrat environment rm <name> --delete-data`.
 - **A prerelease label never steals a release coordinate.** A default preview push is labelled
   `<pkg>-<tag>.<n>` (a semver *prerelease*), and the registry's `nextVersion` only counts anchored
   `x.y.z` releases — so preview pushes are free: they never collide with, and never advance, the
