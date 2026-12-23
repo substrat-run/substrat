@@ -600,6 +600,17 @@ export const protocolMigrations = [
         ADD COLUMN contact_ciphertext TEXT;
     `,
   },
+  {
+    // Answers and signatures are only ever read by their instance, and neither table had an
+    // index on it: every read of one protocol scanned the scope's whole history of both, once
+    // per row of a list, and `requireCountersigned` scanned every signature. `instance_id` alone
+    // is enough: an index ends in the rowid, which is the order both reads ask for.
+    version: '0006-by-instance-indexes',
+    sql: `
+      CREATE INDEX protocol_responses_by_instance ON protocol_responses (instance_id);
+      CREATE INDEX protocol_signatures_by_instance ON protocol_signatures (instance_id);
+    `,
+  },
 ];
 
 export interface ProtocolTemplateRow {
