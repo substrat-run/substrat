@@ -521,7 +521,7 @@ function credentialBindingsOf(raw: Readonly<Record<string, { hosts: string[]; me
 /**
  * D-81 (#3640): the guard every `fetch` handed to `provider`'s code beside a connection's credential
  * goes through, read from the registration's own `credentialHosts` for this deployment and that
- * credential. Observing unless `CREDENTIAL_BINDING_ENFORCE` names the provider (`credential-guard.ts`).
+ * credential. Enforcing unless `CREDENTIAL_BINDING_OBSERVE` names the provider (`credential-guard.ts`).
  */
 function guardFor(env: ConnectorEnv, provider: string): CredentialGuard {
   return credentialGuard(env, provider, bindingsFor(env, provider));

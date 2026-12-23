@@ -666,7 +666,7 @@ export const CONNECTOR_SCRIPT_BINDING_MAX_FIELDS = 16;
  * hop, exactly as the control plane's own guard enforces in process.
  *
  * Carried on a probe only where this environment enforces the provider's binding
- * (`CREDENTIAL_BINDING_ENFORCE`) AND the deployed script has declared that it reads one
+ * (every provider its `CREDENTIAL_BINDING_OBSERVE` does not name) AND the deployed script has declared that it reads one
  * ({@link connectorScriptDescription}). A script built before the field existed refuses a call carrying
  * it (the contract is strict) before anything is sent, so a rollback between the declaration and the
  * call leaves the credential nowhere but the script. A call that carries none is served as before.

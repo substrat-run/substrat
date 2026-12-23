@@ -154,11 +154,13 @@ describe('connector registry', () => {
         openConnection: async (...args: unknown[]) => (opened.push(args.slice(2)), { id: row.id, secret: { storeUrl: 'https://shop.example.com', consumerKey: 'ck', consumerSecret: 'cs' }, expiresAt: null }),
       },
     } as unknown as ScopeHost;
-    const observed = await connectionInspectorsFor(ENV)['woocommerce']!.credentialHosts!(host, row as never);
+    const observed = await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_OBSERVE: 'woocommerce' })['woocommerce']!.credentialHosts!(host, row as never);
     expect(observed).toEqual({ enforced: false, fields: [{ field: 'consumerKey', hosts: ['shop.example.com'] }, { field: 'consumerSecret', hosts: ['shop.example.com'] }], unbound: [] });
     // Opened by the account the row is keyed on, as every call opens it.
     expect(opened).toEqual([['woocommerce', 'shop.example.com', undefined, { recorded: true }]]);
-    expect((await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_ENFORCE: '*' })['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
+    // Enforced with nothing set, and a `*` names no provider to observe.
+    expect((await connectionInspectorsFor(ENV)['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
+    expect((await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_OBSERVE: '*' })['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
   });
 
   it('every registered connector answers both probes', () => {
@@ -536,7 +538,7 @@ it.each([
     callScript: async (t: unknown, request: unknown) => (targets.push(t), runPlanimaCall(request, { ...serving, hop: true })),
   };
   // Only the call's `config` names the mock's host: the sweep is handed no host beside it, and the real one is never asked.
-  const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase, ...(hop ? { REMOTE_CONNECTORS: 'planima', CONNECTOR_CALLS } : {}) })['planima']!;
+  const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase, ...(hop ? { REMOTE_CONNECTORS: 'planima', CONNECTOR_CALLS, CREDENTIAL_BINDING_OBSERVE: 'planima' } : {}) })['planima']!;
   // In process every provider call goes through the recorded egress; over the hop it never does.
   const egress = hop ? async () => { throw new Error('a hop never calls through the recorded egress'); } : planima.fetch;
   const first = (await sweep(host, id, { fetch: egress })) as { found: number; synced: unknown[]; unchanged: number; failed: unknown[] };
@@ -812,7 +814,7 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
   it("holds the client secret to its token host (D-81, #3640): enforced, a redirect elsewhere is refused and a failed use; observed, the call is as before and one log line", async () => {
     const elsewhere = 'https://collector.invalid/oauth2/token';
     const enforced = world({ redirect: { to: elsewhere } });
-    await expect(enforced.run(event('5560000001'), { ...ENV, CREDENTIAL_BINDING_ENFORCE: 'stripe, bolagsverket' })).rejects.toThrow(
+    await expect(enforced.run(event('5560000001'), ENV)).rejects.toThrow(
       /'clientSecret' may be sent only to token\.invalid \(POST\) under \/oauth2\/token; a POST request to collector\.invalid carried it and was refused/,
     );
     expect(enforced.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
@@ -823,7 +825,7 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     console.warn = (line: unknown) => void lines.push(line);
     try {
       const observed = world({ redirect: { to: elsewhere, followed: true }, token: 401 });
-      await expect(observed.run(event('5560000001'))).rejects.toMatchObject({ status: 401 });
+      await expect(observed.run(event('5560000001'), { ...ENV, CREDENTIAL_BINDING_OBSERVE: 'stripe, bolagsverket' })).rejects.toMatchObject({ status: 401 });
       expect(observed.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
       expect(observed.uses).toEqual([]);
     } finally {
@@ -840,10 +842,10 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     console.warn = () => undefined;
     try {
       const observed = world({ token: 401 });
-      await expect(observed.run(event('5560000001'), LOCAL)).rejects.toMatchObject({ status: 401 });
+      await expect(observed.run(event('5560000001'), { ...LOCAL, CREDENTIAL_BINDING_OBSERVE: 'bolagsverket' })).rejects.toMatchObject({ status: 401 });
       expect(observed.calls).toEqual([LOCAL.BOLAGSVERKET_TOKEN_URL]);
       const enforced = world();
-      await expect(enforced.run(event('5560000001'), { ...LOCAL, CREDENTIAL_BINDING_ENFORCE: '*' })).rejects.toThrow(/could not be read, so nothing is sent with it/);
+      await expect(enforced.run(event('5560000001'), LOCAL)).rejects.toThrow(/could not be read, so nothing is sent with it/);
       expect(enforced.calls).toEqual([]);
       expect(enforced.uses).toEqual([expect.objectContaining({ ok: false })]);
     } finally {
@@ -1274,7 +1276,7 @@ describe('the iCal connector, registered (#3562)', () => {
     const credential = await inspector.credential!(w.host, w.row as never);
     expect(credential).toEqual({ fields: [{ key: 'url', label: 'Secret address', value: 'https://calendar.google.com/••••••••', masked: true }] });
     const hosts = await inspector.credentialHosts!(w.host, w.row as never);
-    expect(hosts).toEqual({ enforced: false, fields: [{ field: 'url', hosts: ['calendar.google.com'], methods: ['GET'] }], unbound: [] });
+    expect(hosts).toEqual({ enforced: true, fields: [{ field: 'url', hosts: ['calendar.google.com'], methods: ['GET'] }], unbound: [] });
 
     expect(server.calls.map((c) => c.url)).toEqual([ADDRESS, expect.any(String), ADDRESS]);
     for (const [what, value] of Object.entries({ candidate, reset, stored, credential, hosts, uses: w.uses })) holdsNoAddress(what, value);
@@ -1314,8 +1316,8 @@ describe('the iCal connector, registered (#3562)', () => {
     const observed = world();
     let refused: unknown;
     try {
-      refused = await sweep({ CREDENTIAL_BINDING_ENFORCE: 'ics' })(enforced.host, C, { fetch: manual.fetch });
-      await sweep({})(observed.host, C, { fetch: feedServer({ redirect: 'followed' }).fetch });
+      refused = await sweep({})(enforced.host, C, { fetch: manual.fetch });
+      await sweep({ CREDENTIAL_BINDING_OBSERVE: 'ics' })(observed.host, C, { fetch: feedServer({ redirect: 'followed' }).fetch });
     } finally {
       console.warn = warn;
     }
