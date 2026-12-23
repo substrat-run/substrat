@@ -35,7 +35,7 @@ import {
 import { modifiedAtOf, orderChange, productChange } from './commerce.js';
 import { storeBaseUrl, StoreUrlError, woocommerceStoreRef } from './store-url.js';
 import { SeenIds, type SeenResource } from './seen.js';
-import { RowFailures, budgetSpent, verdictOf, WOOCOMMERCE_ROW_ATTEMPTS, WooCommerceRowStall, type WooCommerceRowFailure } from './failures.js';
+import { RowFailures, budgetSpent, verdictOf, WOOCOMMERCE_ROW_ATTEMPTS, WooCommerceRemovalsRefused, WooCommerceRowStall, type WooCommerceRowFailure } from './failures.js';
 
 export {
   WooCommerceApi,
@@ -53,9 +53,11 @@ export { gmtInstant, orderChange, productChange, WooCommerceMappingError } from 
 export { storeBaseUrl, StoreUrlError, woocommerceStoreRef } from './store-url.js';
 export { SEEN_BUCKET_WIDTH } from './seen.js';
 export {
+  WOOCOMMERCE_MAX_REMOVALS_LISTED,
   WOOCOMMERCE_MAX_SKIPPED,
   WOOCOMMERCE_ROW_ATTEMPTS,
   WOOCOMMERCE_SKIPPED_RETRIES,
+  WooCommerceRemovalsRefused,
   WooCommerceRowStall,
   type WooCommerceRowFailure,
 } from './failures.js';
@@ -155,6 +157,11 @@ export { runWooCommerceCall, woocommerceCallOptionsOf, type WooCommerceCallDeps 
  * that was never delivered is never asked about, so never reported. A trashed id stays watched
  * and is reported again as `deleted` when the trash is emptied; one restored from the trash arrives
  * as an upsert, since restoring saves it.
+ *
+ * A removal the vertical refuses does not hold the ones after it (#4445). It is still owed: its id
+ * stays as delivered, so each round reports it again until it lands, and meanwhile it is listed in
+ * `lastSync.skipped` and named in the pass's error. A failure that says nothing about the record (as
+ * the walk judges it) ends the pass at that id instead, and the next pass goes on from there.
  *
  * A binding synced before this tracking existed has cursors but no delivered ids. Its walk starts
  * over once (`lastSync.tracksDelivered` absent), re-landing the store as upserts — which delivery
@@ -283,7 +290,7 @@ export interface WooCommerceSync {
   reconciling?: WooCommerceReconcileRound;
   /** The record each resource's walk waits at, and tries first on the next pass (#3241). Absent when none. */
   stalled?: WooCommerceRowFailure[];
-  /** Records the walk moved past without landing, each with its error; retried on the reconcile cadence (#3241). */
+  /** Records the walk moved past without landing (#3241), and refused removals (#4445), each with its error; retried on the reconcile cadence. */
   skipped?: WooCommerceRowFailure[];
 }
 
@@ -464,7 +471,8 @@ async function walkChanged<T extends { id: number }>(
 /**
  * Settle one resource's delivered ids against the store (see "Deletes" above), from the one after
  * `round.after`, moving it on as each is settled. Each removal is landed through `land` before
- * `seen` records it. Answers false when `budget` stopped it before the last id.
+ * `seen` records it; one that fails for its own record goes to `refused`, and `seen` keeps it as it
+ * was, for the next round. Answers false when `budget` stopped it before the last id.
  */
 async function reconcile(
   api: WooCommerceApi,
@@ -473,6 +481,9 @@ async function reconcile(
   /** What the pass may still spend: batches asked about, and ids read one by one. */
   budget: { chunks: number; reads: number },
   remove: (id: number, removal: 'trashed' | 'deleted') => Promise<void>,
+  refused: (id: number, error: unknown) => void,
+  /** Called once nothing is owed for an id that left the store: its removal landed, or had before. */
+  gone: (id: number) => void,
   /** Called after each batch, with `round` standing at its last id. */
   settled: () => Promise<void>,
 ): Promise<boolean> {
@@ -497,12 +508,20 @@ async function reconcile(
           budget.reads -= 1;
           status = await api.statusOf(resource, t.id);
         }
-        if (status === null) {
-          await remove(t.id, 'deleted');
-          await seen.forget(t.id);
-        } else if (status === 'trash' && !t.trashed) {
-          await remove(t.id, 'trashed');
-          await seen.trashed(t.id);
+        if (status === null || status === 'trash') {
+          try {
+            if (status === null) {
+              await remove(t.id, 'deleted');
+              await seen.forget(t.id);
+            } else if (!t.trashed) {
+              await remove(t.id, 'trashed');
+              await seen.trashed(t.id);
+            }
+            gone(t.id);
+          } catch (error) {
+            if (verdictOf(error) === 'pass') throw error;
+            refused(t.id, error);
+          }
         }
         // Any other status: still at the store, missed by the batch read. Nothing to report.
       }
@@ -608,8 +627,8 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
   let retried = false;
   /**
    * Try each skipped record again by id (#3241): landed, it leaves the list; gone or trashed at the
-   * store, there is nothing left to land (the reconcile reports a delivered one's removal); failing
-   * again, it stays, with this pass's reason.
+   * store, there is nothing left to land, and a delivered one stays listed until the reconcile has
+   * reported its removal (#4445); failing again, it stays, with this pass's reason.
    */
   async function retrySkipped<T extends { id: number }>(
     resource: 'products' | 'orders',
@@ -625,7 +644,7 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
       try {
         const raw = await api.record(resource, skipped.id);
         if (raw === null || (raw as { status?: unknown }).status === 'trash') {
-          failures.forget(resource, skipped.id);
+          if (!(await (resource === 'products' ? seenProducts : seenOrders).holds(skipped.id))) failures.forget(resource, skipped.id);
           continue;
         }
         const r = readRow(raw, parse, at, resource === 'products' ? 'product' : 'order');
@@ -678,6 +697,7 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
         }
       });
     }
+    const refused: { resource: SeenResource; id: number; error: unknown }[] = [];
     await step(async () => {
       const round: WooCommerceReconcileRound = { ...reconciling! };
       reconciling = round;
@@ -689,12 +709,17 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
           await land(commerceChange.parse({ ...key, change: 'removed', connectionId, removal, observedAt: new Date(now()).toISOString() }));
           removed += 1;
         };
+        const refuse = (id: number, error: unknown): void => {
+          refused.push({ resource: seen.resource, id, error });
+          failures.removalFailed(seen.resource, id, error, operation);
+        };
         // Out of budget: the round stays where it is, and the next pass goes on with it.
-        if (!(await reconcile(api, seen, round, budget, remove, save))) return;
+        if (!(await reconcile(api, seen, round, budget, remove, refuse, (id) => failures.forget(seen.resource, id), save))) return;
       }
       reconciling = undefined;
       reconciledAt = round.startedAt;
     });
+    if (refused.length > 0) failure ??= new WooCommerceRemovalsRefused(refused, operation);
   }
   // Keep what did land, so the next pass resumes after it instead of landing it all again.
   await save();
@@ -781,7 +806,7 @@ export async function sweepWooCommerceScope(ctx: ScopedConnectionContext, option
       scopeId: ctx.scope.scopeId,
       error: err instanceof Error ? err.message : String(err),
       // A record the walk waits at is said in the connector's own words, for the connection's tenant.
-      ...(err instanceof WooCommerceRowStall ? { said: err.said() } : err instanceof WooCommerceLandingRefusal ? { said: err.said } : {}),
+      ...(err instanceof WooCommerceRowStall ? { said: err.said() } : err instanceof WooCommerceLandingRefusal || err instanceof WooCommerceRemovalsRefused ? { said: err.said } : {}),
     };
   }
 }

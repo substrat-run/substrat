@@ -187,7 +187,15 @@ One product or order that cannot land never holds up the ones after it, or the o
   three passes. Nothing else runs in those passes, since nothing is left to read with. A limit that
   earlier records used up is never counted against the record it stopped at.
 - A failure that is not about one record — the key refused, the store rate-limiting, the landing
-  permission taken away — ends the pass as before, and nothing is skipped.
+  permission taken away — ends the pass as before, and nothing is skipped. An answer of
+  `not_found`, `forbidden` or `precondition_failed` from your landing operation reads the same way:
+  it cannot be told from the platform's own. Refuse one record with `conflict` or
+  `validation_failed`.
+- **A removal your app refuses** does not hold back the removals after it. It is kept on the same
+  list with its error, and reported to your app again at every hourly check until your app takes it;
+  the pass that met it is reported as failed. A new one joins the list only while
+  it holds fewer than 50 products, or 50 orders, so that records that cannot land still have room; the
+  rest are still reported again.
 
 A skipped record is kept with its error, tried again by id once an hour, and leaves the list the
 moment it lands — then, or when it is next saved at the store. The connection's activity says

@@ -49,6 +49,13 @@ describe('woocommerce connector — a record that cannot land (#3241)', () => {
     expect(ids(w.landed)).toEqual(['p12']);
     expect((await lastSync(w))?.skipped).toEqual([expect.objectContaining({ resource: 'orders', id: 502, attempts: 2 })]);
     expect((await status(w))?.status).toBe('synced — 1 skipped');
+
+    // Never delivered, then deleted at the store: nothing is owed for it, and it leaves the list.
+    mock.orders.splice(mock.orders.findIndex((o) => o.id === 502), 1);
+    w.landed.length = 0;
+    await w.sweep({ reconcileEveryMs: 0 });
+    expect(w.landed).toEqual([]);
+    expect((await lastSync(w))?.skipped).toBeUndefined();
   });
 
   it('stalls the products at a landing that keeps failing while the orders land, then moves past it', async () => {
