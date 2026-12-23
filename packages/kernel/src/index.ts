@@ -42,6 +42,7 @@ export type {
   OpsFailureInput,
   KeptCopyResolution,
   ScopeScriptCopy,
+  StoredChannelMove,
   ScopeCopyRole,
   ScopeCopyMoveConfirmation,
   IssueFilter,
