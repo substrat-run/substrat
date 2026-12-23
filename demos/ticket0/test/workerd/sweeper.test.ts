@@ -42,6 +42,7 @@
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  SIGN_IN_UNAVAILABLE_DETAIL,
   errorCodeOf,
   moduleId,
   permissionKey,
@@ -242,7 +243,7 @@ describe('ticket0 on workerd — the deployment sweeps its own desks (#1646)', (
     // The worker took the node from the assertion and answered as that instance — which,
     // with no issuer delivered to it, is its own refusal to sign anybody in. Not the 400 of
     // a bad assertion, nor the 503 of a missing one: the request reached the fork.
-    expect(await routed.json()).toMatchObject({ instance: '/api/me', detail: expect.stringMatching(/OIDC_ISSUER/) });
+    expect(await routed.json()).toMatchObject({ instance: '/api/me', detail: SIGN_IN_UNAVAILABLE_DETAIL });
     expect((await conversation(fork, due)).state).toBe('snoozed');
 
     // Before the reconcile, a pass reaches neither: the due snooze on the legacy desk
