@@ -167,9 +167,10 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
       return { status: 200, body: { ok: true, result, state: [{ key: PLANIMA_RATE_WINDOW_KEY, value: window }], uses } };
     }
     if (req.role === 'sweep-connection') {
-      const result = await sweepConnectionCall(req, fetch, { ...deps.clocks, ...options });
-      // Every write is a scope's cursor, applied only once that scope landed: the answer writes none itself.
-      return { status: 200, body: { ok: true, result, state: [], uses } };
+      const { result, attempted } = await sweepConnectionCall(req, fetch, { ...deps.clocks, ...options });
+      // A scope's cursor and progress are its own writes, applied only once it landed. The answer itself
+      // writes whose turn it was, which holds whether or not the landing does.
+      return { status: 200, body: { ok: true, result, state: Object.entries(attempted).map(([key, value]) => ({ key, value })), uses } };
     }
     const result =
       req.role === 'probe-candidate'
@@ -198,7 +199,7 @@ async function sweepConnectionCall(
   req: Extract<ConnectorScriptCallRequest, { role: 'sweep-connection' }>,
   fetch: FetchLike,
   options: PlanimaReadOptions,
-): Promise<PlanimaConnectionSweepResult> {
+): Promise<{ result: PlanimaConnectionSweepResult; attempted: Record<string, unknown> }> {
   const rows = new Map(req.state.map((e) => [e.key, e.value]));
   const bindings: PlanimaBinding[] = [];
   const unread: { scopeId: string; error: string }[] = [];
@@ -213,9 +214,12 @@ async function sweepConnectionCall(
   }
   const swept = await sweepPlanimaConnection({ connection: req.connection, secret: req.connection.secret, fetch, bindings, walks: new Map(bindings.map((b) => [b.scopeId, rows.get(walkKey(b.scopeId))])) }, options);
   return {
-    scopes: swept.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: Object.entries(s.state).map(([key, value]) => ({ key, value })) })),
-    more: swept.more,
-    report: { changed: swept.scopes.map((s) => s.sync).filter((s) => s.changed), unchanged: swept.unchanged, unfinished: swept.unfinished, failed: [...unread, ...swept.failed] },
+    result: {
+      scopes: swept.scopes.map((s) => ({ scopeId: s.scopeId, land: s.land, state: Object.entries(s.state).map(([key, value]) => ({ key, value })) })),
+      more: swept.more,
+      report: { changed: swept.scopes.map((s) => s.sync).filter((s) => s.changed), unchanged: swept.unchanged, unfinished: swept.unfinished, failed: [...unread, ...swept.failed] },
+    },
+    attempted: swept.attempted,
   };
 }
 

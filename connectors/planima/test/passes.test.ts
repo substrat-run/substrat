@@ -32,7 +32,7 @@ describe('a plan that takes several passes', () => {
   let staged: Map<string, Map<number, PlanimaPlanPage>>;
   let inForce: Map<string, number[]>;
   let landings: { scope: string; page: PlanimaPlanPage }[];
-  let refuse: (page: PlanimaPlanPage) => boolean;
+  let refuse: (page: PlanimaPlanPage, scope: string) => boolean;
 
   const module: ModuleRegistration = {
     manifest: moduleManifest.parse({
@@ -48,7 +48,7 @@ describe('a plan that takes several passes', () => {
     ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
       [OPERATION]: (async (ctx, page: PlanimaPlanPage) => {
         assertAllowed(await ctx.check(PLAN_RECORD));
-        if (refuse(page)) throw new Error('the consumer refused the page');
+        if (refuse(page, ctx.scopeId)) throw new Error('the consumer refused the page');
         landings.push({ scope: ctx.scopeId, page });
         const key = `${ctx.scopeId}:${page.syncId}`;
         const pages = page.page === 0 ? new Map<number, PlanimaPlanPage>() : (staged.get(key) ?? new Map<number, PlanimaPlanPage>());
@@ -224,6 +224,26 @@ describe('a plan that takes several passes', () => {
     for (let i = 0; i < 4; i += 1) turns.push((await pass()).unfinished[0]!.scopeId);
     expect(turns).toEqual([turns[0], turns[1], turns[0], turns[1]]);
     expect(turns[0]).not.toBe(turns[1]);
+  });
+
+  it.each([
+    ['while it lands a plan of several passes', 7_000],
+    // Each plan fits a pass, but not both of them, so there is no progress to tell whose turn it was.
+    ['when it has no progress of its own', 20_000],
+  ])('does not let a scope whose landing is refused keep the other from syncing, %s', async (_, passMs) => {
+    await bind(other);
+    // Whichever goes first when nothing says whose turn it is.
+    const [stuck, synced] = (await planimaConnectionBindings(stateOn(host, conn))).map((b) => b.binding.scopeId) as [string, string];
+    refuse = (_page, scope) => scope === stuck;
+    let refused = 0;
+    for (let i = 0; i < 20; i += 1) refused += (await pass(passMs)).failed.length;
+    expect(refused).toBeGreaterThan(1);
+    expect(inForce.get(synced)).toEqual(ALL);
+    // Its turn moved, and nothing else did: once its consumer takes the pages, it lands from page 0.
+    expect(landings.some((l) => l.scope === stuck)).toBe(false);
+    refuse = () => false;
+    for (let i = 0; i < 20; i += 1) await pass(passMs);
+    expect(inForce.get(stuck)).toEqual(ALL);
   });
 
   it('answers a hop in the wire\'s shape, over calls', async () => {

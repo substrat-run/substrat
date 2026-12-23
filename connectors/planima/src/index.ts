@@ -821,6 +821,13 @@ export interface PlanimaConnectionSweep {
   unfinished: PlanimaUnfinishedRead[];
   failed: { scopeId: string; error: string }[];
   more: boolean;
+  /**
+   * When several bindings share the token: the progress row of each one this sweep read, as it was
+   * carried, with only its `at` moved. Written BEFORE anything lands, so a binding whose landing is
+   * refused has had its turn too. What it read and landed stays in the scope's own `state`, which
+   * replaces this once its pages landed.
+   */
+  attempted: Record<string, unknown>;
 }
 
 /** What one sweep pass over a connection did, once the platform landed its answer. */
@@ -848,7 +855,7 @@ export interface PlanimaSweepResult {
  *
  * Bounded: past `passMs` it stops, and a plan it did not finish answers how far it came
  * ({@link readPlanimaScope}). The binding that waited longest is read first, so one whose plan takes
- * several passes does not keep another from being read.
+ * several passes, or whose landing is refused every time, does not keep another from being read.
  */
 export async function sweepPlanimaConnection(
   ctx: PlanimaSweepContext,
@@ -857,12 +864,15 @@ export async function sweepPlanimaConnection(
   const rateWindow = options.rateWindow ?? [];
   const spent = passClock(options);
   const row = (b: PlanimaBinding) => ctx.walks?.get(b.scopeId);
-  const answer: PlanimaConnectionSweep = { scopes: [], unchanged: [], unfinished: [], failed: [], more: false };
+  const answer: PlanimaConnectionSweep = { scopes: [], unchanged: [], unfinished: [], failed: [], more: false, attempted: {} };
   const waitedLongest = [...ctx.bindings].sort((a, b) => (walkedAt(row(a)) < walkedAt(row(b)) ? -1 : walkedAt(row(a)) > walkedAt(row(b)) ? 1 : 0));
   for (const [i, binding] of waitedLongest.entries()) {
     if (i > 0 && spent()) {
       answer.more = true;
       break;
+    }
+    if (ctx.bindings.length > 1) {
+      answer.attempted[walkKey(binding.scopeId)] = { ...walkIn(row(binding)), at: new Date(options.now?.() ?? Date.now()).toISOString() };
     }
     try {
       const read = await readPlanimaScope(ctx, binding, { ...options, rateWindow, pass: { row: row(binding), spent } });

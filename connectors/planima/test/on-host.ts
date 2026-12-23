@@ -110,6 +110,8 @@ export async function sweepOn(host: ScopeHost, id: string, options: Options): Pr
   if (answer.status !== 200 || !answer.body.ok) throw new Error(`the sweep-connection call failed: ${JSON.stringify(answer.body)}`);
   const { scopes, report } = answer.body.result as PlanimaConnectionSweepResult;
   const result: PlanimaSweepResult = { found: bindings.length, synced: [], unchanged: report.unchanged.length, unfinished: report.unfinished, failed: [...report.failed] };
+  // The answer's own writes come before any landing, as the platform applies them.
+  for (const w of answer.body.state) await conn.state.put(w.key, w.value);
   for (const s of scopes) {
     const carried = bindings.find((b) => b.binding.scopeId === s.scopeId)!.binding;
     try {
