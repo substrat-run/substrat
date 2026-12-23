@@ -8,6 +8,7 @@ import {
   PROCESS_HOLD_MAX_MS,
   provisioningChain,
   resolveScopeRecord,
+  samePeerVertical,
   SIBLING_OF_HOME_REASON,
   ulid,
   withheldOpsFailure,
@@ -1579,30 +1580,13 @@ function peerInvokeDelivery(
     if (resolution.outcome === 'bound-unavailable') {
       return peerRefused('precondition_failed', `the bound instance of '${payload.vertical}' is unavailable; rebind or clear this app's peer binding`);
     }
-    if (resolution.outcome === 'not-installed') {
-      return peerRefused(
-        'not_found',
-        environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `app '${payload.vertical}' is not installed in this tenant`,
-      );
-    }
-    if (resolution.outcome === 'ambiguous') {
-      return peerRefused(
-        'conflict',
-        `this tenant runs ${resolution.count} instances of '${payload.vertical}' — a call cannot ` +
-          'pick one; bind the instance first',
-      );
-    }
-    // A pinned caller resolves its own bare slug to itself (#2252): the same refusal as above.
-    if (resolution.instance.scopeId === ctx.scopeId) {
-      return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
-    }
     // 3, for a named environment (#3530 step 5): the router places the call, resolving the pair again
     // by the same rule and dispatching it non-primary on its environment's own script. The intent id
     // is the idempotency key, as below, so a redelivery reaches the target's recorded answer.
-    if (environmentCall) {
+    const placeThroughRouter = async (place: NonNullable<typeof environmentCall>): ReturnType<PlatformRequestHandler> => {
       let outcome: EnvironmentPeerCallOutcome;
       try {
-        outcome = await environmentCall(
+        outcome = await place(
           { vertical: ctx.vertical, tenantId: ctx.tenantId, scopeId: ctx.scopeId, calls: declared === null ? null : [...declared], depth: 0 },
           {
             vertical: payload.vertical,
@@ -1632,7 +1616,40 @@ function peerInvokeDelivery(
           ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
         },
       };
+    };
+    // D-83 (#3530): a named environment with no pair, given a recording of the target app's answers, is
+    // handed to the router like a paired one: the router alone answers from a recording, behind its own
+    // switch, and refuses as not found when it is off or the recording holds no such call. Every other
+    // caller with no pair, a preview no environment names among them, is refused here as before.
+    if (resolution.outcome === 'not-installed' && environmentCall) {
+      let recorded: boolean;
+      try {
+        recorded = (await admin.listEnvironments(deps.actor, ctx.tenantId, ctx.vertical)).some((e) =>
+          !e.production && e.scopeIds.includes(ctx.scopeId) &&
+          (e.peerRecordings ?? []).some((name) => samePeerVertical(name, payload.vertical, tenant?.slug ?? null)));
+      } catch (e) {
+        return { status: 'pending', error: `could not read whether this environment holds a recording of '${payload.vertical}': ${String(e)}` };
+      }
+      if (recorded) return placeThroughRouter(environmentCall);
     }
+    if (resolution.outcome === 'not-installed') {
+      return peerRefused(
+        'not_found',
+        environmentCall ? ENVIRONMENT_PEER_UNPAIRED(payload.vertical) : `app '${payload.vertical}' is not installed in this tenant`,
+      );
+    }
+    if (resolution.outcome === 'ambiguous') {
+      return peerRefused(
+        'conflict',
+        `this tenant runs ${resolution.count} instances of '${payload.vertical}' — a call cannot ` +
+          'pick one; bind the instance first',
+      );
+    }
+    // A pinned caller resolves its own bare slug to itself (#2252): the same refusal as above.
+    if (resolution.instance.scopeId === ctx.scopeId) {
+      return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
+    }
+    if (environmentCall) return placeThroughRouter(environmentCall);
     // 3. The target's own deployment.
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);
     // K-63: the people-master refusal the router applies to a call it places, for a call queued here.

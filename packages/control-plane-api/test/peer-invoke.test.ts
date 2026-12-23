@@ -589,6 +589,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
   let deskStaging: ScopeId;
   let crmStaging: ScopeId;
   let deskQa: ScopeId;
+  let deskRecorded: ScopeId;
   let scratch: ScopeId;
 
   /** What the router was asked to place, and what it answers next. */
@@ -632,6 +633,11 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
     deskStaging = await environment(DESK, 'staging', deskProd);
     crmStaging = await environment(CRM, 'staging', crmProd);
     deskQa = await environment(DESK, 'qa', deskProd); // crm has no environment named qa
+    // Nor one named demo, and this one was given a recording of crm's answers instead.
+    deskRecorded = await environment(DESK, 'demo', deskProd);
+    await host.admin.setEnvironmentPeerRecording(staff, { tenantId: t, vertical: DESK, name: 'demo' }, CRM, {
+      version: 1, scrubbed: true, calls: [{ operation: 'customer/list', result: { listed: 7 } }],
+    });
     scratch = await preview(DESK, 'scratch', deskProd); // a preview no environment names
   });
 
@@ -667,6 +673,22 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
     expect(await handler()(from(deskQa), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } });
     expect(await handler()(from(scratch), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } });
     expect(placed).toEqual([]);
+    expect(dispatched).toBe(0);
+  });
+
+  it('an environment with no pair but a recording of the target is placed through the router, which answers from it', async () => {
+    answer = async () => ({ ok: true, result: { listed: 7 } });
+    const request = call();
+    expect(await handler()(from(deskRecorded), request)).toEqual({
+      status: 'done',
+      result: { invoked: 'customer/list', result: { listed: 7 }, environment: true },
+    });
+    expect(placed).toEqual([
+      {
+        caller: { vertical: DESK, tenantId: t, scopeId: deskRecorded, calls: null, depth: 0 },
+        request: { vertical: CRM, operation: 'customer/list', input: { q: 'a' }, idempotencyKey: request.id },
+      },
+    ]);
     expect(dispatched).toBe(0);
   });
 
