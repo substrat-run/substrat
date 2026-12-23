@@ -136,6 +136,7 @@ export {
   isRouteMiss,
   isScopeNotHeld,
   notHeldIsBenign,
+  isScopeUnknown,
 } from './vertical-client.js';
 export { platformSignedFetch, type ClientScope, type PlatformWireSettings } from './platform-wire.js';
 export {

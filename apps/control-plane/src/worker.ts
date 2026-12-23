@@ -463,7 +463,7 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
-import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
+import { drainedOrNotHeld, fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
 import { publishRegionDirectories } from './region-directory.js';
@@ -557,6 +557,7 @@ import {
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
+  DRAIN_ROW_ERROR_CHARS,
 } from './constants.js';
 
 /**
@@ -4032,6 +4033,9 @@ export function capabilityDelegationOver(
   };
 }
 
+/** #4140: the intent drain's cache of the same, for the ledger's `sweep.platform-request` rows. */
+const platformRequestNotHeldRecorded = new Set<string>();
+
 /** Where a scope routes, as the drain tells a carry's bind from a scope its deployment lost (#2544). */
 const drainRouteKey = (s: Scope): string => `${s.servingRef ?? ''}|${s.verticalVersionId ?? ''}`;
 
@@ -5896,6 +5900,12 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
       `${totals.unsettleable} pending intent(s) cannot be run or settled — the row did not decode and its stored id is not an id; the platform-sweep log names each scope`,
     );
   }
+  // #4140: the ids go last, in the room the other facts left.
+  if (undrained > 0) {
+    const lead = 'failed scopes — ';
+    const room = DRAIN_ROW_ERROR_CHARS - [...errors, lead].join('; ').length;
+    errors.push(`${lead}${failedDrainsByReason(report.errors, room)}`);
+  }
   return {
     kind: 'platform-request',
     unit: 'fleet',
@@ -5904,6 +5914,72 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
     platformRequests: totals,
     at,
   };
+}
+
+/** How much of one failure's text a drain row carries. */
+const DRAIN_ROW_REASON_CHARS = 160;
+
+/**
+ * Which scopes' drains failed and why (#4140), in at most `room` characters: the ids under each
+ * distinct reason, ids sorted, the room shared by taking one id per reason in turn. What does not
+ * fit is counted (the pass's `platform-sweep` log line carries every error). A problem document is
+ * reduced to its status and `detail`, and every id in a reason is replaced, so scopes refused alike
+ * share one. The row is staff's alone (no tenant).
+ */
+export function failedDrainsByReason(errors: PlatformSweepReport['errors'], room: number): string {
+  const byReason = new Map<string, string[]>();
+  for (const e of errors) {
+    if (e.kind !== 'platform-request') continue;
+    const reason = drainFailureReason(e.error);
+    byReason.set(reason, [...(byReason.get(reason) ?? []), e.id]);
+  }
+  const groups = [...byReason]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, ids]) => ({ reason, ids: ids.sort(), named: 0 }));
+  let listed = 0;
+  const render = (): string => {
+    const parts = groups.slice(0, listed).map(({ reason, ids, named }) => {
+      if (named === 0) return `${reason}: ${ids.length} scope(s)`;
+      const rest = ids.length - named;
+      return `${reason}: ${[...ids.slice(0, named), ...(rest > 0 ? [`and ${rest} more`] : [])].join(', ')}`;
+    });
+    const unlisted = groups.slice(listed).reduce((n, g) => n + g.ids.length, 0);
+    if (unlisted > 0) parts.push(`and ${unlisted} more scope(s) under other reasons`);
+    return parts.join(' | ');
+  };
+  // As many reasons as fit with their counts, then ids, while the whole still fits.
+  while (listed < groups.length) {
+    listed += 1;
+    if (render().length > room) {
+      listed -= 1;
+      break;
+    }
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of groups.slice(0, listed)) {
+      if (g.named === g.ids.length) continue;
+      g.named += 1;
+      if (render().length > room) g.named -= 1;
+      else grew = true;
+    }
+  }
+  return render();
+}
+
+/** One failure's text as a reason scopes can share. The text is a deployment's own, so it may be anything. */
+function drainFailureReason(error: string): string {
+  let said = error;
+  const detail = /"detail":("(?:[^"\\]|\\.)*")/.exec(error)?.[1];
+  if (detail) {
+    const status = /\((\d{3})\):/.exec(error)?.[1];
+    try {
+      said = `${status ? `${status} ` : ''}${JSON.parse(detail) as string}`;
+    } catch {
+      // not a JSON string after all: the raw text stands
+    }
+  }
+  return said.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, '<id>').slice(0, DRAIN_ROW_REASON_CHARS);
 }
 
 /**
@@ -6592,9 +6668,15 @@ export default {
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
         const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
         // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
-        const r = await drainOneScope(env, t, s, {
-          ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
-          deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+        // #4140: an expiring snapshot fork its deployment refuses is standing, not a failed drain.
+        const r = await drainedOrNotHeld({
+          tenantId: t,
+          scopeId: s,
+          record: () => host.admin.getScopeRecord(SWEEP_ACTOR, t, s),
+          drain: () => drainOneScope(env, t, s, {
+            ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
+            deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
+          }),
         });
         intentCheck?.add(r);
         retiredCheck?.add(r);
@@ -6787,6 +6869,18 @@ export default {
       // while it lasts and filed as an ops-failure once, when it appears; never an `errors` entry.
       const notHeld = report.eventDrain?.notHeld;
       await fileNotHeld({ admin: host.admin, actor: SWEEP_ACTOR, recorded: eventDrainNotHeldRecorded, notHeld });
+      // #4140: the same for the intent drain, which reports only expiring forks.
+      const intentsNotHeld = report.platformRequestNotHeld;
+      await fileNotHeld({
+        admin: host.admin,
+        actor: SWEEP_ACTOR,
+        recorded: platformRequestNotHeldRecorded,
+        notHeld: intentsNotHeld?.map((s) => ({ ...s, expiringFork: true as const })),
+        drain: {
+          operation: 'sweep.platform-request',
+          message: 'the deployment serving this snapshot fork refuses it as unknown for its tenant, so its platform requests cannot be read',
+        },
+      });
       // #4364: scopes with more events than a pass ships, and how far behind the worst is. Counts and a
       // time only: one scope was three days behind before anybody could see it here.
       const behind = report.eventDrain?.behindSince === undefined ? undefined : {
@@ -6828,6 +6922,7 @@ export default {
         (al !== null && (al.shipped > 0 || al.pruned > 0)) ||
         skipped !== undefined ||
         notHeld !== undefined ||
+        intentsNotHeld !== undefined ||
         behind !== undefined ||
         unsettleable !== undefined ||
         cvActive ||
@@ -6849,6 +6944,9 @@ export default {
           ...(skipped ? { eventDrainSkipped: skipped } : {}),
           ...(behind ? { eventDrainBehind: behind } : {}),
           ...(notHeld ? { eventDrainNotHeld: { count: notHeld.length, scopeIds: notHeld.slice(0, 20).map((n) => n.scopeId) } } : {}),
+          ...(intentsNotHeld
+            ? { platformRequestNotHeld: { count: intentsNotHeld.length, scopeIds: intentsNotHeld.slice(0, 20).map((n) => n.scopeId) } }
+            : {}),
           ...(unsettleable ? { platformRequestUnsettleable: unsettleable } : {}),
           ...(cvActive
             ? {

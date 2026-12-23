@@ -62,7 +62,10 @@ a filter recipe over Fleet.
 - **Sweeps** — the fleet's sweep record, read over `/sweep-runs`: every connector poll, every
   schedule fired or skipped and every freshness verdict, newest first — plus one
   `platform-request` row per pass (unit `fleet`), the platform-request drain's totals across
-  every app it reached, which is where the Services page reads its pending count from. The page narrows by
+  every app it reached, which is where the Services page reads its pending count from. When a scope's drain
+  fails, that row names the scope ids under each reason, as many as fit in the row, and counts the rest. A
+  snapshot fork its deployment refuses as unknown does not fail the pass: it is filed once on Failures
+  (`sweep.platform-request`) and removed at its expiry. The page narrows by
   tenant, kind and outcome (pickers) and by unit (exact — `scopeId:operation` or a connection
   id), and a text box filters the loaded rows by unit, operation, event type or error. It is the staff twin of the dashboard's per-app strips — where a
   tenant sees their own connection, staff see the whole fleet's units on one page, so "the

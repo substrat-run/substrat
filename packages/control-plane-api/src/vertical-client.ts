@@ -185,7 +185,7 @@ import {
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
 import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -212,6 +212,15 @@ export function isRouteMiss(err: ControlPlaneError): boolean {
  */
 export function isScopeNotHeld(err: unknown, scopeId: ScopeId): boolean {
   return err instanceof ControlPlaneError && err.status === 409 && err.message.includes(scopeNotHeldRefusal(scopeId));
+}
+
+/**
+ * The 404 a deployment answers a door for a pair it will not hold (`unknownScopeRefusal`): for a
+ * scope the directory names, its store records no tenant, or another one. Told by its sentence, so
+ * a route the deployment does not have (also 404) is not read as one.
+ */
+export function isScopeUnknown(err: unknown, tenantId: TenantId, scopeId: ScopeId): boolean {
+  return err instanceof ControlPlaneError && err.status === 404 && err.message.includes(unknownScopeRefusal(tenantId, scopeId));
 }
 
 /**
