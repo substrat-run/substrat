@@ -1,5 +1,22 @@
 # @substrat-run/dashboard
 
+## 0.57.8
+
+### Patch Changes
+
+- 43f2245: The marketplace no longer offers "Documents": nothing served it, so installing it always failed.
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+- c5cb46d: Deleting a team in the dashboard now deletes its tenant on the platform too, and is retried until it has. `POST /tenants/:tenantId/delete` is new; a deleted tenant's credentials can no longer publish, and it is not charged for later months.
+- Updated dependencies [c5b7951]
+- Updated dependencies [9c5d997]
+- Updated dependencies [c5cb46d]
+  - @substrat-run/control-plane-api@0.282.0
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/kernel@0.282.0
+  - @substrat-run/control-plane-client@0.22.0
+  - @substrat-run/adapter-cloudflare@0.282.0
+  - @substrat-run/vertical-host@0.282.0
+
 ## 0.57.7
 
 ### Patch Changes

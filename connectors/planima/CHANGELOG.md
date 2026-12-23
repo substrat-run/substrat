@@ -1,5 +1,11 @@
 # @substrat-run/connector-planima
 
+## 0.8.1
+
+### Patch Changes
+
+- d559afb: Planima: read a numeric field sent as a decimal string. Such a value no longer refuses the whole scope's sync; any other string is still refused, naming the field.
+
 ## 0.8.0
 
 ### Minor Changes

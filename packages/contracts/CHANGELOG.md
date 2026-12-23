@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.274.0
+
+### Minor Changes
+
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+
 ## 0.273.1
 
 ### Patch Changes

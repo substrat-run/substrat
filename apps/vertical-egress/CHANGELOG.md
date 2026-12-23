@@ -1,5 +1,13 @@
 # @substrat-run/vertical-egress
 
+## 0.3.9
+
+### Patch Changes
+
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/adapter-cloudflare@0.282.0
+
 ## 0.3.8
 
 ### Patch Changes
