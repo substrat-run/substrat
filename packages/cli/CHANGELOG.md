@@ -1,5 +1,17 @@
 # @substrat-run/cli
 
+## 0.102.2
+
+### Patch Changes
+
+- f20b754: An app whose sign-in is not configured no longer tells a visitor which setting is missing or which issuer was refused (#3462): it answers one neutral sentence (`SIGN_IN_UNAVAILABLE_DETAIL`, new in contracts) and logs the reason. `substrat serve` recognises the new answer.
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [c8375c3]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/contracts@0.275.0
+
 ## 0.102.1
 
 ### Patch Changes

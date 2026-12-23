@@ -44,7 +44,7 @@ import {
 	type TurnResult,
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
-import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
+import { beforeDeadline, BUILD_COMMAND_TIMEOUT_MS, BUILD_LIFETIME_MS, BUILD_POLL_MS, BUILD_WAIT_MS, BuildLifetimeExpired, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, CommandTimedOut, type Occupant } from './build-queue.js';
 import { paymentPause } from './billing-standing.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
@@ -183,7 +183,12 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 	return {
 		exec: async (cmd, opts) => {
 			const timeout = deadline === undefined ? undefined : commandBudget(deadline, Date.now());
-			const r = await sb.exec(cmd, { ...(opts?.cwd ? { cwd: opts.cwd } : {}), ...(timeout ? { timeout } : {}) });
+			const started = Date.now();
+			const r = await sb.exec(cmd, { ...(opts?.cwd ? { cwd: opts.cwd } : {}), ...(timeout ? { timeout } : {}) }).catch((error: unknown) => {
+				// Told by the clock: the sandbox's error for a timeout reads like that of a lost container.
+				if (timeout === undefined || Date.now() - started < timeout) throw error;
+				throw timeout < BUILD_COMMAND_TIMEOUT_MS ? new BuildLifetimeExpired() : new CommandTimedOut();
+			});
 			return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
 		},
 		readFile: async (path) => {
@@ -645,10 +650,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		const sb = log.sandbox(sandboxLike(raw, deadline));
 		let entry: ProjectEntry | undefined;
 		let revision: string | undefined;
+		// A waited-for build keeps its place among the accepted ones, which join the queue later than it.
+		const place = accepted ? undefined : this.#accepted.arrive(slug);
 		try {
 			await this.#keepBuildRecord(buildId);
 			if (accepted && accepted.attempt > 1) {
-				// The start before this one was lost to a reset, and its container may still be up
+				// The start before this one was lost, and its container may still be up
 				// with half a build in it: this start begins in a new one, under the same name.
 				await log.begin(`start again after the build stopped (attempt ${accepted.attempt} of ${ACCEPTED_ATTEMPTS})`);
 				await raw.destroy().catch(() => undefined);
@@ -674,6 +681,18 @@ export class BuilderAgent extends DurableObject<Env> {
 			// Nothing large is held from here to the release, so the next source may be read.
 			staged?.();
 			await log.begin('wait for the build queue');
+			let waitMs = accepted ? queueWaitMs(accepted.startBy, Date.now()) : BUILD_WAIT_MS;
+			if (place) {
+				// An accepted build that lost a start is not in the queue until its next one, and this
+				// newer build must not land before it.
+				const until = Date.now() + waitMs;
+				for (let since; (since = await place.inFront()) !== undefined; await new Promise((resolve) => setTimeout(resolve, BUILD_POLL_MS))) {
+					if (Date.now() >= until) throw new BuildWaitExpired({ what: `a build of ${slug}`, since });
+				}
+				waitMs = Math.max(0, until - Date.now());
+				// Nothing is awaited from here until the queue has taken the build.
+				place.leave();
+			}
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
 				let startedWork = Date.now();
@@ -788,13 +807,20 @@ export class BuilderAgent extends DurableObject<Env> {
 					await log.finish('built');
 				}
 				return new Response(form);
-			}, accepted && queueWaitMs(accepted.startBy, Date.now()));
+			}, waitMs);
 		} catch (error) {
 			// A command's failure already carries its own output; any other failure gets the tail.
 			// Who held the vertical, read before any await: the studio operation may end meanwhile.
 			// An accepted build has no caller to retry the refusal: the alarm queues it again, and its
 			// record stays `building` meanwhile.
 			if (error instanceof BuildWaitExpired && accepted?.requeueOnWait) throw error;
+			// Every failure that is the build's own is a `SourceBuildError`. Anything else is a container
+			// or a service that failed under it, and an accepted build is started again for it: its
+			// record stays `building`, with the runtime's text on it for staff.
+			if (accepted && !(error instanceof SourceBuildError)) {
+				await log.lost(interruptionOf(error));
+				throw error;
+			}
 			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : null;
 			const now = Date.now();
 			const detail = errorDetail(log, error instanceof BuildWaitExpired ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
@@ -816,6 +842,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (error instanceof SourceBuildError) return refuse(422, `platform build failed: ${detail}`);
 			return diagnosedResponse(500, `platform build failed: ${detail}`, cause);
 		} finally {
+			place?.leave();
 			await raw.destroy().catch(() => undefined);
 		}
 	}

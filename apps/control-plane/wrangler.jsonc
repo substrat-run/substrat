@@ -1,6 +1,13 @@
 {
 	"name": "substrat-control-plane",
 	"main": "src/worker.ts",
+	// #4442: workerd keeps the script's text for as long as an isolate lives, so the comments in it
+	// are part of the 128 MB every request shares. `pnpm lint:worker-startup` holds its size.
+	"minify": true,
+	// Said out loud so a map that cannot be uploaded fails the deploy. An uncaught exception is
+	// remapped by Cloudflare; a `stack` this worker logs itself is not, and reads as
+	// `name (worker.js:1:<column>)`, which the map of a build of the same commit resolves.
+	"upload_source_maps": true,
 	"compatibility_date": "2025-01-01",
 	// Ship console logs to Workers Observability (#559). Without this, the worker's own
 	// diagnostics — `deploy.upload.failed`, `control-plane.unhandled`, every unmapped 500 —

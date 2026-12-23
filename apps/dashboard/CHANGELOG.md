@@ -1,5 +1,33 @@
 # @substrat-run/dashboard
 
+## 0.57.11
+
+### Patch Changes
+
+- 7f0b956: A staff support session can no longer give or revoke support access, read or act on findings, read lake events, copy or export an app's data, or change hostnames on the app's own hostname routes as the member: the control plane would have recorded it as the member's own.
+- 53ad063: A staff support session can no longer restore or rewind an app, export a person's data, handle undelivered messages or change an app's version as the member: the control plane would have recorded the act as the member's own.
+- 3e1fdd1: A connector sweep or a schedule with no success for 24 hours while it was attempted now shows in the console and, for a connection, on the integration in the dashboard (`GET /failing-syncs`).
+- 8439de7: Adding and removing a team domain asks for the permission to manage apps, as an app's own hostname routes do.
+- Updated dependencies [278aeee]
+- Updated dependencies [6d3c8bb]
+- Updated dependencies [df25a54]
+- Updated dependencies [3e1fdd1]
+- Updated dependencies [eef773d]
+- Updated dependencies [8a13764]
+- Updated dependencies [2192b57]
+- Updated dependencies [c8375c3]
+- Updated dependencies [ead517d]
+- Updated dependencies [2d94f66]
+- Updated dependencies [f20b754]
+- Updated dependencies [bc1c317]
+  - @substrat-run/kernel@0.284.0
+  - @substrat-run/control-plane-api@0.284.0
+  - @substrat-run/contracts@0.275.0
+  - @substrat-run/adapter-cloudflare@0.284.0
+  - @substrat-run/connector-fortnox@0.17.0
+  - @substrat-run/vertical-host@0.284.0
+  - @substrat-run/model-providers@0.7.0
+
 ## 0.57.10
 
 ### Patch Changes
