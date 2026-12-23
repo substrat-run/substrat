@@ -46,9 +46,10 @@ function watchdog(deadlineMs: number): void {
   worker.unref();
 }
 
-/** Each stdout line, in order: zero or more `started`, then one `done`. */
+/** Each stdout line, in order: zero or more `started`, each followed by `skipped` when it was, then one `done`. */
 export type ChildMessage =
   | { readonly type: 'started'; readonly key: string; readonly authored: boolean }
+  | { readonly type: 'skipped'; readonly key: string; readonly message: string }
   | {
       readonly type: 'done';
       readonly result:
@@ -95,6 +96,8 @@ async function main(): Promise<void> {
       {
         spineDdl: request.spineDdl,
         onMigration: (key: string, authored: boolean) => send({ type: 'started', key, authored }),
+        // A kernel from before the replay could skip never calls it.
+        onSkipped: ({ key, message }: { key: string; message: string }) => send({ type: 'skipped', key, message }),
       },
     );
     send({ type: 'done', result: { kind: 'outcome', outcome } });

@@ -67,21 +67,74 @@ describe('replayMigrations', () => {
     expect(out.refused).toMatchObject({ key: 'notes@0003', reason: 'data_loss' });
   });
 
-  it('a migration that cannot run on synthetic data is FAILED, not refused, and the replay stops there', () => {
+  const EXTRACT: SqlMigration = { version: '0002', sql: "UPDATE notes SET body = json_extract(body, '$.text');" };
+
+  it('a migration that cannot run on synthetic data is SKIPPED and named, never passed, and the ones after it are judged', () => {
+    const out = replay([INIT, EXTRACT, { version: '0003', sql: 'ALTER TABLE notes ADD COLUMN title TEXT;' }]);
+    expect(out.refused).toBeUndefined();
+    expect(out).toMatchObject({ authored: 3, passed: 2, skipped: [{ key: 'notes@0002', message: expect.stringMatching(/json/i) }] });
+    // What a caller from before `skipped` reads: incomplete, not a pass.
+    expect(out.failed).toEqual(out.skipped![0]);
+    // The scope is populated again after it: a loss in a later migration is refused.
+    const lossy = replay([INIT, EXTRACT, { version: '0003', sql: 'DROP TABLE notes;' }]);
+    expect(lossy.refused).toMatchObject({ key: 'notes@0003', reason: 'data_loss' });
+  });
+
+  it('a skipped migration still makes its schema change, which the next one builds on', () => {
     const out = replay([
       INIT,
-      { version: '0002', sql: "UPDATE notes SET body = json_extract(body, '$.text');" },
-      { version: '0003', sql: 'DROP TABLE notes;' },
+      { version: '0002', sql: `ALTER TABLE notes ADD COLUMN title TEXT; ${EXTRACT.sql}` },
+      { version: '0003', sql: 'ALTER TABLE notes RENAME COLUMN title TO heading;' },
     ]);
-    expect(out.refused).toBeUndefined();
-    expect(out.failed).toMatchObject({ key: 'notes@0002' });
-    expect(out.failed!.message).toMatch(/json/i);
-    expect(out).toMatchObject({ authored: 3, passed: 1 });
+    expect(out).toMatchObject({ authored: 3, passed: 2, skipped: [{ key: 'notes@0002' }] });
+  });
+
+  describe('a JSON list column moved into rows', () => {
+    const STOPS: SqlMigration = { version: '0001', sql: 'CREATE TABLE stop (id TEXT PRIMARY KEY, items TEXT, extras TEXT);' };
+    const TO_ROWS = `
+      CREATE TABLE stop_item (id TEXT PRIMARY KEY, stop_id TEXT NOT NULL REFERENCES stop(id), position INTEGER NOT NULL, label TEXT NOT NULL);
+      INSERT INTO stop_item (id, stop_id, position, label)
+      SELECT lower(hex(randomblob(16))), s.id, je.key, je.value FROM stop s, json_each(s.items) je;
+      INSERT INTO stop_item (id, stop_id, position, label)
+      SELECT lower(hex(randomblob(16))), s.id, (SELECT COUNT(*) FROM json_each(s.items)) + je.key, je.value
+        FROM stop s, json_each(s.extras) je;`;
+
+    it('is replayed on made-up lists, and the replay completes', () => {
+      const db = database();
+      const out = replayMigrations(db, [
+        module([STOPS, { version: '0002', sql: TO_ROWS }, { version: '0003', sql: "ALTER TABLE stop_item ADD COLUMN pace TEXT NOT NULL DEFAULT 'visit';" }]),
+      ]);
+      expect(out).toEqual({ authored: 3, passed: 3, declared: [] });
+      // Each list gave a row, under the stop it belongs to, and the lists are plain text again.
+      expect(db.query('SELECT i.position FROM stop_item i JOIN stop s ON s.id = i.stop_id ORDER BY 1')).toEqual([{ position: 0 }, { position: 1 }]);
+      expect(db.query('SELECT json_valid(id) AS i, json_valid(items) AS l FROM stop')).toEqual([{ i: 0, l: 0 }]);
+    });
+
+    it('is refused when it loses the column it read, and passes with the move declared and verified', () => {
+      const sql = `${TO_ROWS} ALTER TABLE stop DROP COLUMN items; ALTER TABLE stop DROP COLUMN extras;`;
+      expect(replay([STOPS, { version: '0002', sql }]).refused).toMatchObject({ key: 'notes@0002', reason: 'data_loss' });
+      const moves = { 'stop.items': 'stop_item.label', 'stop.extras': 'stop_item.label' };
+      expect(replay([STOPS, { version: '0002', sql, moves }])).toMatchObject({ authored: 2, passed: 2 });
+    });
+
+    it.each([
+      ['a DELETE that JSON decides', "DELETE FROM stop WHERE json_extract(items, '$.done') = 1;"],
+      ['a DELETE over the elements', 'DELETE FROM stop WHERE id IN (SELECT je.value FROM stop s, json_each(s.items) je);'],
+      ['an INSERT OR REPLACE', 'INSERT OR REPLACE INTO stop (id) SELECT je.value FROM stop s, json_each(s.items) je;'],
+      ['an upsert', 'INSERT INTO stop (id) SELECT je.value FROM stop s, json_each(s.items) je WHERE true ON CONFLICT (id) DO UPDATE SET items = NULL;'],
+      ['a path into the document', "INSERT INTO stop (id) SELECT je.value FROM stop s, json_each(s.items, '$.ids') je;"],
+      ['an arrow', "INSERT INTO stop (id) SELECT items ->> 'id' FROM stop;"],
+    ])('is not guessed at for %s: skipped, not passed', (_, sql) => {
+      expect(replay([STOPS, { version: '0002', sql }])).toMatchObject({ authored: 2, passed: 1, skipped: [{ key: 'notes@0002' }] });
+    });
   });
 
   it('builds the spine first when given one, so an authored read of it replays', () => {
     const reads: SqlMigration = { version: '0002', sql: 'INSERT INTO notes (id, body) SELECT id, kind FROM _substrat_things;' };
-    expect(replay([INIT, reads]).failed!.message).toMatch(/no such table: _substrat_things/);
+    // Not on empty tables either, so the replay stops there: nothing after it is judged.
+    const without = replay([INIT, reads, { version: '0003', sql: 'DROP TABLE notes;' }]);
+    expect(without).toMatchObject({ authored: 3, passed: 1, failed: { message: expect.stringMatching(/no such table: _substrat_things/) } });
+    expect(without.skipped).toBeUndefined();
     expect(replay([INIT, reads], { spineDdl: 'CREATE TABLE _substrat_things (id TEXT, kind TEXT);' })).toMatchObject({ passed: 2 });
   });
 

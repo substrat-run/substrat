@@ -55,9 +55,13 @@ export function replay(label: string, modules: readonly Registration[]): Outcome
   );
   // In this repository a migration that cannot be replayed is as red as one that is refused: the
   // gate's job is to have judged every one.
-  const stopped = outcome.refused ?? outcome.failed;
+  const skipped = outcome.skipped ?? [];
+  const stopped = outcome.refused ?? (skipped.some((s) => s.key === outcome.failed?.key) ? undefined : outcome.failed);
   return {
-    failures: stopped ? [`${label}: ${stopped.message}`] : [],
+    failures: [
+      ...skipped.map((s) => `${label}: ${s.key} could not be replayed on synthetic data: ${s.message}`),
+      ...(stopped ? [`${label}: ${stopped.message}`] : []),
+    ],
     declared: outcome.declared.map((line) => `${label}: ${line}`),
   };
 }

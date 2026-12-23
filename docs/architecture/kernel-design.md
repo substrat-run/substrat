@@ -657,7 +657,9 @@ shared across a tenant's apps is §13 question 21.
   through the app's own kernel before upload, in a child process it kills when one migration
   runs past 30 s (no in-process SQLite call can be interrupted), and whose own watchdog thread
   kills it when the push is gone, however it died (on POSIX, where an orphan is re-parented; on
-  Windows only the replay's own hard deadline stops it). The CLI supplies only the
+  Windows only the replay's own hard deadline stops it). A migration that cannot run on made-up rows is
+  skipped and named, its schema change made on emptied tables so the later ones are still judged, and the
+  check is then incomplete; a JSON list moved into rows by a plain `INSERT` is judged on made-up lists. The CLI supplies only the
   in-memory `node:sqlite` and adapter-sqlite's spine, and stays free of the kernel as a dependency. Kernel-derived DDL is exempt, and a kernel column (`_substrat_*`)
   leaving is #2090's check to refuse. Not seen, because it counts: in-place replacement (values
   rewritten at the same count and storage class, rows replaced by as many other rows, a column
