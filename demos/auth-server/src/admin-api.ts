@@ -2,7 +2,7 @@ import type { EndedHere } from './app-logouts.js';
 import { localPeople, type People } from './people.js';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { substratError } from '@substrat-run/contracts';
+import { isEgressAddressLiteral, matchesOutboundHost, outboundHost, platformEgressDeny, substratError } from '@substrat-run/contracts';
 import { problemResponse, refuseStatus } from '@substrat-run/vertical-host';
 import { z } from 'zod';
 import type { SqlExec } from './introspect.js';
@@ -198,7 +198,7 @@ export interface AdminApiDeps {
 
 const CLIENT_COLUMNS = `client_id, name, icon, metadata, redirect_uris, disabled, skip_consent,
   token_endpoint_auth_method, application_type, user_id, client_secret, created_at, scopes,
-  enable_end_session, post_logout_redirect_uris, grant_types, client_credentials_scopes`;
+  enable_end_session, post_logout_redirect_uris, backchannel_logout_uri, grant_types, client_credentials_scopes`;
 
 interface ClientRow {
   grant_types: string | null;
@@ -218,6 +218,7 @@ interface ClientRow {
   scopes: string | null;
   enable_end_session: number | null;
   post_logout_redirect_uris: string | null;
+  backchannel_logout_uri: string | null;
 }
 
 /** `string[]`/`json` columns are TEXT here — SQLite is not a JSON provider for the adapter. */
@@ -284,6 +285,8 @@ function toWireClient(row: ClientRow, offered: OfferedProviders) {
      */
     enable_end_session: Boolean(row.enable_end_session),
     post_logout_redirect_uris: jsonColumn<string[]>(row.post_logout_redirect_uris, []),
+    /** Where this issuer posts a logout token when a session signed in from here ends. */
+    backchannel_logout_uri: row.backchannel_logout_uri ?? undefined,
     /** Whether a secret exists — never the secret, which is stored hashed. */
     client_secret_set: Boolean(row.client_secret),
     /**
@@ -381,6 +384,7 @@ const relyingPartyCreate = clientCreateBase
     skip_consent: z.boolean().optional(),
     enable_end_session: z.boolean().optional(),
     post_logout_redirect_uris: z.array(z.string().min(1)).optional(),
+    backchannel_logout_uri: z.string().min(1).optional(),
     token_endpoint_auth_method: z.enum(['client_secret_basic', 'client_secret_post', 'none']).optional(),
   })
   .strict();
@@ -447,6 +451,8 @@ const clientPatch = z
      * operator withdraws a target that has moved.
      */
     post_logout_redirect_uris: z.array(z.string().min(1)),
+    /** `null` clears it: this client is then told nothing by the plugin's own sender. */
+    backchannel_logout_uri: z.string().min(1).nullable(),
   })
   .partial();
 
@@ -524,6 +530,30 @@ function assertIssuerUrl(value: string): void {
     throw new HTTPException(400, {
       message: `${refusal} — an issuer URL is https (or http on loopback), with no query, fragment or credentials`,
     });
+  }
+}
+
+/**
+ * Where this issuer itself posts a logout token. The plugin holds the same rule at registration, and
+ * an edit does not pass through it: https, a public DNS name, no credentials and no fragment. The
+ * request leaves from this server, so an address inside a network is refused too. The value is not
+ * echoed back: it may carry a password.
+ */
+function assertBackchannelLogoutUri(value: string): void {
+  const refuse = (why: string): never => {
+    throw new HTTPException(400, { message: `backchannel_logout_uri ${why}` });
+  };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return refuse('must be an absolute URL');
+  }
+  if (value.includes('#')) refuse('must not carry a fragment');
+  if (url.protocol !== 'https:') refuse('must use https');
+  if (url.username || url.password) refuse('must not carry credentials');
+  if (isEgressAddressLiteral(url.hostname) || matchesOutboundHost(url.hostname, platformEgressDeny([])) || !outboundHost.safeParse(url.hostname).success) {
+    refuse('must name a public host');
   }
 }
 
@@ -1153,7 +1183,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     }
     if (machine) {
       // Each of these is a sign-in's, and a machine client has no sign-in to configure.
-      const refused = (['redirect_uris', 'post_logout_redirect_uris', 'enable_end_session', 'skip_consent'] as const).filter(
+      const refused = (['redirect_uris', 'post_logout_redirect_uris', 'backchannel_logout_uri', 'enable_end_session', 'skip_consent'] as const).filter(
         (key) => patch[key] !== undefined,
       );
       if (refused.length) {
@@ -1229,6 +1259,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
       set('post_logout_redirect_uris', JSON.stringify(patch.post_logout_redirect_uris));
     } else if (patch.application_type !== undefined) {
       assertList(jsonColumn<string[]>(exists.post_logout_redirect_uris, []));
+    }
+    if (patch.backchannel_logout_uri !== undefined) {
+      if (patch.backchannel_logout_uri !== null) assertBackchannelLogoutUri(patch.backchannel_logout_uri);
+      set('backchannel_logout_uri', patch.backchannel_logout_uri);
     }
     if (!sets.length) throw new HTTPException(400, { message: 'nothing to change' });
     deps.sql.exec(

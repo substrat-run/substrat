@@ -302,6 +302,56 @@ describe('the registry list', () => {
   });
 });
 
+/** Who gets the plugin's own logout token: a client it does not run inside the platform (#4964). */
+describe('the back-channel logout address', () => {
+  const ADDRESS = 'https://app.example.com/api/auth/backchannel-logout';
+  const addressOf = async (id: string, admin: string) =>
+    ((await listClients(admin)).find((c) => c.client_id === id) as { backchannel_logout_uri?: string } | undefined)?.backchannel_logout_uri;
+
+  it('is set at registration or by an edit, and cleared by null', async () => {
+    const admin = await signInAs(ADMIN);
+    const born = await register('Told from the start', admin, { backchannel_logout_uri: ADDRESS });
+    expect(await addressOf(born.client_id, admin)).toBe(ADDRESS);
+    const client = await register('Told later', admin);
+    const patch = (backchannel_logout_uri: string | null) =>
+      adminCall(`/clients/${client.client_id}`, admin, { method: 'PATCH', body: JSON.stringify({ backchannel_logout_uri }) });
+    expect((await patch(ADDRESS)).status).toBe(200);
+    expect(await addressOf(client.client_id, admin)).toBe(ADDRESS);
+    expect((await patch(null)).status).toBe(200);
+    expect(await addressOf(client.client_id, admin)).toBeUndefined();
+  });
+
+  it('is refused on an edit where the plugin refuses it at registration', async () => {
+    const admin = await signInAs(ADMIN);
+    const client = await register('Misdirected', admin);
+    const withPassword = new URL(ADDRESS);
+    withPassword.username = 'ann';
+    withPassword.password = 'not-to-be-echoed';
+    const body = (backchannel_logout_uri: string) => ({ backchannel_logout_uri });
+    for (const bad of [
+      'not a url',
+      'http://app.example.com/logout',
+      `${ADDRESS}#part`,
+      withPassword.href,
+      'https://127.0.0.1/logout',
+      'https://[::1]/logout',
+      'https://169.254.169.254/logout',
+      'https://localhost/logout',
+      'https://issuer.internal/logout',
+    ]) {
+      const edited = await adminCall(`/clients/${client.client_id}`, admin, { method: 'PATCH', body: JSON.stringify(body(bad)) });
+      expect(edited.status, bad).toBe(400);
+      expect(await edited.text(), bad).not.toContain('not-to-be-echoed');
+      const created = await adminCall('/clients', admin, {
+        method: 'POST',
+        body: JSON.stringify({ client_name: 'Refused', redirect_uris: [RP_REDIRECT], ...body(bad) }),
+      });
+      expect(created.status, bad).toBe(400);
+    }
+    expect(await addressOf(client.client_id, admin)).toBeUndefined();
+  });
+});
+
 describe('what the dashboard does to a client', () => {
   it('disables it, and the issuer stops answering for it', async () => {
     const admin = await signInAs(ADMIN);

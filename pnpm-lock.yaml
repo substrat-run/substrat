@@ -480,6 +480,9 @@ importers:
       '@substrat-run/oidc-rp':
         specifier: workspace:^
         version: link:../../packages/oidc-rp
+      '@substrat-run/vertical-auth':
+        specifier: workspace:^
+        version: link:../../packages/vertical-auth
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host

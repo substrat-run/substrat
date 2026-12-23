@@ -65,6 +65,7 @@ export function useCoreForm(client: RegisteredClient | null, onError: (message: 
   const [uris, setUris] = useState((client?.redirect_uris ?? []).join('\n'));
   const [skipConsent, setSkipConsent] = useState(Boolean(client?.skip_consent));
   const [endSession, setEndSession] = useState(Boolean(client?.enable_end_session));
+  const [backchannelUri, setBackchannelUri] = useState(client?.backchannel_logout_uri ?? '');
   const [logoutUris, setLogoutUris] = useState((client?.post_logout_redirect_uris ?? []).join('\n'));
   /**
    * A machine client: no sign-in, so none of the redirect, consent, logout, sign-in-policy or
@@ -151,6 +152,10 @@ export function useCoreForm(client: RegisteredClient | null, onError: (message: 
           skip_consent: skipConsent,
           enable_end_session: endSession,
           post_logout_redirect_uris: lines(logoutUris),
+          // Only what changed: the server judges the address again on every write that names it.
+          ...(backchannelUri.trim() !== (client?.backchannel_logout_uri ?? '')
+            ? { backchannel_logout_uri: backchannelUri.trim() || null }
+            : {}),
         },
         extra,
         machine: false,
@@ -236,6 +241,12 @@ export function useCoreForm(client: RegisteredClient | null, onError: (message: 
               </em>
             </label>
           )}
+          <Field
+            label="Back-channel logout address"
+            value={backchannelUri}
+            onChange={setBackchannelUri}
+            hint="Optional. This issuer posts a signed logout token here when a session signed in from this application ends. Leave it empty for an app the platform runs in this team: the platform already tells it, and keeps trying."
+          />
         </>
       )}
       <label className="field">

@@ -993,6 +993,8 @@ export interface RegisteredClient {
   enable_end_session?: boolean;
   /** Where it may be sent afterwards — a separate list from `redirect_uris`. */
   post_logout_redirect_uris?: string[];
+  /** Where the issuer posts a logout token when a session signed in from here ends. */
+  backchannel_logout_uri?: string;
   user_id?: string;
   client_id_issued_at?: number;
   metadata?: Record<string, unknown>;
@@ -1019,6 +1021,8 @@ export interface ClientDraft {
   skip_consent: boolean;
   enable_end_session: boolean;
   post_logout_redirect_uris: string[];
+  /** `null` clears it on an edit; a new application leaves it out instead. */
+  backchannel_logout_uri?: string | null;
   disabled: boolean;
 }
 
