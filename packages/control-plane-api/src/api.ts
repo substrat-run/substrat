@@ -9819,7 +9819,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await delegatedRead(
         c, tenantId, scopeId, scope, 'listCapabilities', filter,
         {
-          viaVertical: (v) => v.listCapabilities(scopeId, filter),
+          viaVertical: (v) => v.listCapabilities(scopeId, filter, tenantId),
           colocated: () => c.var.admin.listCapabilities(c.get('actor'), tenantId, scopeId, filter),
         },
         (r) => r.entries.length,

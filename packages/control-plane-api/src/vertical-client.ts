@@ -1185,9 +1185,16 @@ export class VerticalClient {
   }
 
   /** The scope's capability directory (#1686), pulled from the vertical that holds it and parsed on arrival, so a hash-bearing answer cannot pass through. */
-  async listCapabilities(scopeId: ScopeId, filter?: CapabilityFilter): Promise<CapabilityPage> {
+  async listCapabilities(
+    scopeId: ScopeId,
+    filter?: CapabilityFilter,
+    /** The tenant the scope is read for, which the deployment holds the scope to (a 409). A deployment
+     *  built before it ignores the parameter and answers as before. */
+    tenantId?: TenantId,
+  ): Promise<CapabilityPage> {
     const q = capabilityFilterParams(filter);
     q.set('scopeId', scopeId);
+    if (tenantId !== undefined) q.set('tenantId', tenantId);
     return capabilityPage.parse(await this.getInternal<unknown>(`/internal/capabilities?${q}`));
   }
 
@@ -1818,6 +1825,9 @@ export class VerticalClient {
     scopeId: ScopeId;
     permission: PermissionKey;
     expiresAt?: string;
+    /** The tenant the scope is granted for, which the deployment holds the scope to before it writes
+     *  (a 409, nothing granted). A deployment built before it drops the field and grants as before. */
+    tenantId?: TenantId;
   }): Promise<void> {
     await this.postInternal<unknown>('/internal/connector-grant', input, 'connector-grant');
   }
@@ -1827,7 +1837,13 @@ export class VerticalClient {
    * when one was live. A deployment built before the route refuses with 404 (or 501, a host that
    * cannot), which the caller reads as "cannot revoke here yet".
    */
-  async connectorRevoke(input: { connectionId: ConnectionId; scopeId: ScopeId; permission: PermissionKey }): Promise<boolean> {
+  async connectorRevoke(input: {
+    connectionId: ConnectionId;
+    scopeId: ScopeId;
+    permission: PermissionKey;
+    /** As on `connectorGrant`: held to by the deployment, dropped by one built before it. */
+    tenantId?: TenantId;
+  }): Promise<boolean> {
     const value = await this.postInternal<unknown>('/internal/connector-revoke', input, 'connector-revoke');
     const parsed = z.object({ revoked: z.boolean() }).safeParse(value);
     if (!parsed.success) throw new ControlPlaneError(502, 'app answered connector-revoke with an unexpected shape');
@@ -1895,6 +1911,9 @@ export class VerticalClient {
     tenantHeld?: boolean;
     /** #2045: the switch call's fence — see the route's body. */
     fence?: string;
+    /** The tenant the scope is switched for, which the deployment holds the scope to before anything
+     *  moves (a 409, nothing switched). A deployment built before it drops the field. */
+    tenantId?: TenantId;
   }): Promise<SystemSwitchOutcome> {
     const verb = 'system-switch';
     const lost =

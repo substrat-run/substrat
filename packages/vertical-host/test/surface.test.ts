@@ -2683,7 +2683,19 @@ describe('mountPlatformSurface — the connector write-back verbs (#574)', () =>
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ granted: 'protocol:record-signature', scopeId: SCOPE });
-    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined]);
+    // A control plane from before the tenant rode the call names none, and the host is told none.
+    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined, undefined]);
+    // The tenant the platform grants for is handed on, for the host to hold the scope to.
+    await appWith(host).request(
+      '/internal/connector-grant',
+      {
+        method: 'POST',
+        headers: authed({ 'content-type': 'application/json' }),
+        body: JSON.stringify({ connectionId: CONN, scopeId: SCOPE, permission: 'protocol:record-signature', tenantId: TENANT }),
+      },
+      ENV,
+    );
+    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined, TENANT]);
   });
 
   it('connector-revoke (#2732): delivers the tombstone behind the platform gate, and a host that cannot answers 501', async () => {
@@ -2697,7 +2709,7 @@ describe('mountPlatformSurface — the connector write-back verbs (#574)', () =>
     const res = await appWith(host).request('/internal/connector-revoke', request, ENV);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ revoked: true, scopeId: SCOPE });
-    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature']);
+    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined]);
     expect((await appWith(host).request('/internal/connector-revoke', { ...request, headers: { 'content-type': 'application/json' } }, ENV)).status).toBe(403);
     expect((await appWith(fakeHost()).request('/internal/connector-revoke', request, ENV)).status).toBe(501);
   });
