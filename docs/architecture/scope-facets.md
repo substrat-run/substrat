@@ -1080,8 +1080,12 @@ app pins make it; and the entry hands its door the cast (`readWorldDeclaration`)
 the world in a clean-room preview, the script seats the personas as before, and `build` runs in the routes
 facet of the tenant the platform's call names, handed the world as an RPC target made for that build
 (adapter-cloudflare's `routesWorldTarget`) whose two calls, an invoke as a seated persona and a grant between
-two of them, are the kernel's own builder in the script, which refuses a persona it did not seat. The routes
-facet imports the world module and serves `build` from its `RoutesHooks` entrypoint (`worldBuild`). Shown in
+two of them, are the kernel's own builder in the script, which refuses a persona it did not seat. The target
+acts only while the build runs: once it has settled, answered, thrown or past its time (`WORLD_BUILD_TIMEOUT_MS`,
+60 s), every call on it is refused, a target the routes kept included. The routes facet imports the world
+module and serves `build` from its `RoutesHooks` entrypoint (`worldBuild`), and a facet with no build where the
+declaration says there is one fails the seating. Only a facet beside `scopes: "supervised"` carries the world
+module: `new-supervised` runs it in the script. Shown in
 vertical-host (`test/world-declaration.test.ts`: seating through the bridge makes the calls the module makes in
 the script, and a refusal comes back with its code), across the loader in local workerd
 (`scope-facets/routes-isolate.test.ts`), and with Todo in local workerd: its entry rendered so imports none of

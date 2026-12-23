@@ -216,7 +216,8 @@ writeFileSync(
       SUBSTRAT_VERSION_ID: '01JTESTSVPRV1SED0000000000',
       SCOPE_FACET: new TextDecoder().decode(await bundledEntry(join(out, 'probe-facet.ts'), { nodeCompat: true })),
       // Todo's routes facet, as the CLI packages it: what `routes.test` loads.
-      ROUTES_FACET: await bundleRoutesFacet(here),
+      // Rendered above with every scope supervised, which the app does not declare: the facet runs the world's build.
+      ROUTES_FACET: await bundleRoutesFacet(here, { scopes: 'supervised' }),
     },
   }),
 );

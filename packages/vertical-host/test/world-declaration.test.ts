@@ -7,6 +7,7 @@ import { permissionKey, principalId, substratError, tenantId, scopeId } from '@s
 import { seatWorldWith, ulid, type SeedWorld, type WorldPersona } from '@substrat-run/kernel';
 import { readWorldDeclaration, worldDeclarationOf } from '../src/world-declaration.js';
 import { routesWorldBuild } from '../src/routes-door.js';
+import { valueOf, type RoutesHooksHandle, type RoutesWorldTarget } from '../src/routes-wire.js';
 import { routesFacetHooks } from '../src/routes-facet.js';
 
 const PERSONAS: WorldPersona[] = [
@@ -73,6 +74,34 @@ describe('the world module as data', () => {
       throw substratError('forbidden', 'not you');
     });
     await expect(refusal).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it.each<[string, () => Promise<unknown>, RegExp | null]>([
+    ['answered', async () => ({ ok: true, value: null }), null],
+    ['threw', async () => Promise.reject(new Error('build broke')), /build broke/],
+    ['ran out of time', () => new Promise(() => undefined), /did not settle within 20 ms/],
+  ])('closes the world once the build has %s: a target the routes kept acts for nobody', async (_how, settle, failure) => {
+    let kept: RoutesWorldTarget | undefined;
+    const handle = {
+      worldBuild: async (target: RoutesWorldTarget) => {
+        kept = target;
+        // While the build runs, the world acts for a seated persona.
+        expect((await target.invoke('ada', 'app/join', { displayName: 'Ada' })).ok).toBe(true);
+        return settle();
+      },
+    } as unknown as RoutesHooksHandle;
+    const build = routesWorldBuild({ hooksFor: () => handle, target: (calls) => calls, timeoutMs: 20 })({ tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) });
+    const seating = seated({ personas: PERSONAS, build });
+    if (failure) await expect(seating).rejects.toThrow(failure);
+    else await seating;
+    await expect(kept!.invoke('ada', 'app/join', {}).then(valueOf)).rejects.toThrow(/has ended, so it acts for nobody/);
+    await expect(
+      kept!.grantShape({ to: 'ada', entity: { entityType: 'owner', entityId: 'x' }, permissions: ['app:read'], grantedBy: 'ada' }).then(valueOf),
+    ).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('fails a seating whose routes facet carries no build where the declaration says the world has one', async () => {
+    await expect(seated(declared(undefined))).rejects.toMatchObject({ code: 'precondition_failed' });
   });
 
   it('refuses code beside build, a field no persona has, and any other value or version', () => {

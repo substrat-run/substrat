@@ -114,29 +114,41 @@ function ownModule(dir: string, field: string, file: unknown): string {
   return `./${file.split('\\').join('/').replace(/\.ts$/, '.js')}`;
 }
 
+/** How `bundleRoutesFacet` reads the declaration. */
+export interface BundleRoutesFacetOptions {
+  /**
+   * The `substrat.entry.scopes` the entry is rendered with, where it is not the one package.json declares:
+   * a suite that renders an opt-in the app does not declare. Absent, package.json's is read.
+   */
+  readonly scopes?: 'supervised' | 'new-supervised';
+}
+
 /**
  * Render and bundle the routes facet of the vertical at `dir` (25d, alternative A, scope-facets.md §9):
  * its `substrat.entry.routes` module mounted over the door handle, its `substrat.entry.door`
- * module's hooks, and its `substrat.entry.world` module's `build`, which an entry holding the world as data calls, as
+ * module's hooks, and, where every scope runs as a facet (`scopes: "supervised"`), its `substrat.entry.world`
+ * module's `build`, which only that entry calls, as
  * `renderRoutesFacet` writes them. Returns the bundle's text: what a release
  * carries as the platform's `substrat-routes-facet.txt`, and a local run binds as `ROUTES_FACET`.
  *
  * The routes and door modules are bundled from the vertical, with the versions it pins, as the scope
  * facet is; the entry, which no longer imports the routes module, is not in it.
  */
-export async function bundleRoutesFacet(dirArg: string): Promise<string> {
+export async function bundleRoutesFacet(dirArg: string, options: BundleRoutesFacetOptions = {}): Promise<string> {
   const dir = resolve(dirArg);
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) throw new CannotRun(`no package.json under ${dir}`);
   const s = (
     JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-      substrat?: { name?: string; slug?: string; entry?: { routes?: unknown; door?: unknown; world?: unknown } };
+      substrat?: { name?: string; slug?: string; entry?: { routes?: unknown; door?: unknown; world?: unknown; scopes?: unknown } };
     }
   ).substrat ?? {};
   const routes = ownModule(dir, 'routes', s.entry?.routes);
   const door = s.entry?.door === undefined ? undefined : ownModule(dir, 'door', s.entry.door);
-  // The world's build: only an entry that holds the world as data (every scope in its facet) calls it here.
-  const world = s.entry?.world === undefined ? undefined : ownModule(dir, 'world', s.entry.world);
+  // The world's build, packed only where the facet runs it: an entry that holds the world as data, which is
+  // one whose every scope runs in its facet. `new-supervised` imports the world into the script and runs it there.
+  const scopes = options.scopes ?? s.entry?.scopes;
+  const world = s.entry?.world === undefined || scopes !== 'supervised' ? undefined : ownModule(dir, 'world', s.entry.world);
 
   const { emit, version } = await pinnedModelEmit(dir);
   if (typeof emit.renderRoutesFacet !== 'function') {

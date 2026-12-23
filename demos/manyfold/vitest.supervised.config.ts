@@ -138,7 +138,8 @@ writeFileSync(
       SUBSTRAT_VERSION_ID: '01JTESTSVPRV1SED0000000000',
       SCOPE_FACET: await bundleScopeFacet(here),
       // Manyfold's routes facet, as the CLI packages it: what `routes.test` loads.
-      ROUTES_FACET: await bundleRoutesFacet(here),
+      // Rendered above with every scope supervised, which the app does not declare: the facet runs the world's build.
+      ROUTES_FACET: await bundleRoutesFacet(here, { scopes: 'supervised' }),
       // Read by the suite only — the worker never looks at it.
       TEST_INSTALL_ENTITLEMENTS: JSON.stringify(pkg.substrat.entitlements?.length ? pkg.substrat.entitlements : [slug]),
     },

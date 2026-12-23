@@ -378,13 +378,20 @@ export function routesDoorHooks(deps: RoutesDoorHooksDeps): RoutesDoorHooks {
   };
 }
 
+/** What a call on a world target answers once the build it was handed for has settled. */
+const WORLD_BUILD_ENDED = 'seed world: the build this world was handed to has ended, so it acts for nobody';
+
 /**
  * The world the platform is seating, as a target the routes isolate's `build` calls back through: the
- * kernel's own builder, so a `sub` it did not seat is refused here as it is in the script.
+ * kernel's own builder, so a `sub` it did not seat is refused here as it is in the script. `open` says
+ * whether the build is still running: the routes code can keep the target, and once the build has
+ * settled every call on it is refused, so a kept target never acts as a seated persona again.
  */
-export function routesWorldCalls(builder: WorldBuilder): RoutesWorldTarget {
+export function routesWorldCalls(builder: WorldBuilder, open: () => boolean = () => true): RoutesWorldTarget {
+  const ended = () => refusal(substratError('forbidden', WORLD_BUILD_ENDED));
   return {
     invoke: async (sub, operation, input) => {
+      if (!open()) return ended();
       try {
         return { ok: true, value: await builder.as(text(sub, 'a persona')).invoke(text(operation, 'an operation'), input) };
       } catch (err) {
@@ -392,6 +399,7 @@ export function routesWorldCalls(builder: WorldBuilder): RoutesWorldTarget {
       }
     },
     grantShape: async (input) => {
+      if (!open()) return ended();
       try {
         const { to, entity, permissions, grantedBy } = input;
         if (!Array.isArray(permissions)) throw substratError('validation_failed', 'a grant names its permissions as a list');
@@ -415,7 +423,12 @@ export interface RoutesWorldBuildDeps {
   readonly hooksFor: (tenant: TenantId) => RoutesHooksHandle;
   /** The world handed to `build`, as RPC carries it: the adapter's `routesWorldTarget`, made for each build. */
   readonly target: (calls: RoutesWorldTarget) => RoutesWorldTarget;
+  /** How long a build may run before it is failed and its world closed. Default `WORLD_BUILD_TIMEOUT_MS`. */
+  readonly timeoutMs?: number;
 }
+
+/** How long the routes facet's `build` may run: a sample world's few records, made in well under it. */
+export const WORLD_BUILD_TIMEOUT_MS = 60_000;
 
 /**
  * The world module's `build`, run in the routes facet of the tenant being seated (25d A): the door's
@@ -423,15 +436,27 @@ export interface RoutesWorldBuildDeps {
  * call names, never the app's word.
  */
 export function routesWorldBuild(deps: RoutesWorldBuildDeps): (node: { tenantId: TenantId; scopeId: ScopeId }) => NonNullable<SeedWorld['build']> {
+  const timeoutMs = deps.timeoutMs ?? WORLD_BUILD_TIMEOUT_MS;
   return (node) => async (builder) => {
     const principals: Record<string, string> = {};
     for (const p of builder.personas) principals[p.sub] = builder.as(p.sub).principal;
-    valueOf(
-      await deps.hooksFor(node.tenantId).worldBuild(deps.target(routesWorldCalls(builder)), {
+    // The world acts for the seated personas only while this build runs: settled any way (an answer, a
+    // throw, the time running out), every call on it is refused, a target the routes kept included.
+    let open = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(substratError('unavailable', `seed world: the routes facet's build did not settle within ${timeoutMs} ms`)), timeoutMs);
+    });
+    try {
+      const built = deps.hooksFor(node.tenantId).worldBuild(deps.target(routesWorldCalls(builder, () => open)), {
         personas: builder.personas.map((p) => plain(p)),
         principals,
-      }),
-    );
+      });
+      valueOf(await Promise.race([built, timedOut]));
+    } finally {
+      open = false;
+      clearTimeout(timer);
+    }
   };
 }
 

@@ -15,6 +15,7 @@ import {
   PROBLEM_CONTENT_TYPE,
   problemForStatus,
   REQUEST_ID_HEADER,
+  substratError,
   toProblem,
   type EntityRef,
   type PrincipalId,
@@ -322,7 +323,12 @@ export function routesFacetHooks(impls: RoutesFacetHookImpls): RoutesHooksHandle
     cancel: (target, node, invitation) => answer(async () => (impls.cancel ? impls.cancel(over(target, node), invitation) : null)),
     worldBuild: (target, seated) =>
       answer(async () => {
-        await impls.worldBuild?.(worldBuilderOver(target, seated));
+        // Asked only where the entry's declaration says the world has a build: a facet without one is not
+        // the facet that declaration was made with, and answering success would seat a world with no records.
+        if (!impls.worldBuild) {
+          throw substratError('precondition_failed', 'seed world: the entry declares a world build, and this routes facet carries none; package the facet from the same world module');
+        }
+        await impls.worldBuild(worldBuilderOver(target, seated));
         return null;
       }),
   };
