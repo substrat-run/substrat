@@ -26,6 +26,7 @@ import {
   markupRowInput,
   type MarkupRow,
   permissionKey,
+  entityGrantRevoke,
   parseHostname,
   withLabel,
   RESERVED_LABEL_SEPARATOR,
@@ -409,6 +410,7 @@ import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfil
 import { modelUsageReads } from './model-usage-history.js';
 import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
+import { AdminArchiveReadRefused, readAdminArchive } from './directory-lake-admin-archive.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
@@ -535,6 +537,9 @@ const subjectErasureBody = z
 function refuse(c: Context, code: ErrorCode, detail: string, carried?: Readonly<Record<string, unknown>>): Response {
   return problem(c, coded(code, detail), carried);
 }
+
+/** The CLI release that asks for an accepted build by default (D-66), named when a waited-for deploy is refused. */
+const WAITED_DEPLOY_RETIRED_CLI = '0.89.0';
 
 /**
  * A refusal answered by status alone, as `about:blank`: one relayed from downstream (a
@@ -1085,6 +1090,16 @@ export interface ControlPlaneApiOptions {
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
   /**
+   * D-66: `'refuse'` retires the waited-for deploy. A client of `POST /verticals/:slug/deploy` that
+   * does not send `Prefer: respond-async` is answered 426 naming the CLI that asks by default, and
+   * nothing is built. A client that did ask and could not be accepted (no builder able to keep the
+   * source, no workspace, a snapshot over the accepted bound) is still built for, since it did what
+   * the platform asks. Absent, as today, the route builds while the caller waits. It is turned on
+   * once the `deploy-build` lines show no client that waits, and a studio whose `STUDIO_ASYNC_BUILD`
+   * is off is one.
+   */
+  waitedDeploys?: 'refuse';
+  /**
    * The actor the platform's service token resolves to. The builder hands a built release over on it,
    * and only from this actor is the name of the one who pushed it taken (`PUSHED_BY_HEADER`): a person
    * on staff, whose own name the audit rows carry, cannot write them in another's. Absent, the name is
@@ -1238,23 +1253,6 @@ export interface ControlPlaneApiOptions {
    * place (the pre-#286 behavior: scopes stay on per-version dispatch).
    */
   fetchVerticalModules?: FetchVerticalModulesFn;
-  /**
-   * #3612 (plugin-listing.md §4): whether a listed release is held to the bytes the control plane
-   * stored. The digest is taken at every push and re-taken at every upload from a version's archive
-   * script whatever this says, and each upload writes one `bundle-admission` log line with what it
-   * found, so the fleet can be read before anything is refused. `'enforce'` refuses: an upload whose
-   * bytes read back are not the version's `bundleDigest`; and, for a LISTED app, a version pushed
-   * before the digest was taken, at its admission, at a promote before anything moves, at its upload,
-   * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
-   *
-   * Owner decision 2026-12-21 (plugin-listing Q3): `'enforce'` also says what a published version's
-   * admission rests on, whoever owns the app. A release the platform built from a revision (this
-   * control plane waited on its builder, or the builder handed it over on the service token) is
-   * admitted, noted `PLATFORM_BUILD_ADMISSION_NOTE`, and may serve a listed app's prod; anything else
-   * waits for staff to approve its exact bytes, and a version with no digest is admitted by nobody.
-   * The decision makes this permanent: the switch goes once production has had it on.
-   */
-  bundleAdmission?: 'enforce';
   /**
    * D-81: whether a serve refuses a version whose stored connectors hold a secret field naming no
    * host (`sentTo`). A push has refused one since #3633; a version pushed before that is named by
@@ -2698,6 +2696,13 @@ const tenantRoleAssignmentBody = z
     roleKey: roleKeySchema,
   })
   .strict();
+
+/**
+ * A per-entity grant to take back (#4586): the person, the key and the entity. The node comes
+ * from the PATH, after the K-3 cross-check, for the reason `tenantRoleAssignmentBody` spells
+ * out; strict, so a body that tried to name a node, or anything else, is refused, not stripped.
+ */
+const entityGrantRevokeBody = entityGrantRevoke.pick({ principalId: true, permission: true, entity: true }).strict();
 
 /**
  * The schedule kill switch's body (#1666) — the module and the reason. The node comes
@@ -13910,6 +13915,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // -- the admin log's whole archive, one row (K-70) -------------------------------------------
+  // Read-only: the newest lake version of one admin row, its sealed whole copy opened with the
+  // directory's key (`directory-lake-admin-archive.ts`). The one read that answers a row before the
+  // admin log's window whole; every other read answers its projection. Staff only, by default-deny:
+  // on neither BUILDER_ROUTES nor TENANT_ROUTES. The lake read and the opening each leave an access row.
+  app.get('/directory-lake/admin-archive/:id', async (c) => {
+    try {
+      return c.json(await readAdminArchive({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery }, c.req.param('id')));
+    } catch (err) {
+      if (!(err instanceof AdminArchiveReadRefused)) throw err;
+      if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      // Too many versions, or versions with no readable order, are the lake's state, not the request's.
+      if (err.reason === 'answer-full' || err.reason === 'unordered') return refuse(c, 'conflict', err.message);
+      return refuse(c, 'validation_failed', err.message);
+    }
+  });
+
   // -- directory registry reads (K-68, owner decision 2026-12-10) -----------------------------
   // The staff team list (the summary each tenant object projects into the registry) and a hostname's
   // claim. Every list says when its rows were true (`asOf`, `consistency: 'eventual'`) and decides
@@ -14607,10 +14629,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // made under the push's shared hold (#2816), so a rollout walks this vertical or waits for it.
     await ensureScopeStoresOf(c.var.admin, c.get('actor'), 'deploy', slug, scopeStores, async () => (await ownerOf(c.var.admin, c.get('actor'), slug)) ?? null, async (renew) => {
       await renew();
-      // Owner decision 2026-12-21: no bytes pass through here, so nothing the platform built: with the
-      // switch on, the version waits for staff, whoever owns the app, and no admission of it is possible
-      // without a digest (the admit route), so it is never promoted.
-      await c.var.admin.publishVersion(c.get('actor'), options.bundleAdmission === 'enforce' ? { ...input, admissionBasis: 'upload' } : input);
+      // Owner decision 2026-12-21: no bytes pass through here, so nothing the platform built: the
+      // version waits for staff, whoever owns the app, and no admission of it is possible without a
+      // digest (the admit route), so it is never promoted.
+      await c.var.admin.publishVersion(c.get('actor'), { ...input, admissionBasis: 'upload' });
     });
     const version = await c.var.admin.getVersion(c.get('actor'), input.id, slug);
     return c.json(version, 201);
@@ -14836,11 +14858,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!of) return refuse(c, 'not_found', `unknown version ${id}`);
       await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, of.verticalSlug, id, body.review);
     }
-    // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
-    // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
-    // Owner decision 2026-12-21: an admission is of exactly the bytes the control plane stored, so a
-    // version without a digest is admitted by nobody, listed or not.
-    const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
+    // #3612, owner decision 2026-12-21: an admission is of exactly the bytes the control plane stored,
+    // so a version without a digest is admitted by nobody, listed or not. Read by id, as the admission
+    // itself is, and judged on the app the version belongs to, whatever the path names.
+    const version = await c.var.admin.getVersion(c.get('actor'), id);
     if (version && !version.bundleDigest) {
       throw substratError(
         'conflict',
@@ -14922,8 +14943,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/verticals/:slug/listing', async (c) => {
     const slug = c.req.param('slug');
     const { listed } = z.object({ listed: z.boolean() }).parse(await c.req.json());
-    // #3612: with the switch on, an app is listed only while prod runs a version admitted on its bytes.
-    if (listed && options.bundleAdmission === 'enforce') {
+    // #3612: an app is listed only while prod runs a version admitted on its bytes.
+    if (listed) {
       const prod = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === 'prod');
       const version = prod && await c.var.admin.getVersion(c.get('actor'), prod.versionId, slug);
       if (version && !version.bundleDigest) {
@@ -15391,8 +15412,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * #3612: why a LISTED app's version is not admitted on its bytes: it was pushed before the control
    * plane took a digest of them, so a staff admission of it vouches for no bytes. Null for a version
-   * that has a digest, for an app that is not listed (its owner admits it, D-36), and unless the
-   * switch is on. Needs no bytes, so a promote judges it before anything moves.
+   * that has a digest, and for an app that is not listed (an already-admitted private version without a
+   * digest still serves). Needs no bytes, so a promote judges it before anything moves.
    */
   const undigestedListedRefusal = async (
     admin: HostAdmin,
@@ -15400,7 +15421,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
   ): Promise<Error | null> => {
-    if (options.bundleAdmission !== 'enforce' || version.bundleDigest) return null;
+    if (version.bundleDigest) return null;
     if ((await verticalOf(admin, actor, slug))?.listed !== true) return null;
     return substratError(
       'conflict',
@@ -15413,8 +15434,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * #3612: judge the bytes an upload read back from `version`'s archive script against the digest the
    * control plane took at its push, before they are uploaded anywhere. Every upload writes one
-   * `bundle-admission` line saying what it found, switch or no switch. Bytes that are not the stored
-   * ones are recorded as an operational failure, and refused when the switch is on; so is a listed
+   * `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
+   * an operational failure and refused; so is a listed
    * app's version pushed before the digest (`undigestedListedRefusal`).
    */
   const judgeUploadBytes = async (
@@ -15426,17 +15447,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     upload: 'serve' | 'environment' | 'rewrap',
   ): Promise<void> => {
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
-    const enforced = options.bundleAdmission === 'enforce';
-    console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced }));
+    console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced: true }));
     if (outcome.kind === 'mismatched') {
       const message =
         `the module bytes read back from version ${version.id}'s archive script are not the ones the control plane ` +
         `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
-      if (enforced) {
-        throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
-      }
-      return;
+      throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
     }
     if (outcome.kind === 'undigested') {
       const refusal = await undigestedListedRefusal(admin, actor, slug, version);
@@ -17530,12 +17547,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           migrationDigest: manifest.digests.migration,
           deploymentRef,
           bundleDigest,
-          // Owner decision 2026-12-21 (#3612, Q3): with the switch on, a release the platform built from a
-          // revision is admitted on publish, listed or not, and any other waits for staff to approve these
-          // exact bytes, whoever owns the app. Off, the rule before it (a private app self-admits).
-          ...(options.bundleAdmission === 'enforce'
-            ? { admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const }
-            : {}),
+          // Owner decision 2026-12-21 (#3612, Q3): a release the platform built from a revision is admitted
+          // on publish, listed or not, and any other waits for staff to approve these exact bytes, whoever
+          // owns the app.
+          admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const,
           ...(origin ? { origin } : {}),
           // Retained for the serving upload (#286): the archive script keeps the module
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
@@ -17630,7 +17645,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
-      const logDeployBuild = (build: 'accepted' | 'waited', vertical: string, tenantId: string | null) =>
+      const logDeployBuild = (build: 'accepted' | 'waited' | 'refused', vertical: string, tenantId: string | null) =>
         console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
@@ -17719,6 +17734,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
+        // A refused push is its own outcome: the `waited` lines are what the retirement is counted on,
+        // and a push that was not built for did not wait.
+        if (options.waitedDeploys === 'refuse' && !asked) {
+          logDeployBuild('refused', sourceSlug, sourceTenant);
+          return refuseStatus(c, 426, `this push asked to wait on the platform's build, which is no longer served. Send \`Prefer: respond-async\` (a direct HTTP client), or use the CLI at ${WAITED_DEPLOY_RETIRED_CLI} or later (npm i -g @substrat-run/cli@latest) with SUBSTRAT_ASYNC_BUILD unset or not 0; in the studio, an administrator turns STUDIO_ASYNC_BUILD on`);
+        }
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))
@@ -20900,6 +20921,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.body(null, 204);
   });
 
+  // -- per-entity grants: the revoke (#4586) ----------------------------------
+  //
+  // Staff take back one permission one person holds on one record — the share an app made with
+  // `ctx.grant` (or staff made with `grant`), during an incident or a support case, without the
+  // app offering an operation for it. A K-21 tombstone: the row stays as evidence, a later grant
+  // revives it, and a declared shape's top-up does not hand the key back. Idempotent: a repeat,
+  // or a grant never made, answers `changed: false`. Audited intent-then-outcome as
+  // `revokeEntityGrant`. Only the revoke: a grant door is a separate decision (#4586).
+  // On the shared control plane an app's scope is revoked in the app's own deployment (the host's
+  // `entityGrantDelegation`); an app it cannot reach, or one pushed before that route, answers 503
+  // `unavailable` with nothing revoked.
+  //
+  // **Staff and the platform service token ONLY**, as the schedule switch below: builders are
+  // refused by BUILDER_ROUTES (default-deny), and a tenant-scoped credential (#977), which
+  // would pass this path's `/tenants/<pin>` confinement, is refused by `confinedTenant`.
+  // The node comes from the PATH, and the scope is checked to be the tenant's before
+  // anything is reached (K-3): the scope's tuple store has no tenant cross-check below.
+  app.delete('/tenants/:tenantId/scopes/:scopeId/entity-grants', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) {
+      return refuse(c, 'forbidden', 'forbidden: taking back a per-entity grant is staff-only');
+    }
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const body = entityGrantRevokeBody.parse(await c.req.json());
+    const actor = c.get('actor');
+    if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) {
+      return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    }
+    return c.json(await c.var.admin.revokeEntityGrant(actor, { ...body, node: { tenantId, scopeId } }));
+  });
+
   // -- the schedule kill switch (#1666) --------------------------------------
   //
   // One module's scheduled work on ONE scope, off and back on — `revokeFromSystem` and
@@ -21392,7 +21444,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    const judged = await judgeContractBindings(c, scope, () => body);
+    // What the body does not choose is what the scope's contract bindings already hold (`choiceHeld`, as
+    // the backfill reads it), so binding again keeps the held install rather than asking for a choice
+    // (#4401). Only a row that already carries the contract chooses for it: a plain pick for calls, or a
+    // row made for another contract, was never a person's choice for this one, so a use a later version
+    // added is still asked for.
+    const judged = await judgeContractBindings(c, scope, (plan, rows) => {
+      const carrying = rows.filter((b) => (b.contracts?.length ?? 0) > 0);
+      const held = choiceHeld(plan, carrying);
+      const heldUses = Object.entries(held.uses ?? {}).filter(([contract, to]) =>
+        carrying.some((b) => b.targetScopeId === to && b.contracts!.includes(contract)));
+      const host = body.host ?? held.host;
+      const uses = body.uses || heldUses.length > 0 ? { ...Object.fromEntries(heldUses), ...body.uses } : undefined;
+      return { ...body, ...(host !== undefined ? { host } : {}), ...(uses ? { uses } : {}) };
+    });
     const hosts = async () => (body.hostUses?.length ? await bindHostUses(c, scope, body.hostUses) : {});
     if ('noUses' in judged) return c.json({ outcome: 'no-uses', bindings: [], ...(await hosts()) } satisfies ContractBindingAnswer);
     if ('refused' in judged) return refuse(c, 'conflict', judged.refused);

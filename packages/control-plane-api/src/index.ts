@@ -727,6 +727,7 @@ export {
 export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.js';
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export { adminArchiveLakeOf } from './directory-lake-census.js';
+export { AdminArchiveReadRefused, readAdminArchive, type AdminArchiveReadResult, type AdminArchiveReadStatus } from './directory-lake-admin-archive.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,

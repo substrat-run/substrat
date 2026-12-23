@@ -340,7 +340,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect((await send('DELETE', path.replace(tenant, second))).status).toBe(404);
     });
 
-    // The first read decides the archive, the second whether there is anything left to wipe.
+    // The first read decides the archive, and is read strictly (#4401): one that fails refuses the delete
+    // before the record goes, so nothing is removed and the app keeps serving until a delete can read it.
     it.each([
       ['every read of its status fails', Infinity],
       ['only the read before the archive fails, so it is never archived', 1],
@@ -351,11 +352,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       const path = `/api/teams/${tenant}/apps/${(await byScope(tenant, id))!.id}`;
       failStatusReads = fails;
       const first = await send('DELETE', path);
-      expect([first.status, await first.json()]).toEqual([
-        200,
-        { removed: true, dataKept: `Deleting the data did not finish. Contact Substrat support to finish it, and quote this app id: ${id}` },
-      ]);
-      expect((await host.admin.getScopeRecord(staff, tenant, id))!.status).toBe('active');
+      expect(first.status).toBe(503);
+      expect([await byScope(tenant, id) !== undefined, (await host.admin.getScopeRecord(staff, tenant, id))!.status]).toEqual([true, 'active']);
 
       // Read again, the second delete archives it and reaches the wipe, which this plane refuses.
       failStatusReads = 0;

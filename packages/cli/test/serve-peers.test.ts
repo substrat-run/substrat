@@ -12,6 +12,7 @@ import {
   tenantId,
   undeclaredCallMessage,
 } from '@substrat-run/contracts';
+import type { AnsweredPeerCall } from '../src/peer-recorder.js';
 import { localPeerRouter, type LocalVertical } from '../src/serve-peers.js';
 
 /**
@@ -30,12 +31,18 @@ interface Sent {
   body: Record<string, unknown>;
 }
 
-function world(door: (sent: Sent) => Promise<Response> | Response, verticals: LocalVertical[] = [NOTES, TODO], holdToQueries?: boolean) {
+function world(
+  door: (sent: Sent) => Promise<Response> | Response,
+  verticals: LocalVertical[] = [NOTES, TODO],
+  holdToQueries?: boolean,
+  record?: (answered: AnsweredPeerCall) => void,
+) {
   const sent: Sent[] = [];
   const router = localPeerRouter(verticals, {
     node,
     log: () => {},
     ...(holdToQueries === undefined ? {} : { holdToQueries }),
+    ...(record === undefined ? {} : { record }),
     fetch: (async (input: string, init?: RequestInit) => {
       const one = { url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? '{}')) };
       sent.push(one);
@@ -110,6 +117,24 @@ describe('localPeerRouter', () => {
     expect(gone.status).toBe(503);
   });
 
+  it('hands the recorder each call a target answered made as the app, never a refused one or one made for a person (D-83)', async () => {
+    const recorded: AnsweredPeerCall[] = [];
+    const { call } = world(
+      ({ body }) => (body.operation === 'todo/add-item' ? Response.json({ error: 'refused' }, { status: 403 }) : Response.json({ result: { items: [] } })),
+      [NOTES, TODO],
+      undefined,
+      (a) => recorded.push(a),
+    );
+    await call('notes', { vertical: 'todo', operation: 'todo/list', input: { listId: 'l1' } });
+    await call('notes', { vertical: 'todo', operation: 'todo/list' });
+    await call('notes', { vertical: 'todo', operation: 'todo/add-item', input: { title: 'x' } });
+    await call('notes', { vertical: 'todo', operation: 'todo/list', onBehalf: { token: 't' } });
+    expect(recorded).toEqual([
+      { caller: 'notes', target: 'todo', operation: 'todo/list', input: { listId: 'l1' }, result: { items: [] } },
+      { caller: 'notes', target: 'todo', operation: 'todo/list', result: { items: [] } },
+    ]);
+  });
+
   it('holds a call made as the app to queries when the run says so, and never one made for a person (D-90)', async () => {
     const marks = async (hold: boolean | undefined) => {
       const w = world(() => Response.json({ result: null }), [NOTES, TODO], hold);
@@ -119,6 +144,23 @@ describe('localPeerRouter', () => {
     };
     expect({ on: await marks(true), off: await marks(false), unset: await marks(undefined) })
       .toEqual({ on: ['query', null], off: [null, null], unset: [null, null] });
+  });
+
+  it('never records a person question (D-96): what the person may read stays out of the recording (D-83)', async () => {
+    const recorded: AnsweredPeerCall[] = [];
+    // Todo calls Notes for a person; Notes' door, while it serves that call, asks Todo about the person as itself.
+    const w = world(async (sent) => {
+      if (!sent.url.startsWith('http://notes.local')) return Response.json({ result: { name: 'Ann' } });
+      await w.call('notes', { vertical: 'todo', operation: 'identity.person@1/resolve', scopeId: node.scopeId }, { [TRACEPARENT_HEADER]: sent.headers.get(TRACEPARENT_HEADER)! });
+      return Response.json({ result: null });
+    }, [NOTES, { ...TODO, calls: ['notes'] }], undefined, (a) => recorded.push(a));
+    await w.call('todo', { vertical: 'notes', operation: 'notes/add', onBehalf: { token: 't' } });
+    expect(w.sent.find((x) => x.url.startsWith('http://todo.local'))?.body['asks']).toBe('person');
+    // The same call outside any call made for a person is no person question, and is recorded.
+    await w.call('notes', { vertical: 'todo', operation: 'identity.person@1/resolve', scopeId: node.scopeId });
+    expect(recorded).toEqual([
+      { caller: 'notes', target: 'todo', operation: 'identity.person@1/resolve', result: { name: 'Ann' } },
+    ]);
   });
 
   it('an app serving a call made for a person asks the calling app about them, naming its scope, as a person question (D-96)', async () => {

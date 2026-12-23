@@ -1301,6 +1301,15 @@ export function peerBindingName(input: {
   return names.includes(app) ? app : (names[0] ?? app);
 }
 
+/**
+ * Whether a caller in `status` may write its peer binding (`setPeerBinding`). An active caller may make,
+ * move, change or clear one. A suspended caller may only clear (#4401): a team delete takes down apps
+ * that may be suspended and bound to each other, and what it releases must not stay bound. Nothing else
+ * may write one, so a suspended app never gains a binding it did not hold.
+ */
+export const peerBindingCallerMay = (status: string, targetScopeId: string | null): boolean =>
+  status === 'active' || (status === 'suspended' && targetScopeId === null);
+
 /** What a write that only changes a row it read (`setPeerBinding`'s `expectHeld`) is refused with when the row went. */
 export const peerBindingGoneMessage = 'this app holds no live binding to that install any more';
 

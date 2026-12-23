@@ -35,6 +35,7 @@ import type { InstallReview } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
 import { retireScope } from '../lib/retire';
+import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
   boundAcknowledgement,
@@ -277,11 +278,11 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string) {
     setBusy(key);
     try {
-      await fn();
+      // Read again after a refusal too: a write can fail after a step that landed (a retire's archive).
+      const outcome = await afterWrite(fn, () => loadDetail(vertical.slug));
       onChanged();
-      toastAfter(await loadDetail(vertical.slug), title, detail);
-    } catch (e) {
-      onToast('Refused', (e as Error).message, 'danger');
+      if (outcome.ok) toastAfter(outcome.stale, title, detail);
+      else onToast('Refused', (outcome.error as Error).message, 'danger');
     } finally {
       setBusy(null);
     }

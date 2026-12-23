@@ -6,6 +6,11 @@ import { DIRECTORY_LAKE_DATASET_NAMES, ulid, type DirectoryLakeRow, type ScopeHo
 export interface DirectoryLakeFixture {
   host: ScopeHost;
   cleanup(): Promise<void>;
+  /**
+   * Make the host's `SecretBox` refuse (or again accept) every unwrap, as a box without the directory's
+   * key does, so an opening of the admin archive throws. Without it the suite skips that case.
+   */
+  breakBox?(broken: boolean): void;
 }
 
 const newTenant = async (host: ScopeHost, staff: PlatformActorId): Promise<TenantId> => {
@@ -62,6 +67,29 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect((await queued(host, staff)).filter((r) => r.tenantId === after)).toEqual([]);
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);
+        await cleanup();
+      }
+    });
+
+    it('records every opening of the admin archive, also one that opens nothing and one that throws', async () => {
+      const { host, cleanup, breakBox } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      try {
+        const owner = `tenant:${await newTenant(host, staff)}`;
+        const [sealed] = await host.admin.sealAdminArchive!(staff, [{ owner, plaintext: '{"id":"x"}' }]);
+        const cell = { owner, keyId: sealed!.keyId, ciphertext: sealed!.ciphertext };
+        expect(await host.admin.openAdminArchive!(staff, [cell])).toEqual(['{"id":"x"}']);
+        expect(await host.admin.openAdminArchive!(staff, [{ ...cell, owner: 'platform' }])).toEqual([null]);
+        const counts = [1, 0];
+        if (breakBox) {
+          breakBox(true);
+          await expect(host.admin.openAdminArchive!(staff, [cell])).rejects.toThrow();
+          breakBox(false);
+          counts.push(0);
+        }
+        const rows = await host.admin.accessLog(staff, { actor: staff, method: 'openAdminArchive' });
+        expect(rows.map((r) => r.resultCount)).toEqual(counts);
+      } finally {
         await cleanup();
       }
     });

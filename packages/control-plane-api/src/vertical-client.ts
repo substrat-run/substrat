@@ -124,6 +124,9 @@ import {
   capabilityPage,
   capabilityRevokeAnswer,
   capabilityRevokeRequest,
+  entityGrantRevokeAnswer,
+  entityGrantRevokeRequest,
+  type EntityGrantRevokeRequest,
   type CapabilityFilter,
   type CapabilityPage,
   type CapabilityRecord,
@@ -1225,6 +1228,42 @@ export class VerticalClient {
       ),
     );
     return answer.before;
+  }
+
+  /**
+   * Staff's revoke of one per-entity grant (#4586), in the deployment serving the scope: whether a
+   * live grant was tombstoned. The capability revoke's skew rule: a **404** is the deployment's own
+   * proof that it predates the route, and only that becomes the 501 asking for a new push, with
+   * nothing revoked. Anything else (unreachable, a refusal, an unreadable or wrong-shaped 200) may
+   * have landed, so it says to check before retrying. A revoke is idempotent, so a retry is safe.
+   */
+  async revokeEntityGrant(input: EntityGrantRevokeRequest): Promise<{ changed: boolean }> {
+    const verb = 'entity-grant-revoke';
+    const lost =
+      `the grant of '${input.permission}' on ${input.entity.entityType}:${input.entity.entityId} may or may not be revoked. ` +
+      'Retry: a revoke is idempotent.';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const rule = {
+      legacy501: false,
+      lost,
+      predates:
+        `the app serving scope ${input.scopeId} predates the staff revoke of a per-entity grant (#4586) — ` +
+        'push the app again, then retry. Nothing was revoked.',
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
+    };
+    // Parsed before anything is sent: a malformed request is the caller's error, never a far-end one.
+    const body = JSON.stringify(entityGrantRevokeRequest.parse(input));
+    // Audited intent-then-outcome, so held to the deadline the settle waits out.
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
+      this.parsedAnswer(verb, rule, entityGrantRevokeAnswer, () =>
+        this.options.fetch(`${base}/internal/entity-grants/revoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body,
+          signal,
+        }),
+      ),
+    );
   }
 
   /**
