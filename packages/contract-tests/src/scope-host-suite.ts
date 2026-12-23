@@ -14219,6 +14219,9 @@ export function scopeHostContractSuite(
         order: 'asc',
       });
       expect(oldest.map((h) => h.id)).toEqual([...newest.map((h) => h.id)].reverse());
+
+      // The unparsed read is the same timeline, whole and in the same order.
+      expect(await host.admin.listStoredChannelHistory(staff, 'tenant-a/crm')).toEqual(newest);
     });
 
     it('pages listRoles across the tenant boundary with the composite cursor', async () => {

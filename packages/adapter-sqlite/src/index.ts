@@ -14045,6 +14045,21 @@ export class SqliteScopeHost implements ScopeHost {
           }),
         );
       },
+      listStoredChannelHistory: async (actor, verticalSlug: string) => {
+        const rows = this.directory
+          .prepare('SELECT * FROM vertical_channel_history WHERE vertical_slug = ? ORDER BY id DESC')
+          .all(verticalSlug) as ChannelHistoryRow[];
+        this.recordAccess(actor, 'listChannelHistory', {}, { verticalSlug }, rows.length);
+        return rows.map((r) => ({
+          id: r.id,
+          verticalSlug: r.vertical_slug,
+          channel: r.channel,
+          versionId: r.version_id,
+          fromVersionId: r.from_version_id,
+          actor: r.actor,
+          at: r.at,
+        }));
+      },
       bindingImpact: async (actor, tenantId, scopeId, versionId: string, opts): Promise<ExportBreak[]> => {
         const { v, scope } = await bindTarget(tenantId, scopeId, versionId);
         // #2178: a move no acknowledgement passes is refused here too, so a caller asking first
