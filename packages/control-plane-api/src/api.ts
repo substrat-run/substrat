@@ -21411,7 +21411,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    const judged = await judgeContractBindings(c, scope, () => body);
+    // What the body does not choose is what the scope's contract bindings already hold (`choiceHeld`, as
+    // the backfill reads it), so binding again keeps the held install rather than asking for a choice
+    // (#4401). Only a row that already carries the contract chooses for it: a plain pick for calls, or a
+    // row made for another contract, was never a person's choice for this one, so a use a later version
+    // added is still asked for.
+    const judged = await judgeContractBindings(c, scope, (plan, rows) => {
+      const carrying = rows.filter((b) => (b.contracts?.length ?? 0) > 0);
+      const held = choiceHeld(plan, carrying);
+      const heldUses = Object.entries(held.uses ?? {}).filter(([contract, to]) =>
+        carrying.some((b) => b.targetScopeId === to && b.contracts!.includes(contract)));
+      const host = body.host ?? held.host;
+      const uses = body.uses || heldUses.length > 0 ? { ...Object.fromEntries(heldUses), ...body.uses } : undefined;
+      return { ...body, ...(host !== undefined ? { host } : {}), ...(uses ? { uses } : {}) };
+    });
     const hosts = async () => (body.hostUses?.length ? await bindHostUses(c, scope, body.hostUses) : {});
     if ('noUses' in judged) return c.json({ outcome: 'no-uses', bindings: [], ...(await hosts()) } satisfies ContractBindingAnswer);
     if ('refused' in judged) return refuse(c, 'conflict', judged.refused);
