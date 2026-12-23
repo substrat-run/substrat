@@ -188,6 +188,12 @@ export interface EntryConfig {
    * hooks from it as before.
    */
   readonly doorDeclaration?: unknown;
+  /**
+   * The world module's `WORLD` as data (25d A, scope-facets.md §9), made by `worldDeclarationOf` with the
+   * vertical-host the vertical pins: the cast, and whether it has a `build`. Given exactly with
+   * `declarations` and `world`: the entry then imports no world module, and the routes facet runs `build`.
+   */
+  readonly worldDeclaration?: unknown;
 }
 
 /** What a supervised entry needs beyond the object form (#3466). */
@@ -270,8 +276,9 @@ const RESERVED = new Set([
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
   'registerRoutesDoor', 'routesFacetHooksFrom', 'routesScopeTarget', 'RoutesDoorCalls', 'pinnedNodeFor',
   'routesDoorHooks', 'routesFacetDispatch', 'bridgedDoorOptions', 'RoutesFacetEnv', 'RoutesFacetRoutes',
-  'routedNodeFor', 'RoutesEnv', 'RoutesLiveDoor', 'RoutesDoorHandle', 'ROUTES_HOOKS', 'LOCAL_ROUTES',
-  'dispatchRoutes', 'declaredApp', 'DECLARED_APP',
+  'routedNodeFor', 'RoutesEnv', 'RoutesLiveDoor', 'RoutesDoorHandle', 'ROUTES_HOOKS', 'LOCAL_ROUTES', 'WORLD_BUILD',
+  'dispatchRoutes', 'declaredApp', 'DECLARED_APP', 'readWorldDeclaration', 'routesWorldBuild', 'routesWorldTarget',
+  'RoutesHooksHandle',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -357,13 +364,21 @@ export function renderEntry(config: EntryConfig): string {
     if (config.operationSurface !== undefined) fail('operationSurface: only an entry that holds its modules as data (declarations) holds its operations so');
     if (config.operations.length === 0) fail('operations: name at least one export of declared operations');
   }
-  // 25d A (§9): and its door module's options, so the script imports none of the app's modules but the world.
+  // 25d A (§9): and its door module's options, so the script imports none of the app's modules but the world (below).
   if (declared && config.door !== undefined && config.doorDeclaration === undefined) {
     fail('doorDeclaration: every scope and the routes run in their facets, so the entry holds the door module\'s options as data (doorDeclarationOf); pass them');
   }
   if (config.doorDeclaration !== undefined && !(declared && config.door !== undefined)) {
     fail('doorDeclaration: only an entry that holds its modules as data (declarations) and names a door module holds its options so');
   }
+  // 25d A (§9): and its world as data, the last of the app's modules: the routes facet runs its build.
+  if (declared && config.world !== undefined && config.worldDeclaration === undefined) {
+    fail('worldDeclaration: every scope and the routes run in their facets, so the entry holds the world as data (worldDeclarationOf); pass it');
+  }
+  if (config.worldDeclaration !== undefined && !(declared && config.world !== undefined)) {
+    fail('worldDeclaration: only an entry that holds its modules as data (declarations) and names a world module holds it so');
+  }
+  const declaredWorld = declared && config.world !== undefined;
   // `configureHost` is the app's code, run on every host the script builds, beside every binding it holds.
   if (declared && config.host !== undefined) {
     fail('host: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and configureHost is code; declare what it configures instead');
@@ -432,6 +447,7 @@ export function renderEntry(config: EntryConfig): string {
     line('  registerRoutesDoor,');
     line('  routesFacetHooksFrom,');
     line('  routesScopeTarget,');
+    if (declaredWorld) line('  routesWorldTarget,');
   }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
@@ -445,6 +461,7 @@ export function renderEntry(config: EntryConfig): string {
   line('  problemResponse,');
   if (declared && config.door !== undefined) line('  readDoorDeclaration,');
   if (declared) line('  readOperationSurface,');
+  if (declaredWorld) line('  readWorldDeclaration,');
   line('  readRoutedNode,');
   line('  refuse,');
   line('  refuseStatus,');
@@ -460,10 +477,10 @@ export function renderEntry(config: EntryConfig): string {
   }
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
-  if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
+  if (config.world !== undefined && !declaredWorld) line(`import { WORLD } from ${lit(config.world)};`);
   if (routesFacet) {
     line(
-      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch${config.door !== undefined ? ', type RoutesHooksHandle' : ''} } from '@substrat-run/vertical-host/routes-door';`,
+      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch${declaredWorld ? ', routesWorldBuild' : ''}${config.door !== undefined || declaredWorld ? ', type RoutesHooksHandle' : ''} } from '@substrat-run/vertical-host/routes-door';`,
     );
     line("import type { RoutesFacetEnv, RoutesFacetRoutes } from '@substrat-run/vertical-host/routes-facet';");
   } else if (config.routes !== undefined) {
@@ -722,6 +739,21 @@ export function renderEntry(config: EntryConfig): string {
       line('});');
       line();
     }
+    if (declaredWorld) {
+      line('/**');
+      line(` * The world as data (25d A), read from ${config.world!.replace(/\.js$/, '')} by the vertical-host it pins (\`worldDeclarationOf\`):`);
+      line(' * the cast this script seats, and whether the module has a `build`, which the routes facet runs over the');
+      line(' * world the platform is seating (`routesWorldBuild`). This script imports none of the module.');
+      line(' */');
+      line(`const WORLD = readWorldDeclaration(${JSON.stringify(config.worldDeclaration, null, 2)});`);
+      line();
+      line('/** The world\'s `build`, run in the routes facet of the tenant being seated. */');
+      line('const WORLD_BUILD = routesWorldBuild({');
+      line('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,');
+      line('  target: routesWorldTarget,');
+      line('});');
+      line();
+    }
   }
   line('const door = workerDoor<Env>({');
   // Beneath what the entry writes, so the module adds options and replaces none.
@@ -733,7 +765,10 @@ export function renderEntry(config: EntryConfig): string {
   line('  hostFor,');
   line(`  envSpec: ${config.envSpec ? 'envSpec' : '[]'},`);
   if (config.join !== undefined) line(`  join: (scope, who) => scope.invoke(${lit(config.join)}, { displayName: who.display }),`);
-  if (config.world !== undefined) line('  world: WORLD,');
+  if (declaredWorld) {
+    line('  world: { personas: WORLD.personas },');
+    line('  ...(WORLD.build ? { worldBuild: WORLD_BUILD } : {}),');
+  } else if (config.world !== undefined) line('  world: WORLD,');
   if (config.attachments) line('  attachments: true,');
   if (config.services !== undefined) line(`  services: { roles: SERVICE_ROLES, record: ${lit(config.services)} },`);
   if (people !== undefined) {
@@ -919,6 +954,11 @@ export interface RoutesFacetConfig {
   readonly routes: string;
   /** The door module (`substrat.entry.door`), exporting `DOOR`, whose hooks the facet serves. */
   readonly door?: string;
+  /**
+   * The world module (`substrat.entry.world`), exporting `WORLD`, whose `build` the facet runs for an entry
+   * that holds the world as data (`worldDeclaration`).
+   */
+  readonly world?: string;
 }
 
 /**
@@ -933,13 +973,20 @@ export interface RoutesFacetConfig {
 export function renderRoutesFacet(config: RoutesFacetConfig): string {
   specifier('routes', config.routes);
   if (config.door !== undefined) specifier('door', config.door);
+  if (config.world !== undefined) specifier('world', config.world);
   const door = config.door !== undefined;
+  const world = config.world !== undefined;
+  const hooks = [
+    ...(door ? ['me: DOOR.me', 'admits: DOOR.inviteLinks?.admits', 'onClaimed: DOOR.ownerClaim?.onClaimed', 'send: DOOR.invites?.send', 'cancel: DOOR.invites?.cancel'] : []),
+    ...(world ? ['worldBuild: WORLD.build'] : []),
+  ];
   return [
     `// ${config.name}'s routes facet (25d A): derived at bundle time by renderRoutesFacet, never checked in.`,
     "import { defineRoutesHooks, liveReadsThrough, type RoutesLiveHandle } from '@substrat-run/adapter-cloudflare/routes-facet';",
     "import { routesFacetApp, routesFacetHooks, type RoutesFacetEnv } from '@substrat-run/vertical-host/routes-facet';",
     `import { mountRoutes } from ${lit(config.routes)};`,
     ...(door ? [`import { DOOR } from ${lit(config.door!)};`] : []),
+    ...(world ? [`import { WORLD } from ${lit(config.world!)};`] : []),
     '',
     '/** The facet\'s env: the platform\'s two handles, and nothing else. */',
     'interface RoutesEnv extends RoutesFacetEnv {',
@@ -951,11 +998,13 @@ export function renderRoutesFacet(config: RoutesFacetConfig): string {
     '',
     'export default { fetch: (request: Request, env: RoutesEnv, ctx: ExecutionContext) => app.fetch(request, env, ctx) };',
     '',
-    door
-      ? '/** The door module\'s hooks, which the platform\'s door calls with the scope it opened for the caller. */'
-      : '/** The door hooks: this app names none, so each answers as the door does without one. */',
-    door
-      ? 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({ me: DOOR.me, admits: DOOR.inviteLinks?.admits, onClaimed: DOOR.ownerClaim?.onClaimed, send: DOOR.invites?.send, cancel: DOOR.invites?.cancel } as never));'
+    world
+      ? `/** ${door ? 'The door module\'s hooks and the' : 'The'} world's build, which the platform calls with the scope or the world it opened. */`
+      : door
+        ? '/** The door module\'s hooks, which the platform\'s door calls with the scope it opened for the caller. */'
+        : '/** The door hooks: this app names none, so each answers as the door does without one. */',
+    hooks.length > 0
+      ? `export const RoutesHooks = defineRoutesHooks(routesFacetHooks({ ${hooks.join(', ')} } as never));`
       : 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({}));',
     '',
   ].join('\n');

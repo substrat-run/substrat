@@ -198,6 +198,18 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     });
   });
 
+  it("runs the world's build in the loaded isolate, which calls back through the world the platform handed it", async () => {
+    const t = tenantId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/world`, { headers: { [ASSERTED_TENANT_HEADER]: t } });
+    expect(await response.json()).toEqual({
+      answer: { ok: true, value: { ok: true, value: { tenant: t, sub: 'ada' } } },
+      called: [
+        { sub: 'ada', operation: 'fixture/join', input: { seated: 1 } },
+        { to: 'ada', entity: { entityType: 'owner', entityId: 'x' }, permissions: ['fixture:read'], grantedBy: 'ada' },
+      ],
+    });
+  });
+
   it('gives the loaded routes no network and no binding but the handles', async () => {
     const t = tenantId.parse(ulid());
     const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/reach`, { headers: { [ASSERTED_TENANT_HEADER]: t } });

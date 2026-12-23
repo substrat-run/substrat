@@ -18,7 +18,7 @@
  */
 import { Hono, type Context, type ExecutionContext, type MiddlewareHandler } from 'hono';
 import { principalId, REQUEST_ID_HEADER, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import type { InvokeOptions, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
+import type { InvokeOptions, ScopeStub, ScopeStubOptions, SeedWorld, WorldBuilder } from '@substrat-run/kernel';
 import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
 import { requestIdOf } from './invocation-log.js';
@@ -41,6 +41,7 @@ import {
   type RoutesHookNode,
   type RoutesHooksHandle,
   type RoutesScopeTarget,
+  type RoutesWorldTarget,
   type RoutesInvokeOptions,
   type RoutesNotes,
   type RoutesRequest,
@@ -374,6 +375,63 @@ export function routesDoorHooks(deps: RoutesDoorHooksDeps): RoutesDoorHooks {
       const { hooks, target } = at(scope);
       return valueOf(await hooks.cancel(target, nodeOf(scope), plain(invitation)));
     },
+  };
+}
+
+/**
+ * The world the platform is seating, as a target the routes isolate's `build` calls back through: the
+ * kernel's own builder, so a `sub` it did not seat is refused here as it is in the script.
+ */
+export function routesWorldCalls(builder: WorldBuilder): RoutesWorldTarget {
+  return {
+    invoke: async (sub, operation, input) => {
+      try {
+        return { ok: true, value: await builder.as(text(sub, 'a persona')).invoke(text(operation, 'an operation'), input) };
+      } catch (err) {
+        return refusal(err);
+      }
+    },
+    grantShape: async (input) => {
+      try {
+        const { to, entity, permissions, grantedBy } = input;
+        if (!Array.isArray(permissions)) throw substratError('validation_failed', 'a grant names its permissions as a list');
+        await builder.grantShape({
+          to: text(to, 'a persona'),
+          grantedBy: text(grantedBy, 'a persona'),
+          entity: { entityType: text(entity?.entityType, 'an entity type'), entityId: text(entity?.entityId, 'an entity id') },
+          permissions: permissions.map((p) => text(p, 'a permission')) as never,
+        });
+        return { ok: true, value: null };
+      } catch (err) {
+        return refusal(err);
+      }
+    },
+  };
+}
+
+/** What the world's bridge needs from the entry: the hooks' way in, and the RPC target the world travels as. */
+export interface RoutesWorldBuildDeps {
+  /** The routes facet's `RoutesHooks` entrypoint for a tenant, as `routesDoorHooks` takes it. */
+  readonly hooksFor: (tenant: TenantId) => RoutesHooksHandle;
+  /** The world handed to `build`, as RPC carries it: the adapter's `routesWorldTarget`, made for each build. */
+  readonly target: (calls: RoutesWorldTarget) => RoutesWorldTarget;
+}
+
+/**
+ * The world module's `build`, run in the routes facet of the tenant being seated (25d A): the door's
+ * `worldBuild`, for an entry that holds the world as data. The tenant is the node the platform's seeding
+ * call names, never the app's word.
+ */
+export function routesWorldBuild(deps: RoutesWorldBuildDeps): (node: { tenantId: TenantId; scopeId: ScopeId }) => NonNullable<SeedWorld['build']> {
+  return (node) => async (builder) => {
+    const principals: Record<string, string> = {};
+    for (const p of builder.personas) principals[p.sub] = builder.as(p.sub).principal;
+    valueOf(
+      await deps.hooksFor(node.tenantId).worldBuild(deps.target(routesWorldCalls(builder)), {
+        personas: builder.personas.map((p) => plain(p)),
+        principals,
+      }),
+    );
   };
 }
 

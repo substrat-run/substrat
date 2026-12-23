@@ -21,7 +21,7 @@ import {
   type Problem,
   type ScopeId,
 } from '@substrat-run/contracts';
-import type { InvokeOptions, LiveReadSurface, ScopeAttachments, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
+import type { InvokeOptions, LiveReadSurface, ScopeAttachments, ScopeStub, ScopeStubOptions, SeedWorld, WorldBuilder, WorldPersona } from '@substrat-run/kernel';
 import { kickFlags } from './kick-flags.js';
 import {
   ROUTES_ATTACHMENT_VERBS,
@@ -43,6 +43,8 @@ import {
   type RoutesNode,
   type RoutesRequest,
   type RoutesScopeTarget,
+  type RoutesWorldSeated,
+  type RoutesWorldTarget,
 } from './routes-wire.js';
 import type { DoorInviteDesk, DoorStoreCall } from './worker-door.js';
 
@@ -55,6 +57,8 @@ export {
   type RoutesHooksHandle,
   type RoutesNode,
   type RoutesScopeTarget,
+  type RoutesWorldSeated,
+  type RoutesWorldTarget,
 } from './routes-wire.js';
 
 /** A routes facet's env: the handles, and nothing else. */
@@ -265,6 +269,31 @@ export interface RoutesFacetHookImpls {
   readonly onClaimed?: (scope: ScopeStub, who: { node: RoutesHookNode; principal: string; subject: Readonly<Record<string, unknown>> }) => Promise<void>;
   readonly send?: (scope: ScopeStub, invitation: Readonly<Record<string, unknown>>) => Promise<unknown>;
   readonly cancel?: (scope: ScopeStub, invitation: Readonly<Record<string, unknown>>) => Promise<unknown>;
+  /** The world module's `build` (`WORLD.build`), run when the platform seats the world in a fresh scope. */
+  readonly worldBuild?: SeedWorld['build'];
+}
+
+/**
+ * The kernel's `WorldBuilder` over the target the platform handed: the personas it says are seated, each
+ * one's principal, an invoke as one of them and the grant between two of them, each made back in the
+ * script, where the platform's own builder refuses a `sub` it did not seat.
+ */
+function worldBuilderOver(target: RoutesWorldTarget, seated: RoutesWorldSeated): WorldBuilder {
+  const principals = new Map(Object.entries(seated.principals));
+  return {
+    personas: seated.personas as unknown as readonly WorldPersona[],
+    as: (sub) => {
+      const principal = principals.get(sub);
+      if (principal === undefined) throw new Error(`seed world: no persona '${sub}' is seated in this scope`);
+      return {
+        principal: principal as PrincipalId,
+        invoke: async <O = unknown>(operation: string, input?: unknown) => valueOf(await target.invoke(sub, operation, input)) as O,
+      };
+    },
+    grantShape: async (input) => {
+      valueOf(await target.grantShape({ ...input, permissions: [...input.permissions] }));
+    },
+  };
 }
 
 /**
@@ -291,6 +320,11 @@ export function routesFacetHooks(impls: RoutesFacetHookImpls): RoutesHooksHandle
       }),
     send: (target, node, invitation) => answer(async () => (impls.send ? impls.send(over(target, node), invitation) : null)),
     cancel: (target, node, invitation) => answer(async () => (impls.cancel ? impls.cancel(over(target, node), invitation) : null)),
+    worldBuild: (target, seated) =>
+      answer(async () => {
+        await impls.worldBuild?.(worldBuilderOver(target, seated));
+        return null;
+      }),
   };
 }
 

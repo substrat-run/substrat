@@ -130,6 +130,8 @@ export interface RoutesHooksLike {
   onClaimed(scope: unknown, who: unknown): Promise<unknown>;
   send(scope: unknown, node: unknown, invitation: unknown): Promise<unknown>;
   cancel(scope: unknown, node: unknown, invitation: unknown): Promise<unknown>;
+  /** The world module's `build`, over the world the platform is seating (25d A). */
+  worldBuild(world: unknown, seated: unknown): Promise<unknown>;
 }
 
 /** The `RoutesHooks` entrypoint's methods; `defineRoutesHooks` binds them to the app's hooks. */
@@ -149,6 +151,9 @@ export abstract class RoutesHooksEntrypoint extends WorkerEntrypoint implements 
   }
   cancel(scope: unknown, node: unknown, invitation: unknown): Promise<unknown> {
     return this.hooks().cancel(scope, node, invitation);
+  }
+  worldBuild(world: unknown, seated: unknown): Promise<unknown> {
+    return this.hooks().worldBuild(world, seated);
   }
 }
 

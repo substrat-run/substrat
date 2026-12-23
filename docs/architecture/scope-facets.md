@@ -1004,9 +1004,9 @@ another; an undeclared host and an address are refused at the gate with nothing 
 the routes have no network at all (the section above). Through a real scope, another tenant's scope is
 `404` whatever tenant the routes name (`scope-facets/routes-isolate.test.ts`).
 
-What this does not yet show: that no code the app wrote runs in the script. The app's world is still
-evaluated there (below), and code there can reach the gate's binding and name
-any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
+What this does not yet show: that no code the app wrote runs in the script. Such an entry imports none of
+the app's modules any more (below), but the app still supplies the entry file and the packages it is built
+from, so code there can reach the gate's binding and name any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
 claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
 
 **A module as data.** The registration the script's host takes without the module's code is built in
@@ -1050,7 +1050,7 @@ script: the input is parsed by the scope's host, in the facet. An output no docu
 transform) is refused when the entry is rendered, where the code would fail at the first request for the
 document. Shown in vertical-host (`test/operation-surface.test.ts`: a mount over the code and one over its
 surface, after a JSON round trip, answer every request the same and ask the scope the same) and with
-Todo in local workerd: its entry rendered so imports nothing of Todo's but the world, and each of its
+Todo in local workerd: its entry rendered so imports none of Todo's spec, and each of its
 operation routes, the reads batch, the reference and the MCP endpoint answers as the entry that imports
 the code (`demos/todo/test/workerd/supervised.test.ts`).
 
@@ -1065,11 +1065,30 @@ marker where no hook goes) and hands it to `bridgedDoorOptions`, which puts the 
 each marker is. The routes facet still imports the module and runs the hooks from it. Shown in vertical-host
 (`test/door-declaration.test.ts`: the door bridged from the JSON is the one bridged from the module) and
 with Manyfold in local workerd, whose door module declares sites, an invite link's hook, `me` and member
-roles: its entry rendered so imports nothing of Manyfold's but the world, and the member reads and writes
+roles: its entry rendered so imports none of Manyfold's door module, and the member reads and writes
 answer as through the entry that runs the module in the script, the roles from the data
 (`demos/manyfold/test/workerd-supervised/`). A host module (`configureHost`) is refused in such an entry:
 it is code run on every host the script builds.
 
-Still to build: the rest of the app's code out of the script. The entry still imports the world, whose
-`build` runs operations; then the uploader assembling
-the main module from the platform's build, the gate trusting the claim once it does; then TEST.
+**The world as data.** Such an entry holds the world module as data too, the last of the app's modules it
+imported. A world is its cast, which is data, and an optional `build`, which is code: it makes the records
+the cast starts with, invoking operations as each persona and granting each a declared shape. So
+`worldDeclarationOf` (vertical-host) writes the cast and whether there is a `build` as one JSON value,
+refusing code anywhere else and any field a persona does not have; `substrat entry` has the vertical-host the
+app pins make it; and the entry hands its door the cast (`readWorldDeclaration`) and, where there is a
+`build`, the routes facet's in its place (`worldBuild`, made by `routesWorldBuild`). When the platform seats
+the world in a clean-room preview, the script seats the personas as before, and `build` runs in the routes
+facet of the tenant the platform's call names, handed the world as an RPC target made for that build
+(adapter-cloudflare's `routesWorldTarget`) whose two calls, an invoke as a seated persona and a grant between
+two of them, are the kernel's own builder in the script, which refuses a persona it did not seat. The routes
+facet imports the world module and serves `build` from its `RoutesHooks` entrypoint (`worldBuild`). Shown in
+vertical-host (`test/world-declaration.test.ts`: seating through the bridge makes the calls the module makes in
+the script, and a refusal comes back with its code), across the loader in local workerd
+(`scope-facets/routes-isolate.test.ts`), and with Todo in local workerd: its entry rendered so imports none of
+Todo's modules, and a world seated through it leaves each persona joined, as itself, under its world name
+(`demos/todo/test/workerd/supervised.test.ts`). Manyfold's entry rendered the same way imports none of its
+modules either (`demos/manyfold/vitest.supervised.config.ts`).
+
+Still to build: the uploader assembling the main module from the platform's build, from the declarations the
+version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;
+the gate trusting the claim once it does; then TEST.

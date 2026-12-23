@@ -102,7 +102,7 @@ interface Pkg {
 export interface EntryEmitter {
   renderEntry?: (config: unknown) => string;
   renderScopeFacet?: (config: { name: string; provision: string }) => string;
-  renderRoutesFacet?: (config: { name: string; routes: string; door?: string }) => string;
+  renderRoutesFacet?: (config: { name: string; routes: string; door?: string; world?: string }) => string;
   EntryEmitError?: new (...args: never[]) => Error;
 }
 
@@ -471,6 +471,8 @@ export async function emitEntry(
   const operationSurface = declarations !== undefined ? await operationSurfaceFor(dir, bagFiles, decl.document) : undefined;
   // And its door module's options, its hooks marked for the routes facet, which runs them from the module.
   const doorDeclaration = declarations !== undefined && decl.door !== undefined ? await doorDeclarationFor(dir, decl.door) : undefined;
+  // And its world, the last of its modules: the cast as data, its build run in the routes facet.
+  const worldDeclaration = declarations !== undefined && decl.world !== undefined ? await worldDeclarationFor(dir, decl.world) : undefined;
 
   // K-67 (#3567): an app that declares scope stores calls them from its own routes (`door.storeCall`),
   // and who such a call is for is the platform's switch to say.
@@ -505,6 +507,7 @@ export async function emitEntry(
       ...(declarations !== undefined ? { declarations } : {}),
       ...(operationSurface !== undefined ? { operationSurface } : {}),
       ...(doorDeclaration !== undefined ? { doorDeclaration } : {}),
+      ...(worldDeclaration !== undefined ? { worldDeclaration } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -616,6 +619,11 @@ export async function emitEntry(
   if (doorDeclaration !== undefined && !content.includes('readDoorDeclaration<')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's door options as data.\n  Remedy: upgrade it to a release that holds them so when every scope and the routes run in their facets.`,
+    );
+  }
+  if (worldDeclaration !== undefined && !content.includes('readWorldDeclaration(')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's world as data.\n  Remedy: upgrade it to a release that holds it so when every scope and the routes run in their facets.`,
     );
   }
   if (declarations !== undefined && !content.includes('declaredApp(')) {
@@ -743,6 +751,40 @@ export async function doorDeclarationFor(dir: string, door: string): Promise<unk
     );
   }
   if (made.error !== null) throw new CannotRun(`${at} cannot state ${door}'s door options as data: ${made.error.split('\n')[0]}`);
+  return made.declaration;
+}
+
+/**
+ * The app's world module as data (25d A, scope-facets.md §9): its `WORLD`'s cast and whether it has a
+ * `build`, made by the `@substrat-run/vertical-host` the app pins (`worldDeclarationOf`), since the entry's
+ * `readWorldDeclaration` is that copy's. Throws `CannotRun`, naming the remedy, when it does not resolve,
+ * predates it, or refuses the module (code beside `build`, or a persona holding what no persona has).
+ */
+export async function worldDeclarationFor(dir: string, world: string): Promise<unknown> {
+  const q = JSON.stringify;
+  const host = '@substrat-run/vertical-host';
+  const made = await importBundledAsData<{ declaration: unknown; missing: boolean; error: string | null; url: string | null }>(
+    dir,
+    'entry-world',
+    `import { WORLD } from ${q(join(dir, world))};\n` +
+      `let declaration = null, missing = false, error = null;\n` +
+      `try {\n` +
+      `  const host = await import(${q(host)});\n` +
+      `  if (typeof host.worldDeclarationOf !== 'function') missing = true;\n` +
+      `  else declaration = host.worldDeclarationOf(WORLD);\n` +
+      `} catch (e) { error = String(e && e.message || e); }\n` +
+      `export { declaration, missing, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(host)}); } catch { return null; } })();\n`,
+  );
+  const version = made.url ? versionAt(made.url, host) : undefined;
+  const at = `${host}${version ? ` ${version}` : ''}`;
+  if (made.missing) {
+    throw new CannotRun(
+      `${at} cannot state the app's world as data, and with every scope and the routes in their facets the entry holds it so.\n` +
+        '  Remedy: upgrade it to a release that exports worldDeclarationOf.',
+    );
+  }
+  if (made.error !== null) throw new CannotRun(`${at} cannot state ${world}'s world as data: ${made.error.split('\n')[0]}`);
   return made.declaration;
 }
 

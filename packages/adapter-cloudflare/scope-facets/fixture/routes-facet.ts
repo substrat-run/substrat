@@ -29,6 +29,14 @@ export const RoutesHooks = defineRoutesHooks({
   onClaimed: unused,
   send: unused,
   cancel: unused,
+  // The world's `build`: an invoke as a seated persona and a grant, each made back through the world it is handed.
+  worldBuild: async (world, seated) => {
+    const w = world as { invoke(sub: string, operation: string, input: unknown): Promise<unknown>; grantShape(input: unknown): Promise<unknown> };
+    const { personas } = seated as { personas: { sub: string }[] };
+    const back = await w.invoke(personas[0]!.sub, 'fixture/join', { seated: personas.length });
+    await w.grantShape({ to: personas[0]!.sub, entity: { entityType: 'owner', entityId: 'x' }, permissions: ['fixture:read'], grantedBy: personas[0]!.sub });
+    return { ok: true, value: back };
+  },
 });
 
 export default {

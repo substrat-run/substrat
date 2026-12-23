@@ -4355,6 +4355,15 @@ export {
   ROUTES_FACET_HOOK,
   type DoorDeclaration,
 } from './door-declaration.js';
+// 25d A (scope-facets.md §9): the world module as data, its `build` run in the routes facet.
+export {
+  worldDeclarationOf,
+  readWorldDeclaration,
+  WORLD_DECLARATION_KIND,
+  WORLD_DECLARATION_VERSION,
+  type DeclaredWorld,
+  type WorldDeclaration,
+} from './world-declaration.js';
 export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';

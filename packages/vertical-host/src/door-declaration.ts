@@ -46,14 +46,14 @@ function isPlain(value: object): boolean {
 }
 
 /**
- * Walk `value`, handing each leaf to `leaf` with its path, and refuse what JSON would not carry as it is:
+ * Walk `value` (also `world-declaration.ts`'s), handing each leaf to `leaf` with its path, and refuse what JSON would not carry as it is:
  * a non-plain object (a `Date`, a `Map`, a class instance), a cycle, a bigint or a symbol.
  */
-function walk(value: unknown, at: string, leaf: (value: unknown, at: string) => unknown, seen: Set<object>, why: string): unknown {
+export function walk(value: unknown, at: string, leaf: (value: unknown, at: string) => unknown, seen: Set<object>, why: string): unknown {
   if (typeof value === 'bigint' || typeof value === 'symbol') throw new Error(`${why}: ${at} is a ${typeof value}, which JSON does not carry`);
   if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`${why}: ${at} is ${value}, which JSON does not carry`);
   if (value === null || typeof value !== 'object') return leaf(value, at);
-  if (seen.has(value)) throw new Error(`${why}: ${at} is reached twice; the door's options are a tree`);
+  if (seen.has(value)) throw new Error(`${why}: ${at} is reached twice; a declaration is a tree`);
   if (!isPlain(value)) throw new Error(`${why}: ${at} is a ${value.constructor?.name ?? 'object'}, which JSON does not carry as it is`);
   seen.add(value);
   if (Array.isArray(value)) {

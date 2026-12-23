@@ -116,8 +116,9 @@ function ownModule(dir: string, field: string, file: unknown): string {
 
 /**
  * Render and bundle the routes facet of the vertical at `dir` (25d, alternative A, scope-facets.md §9):
- * its `substrat.entry.routes` module mounted over the door handle, and its `substrat.entry.door`
- * module's hooks, as `renderRoutesFacet` writes them. Returns the bundle's text: what a release
+ * its `substrat.entry.routes` module mounted over the door handle, its `substrat.entry.door`
+ * module's hooks, and its `substrat.entry.world` module's `build`, which an entry holding the world as data calls, as
+ * `renderRoutesFacet` writes them. Returns the bundle's text: what a release
  * carries as the platform's `substrat-routes-facet.txt`, and a local run binds as `ROUTES_FACET`.
  *
  * The routes and door modules are bundled from the vertical, with the versions it pins, as the scope
@@ -128,10 +129,14 @@ export async function bundleRoutesFacet(dirArg: string): Promise<string> {
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) throw new CannotRun(`no package.json under ${dir}`);
   const s = (
-    JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { name?: string; slug?: string; entry?: { routes?: unknown; door?: unknown } } }
+    JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+      substrat?: { name?: string; slug?: string; entry?: { routes?: unknown; door?: unknown; world?: unknown } };
+    }
   ).substrat ?? {};
   const routes = ownModule(dir, 'routes', s.entry?.routes);
   const door = s.entry?.door === undefined ? undefined : ownModule(dir, 'door', s.entry.door);
+  // The world's build: only an entry that holds the world as data (every scope in its facet) calls it here.
+  const world = s.entry?.world === undefined ? undefined : ownModule(dir, 'world', s.entry.world);
 
   const { emit, version } = await pinnedModelEmit(dir);
   if (typeof emit.renderRoutesFacet !== 'function') {
@@ -142,7 +147,12 @@ export async function bundleRoutesFacet(dirArg: string): Promise<string> {
   }
   let source: string;
   try {
-    source = emit.renderRoutesFacet({ name: s.name ?? s.slug ?? 'vertical', routes, ...(door !== undefined ? { door } : {}) });
+    source = emit.renderRoutesFacet({
+      name: s.name ?? s.slug ?? 'vertical',
+      routes,
+      ...(door !== undefined ? { door } : {}),
+      ...(world !== undefined ? { world } : {}),
+    });
   } catch (e) {
     throw new CannotRun(`renderRoutesFacet refused substrat.entry: ${e instanceof Error ? e.message : String(e)}`);
   }

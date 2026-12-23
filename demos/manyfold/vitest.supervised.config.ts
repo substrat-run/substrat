@@ -15,8 +15,8 @@
  *
  * Beside it runs the same declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as
  * `https://routes.test`: every scope and the routes run in their facets, so that entry holds Manyfold's
- * modules, operations and document as data, and its door module's options too (`doorDeclarationFor`, as
- * `substrat entry` makes them), importing none of those modules. Its routes run in the facet
+ * modules, operations and document as data, its door module's options and its world too
+ * (`doorDeclarationFor`, `worldDeclarationFor`, as `substrat entry` makes them), importing none of those modules. Its routes run in the facet
  * `bundleRoutesFacet` packages (bound as `ROUTES_FACET`), which runs the door module's hooks.
  *
  * Written to `.workerd-uploaded/supervised/` (gitignored). Built output (model-emit, the CLI and
@@ -27,7 +27,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
-import { appDeclarationsFor, doorDeclarationFor, operationSurfaceFor } from '@substrat-run/cli/dist/entry.js';
+import { appDeclarationsFor, doorDeclarationFor, operationSurfaceFor, worldDeclarationFor } from '@substrat-run/cli/dist/entry.js';
 import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
@@ -96,9 +96,10 @@ const routesEntry = renderEntry({
   declarations: await appDeclarationsFor(here, permissions, { envSpec, serviceRoles: false }),
   operationSurface: await operationSurfaceFor(here, [{ file: decl.model, bag: decl.operations }], decl.document),
   ...(decl.door !== undefined ? { doorDeclaration: await doorDeclarationFor(here, decl.door) } : {}),
+  ...(decl.world !== undefined ? { worldDeclaration: await worldDeclarationFor(here, decl.world) } : {}),
 });
-// Of the app's own modules, only the world is still imported into the script (`WORLD.build`).
-for (const [what, file] of [['provision', permissions], ['model', decl.model], ['document', decl.document], ['door', decl.door], ['routes', decl.routes]] as const) {
+// None of the app's own modules is imported into the script: the world's `build` runs in the routes facet too.
+for (const [what, file] of [['provision', permissions], ['model', decl.model], ['document', decl.document], ['door', decl.door], ['routes', decl.routes], ['world', decl.world]] as const) {
   if (file !== undefined && routesEntry.includes(specifier(out, file))) throw new Error(`vitest.supervised.config.ts: the routes-facet entry imports the ${what} module`);
 }
 writeFileSync(join(out, 'routes.generated.ts'), routesEntry);
