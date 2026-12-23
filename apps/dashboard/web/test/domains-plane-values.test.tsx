@@ -54,7 +54,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
       ],
       nextCursor: null,
     });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
@@ -69,6 +69,17 @@ describe('Domains: values from a newer plane (#2401)', () => {
     expect(container.textContent).toContain('_x.shop.acme.example');
   });
 
+  it.each([true, false])('draws add and remove only for someone who may manage apps (%s)', async (canManage) => {
+    client.listDomains.mockResolvedValue({ entries: [domain({})], nextCursor: null });
+    await act(async () => root.render(<Domains teamId="T" canManage={canManage} />));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(container.textContent).toContain('shop.acme.example');
+    expect([...container.querySelectorAll('wa-button')].some((b) => b.textContent?.trim() === 'Add domain')).toBe(canManage);
+    expect(container.querySelector('wa-button[aria-label="Remove domain"]') !== null).toBe(canManage);
+  });
+
   const rowOf = (hostname: string) =>
     [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === hostname && d.style.display === 'grid');
 
@@ -77,7 +88,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
       entries: [domain({ status: 'quarantined' }), domain({ hostname: 'ok.acme.example', status: 'active' })],
       nextCursor: null,
     });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
@@ -90,7 +101,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
       entries: [domain({ status: 'constructor', validationRecords: [{ type: 'toString', name: '_y.shop.acme.example', value: 'v', status: null }] })],
       nextCursor: null,
     });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });

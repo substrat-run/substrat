@@ -1307,7 +1307,7 @@ export function App() {
           onLoadMore={() => void loadMoreMembers()}
         />
       ) : route.section === 'domains' ? (
-        <Domains teamId={me.currentTeamId} />
+        <Domains teamId={me.currentTeamId} canManage={canManageApp} />
       ) : route.section === 'integrations' ? (
         <Integrations teamId={me.currentTeamId} />
       ) : route.section === 'billing' ? (

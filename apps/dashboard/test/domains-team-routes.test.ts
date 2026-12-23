@@ -87,7 +87,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   let planeCalls: string[];
   let env: Record<string, unknown>;
 
-  const subs = { owner: 'sub-owner', member: 'sub-member', viewer: 'sub-viewer' } as const;
+  const subs = { owner: 'sub-owner', admin: 'sub-admin', member: 'sub-member', viewer: 'sub-viewer' } as const;
   const appsOf = (t: string) => allApps(handle[t]!);
 
   beforeEach(async () => {
@@ -108,7 +108,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
       handle[t] = dash;
     }
-    for (const role of ['member', 'viewer'] as const) {
+    for (const role of ['admin', 'member', 'viewer'] as const) {
       const p = principalId.parse(ulid());
       await host.admin.assignRole(staff, { principalId: p, roleKey: role, node: { tenantId: tenant, scopeId: null } });
       await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: subs[role], principal: p, tenantId: tenant, scopeId: dashOf[tenant]! });
@@ -336,6 +336,45 @@ describe('the Domains routes take their team from the path (#2170)', () => {
     it('the twin: a member, who manages apps, binds and unbinds through the same routes', async () => {
       expect((await send('POST', `/api/teams/${tenant}/apps/${mine}/hostnames`, { sub: subs.member, body: { surface: 'admin', domain: 'admin.acme.example' } })).status).toBe(201);
       expect((await send('DELETE', `/api/teams/${tenant}/apps/${mine}/hostnames/admin.acme.example`, { sub: subs.member })).status).toBe(200);
+    });
+  });
+
+  describe('team domain writes ask for the same permission as the app hostname writes', () => {
+    const add = (sub: string) => send('POST', `/api/teams/${tenant}/domains`, { sub, body: { ...DOMAIN, appScopeId: mine } });
+    const remove = (sub: string) => send('DELETE', `/api/teams/${tenant}/domains/shop.acme.example`, { sub });
+
+    it('a viewer is refused add and remove (403) before the plane is asked, and still reads the list', async () => {
+      expect((await add(subs.viewer)).status).toBe(403);
+      expect(planeCalls).toEqual([]);
+      expect((await add(subs.owner)).status).toBe(201);
+      planeCalls = [];
+      expect((await remove(subs.viewer)).status).toBe(403);
+      expect(planeCalls).toEqual([]);
+      const listed = await send('GET', `/api/teams/${tenant}/domains`, { sub: subs.viewer });
+      expect(await listed.json()).toMatchObject({ entries: [{ hostname: 'shop.acme.example' }] });
+    });
+
+    it.each(['read-only', 'write'] as const)('a staff %s session on the owner is refused add and remove (403) before the plane is asked', async (mode) => {
+      expect((await add(subs.owner)).status).toBe(201);
+      planeCalls = [];
+      const opened = vi.spyOn(host, 'getScope').mockImplementation(async (principal, t, s) => {
+        const session = await host.admin.beginImpersonation(staff, { tenantId: t, scopeId: s, principal, reason: 'looking into a support case', mode });
+        return host.getImpersonatedScope(session.id, t, s);
+      });
+      try {
+        expect((await add(subs.owner)).status).toBe(403);
+        expect((await remove(subs.owner)).status).toBe(403);
+        expect(planeCalls).toEqual([]);
+      } finally {
+        opened.mockRestore();
+      }
+      expect(await domainsOf(tenant)).toEqual(['shop.acme.example']);
+    });
+
+    it.each(['owner', 'admin', 'member'] as const)('the twin: %s adds and removes a domain', async (role) => {
+      expect((await add(subs[role])).status).toBe(201);
+      expect((await remove(subs[role])).status).toBe(200);
+      expect(await domainsOf(tenant)).toEqual([]);
     });
   });
 
