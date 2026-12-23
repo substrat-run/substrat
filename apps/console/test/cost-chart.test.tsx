@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { StaffPlatformCosts, TenantId } from '@substrat-run/contracts';
-import { costChartModel, notBilledOf, TOP_N } from '../src/lib/cost-series';
+import { costChartModel, notBilledOf, tenantDaysOf, TOP_N } from '../src/lib/cost-series';
 import { Chart } from '../src/views/CostChart';
 
 /** The cost chart's cuts (#3316): each one adds up to the same days, top-N folds the rest, and "billed" leaves the unbilled out. */
@@ -49,6 +49,14 @@ describe('costChartModel (#3316)', () => {
   it('counts a preview priced at cost as billed, and a cost with no price as not billed', () => {
     expect(notBilledOf({ costUsd: '3', priceUsd: '3', markupUsd: '0' })).toBe('0');
     expect(notBilledOf({ costUsd: '3', priceUsd: null, markupUsd: null })).toBe('3');
+  });
+
+  it("lists a tenant's script fee per day beside what is not billed, on a day without usage too", () => {
+    const unbilled = [...reading.series!.unbilled, { ...reading.series!.unbilled[0]!, day: '2026-12-03', costUsd: '0.5' }];
+    const days = tenantDaysOf({ ...reading, series: { ...reading.series!, unbilled } }, reading.tenants[0]!);
+    expect(days.map((d) => [d.day, d.scriptsUsd])).toEqual([['2026-12-01', '0.25'], ['2026-12-02', '0'], ['2026-12-03', '0.5']]);
+    expect([notBilledOf(days[0]!), notBilledOf(days[2]!)]).toEqual(['1', '0']);
+    expect(tenantDaysOf({ ...reading, series: undefined }, reading.tenants[0]!).every((d) => d.scriptsUsd === null)).toBe(true);
   });
 
   it('keeps the largest few and folds the rest into one other, which opens nothing', () => {
