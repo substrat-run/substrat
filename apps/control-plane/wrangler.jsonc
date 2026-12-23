@@ -591,9 +591,13 @@
 				// (its connections answer from a recording or are refused, never sent). Production leaves it unset.
 				"ENVIRONMENT_RECORDED_CONNECTIONS": "on", // differs
 				// K-63, TEST only: staff may write the people-binding backfill (`POST /people-bindings/backfill`;
-				// dry runs read without it). Production leaves it unset (off). `PEOPLE_MASTER_BINDING=enforce` is
-				// deliberately not set here: it follows in its own change, once the backfill has been written and read back.
+				// dry runs read without it). Production leaves it unset (off).
 				"PEOPLE_BINDING_BACKFILL": "on", // differs
+				// K-63, TEST only, set after the backfill ran for real and a dry run listed nothing left; TEST had no install
+				// with a people master, so it marked none. An install's call to its people master is refused (`master-unbound`) unless the tenant bound that
+				// master as one, on the router's path and on a queued call the drain places. Production leaves it unset.
+				// Way back: delete this line and deploy; calls to a master are placed as before.
+				"PEOPLE_MASTER_BINDING": "enforce", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
