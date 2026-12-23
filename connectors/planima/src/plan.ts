@@ -27,8 +27,8 @@ import type { PlanimaAction, PlanimaBuilding, PlanimaComponent, PlanimaFacility 
 /**
  * A JSON number as a decimal string, at `moneyAmount`'s six-decimal ceiling.
  *
- * **It rounds, and that is a deliberate choice rather than an oversight.** `toFixed(6)`
- * is half-away-from-zero at the sixth decimal, so `1.0000009` becomes `1.000001`. The
+ * **It rounds, and that is a deliberate choice rather than an oversight.** It rounds
+ * half away from zero at the sixth decimal, so `1.0000009` becomes `1.000001`. The
  * alternative — refusing any value that does not round-trip — was considered and
  * rejected, because it fails on data Planima legitimately sends: `investment_rate` is a
  * computed fraction, and a third is `0.3333333333333333`. Refusing would take down a
@@ -45,8 +45,8 @@ import type { PlanimaAction, PlanimaBuilding, PlanimaComponent, PlanimaFacility 
  * unchanged plan look changed on every sweep.
  *
  * Two inputs are refused rather than coerced, because both would produce a string that
- * lies: a non-finite number has no decimal form at all, and `toFixed` switches to
- * exponential notation at 1e21, which `moneyAmount`'s regex rejects downstream — far
+ * lies: a non-finite number has no decimal form at all, and a magnitude of 1e21 or more
+ * is written with an exponent, which `moneyAmount`'s regex rejects downstream — far
  * from here, with no clue which field caused it.
  */
 export function decimalOf(value: number | string, what: string): string {
@@ -57,11 +57,10 @@ export function decimalOf(value: number | string, what: string): string {
   if (Math.abs(value) >= 1e21) {
     throw new Error(`Planima sent an out-of-range number for ${what}: ${String(value)}`);
   }
-  const fixed = value.toFixed(6);
-  const trimmed = fixed.includes('.') ? fixed.replace(/0+$/, '').replace(/\.$/, '') : fixed;
-  // `(-0).toFixed(6)` is `"-0.000000"`, which trims to `"-0"` — a legal `moneyAmount`
-  // that is nonetheless a second spelling of zero, and therefore a phantom change.
-  return trimmed === '-0' ? '0' : trimmed;
+  // Rounded on the number's shortest decimal text, so a number and a string spelling one
+  // value land alike. `String` uses an exponent below 1e-6, where `toFixed` does not.
+  const text = String(value);
+  return decimalOfString(text.includes('e') ? value.toFixed(6) : text, what);
 }
 
 /**

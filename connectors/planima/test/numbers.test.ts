@@ -29,6 +29,9 @@ describe('planima numeric fields', () => {
     ['negative zero', '-0.0', '0'],
     ['more digits than a double holds', '123456789012345.123456', '123456789012345.123456'],
     ['rounding at the sixth place', '-0.3333335', '-0.333334'],
+    ['a tie a double holds just under, as a string', '12.3456785', '12.345679'],
+    ['the same tie as a number', 12.3456785, '12.345679'],
+    ['a number written with an exponent', 1e-7, '0'],
     ['an empty string', '', null],
     ['null', null, null],
   ])('reads %s', async (_name, sent, fact) => {
@@ -48,7 +51,9 @@ describe('planima numeric fields', () => {
       year: 2027,
       buildingId: 101,
     });
-    await expect(factOf({ building_id: '101.5' })).rejects.toThrow(/expected a whole number/);
+    for (const sent of ['101.5', 101.5]) {
+      await expect(factOf({ building_id: sent })).rejects.toThrow(/expected a whole number/);
+    }
   });
 
   it('refuses a non-numeric string handed straight to the conversion', () => {

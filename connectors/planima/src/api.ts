@@ -207,11 +207,11 @@ const nullableDecimal = () =>
       return z.NEVER;
     });
 
-/** {@link nullableDecimal} for a field that is whole: a string must be whole too, and becomes a number. */
+/** {@link nullableDecimal} for a field that is whole: either spelling must be whole, and lands as a number. */
 const nullableInteger = () =>
   nullableDecimal().transform((v, ctx): number | null => {
-    if (typeof v !== 'string') return v;
-    if (INTEGER_STRING.test(v) && Number.isSafeInteger(Number(v))) return Number(v);
+    if (v === null) return null;
+    if ((typeof v === 'number' || INTEGER_STRING.test(v)) && Number.isSafeInteger(Number(v))) return Number(v);
     ctx.addIssue({ code: 'custom', message: `expected a whole number, received ${shown(v)}` });
     return z.NEVER;
   });

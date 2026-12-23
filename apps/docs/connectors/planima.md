@@ -243,9 +243,12 @@ One sweep pass, per bound scope:
 ### Five things the API will bite you with
 
 **A number may arrive as a string.** `co2_equivalent` is documented as a number and has been sent as
-a string. Every numeric field reads a number or a plain decimal string (`"12.34"`), and either one
-lands as the same decimal string. An empty string is "not set" and lands as `null`. Anything else,
-a decimal comma included, is refused with the field named, and that scope lands nothing until it reads.
+a string, so every numeric field reads both spellings. A decimal field (a price, a rate, a quantity,
+an area) reads a number or a plain decimal string (`"12.34"`) and lands as the same decimal string. A
+whole-number field (an id, a year) must be whole in either spelling and stays a number. In an optional
+numeric field an empty string is "not set" and lands as `null`; a required one, such as an action's
+`year`, refuses it. Anything else, a decimal comma included, is refused with the field named, and that
+scope lands nothing until it reads.
 
 **The `Authorization` header is the bare token.** No `Bearer` prefix. Planima's own example is
 `-H "Authorization: NotARealToken+tm6rdPsx23u+4/HiguLIFQw="`, and a prefix fails identically to a
