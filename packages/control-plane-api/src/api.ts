@@ -409,6 +409,7 @@ import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfil
 import { modelUsageReads } from './model-usage-history.js';
 import { rollupReads } from './rollup-history.js';
 import { DIRECTORY_LAKE_CENSUS_PAGE_MAX, DirectoryLakeCensusRefused, censusDirectoryLake } from './directory-lake-census.js';
+import { AdminArchiveReadRefused, readAdminArchive } from './directory-lake-admin-archive.js';
 import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type PreviewAuthDeps } from './preview-auth.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
@@ -13905,6 +13906,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }, parsed.data));
     } catch (err) {
       if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
+      if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      return refuse(c, 'validation_failed', err.message);
+    }
+  });
+
+  // -- the admin log's whole archive, one row (K-70) -------------------------------------------
+  // Read-only: the newest lake version of one admin row, its sealed whole copy opened with the
+  // directory's key (`directory-lake-admin-archive.ts`). The one read that answers a row before the
+  // admin log's window whole; every other read answers its projection. Staff only, by default-deny:
+  // on neither BUILDER_ROUTES nor TENANT_ROUTES. The lake read and the opening each leave an access row.
+  app.get('/directory-lake/admin-archive/:id', async (c) => {
+    try {
+      return c.json(await readAdminArchive({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery }, c.req.param('id')));
+    } catch (err) {
+      if (!(err instanceof AdminArchiveReadRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
       return refuse(c, 'validation_failed', err.message);
     }
