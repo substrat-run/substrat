@@ -30,6 +30,8 @@ export interface PlanimaBindingDoor {
  */
 export interface PlanimaSweepContext extends Pick<ConnectionContext, 'connection' | 'secret' | 'fetch'> {
   readonly bindings: readonly PlanimaBinding[];
+  /** Per scope, the row that says how far a read of a plan too large for one pass has come. */
+  readonly walks?: ReadonlyMap<string, unknown>;
 }
 
 /**
@@ -37,7 +39,8 @@ export interface PlanimaSweepContext extends Pick<ConnectionContext, 'connection
  * connection's state by the connector (`planimaConnectionBindings`), so the platform never learns
  * Planima's keys: the contract's binding, where the connection lives (the platform opens it there,
  * and refuses any other), and the state entries the call carries for it (the binding's own row,
- * whose cursor the answer rewrites once every page of the scope landed).
+ * whose cursor the answer rewrites once every page of the scope landed, and the progress of a plan too
+ * large for one pass).
  */
 export interface PlanimaCallBinding {
   readonly binding: {

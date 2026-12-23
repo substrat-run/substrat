@@ -531,8 +531,9 @@ it.each([
 
   // Over the hop the router hands the call to the script, which serves it as `runPlanimaCall` with `hop`.
   const targets: unknown[] = [];
+  let serving: { fetch: typeof planima.fetch; clocks?: NonNullable<Parameters<typeof runPlanimaCall>[1]['clocks']> } = { fetch: planima.fetch };
   const CONNECTOR_CALLS = {
-    callScript: async (t: unknown, request: unknown) => (targets.push(t), runPlanimaCall(request, { fetch: planima.fetch, hop: true })),
+    callScript: async (t: unknown, request: unknown) => (targets.push(t), runPlanimaCall(request, { ...serving, hop: true })),
   };
   // Only the call's `config` names the mock's host: the sweep is handed no host beside it, and the real one is never asked.
   const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase, ...(hop ? { REMOTE_CONNECTORS: 'planima', CONNECTOR_CALLS } : {}) })['planima']!;
@@ -552,6 +553,17 @@ it.each([
     // The uses the answers reported, recorded here, and the rate window each call wrote for the next.
     expect(uses).toHaveLength(planima.requests.length);
     expect(records.get(PLANIMA_RATE_WINDOW_KEY)).toEqual(expect.any(Array));
+
+    // A plan the script stops short in: no pass before its last page counts it as synced, or as unchanged.
+    const large = new PlanimaMock({ facilities: [1, 2, 3].map((n) => ({ id: n, name: `Kvarteret ${n}`, organizationId: 1 })) });
+    let clock = Date.now();
+    serving = { fetch: large.fetch, clocks: { now: () => (clock += 1_000), sleep: async (ms) => void (clock += ms), passMs: 1 } };
+    const passes: (typeof first)[] = [];
+    while (passes.length < 20 && !passes.at(-1)?.synced.length) passes.push((await sweep(host, id, { fetch: egress })) as typeof first);
+    expect(passes.length).toBeGreaterThan(2);
+    for (const pass of passes.slice(0, -1)) expect(pass).toMatchObject({ synced: [], unchanged: 0, failed: [] });
+    expect(passes.at(-1)).toMatchObject({ synced: [expect.objectContaining({ scopeId: target.scopeId, changed: true })], unchanged: 0, failed: [] });
+    expect(invoked).toHaveLength(1 + 3);
   } else {
     expect(targets).toEqual([]);
     expect(records.has(PLANIMA_RATE_WINDOW_KEY)).toBe(false);

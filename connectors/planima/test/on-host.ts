@@ -93,9 +93,9 @@ export async function syncOn(host: ScopeHost, id: string, binding: PlanimaBindin
 
 /** A whole sweep of a connection, as the platform runs it: one `sweep-connection` call, landed. */
 export async function sweepOn(host: ScopeHost, id: string, options: Options): Promise<PlanimaSweepResult> {
-  const { fetch, apiBase, now, sleep } = options;
+  const { fetch, apiBase, now, sleep, passMs } = options;
   const bindings = await planimaConnectionBindings(stateOn(host, id));
-  if (bindings.length === 0) return { found: 0, synced: [], unchanged: 0, failed: [] };
+  if (bindings.length === 0) return { found: 0, synced: [], unchanged: 0, unfinished: [], failed: [] };
   const conn = await openOn(host, id, bindings[0]!.at, fetch, apiBase);
   const config = planimaCallConfig({ apiBase });
   const request = connectorScriptCallRequest.parse({
@@ -106,15 +106,17 @@ export async function sweepOn(host: ScopeHost, id: string, options: Options): Pr
     state: bindings.flatMap((b) => b.state),
     ...(Object.keys(config).length > 0 ? { config } : {}),
   });
-  const answer = await runPlanimaCall(request, { fetch: conn.fetch, clocks: { now, sleep } });
+  const answer = await runPlanimaCall(request, { fetch: conn.fetch, clocks: { now, sleep, passMs } });
   if (answer.status !== 200 || !answer.body.ok) throw new Error(`the sweep-connection call failed: ${JSON.stringify(answer.body)}`);
   const { scopes, report } = answer.body.result as PlanimaConnectionSweepResult;
-  const result: PlanimaSweepResult = { found: bindings.length, synced: [], unchanged: report.unchanged.length, failed: [...report.failed] };
+  const result: PlanimaSweepResult = { found: bindings.length, synced: [], unchanged: report.unchanged.length, unfinished: report.unfinished, failed: [...report.failed] };
+  // The answer's own writes come before any landing, as the platform applies them.
+  for (const w of answer.body.state) await conn.state.put(w.key, w.value);
   for (const s of scopes) {
     const carried = bindings.find((b) => b.binding.scopeId === s.scopeId)!.binding;
     try {
       await land(conn, carried, s.land, Object.fromEntries(s.state.map((w) => [w.key, w.value])));
-      result.synced.push(report.changed.find((c) => c.scopeId === s.scopeId)!);
+      result.synced.push(...report.changed.filter((c) => c.scopeId === s.scopeId));
     } catch (err) {
       result.failed.push({ scopeId: s.scopeId, error: err instanceof Error ? err.message : String(err) });
     }
