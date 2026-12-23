@@ -1,5 +1,12 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.283.0
+
+### Patch Changes
+
+- 65fe18a: A scope's pending platform requests are read by a partial index, so a scope with a long history of settled ones no longer scans it on every drain, request and sweep report. Existing scopes get the index on their next wake.
+  - @substrat-run/kernel@0.283.0
+
 ## 0.282.0
 
 ### Patch Changes

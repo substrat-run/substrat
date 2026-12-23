@@ -1,5 +1,17 @@
 # @substrat-run/control-plane-api
 
+## 0.283.0
+
+### Minor Changes
+
+- 51c846e: Staff can mark an app's versions whose stored script is already gone from Cloudflare as pruned, and take the mark back. It is a dry run unless asked to write, and it deletes nothing.
+
+### Patch Changes
+
+- 2a1959f: The staff cost view prices the Workers for Platforms script fee on the count Cloudflare reports, less the plan's 1,000, not on the platform's catalog, which still counts scripts deleted straight at Cloudflare. Stored days follow at once, since they are priced when read; a day without Cloudflare's count shows no fee. The console's cost chart gains "Not billed", per tenant and beside Cost and Billed. No price changes.
+- 0c27348: The staff cost view shows a tenant's share of the script fee per day, and lists a read day that has no script count, so the notice about a missing Cloudflare count always appears.
+  - @substrat-run/kernel@0.283.0
+
 ## 0.282.0
 
 ### Minor Changes

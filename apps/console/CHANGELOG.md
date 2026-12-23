@@ -1,5 +1,17 @@
 # @substrat-run/console
 
+## 0.16.10
+
+### Patch Changes
+
+- 2a1959f: The staff cost view prices the Workers for Platforms script fee on the count Cloudflare reports, less the plan's 1,000, not on the platform's catalog, which still counts scripts deleted straight at Cloudflare. Stored days follow at once, since they are priced when read; a day without Cloudflare's count shows no fee. The console's cost chart gains "Not billed", per tenant and beside Cost and Billed. No price changes.
+- 0c27348: The staff cost view shows a tenant's share of the script fee per day, and lists a read day that has no script count, so the notice about a missing Cloudflare count always appears.
+- Updated dependencies [51c846e]
+- Updated dependencies [2a1959f]
+- Updated dependencies [0c27348]
+  - @substrat-run/control-plane-api@0.283.0
+  - @substrat-run/kernel@0.283.0
+
 ## 0.16.9
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @substrat-run/builder
 
+## 0.20.9
+
+### Patch Changes
+
+- 65fe18a: A scope's pending platform requests are read by a partial index, so a scope with a long history of settled ones no longer scans it on every drain, request and sweep report. Existing scopes get the index on their next wake.
+- Updated dependencies [51c846e]
+- Updated dependencies [65fe18a]
+- Updated dependencies [2a1959f]
+- Updated dependencies [0c27348]
+  - @substrat-run/control-plane-api@0.283.0
+  - @substrat-run/adapter-cloudflare@0.283.0
+  - @substrat-run/contracts@0.274.1
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.58
+  - @substrat-run/builder-generator@0.12.94
+  - @substrat-run/kernel@0.283.0
+
 ## 0.20.8
 
 ### Patch Changes
