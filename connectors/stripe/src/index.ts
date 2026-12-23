@@ -701,6 +701,18 @@ export interface StripeReconcileCall {
 }
 
 /**
+ * What one `reconcile` call answers (#3377): the status it read and whether it landed it, or one of the
+ * two outcomes the sweep reports by name, answered rather than thrown so they read the same over a hop,
+ * where no error's class survives: Stripe no longer has the checkout (`missing`, marked in the ledger by
+ * the call, as a write it answers when its row was carried), or its row was written under another
+ * account than the key reaches (`otherAccount`, the words that say so; nothing is read).
+ */
+export type StripeReconcileResult =
+  | { status: PaymentCheckoutStatus; landed: boolean }
+  | { missing: true; error: string }
+  | { otherAccount: true; error: string };
+
+/**
  * The body of one `reconcile` call (#3377): the checkout row `record` names, re-read from Stripe on the
  * account it was opened on and landed in the scope it names ({@link reconcileStripeCheckout}). The call
  * reaches its one scope alone: a row that names another is refused, and nothing is asked of Stripe.
@@ -709,14 +721,20 @@ export async function reconcileStripeRecord(
   call: StripeReconcileCall,
   record: string,
   options: StripeCallOptions,
-): Promise<{ status: PaymentCheckoutStatus; landed: boolean }> {
+): Promise<StripeReconcileResult> {
   const row = await checkoutRowOf(call.state, record);
   if (!row) throw new Error(`this connection holds no checkout ${record}`);
   if (row.scopeId !== call.scopeId) throw new ConnectorRefusal(`checkout ${record} lands in another scope than the one this call is for`);
   const api = new StripeApi({ secret: call.secret, fetch: call.fetch }, { apiBase: options.apiBase, sleep: options.sleep, accountMemo: options.accountMemo });
   const scope = (scopeId: string): Promise<StripeScopeDoor> =>
     scopeId === call.scopeId ? call.scope() : Promise.reject(new ConnectorRefusal(`this call reaches scope ${call.scopeId} alone`));
-  return reconcileStripeCheckout({ connection: call.connection, state: call.state, scope }, api, row, options);
+  try {
+    return await reconcileStripeCheckout({ connection: call.connection, state: call.state, scope }, api, row, options);
+  } catch (err) {
+    if (err instanceof StripeCheckoutMissing) return { missing: true, error: err.message };
+    if (err instanceof StripeAccountMismatch) return { otherAccount: true, error: err.message };
+    throw err;
+  }
 }
 
 export interface StripeSweepResult {
@@ -791,32 +809,29 @@ export async function sweepStripe(
   else if (typeof cursor === 'string') await state.put(SWEEP_CURSOR_KEY, null);
   for (const row of batch) {
     result.checked += 1;
+    // What the call answered, read by its shape rather than by an error's class, which no hop carries (#3377).
+    let reconciled: StripeReconcileResult;
     try {
-      const reconciled = (await door.reconcile({ record: row.checkoutId, scopeId: row.scopeId })) as { landed: boolean };
-      if (reconciled.landed) result.landed += 1;
+      reconciled = (await door.reconcile({ record: row.checkoutId, scopeId: row.scopeId })) as StripeReconcileResult;
     } catch (err) {
       const error = maskKeys(err instanceof Error ? err.message : String(err));
-      if (err instanceof StripeCheckoutMissing) {
-        // Marked by the call when it was handed the ledger live; a call carried its row answers no write
-        // when it throws, so the pass marks it over its own live state. A mark that fails to be written
-        // is this checkout's alone: it is asked about again next pass, and the batch goes on.
-        try {
-          await markMissing(state, row, options);
-        } catch (markErr) {
-          const why = maskKeys(markErr instanceof Error ? markErr.message : String(markErr));
-          result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: ${why}`, said: `Stripe no longer has the payment for '${row.reference}', and that could not be recorded; it is tried again on the next pass` });
-          continue;
-        }
-        result.missing += 1;
-        result.failed.push({ scopeId: row.scopeId, error, said: `Stripe no longer has the payment for '${row.reference}'; its outcome is unknown, and nothing lands for it` });
-        continue;
-      }
-      if (err instanceof StripeAccountMismatch) {
-        result.failed.push({ scopeId: row.scopeId, error, said: `the payment for '${row.reference}' is on a Stripe account this connection's key does not reach; it is not read` });
-        continue;
-      }
       result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: ${error}`, said: `a payment outcome for '${row.reference}' did not land; it is tried again on the next pass` });
+      continue;
     }
+    if ('missing' in reconciled) {
+      // Marked by the call, through the live ledger it was handed or as a write it answered, which the
+      // platform applied before the answer reached here: a write it could not apply failed the call (the
+      // branch above, this checkout's alone, asked about again next pass), and one lost to a concurrent
+      // writer leaves the row to be asked about again.
+      result.missing += 1;
+      result.failed.push({ scopeId: row.scopeId, error: maskKeys(reconciled.error), said: `Stripe no longer has the payment for '${row.reference}'; its outcome is unknown, and nothing lands for it` });
+      continue;
+    }
+    if ('otherAccount' in reconciled) {
+      result.failed.push({ scopeId: row.scopeId, error: maskKeys(reconciled.error), said: `the payment for '${row.reference}' is on a Stripe account this connection's key does not reach; it is not read` });
+      continue;
+    }
+    if (reconciled.landed) result.landed += 1;
   }
 
   const keepFrom = now - STRIPE_SETTLED_KEEP_DAYS * 24 * 60 * 60 * 1000;
