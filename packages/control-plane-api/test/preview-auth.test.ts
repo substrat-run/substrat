@@ -245,6 +245,10 @@ class AppDeployments {
   /** #3108: the sample world each version declares; null, none. */
   world: SeededPersona[] | null = [{ sub: 'dev|anna', name: 'Anna', email: 'anna@example.test', role: 'admin' }];
   readonly seeds: Array<{ version: string; scopeId: string; build: boolean }> = [];
+  /** #4322: the service accounts every version's record holds; null, a version from before the question. */
+  accounts: Record<string, string> | null = {};
+  readonly accountReads: string[] = [];
+  readonly carried: Array<{ version: string; scopeId: string; accounts: Record<string, string> | null }> = [];
 
   client(version: string): VerticalClient {
     const existing = this.clients.get(version);
@@ -269,6 +273,14 @@ class AppDeployments {
         this.seeds.push({ version, scopeId: input.scopeId, build: input.build });
         if (!this.world) throw new ControlPlaneError(501, 'this deployment declares no sample world');
         return this.world;
+      },
+      serviceAccounts: async (input: { scopeId: string }) => {
+        this.accountReads.push(input.scopeId);
+        return this.accounts;
+      },
+      carryServiceAccounts: async (input: { scopeId: string; accounts: Record<string, string> | null }) => {
+        this.carried.push({ version, scopeId: input.scopeId, accounts: input.accounts });
+        return { missing: input.accounts ? [] : ['widget'] };
       },
       readPreviewConfig: async (input: { scopeId: string; keys: string[] }) => {
         const config = this.stores.get(version)?.get(input.scopeId) ?? {};
@@ -605,6 +617,33 @@ it("seals a named environment's own secret, delivers it at once and on every ser
   const removed = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
   expect(removed).toMatchObject({ set: false, changed: true, secret: true, note: expect.stringMatching(/revoke it at its provider/) });
   expect(JSON.stringify([await listed(), removed, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
+});
+
+describe("the app's service accounts on a preview (#4322)", () => {
+  const WIDGET = ulid();
+
+  it('hands every push the accounts the source recorded, and never its settings', async () => {
+    deployments.accounts = { widget: WIDGET };
+    const first = await created({ tag: 'pr-7', versionId: versions[1] });
+    await created({ tag: 'pr-7', versionId: versions[2] });
+    expect(deployments.carried).toEqual([versions[1], versions[2]].map((version) => ({ version, scopeId: first.scopeId, accounts: { widget: WIDGET } })));
+    expect(deployments.accountReads).toEqual([prod, prod]);
+    expect(first.notes.join(' ')).not.toContain('Service accounts');
+  });
+
+  it('says so when the source cannot say which accounts it has', async () => {
+    deployments.accounts = null;
+    const out = await created({ tag: 'pr-7', versionId: versions[1] });
+    expect(deployments.carried).toMatchObject([{ accounts: null }]);
+    expect(out.notes).toContainEqual(expect.stringMatching(/^Service accounts: .*widget/));
+  });
+
+  it('gives a clean room, which has no source, none to carry', async () => {
+    deployments.accounts = { widget: WIDGET };
+    await created({ tag: 'pr-8', versionId: versions[1], empty: true });
+    expect(deployments.accountReads).toEqual([]);
+    expect(deployments.carried).toMatchObject([{ accounts: {} }]);
+  });
 });
 
 it('requires the source version to declare a carried setting non-secret and opted in', async () => {

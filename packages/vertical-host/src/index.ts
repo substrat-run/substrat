@@ -243,6 +243,15 @@ import {
   seedWorldBody,
   seededPersonas,
   type SeedWorldBody,
+  SERVICE_ACCOUNTS_PATH,
+  SERVICE_ACCOUNTS_CARRY_PATH,
+  serviceAccountsBody,
+  serviceAccountsAnswer,
+  carryServiceAccountsBody,
+  carriedServiceAccounts,
+  type ServiceAccounts,
+  type CarryServiceAccountsBody,
+  type CarriedServiceAccounts,
   type SeededPersona,
   type SubjectReadPage,
   type SubjectReadRequest,
@@ -454,6 +463,9 @@ export interface VerticalScopeHost {
   /** #3108: whether one scope is a clean-room copy, the guard a seeded preview's persona link is
    *  behind. Optional: a host built before it answers `/internal/seed-world` 501. */
   isCleanRoomCopyLocal?(scopeId: ScopeId): Promise<boolean>;
+  /** #4322: whether one scope is a copy, the guard carried service accounts are behind. Optional: a
+   *  host built before it answers `/internal/service-accounts/carry` 501. */
+  isCopyLocal?(scopeId: ScopeId): Promise<boolean>;
   /** #1722: what a carry's restore into this store expects to find unchanged. Optional, like
    *  `wipeCarriedLocal`; the route answers 501 without it, and the platform then cannot fence. */
   loadMarkerLocal?(scopeId: ScopeId): Promise<LoadMarker>;
@@ -1809,6 +1821,13 @@ export interface PlatformSurfaceDeps<Env> {
   seedWorld?: SeedWorldHook<Env>;
 
   /**
+   * The app's service accounts, for a preview of it (#4322): `/internal/service-accounts` reads the
+   * ones recorded for a scope and `/internal/service-accounts/carry` records them in a copy.
+   * `workerDoor`'s `platform` supplies it when the worker names its `services`. Omit ⇒ the app has none.
+   */
+  serviceAccounts?: ServiceAccountsHook<Env>;
+
+  /**
    * This app's OIDC client id, the answer to the built-in `PEER_CLIENT_OPERATION` (#3161), which
    * a caller names as `audience` when it asks the issuer for a token to call this app as a
    * person. `workerDoor`'s `platform` supplies it. Omit ⇒ `{ clientId: null }`: this app signs
@@ -1900,6 +1919,14 @@ export interface SeedWorldHook<Env> {
   personas: readonly SeededPersona[];
   /** Seat them in the body's scope, and build the world's records when `build` says so. */
   seat(env: Env, body: SeedWorldBody): Promise<void>;
+}
+
+/** An app's service accounts, as a preview of it is given them (#4322). */
+export interface ServiceAccountsHook<Env> {
+  /** The accounts recorded for the scope, and nothing else its directory holds. */
+  read(env: Env, node: { tenantId: TenantId; scopeId: ScopeId }): Promise<ServiceAccounts>;
+  /** Record a source's accounts in the body's scope, which the route has found to be a copy. */
+  carry(env: Env, body: CarryServiceAccountsBody): Promise<CarriedServiceAccounts>;
 }
 
 /**
@@ -2257,6 +2284,23 @@ export function mountPlatformSurface<Env extends object>(
     const world = await seededScope(c, body.scopeId);
     if (world instanceof Response) return world;
     return c.json(seededPersonas.parse({ personas: world.personas }));
+  });
+
+  // #4322: a preview acts as the service accounts its source recorded. Recording is refused for any
+  // scope whose own storage does not call it a copy: on an install it would name who acts there.
+  app.post(SERVICE_ACCOUNTS_PATH, async (c) => {
+    const body = serviceAccountsBody.parse(await c.req.json());
+    return c.json(serviceAccountsAnswer.parse({ accounts: (await deps.serviceAccounts?.read(c.env, body)) ?? {} }));
+  });
+  app.post(SERVICE_ACCOUNTS_CARRY_PATH, async (c) => {
+    const body = carryServiceAccountsBody.parse(await c.req.json());
+    if (!deps.serviceAccounts) return c.json({ missing: [] });
+    const host = deps.hostFor(c.env);
+    if (!host.isCopyLocal) return refuseStatus(c, 501, 'this deployment cannot tell a copy apart — redeploy it');
+    if (!(await host.isCopyLocal(body.scopeId))) {
+      return refuseStatus(c, 409, `scope ${body.scopeId} is not a copy, and service accounts are carried only into one`);
+    }
+    return c.json(carriedServiceAccounts.parse(await deps.serviceAccounts.carry(c.env, body)));
   });
 
   // #2005: staff's correction of a MISTAKEN mark, for a scope the directory says IS primary. The

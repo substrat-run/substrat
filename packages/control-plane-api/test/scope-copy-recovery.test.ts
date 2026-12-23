@@ -22,6 +22,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * Crash recovery for the copy ledger (#1722), on the pure adapter. A carry records both ends of
@@ -70,6 +71,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
         const { loadStamp, revision } = storeOf(ref, sid);
         return { loadStamp, revision };
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[],
         opts?: { loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence }) => {
         await hooks.restore?.(ref, sid);

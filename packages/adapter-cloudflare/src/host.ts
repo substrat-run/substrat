@@ -5828,6 +5828,11 @@ export class CloudflareScopeHost implements ScopeHost {
     return await this.scopeStub(scopeId).isCleanRoomCopy();
   }
 
+  /** Whether one scope in THIS deployment is classified a copy, read from its own storage (#4322). */
+  async isCopyLocal(scopeId: ScopeId): Promise<boolean> {
+    return await this.scopeStub(scopeId).isCopy();
+  }
+
   /**
    * One page of subject access (D-74), read through this script's own DO binding. Not audited here:
    * `admin.readSubject` audits on this host, and the control plane audits a page it reads from a
@@ -16488,6 +16493,19 @@ export class CloudflareScopeHost implements ScopeHost {
     const refusal = await this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
     if (refusal) throw substratError('forbidden', refusal);
     unwrapReply(await this.scopeStub(scopeId).writeTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null, this.roleWriter('assignScopeRole')));
+  }
+
+  /**
+   * Seat a service account's role in a COPY (#4322): `assignScopeRole`'s refusals, but provisioning's
+   * write, which creates a missing seat and leaves a revoked one revoked, so a copy's account never
+   * holds a role its source took back. Refused for a scope that is not a copy.
+   */
+  async seatCopyScopeRole(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<void> {
+    const stub = this.scopeStub(scopeId);
+    if (!(await stub.isCopy())) throw substratError('conflict', `scope ${scopeId} is not a copy; its service accounts are seated by its provision`);
+    const refusal = await stub.reservedRoleRefusalHere(roleKey, 'platform');
+    if (refusal) throw substratError('forbidden', refusal);
+    await stub.seatTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null);
   }
 
   /**

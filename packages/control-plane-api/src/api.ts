@@ -19374,6 +19374,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     };
 
+    // #4322: the app's service accounts. Their roles are in the copied data, but which principal acts as
+    // which is in the source deployment's directory, and every push's deployment starts with an empty
+    // one. Only that record is read, never a setting. A preview forked from nothing has none to carry.
+    let servicesNote: string | null = null;
+    const carryServiceAccounts = async (previewId: ScopeId, parent: Scope | null, forked: boolean): Promise<void> => {
+      const into = target;
+      if (!into) return;
+      const source = parent ? await verticalForScope(c, parent) : undefined;
+      const accounts = forked
+        ? parent && source ? await retryTransient(() => source.serviceAccounts({ tenantId, scopeId: parent.id })) : null
+        : {};
+      const carried = await retryTransient(() => into.carryServiceAccounts({ tenantId, scopeId: previewId, accounts }));
+      if (carried?.missing.length) {
+        servicesNote =
+          `Service accounts: the preview has none for ${carried.missing.join(', ')}, so a route acting as one answers as before ` +
+          "provisioning. The version its source runs cannot say which accounts it has: push the app's production version with " +
+          'the current @substrat-run/vertical-host, then push the preview again.';
+      }
+    };
+
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
     // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
     // carry. A key the version being served does not declare, or declares a model choice, stays held and
@@ -19484,14 +19504,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     };
     /** #3232: what this create decided to copy, said where the person pushing reads it. */
     let copyNote: string | null = null;
-    const notesFor = (parent: Scope | null): string[] =>
-      parent
+    const notesFor = (parent: Scope | null): string[] => [
+      ...(parent
         ? [
             ...(copyNote ? [copyNote] : []),
             "Settings: only non-secret Env tab settings explicitly declared for preview carryover are delivered; " +
               "other settings use the deployment's defaults.",
           ]
-        : [];
+        : []),
+      ...(servicesNote ? [servicesNote] : []),
+    ];
 
     // The `--<tag>` URL's base — the source's canonical hostname (fork) or the tenant-app
     // convention (clean-room). Computed once so reuse and fresh mint the same URL.
@@ -19554,6 +19576,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     type ForkLanding = {
       previewId: ScopeId;
       parent: Scope | null;
+      /** Whether it copies a scope, whose row may be gone (`parent` null) by the time it lands. */
+      forked: boolean;
       fork: { moveId: string } | null;
       targetRef: string | null;
       load: (() => Promise<unknown>) | null;
@@ -19586,6 +19610,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, p.previewId, opts.tag, surface);
       await assertServesBoundVersion(p.previewId);
       await carrySettings(p.previewId, p.parent);
+      await carryServiceAccounts(p.previewId, p.parent, p.forked);
       await deliverOwnSettings(p.previewId);
       const auth = await wireLogin(p.previewId, hostname, p.parent, true);
       return {
@@ -19634,7 +19659,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             await abandonFork(preview.id, fork, spec.destRef);
             throw e;
           }
-          const landing = { previewId: preview.id, parent, fork, targetRef: spec.destRef, load };
+          const landing = { previewId: preview.id, parent, forked: true, fork, targetRef: spec.destRef, load };
           await landFork(landing);
           return landing;
         });
@@ -19688,6 +19713,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // declared settings are wired on every serve, as on every reuse.
       const parent = existing.forkedFrom ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null) : null;
       await carrySettings(existing.id, parent);
+      await carryServiceAccounts(existing.id, parent, Boolean(existing.forkedFrom));
       await deliverOwnSettings(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
@@ -19886,6 +19912,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ? ((await c.var.admin.getScopeRecord(actor, tenantId, existing.forkedFrom)) ?? null)
         : null;
       await carrySettings(existing.id, parent);
+      await carryServiceAccounts(existing.id, parent, Boolean(existing.forkedFrom));
       await deliverOwnSettings(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
@@ -20085,7 +20112,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await abandonFork(previewId, fork, targetRef);
       throw e;
     }
-    return completeFork({ previewId, parent: source, fork, targetRef, load });
+    return completeFork({ previewId, parent: source, forked: source !== null, fork, targetRef, load });
   };
 
   // The owning tenant of a builder's OWN vertical — the gate every preview route shares. A

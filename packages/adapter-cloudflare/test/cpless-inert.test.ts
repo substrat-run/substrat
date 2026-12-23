@@ -9,6 +9,7 @@ import {
   principalId,
   scopeId,
   tenantId,
+  type PrincipalId,
   type ScopeId,
   type ScopeLifecycle,
   type TenantId,
@@ -111,6 +112,26 @@ describe('a CP-less host holds a copy inert by its own storage (#2005)', () => {
     await act(clean);
     expect(ran).not.toContain(clean);
     expect(await inertIn(clean)).toBe(1);
+  });
+
+  it('seats a service account in a copy only, and never one whose role was revoked (#4322)', async () => {
+    const [live, taken, added] = [ulid(), ulid(), ulid()].map((id) => principalId.parse(id)) as [PrincipalId, PrincipalId, PrincipalId];
+    const host = hostFor();
+    for (const p of [live, taken]) await host.assignScopeRole(install, p, 'office-admin');
+    await host.revokeScopeRole(install, taken, 'office-admin');
+    const copy = scopeId.parse(ulid());
+    await host.restoreScopeLocal(copy, await host.exportScopeLocal(install), { sourceScopeId: install, markCopy: FORK() });
+    for (const p of [live, taken, added]) await host.seatCopyScopeRole(copy, p, 'office-admin');
+    const as = async (p: PrincipalId) => (await host.getScope(p, t, copy)).invoke('perm/authorized-emit', { permission: USE });
+    await as(live);
+    await as(added);
+    await expect(as(taken)).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(ran).not.toContain(copy);
+
+    expect(await host.isCopyLocal(copy)).toBe(true);
+    expect(await host.isCopyLocal(install)).toBe(false);
+    await expect(host.seatCopyScopeRole(install, added, 'office-admin')).rejects.toMatchObject({ code: 'conflict' });
+    expect(await host.hasScopeRoleLocal(t, install, added)).toBe(false);
   });
 
   // #3108: the guard a seeded preview's persona link is behind. A carry onto a new version loads the

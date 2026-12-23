@@ -14,6 +14,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * Who may fork an app's production data into a preview (#3108). The copy is read by code the
@@ -50,6 +51,7 @@ describe('a fork of production data is judged as the person the credential names
       exports += 1;
       return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
     },
+    ...NO_SERVICE_ACCOUNTS,
     restoreScope: async (_t: string, _s: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
     deleteScope: async () => undefined,
   } as unknown as VerticalClient;
