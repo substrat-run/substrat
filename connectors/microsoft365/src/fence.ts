@@ -32,7 +32,7 @@ const MAX_SEGMENT = 255;
 const ILLEGAL = /["*:<>?|\\\u0000-\u001f\u007f]/;
 const DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 /** Characters whose compatibility form is a separator or a dot: refused, not normalized. */
-const LOOKALIKE = /[․‥…∕⁄⧸．／＼﹒﹨∖]/;
+const LOOKALIKE = /[\u2024\u2025\u2026\u2215\u2044\u29f8\uff0e\uff0f\uff3c\ufe52\ufe68\u2216]/;
 
 /** Check one name. Returns it unchanged, or throws. */
 export function fencedSegment(segment: string): string {

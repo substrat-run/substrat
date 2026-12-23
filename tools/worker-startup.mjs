@@ -15,9 +15,10 @@
  * and machines (35.6 MB locally, 35.7 MB in CI), and refuses one over its budget.
  *
  * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config; the
- * ids `tools/wrangler-config.mjs` fills in do not change the code). These workers deploy unminified,
- * so they are measured unminified; `substrat push` minifies a vertical's bundle (#4929), so a number
- * here is not comparable with the one a push reports. It is imported in a fresh Node process, each
+ * ids `tools/wrangler-config.mjs` fills in do not change the code). The control plane deploys
+ * minified (#4442); the dashboard and the router do not, so they are measured unminified, and their
+ * numbers are not comparable with the one `substrat push` reports for a vertical, which it minifies
+ * (#4929). It is imported in a fresh Node process, each
  * `cloudflare:*` import answered by a stub (`packages/cli/src/startup-heap.ts`, which a platform
  * build measures a pushed app with too).
  *
@@ -31,10 +32,18 @@
  *   pnpm lint:worker-startup
  *   node tools/worker-startup.mjs --bundle path/to/worker.js    judge one bundle already built
  *
+ * The heap above leaves out the script's own text on some Node versions (24 does; 22 does not), and
+ * workerd keeps that text for as long as the isolate lives. So it is judged on its own, for a worker
+ * that names a `scriptBudgetMB`: one byte a character, or two for every character once the script
+ * holds a single one above U+00FF. Measured in workerd, the control plane's heap after its first
+ * request was 36.2 MB unminified and 26.8 MB minified, and 21.4 MB once the script was also free of
+ * such characters (#4442). Minifying drops the comments and esbuild escapes the string literals;
+ * a regular expression literal is kept as written, so write `\\uXXXX` in one.
+ *
  * Needs the build: the bundles read the workspace packages' `dist`.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -50,7 +59,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const WORKERS = [
   { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
-  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 60 },
+  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 60, scriptBudgetMB: 8 },
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },
@@ -78,6 +87,20 @@ export async function startupHeapMB(bundle) {
   return runs.sort((a, b) => a - b)[Math.floor(runs.length / 2)];
 }
 
+/** What V8 holds of a script's text, and the first character that doubles it, with where it is. */
+export function scriptText(source) {
+  const wide = /[^\u0000-\u00ff]/.exec(source);
+  return {
+    mb: (source.length * (wide ? 2 : 1)) / 2 ** 20,
+    wide: wide && `U+${wide[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} in ${JSON.stringify(source.slice(Math.max(0, wide.index - 60), wide.index + 20))}`,
+  };
+}
+
+const SCRIPT_ADVICE =
+  'The script is kept minified (`"minify": true` in its wrangler config) and free of characters above\n' +
+  'U+00FF, either of which about doubles it. Write such a character in a regular expression as\n' +
+  '`\\uXXXX`, or find what made the bundle grow.';
+
 const ADVICE =
   'Cloudflare refuses a Worker whose startup takes too much CPU (validation 10021), and what the\n' +
   'module scope allocates is most of what it does. Build what is large on first use instead of at\n' +
@@ -100,10 +123,17 @@ async function main() {
   }
 
   const over = [];
+  const scriptsOver = [];
   for (const worker of WORKERS) {
     const scratch = mkdtempSync(join(tmpdir(), 'worker-startup-'));
     try {
-      const mb = await startupHeapMB(bundleOf(worker, scratch));
+      const bundle = bundleOf(worker, scratch);
+      const mb = await startupHeapMB(bundle);
+      const script = scriptText(readFileSync(bundle, 'utf8'));
+      const budget = worker.scriptBudgetMB;
+      const held = `${worker.dir}: the script's text takes ${script.mb.toFixed(1)} MB${budget ? ` (budget ${budget} MB)` : ''}`;
+      console.log(`worker-startup: ${held}`);
+      if (budget && script.mb > budget) scriptsOver.push(script.wide ? `${held}\n    ${script.wide}` : held);
       const said = `${worker.dir}: module scope leaves ${mb.toFixed(1)} MB on the heap (budget ${worker.budgetMB} MB)`;
       console.log(`worker-startup: ${said}`);
       if (mb > worker.budgetMB) over.push(said);
@@ -113,6 +143,10 @@ async function main() {
   }
   if (over.length) {
     console.error(`\nworker-startup: over budget:\n  ${over.join('\n  ')}\n\n${ADVICE}`);
+    process.exitCode = 1;
+  }
+  if (scriptsOver.length) {
+    console.error(`\nworker-startup: script over budget:\n  ${scriptsOver.join('\n  ')}\n\n${SCRIPT_ADVICE}`);
     process.exitCode = 1;
   }
 }

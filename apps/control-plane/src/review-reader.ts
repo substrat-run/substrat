@@ -325,7 +325,7 @@ function stickyAt(re: RegExp, text: string, at: number): RegExpExecArray | null 
  * from every character. `or` is a fallback only before a quoted string, so prose keeps its "or".
  * After any edit here, run the cost probe too: SUBSTRAT_PROBE_REDACTION_COST=1.
  */
-const ASSIGNMENT = /(?:(\\?["'`])([^"'`\\\n]{1,80})\1[\])]?|(?<![\w$.-])([\w$.-]+(?: [A-Za-z_$][\w$-]*)?)[\]*?”’]{0,3})\s*(===?|!==?|:=|=>|\|\|=?|\?\?=?|&&=|\+=|<-|=|:(?!:)|(?<=\s)or(?=\s+["'`]))\s*(?=\S)/g;
+const ASSIGNMENT = /(?:(\\?["'`])([^"'`\\\n]{1,80})\1[\])]?|(?<![\w$.-])([\w$.-]+(?: [A-Za-z_$][\w$-]*)?)[\]*?\u201d\u2019]{0,3})\s*(===?|!==?|:=|=>|\|\|=?|\?\?=?|&&=|\+=|<-|=|:(?!:)|(?<=\s)or(?=\s+["'`]))\s*(?=\S)/g;
 /**
  * A quoted name passed as a call argument, its value the next argument, when the name is a
  * secret's or the call an environment lookup: `get("API_KEY", "V")`, `os.getenv("KEY", "V")`.
