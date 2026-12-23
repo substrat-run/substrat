@@ -96,6 +96,7 @@ import {
   scopeId as scopeIdSchema,
   substratError,
   toProblem,
+  wireLegacyWithheldFor,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
@@ -221,6 +222,14 @@ export interface Env {
    * Anything else is off, and the router sends exactly what it sent before signing existed.
    */
   WIRE_SIGN?: string;
+  /**
+   * K-58 step 7, the RFC's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
+   * contracts' `wireLegacyWithheldFor`. To an app it names, every route into the namespace and every
+   * call the router makes goes on the envelope alone, with neither shared credential beside it; one that
+   * cannot be signed is refused and nothing is sent. A refused value withholds nothing. Name an app only
+   * once the wire readiness report shows every script of it verifying with values of its own.
+   */
+  WIRE_LEGACY_WITHHOLD?: string;
   /**
    * PKCS8 Ed25519 private key, base64url, for issuer `router` (RFC wire-signing §6). Its own pair,
    * not the store key. A deployment holds only the public half. Read only while `WIRE_SIGN` is on;
@@ -904,6 +913,11 @@ async function dispatch(
   // jurisdiction pins storage and execution (K-7). Both halves are configuration.
   // Re-checking it in code would be a third enforcement point that can disagree.
   const { fetcher: vertical, aud } = reached;
+  // K-58 step 7: to an app the router's `WIRE_LEGACY_WITHHOLD` names, a route into the namespace goes on
+  // the envelope alone, as a signed-only one does: no shared router credential beside it, and one that
+  // cannot be signed is refused, never sent with neither. A binding outside the namespace (no `aud`)
+  // carries no entry to verify, so it keeps its legacy headers whatever the setting says.
+  if (aud !== null && wireLegacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug).withhold) signedOnly = true;
   const assertion = { secret: env.ROUTER_SECRET, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
   // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the
@@ -1355,6 +1369,7 @@ export async function handlePeerCall(
     routerCall({
       signer,
       unsigned,
+      withhold: env.WIRE_LEGACY_WITHHOLD,
       claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
       identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId, ...(request.onBehalf ? { onBehalfToken: request.onBehalf.token } : {}) },
     });
@@ -1633,6 +1648,7 @@ export async function carryRelay(
     routerCall({
       signer,
       unsigned,
+      withhold: env.WIRE_LEGACY_WITHHOLD,
       claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
       identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId },
     });
@@ -1767,6 +1783,7 @@ export async function handleConnectorCall(
     routerCall({
       signer,
       unsigned,
+      withhold: env.WIRE_LEGACY_WITHHOLD,
       claims: {
         iss: 'router',
         kind: 'call',

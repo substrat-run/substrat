@@ -199,7 +199,13 @@ out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather
 the lake through the control plane's query engine, so a control plane without one prunes no admin row.
 
 What a read of a pruned admin row returns is its **projection**: `before` and `after` without the
-fields #3481 drops. The whole row is in the sealed archive, and no staff read opens it yet.
+fields #3481 drops. The whole row is in the sealed archive, and staff open it one row at a time:
+`GET /api/directory-lake/admin-archive/<id>` reads every version the lake holds of the row's key, takes the
+newest (by `captured_at`, then `seq`, as every directory lake read does) and opens that version's `_archive`
+only, so an older sealed copy never answers for a later version. It answers `opened` with the whole row
+beside the projection, or the projection alone with why, in the census's words (`missing`, `no-archive`,
+`shredded`, `unopenable`, `differs`). The lake read and the opening each leave an access row; it writes
+nothing else, and it is staff's alone.
 
 ## Runbook: the window
 

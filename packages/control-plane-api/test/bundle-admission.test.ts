@@ -18,7 +18,8 @@ import {
 /**
  * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
  * Through the real deploy, admit, promote and listing routes over the pure host, with the runtime's
- * archive read-back faked. Two doors over one host: the switch off (the default) and `enforce`.
+ * archive read-back faked. One door, built with no option: the switch that once held this rule is
+ * gone (removed once TEST and production had run with it on), so leaving a setting out cannot turn it off.
  */
 const enc = (s: string) => new TextEncoder().encode(s);
 const SOURCE = 'export default { fetch() { return new Response("ok") } }';
@@ -28,8 +29,7 @@ const module = (name: string, source: string, contentType = 'application/javascr
 describe('a release admitted on the bytes the control plane stores (#3612)', () => {
   let dir: string;
   let host: SqliteScopeHost;
-  let off: ReturnType<typeof createControlPlaneApi>;
-  let on: ReturnType<typeof createControlPlaneApi>;
+  let api: ReturnType<typeof createControlPlaneApi>;
   const staff = platformActorId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff };
   const json = { ...auth, 'content-type': 'application/json' };
@@ -46,8 +46,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
       deployVertical,
       fetchVerticalModules: async () => readBack,
     };
-    off = createControlPlaneApi(common);
-    on = createControlPlaneApi({ ...common, bundleAdmission: 'enforce' });
+    api = createControlPlaneApi(common);
   });
   afterAll(async () => {
     await host.close();
@@ -55,7 +54,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   });
 
   /** A staff push pinned to a workspace: the app is that tenant's, private until listed. */
-  const push = async (workspace: string, name: string, version: string, via = () => off): Promise<VerticalVersion> => {
+  const push = async (workspace: string, name: string, version: string): Promise<VerticalVersion> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version,
@@ -68,7 +67,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     }));
     fd.set('tenant', workspace);
     fd.set('worker.js', new Blob([SOURCE], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await via().request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const res = await api.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as VerticalVersion;
   };
@@ -81,12 +80,12 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     if (listed) await host.admin.setVerticalListed(staff, first.verticalSlug, true);
     return { workspace, name, slug: first.verticalSlug, first };
   };
-  const promote = (app: typeof on, slug: string, versionId: string) =>
-    app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+  const promote = (slug: string, versionId: string) =>
+    api.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
       method: 'POST', headers: json, body: JSON.stringify({ versionId }),
     });
-  const admit = (app: typeof on, slug: string, versionId: string) =>
-    app.request(`/verticals/${encodeURIComponent(slug)}/versions/${versionId}/admit`, { method: 'POST', headers: auth });
+  const admit = (slug: string, versionId: string) =>
+    api.request(`/verticals/${encodeURIComponent(slug)}/versions/${versionId}/admit`, { method: 'POST', headers: auth });
   const prodOf = async (slug: string) =>
     (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod')?.versionId ?? null;
 
@@ -110,9 +109,10 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     const v = await push(workspace, name, '0.2.0');
     expect(v.bundleDigest).toBe(await bundleDigestOf([module('worker.js', SOURCE)]));
     expect(v.manifestDigest).toBe('reported-by-the-push');
-    expect(v.admission).toBe('pending');
+    // A platform build, listed app or not: admitted on publish, noted as one.
+    expect([v.admission, v.admissionNote]).toEqual(['admitted', PLATFORM_BUILD_ADMISSION_NOTE]);
 
-    const res = await admit(off, slug, v.id);
+    const res = await admit(slug, v.id);
     expect(res.status, await res.clone().text()).toBe(200);
     const [line] = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter(
       (e) => (e.after as { versionId?: string } | null)?.versionId === v.id,
@@ -120,17 +120,14 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     expect(line).toMatchObject({ actor: staff, after: { admission: 'admitted', versionId: v.id, bundleDigest: v.bundleDigest } });
   });
 
-  it.each([
-    ['off: served, and recorded as an operational failure', () => off, 200, 1],
-    ['enforce: refused before anything is uploaded', () => on, 502, 0],
-  ] as const)('an upload whose bytes read back are not the stored ones, switch %s', async (_what, app, status, uploads) => {
+  it('an upload whose bytes read back are not the stored ones is refused before anything is uploaded, and recorded as an operational failure', async () => {
     // Any app's: bytes that are not the stored ones are never right, listed or not.
     const { slug, first } = await tenantApp(false);
     readBack = [module(PLATFORM_ENTRY_MODULE, 'export default {}'), module('worker.js', `${SOURCE}// changed`)];
     deployVertical.mockClear();
-    const res = await promote(app(), slug, first.id);
-    expect(res.status, await res.clone().text()).toBe(status);
-    expect(deployVertical).toHaveBeenCalledTimes(uploads);
+    const res = await promote(slug, first.id);
+    expect(res.status, await res.clone().text()).toBe(502);
+    expect(deployVertical).not.toHaveBeenCalled();
     // The failure row is written in flight, beside the answer.
     await vi.waitFor(async () => {
       const failures = await host.admin.listOpsFailures(staff, { vertical: slug, operation: 'deploy.bundle-admission' });
@@ -138,10 +135,10 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     });
   });
 
-  it('a digest named in a JSON publish is never stored: its admission vouches for no bytes, and enforce refuses it', async () => {
+  it('a digest named in a JSON publish is never stored: the version waits, and its admission and promote are refused', async () => {
     const { slug, first } = await tenantApp(true);
     const id = ulid();
-    const res = await off.request(`/verticals/${encodeURIComponent(slug)}/versions`, {
+    const res = await api.request(`/verticals/${encodeURIComponent(slug)}/versions`, {
       method: 'POST',
       headers: json,
       body: JSON.stringify({
@@ -158,30 +155,31 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     });
     expect(res.status, await res.clone().text()).toBe(201);
     expect((await host.admin.getVersion(staff, id, slug))?.bundleDigest ?? null).toBeNull();
+    expect((await host.admin.getVersion(staff, id, slug))?.admission).toBe('pending');
 
-    expect((await admit(on, slug, id)).status).toBe(409);
-    expect((await admit(off, slug, id)).status).toBe(200);
+    expect((await admit(slug, id)).status).toBe(409);
     const vouched = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter(
       (e) => (e.after as { versionId?: string } | null)?.versionId === id,
     );
     expect(vouched).toEqual([]);
     readBack = [module('worker.js', SOURCE)];
     deployVertical.mockClear();
-    expect((await promote(on, slug, id)).status).toBe(409);
+    expect((await promote(slug, id)).status).toBe(409);
     expect(deployVertical).not.toHaveBeenCalled();
   });
 
-  it('enforce: a platform build is admitted, noted as one; a version whose bytes no build produced waits and is admitted by nobody (owner decision 2026-12-21)', async () => {
+  it('a platform build is admitted, noted as one; a version whose bytes no build produced waits and is admitted by nobody (owner decision 2026-12-21)', async () => {
     const { workspace, name, slug, first } = await tenantApp(false);
-    // A push is a source build here: the platform built these bytes.
-    const built = await push(workspace, name, '0.2.0', () => on);
-    expect([first.admissionNote, built.admission, built.admissionNote]).toEqual([AUTO_ADMISSION_NOTE, 'admitted', PLATFORM_BUILD_ADMISSION_NOTE]);
+    // A push is a source build here: the platform built these bytes. A private app no longer self-admits.
+    const built = await push(workspace, name, '0.2.0');
+    expect([first.admissionNote, built.admission, built.admissionNote]).toEqual([PLATFORM_BUILD_ADMISSION_NOTE, 'admitted', PLATFORM_BUILD_ADMISSION_NOTE]);
+    expect(first.admissionNote).not.toBe(AUTO_ADMISSION_NOTE);
     // Staff may still vouch for it by hand, which clears the note.
-    expect((await admit(on, slug, built.id)).status).toBe(200);
+    expect((await admit(slug, built.id)).status).toBe(200);
     expect((await host.admin.getVersion(staff, built.id))?.admissionNote ?? null).toBeNull();
 
     const id = ulid();
-    const registered = await on.request(`/verticals/${encodeURIComponent(slug)}/versions`, {
+    const registered = await api.request(`/verticals/${encodeURIComponent(slug)}/versions`, {
       method: 'POST',
       headers: json,
       body: JSON.stringify({
@@ -191,11 +189,11 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     });
     expect(registered.status, await registered.clone().text()).toBe(201);
     expect(((await registered.json()) as VerticalVersion).admission).toBe('pending');
-    const refused = await admit(on, slug, id);
+    const refused = await admit(slug, id);
     expect([refused.status, ((await refused.json()) as { reason?: string }).reason]).toEqual([409, BUNDLE_NOT_ADMITTED_REASON]);
   });
 
-  it('enforce: a listed app’s version pushed before the digest is refused at admission, promote and listing; off admits it as before', async () => {
+  it('a listed app’s version pushed before the digest is refused at admission, promote and listing', async () => {
     const { slug, first } = await tenantApp(true);
     // Pushed before the control plane took a digest: the same row, with none.
     const early = ulid();
@@ -211,27 +209,27 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     });
     readBack = [module('worker.js', SOURCE)];
 
-    const refused = await admit(on, slug, early);
+    const refused = await admit(slug, early);
     expect(refused.status).toBe(409);
     // Judged on the version's own app: a path naming another app does not get it admitted.
-    expect((await admit(on, (await tenantApp(false)).slug, early)).status).toBe(409);
+    expect((await admit((await tenantApp(false)).slug, early)).status).toBe(409);
     expect(((await refused.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
-    expect((await admit(off, slug, early)).status).toBe(200);
 
     deployVertical.mockClear();
-    const held = await promote(on, slug, early);
+    const held = await promote(slug, early);
     expect(held.status).toBe(409);
     expect(await prodOf(slug)).toBeNull();
     expect(deployVertical).not.toHaveBeenCalled();
-    expect((await promote(off, slug, early)).status).toBe(200);
 
+    // Prod runs the version pushed before the digest (served before the rule held), then the app is unlisted.
+    await host.admin.admitVersion(staff, early);
+    await host.admin.promoteVersion(staff, slug, 'prod', early);
     await host.admin.setVerticalListed(staff, slug, false);
-    const listing = (app: typeof on) =>
-      app.request(`/verticals/${encodeURIComponent(slug)}/listing`, { method: 'POST', headers: json, body: JSON.stringify({ listed: true }) });
-    const unlisted = await listing(on);
+    const listing = () =>
+      api.request(`/verticals/${encodeURIComponent(slug)}/listing`, { method: 'POST', headers: json, body: JSON.stringify({ listed: true }) });
+    const unlisted = await listing();
     expect(unlisted.status).toBe(409);
     expect(((await unlisted.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
     expect((await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.listed).toBe(false);
-    expect((await listing(off)).status).toBe(200);
   });
 });

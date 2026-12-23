@@ -190,6 +190,8 @@ describe('the install review (#3613)', () => {
     await host.admin.publishVersion(staff, await heldVersion({
       id: pending, verticalSlug: 'shelf', version: '1.0.0', manifestDigest: 'm-shelf', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `shelf-${pending.toLowerCase()}`, manifestJson: JSON.stringify({ doClasses: ['ScopeDO'], registry, migrations }),
+      // The digest a push stores: an admission is of exactly those bytes (D-84).
+      bundleDigest: 'b'.repeat(64),
     }));
     const { review } = (await (await app.request(`/verticals/shelf/versions/${pending}/install-review`, { headers: asStaff })).json()) as InstallReview;
     const admit = (body: unknown) =>

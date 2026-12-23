@@ -19,6 +19,7 @@ import {
   isBoundPeerTarget,
   isPrimaryScopeRow,
   peerBindingFor,
+  peerBindingCallerMay,
   peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
@@ -247,7 +248,8 @@ export function judgePeerBindingIn(
   const caller = sql.exec(
     'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
   ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
-  if (!caller || caller.tenant_id !== tenant.id || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
+  // A suspended caller may only clear (#4401): a team delete releases two suspended apps bound to each other.
+  if (!caller || caller.tenant_id !== tenant.id || !peerBindingCallerMay(caller.status, targetScopeId) || !isPrimaryScopeRow(caller)) {
     return refused('not_found', 'calling app is not a live primary scope in this tenant');
   }
   const scopes = peerCandidatesIn(sql, tenant, vertical);

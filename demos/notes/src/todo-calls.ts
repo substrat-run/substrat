@@ -5,8 +5,8 @@
  * The routes are Todo's own (`demos/todo/src/notes-plugin-routes.ts`), the ones its generated entry
  * serves with `door.peerAs`. Here `devDelegate` stands in for that: it trades the session's refresh
  * token for a token addressed to Notes at the issuer, and the broker carries the call with it.
- * Notes' own door says who the person is and what they hold there, and the token's keys
- * (`delegations` in `src/manifest.ts`) are a ceiling over that.
+ * Notes' own door says who the person is and what they hold there, and the token's keys (the ones
+ * Notes' offer of `@notes/notepad@1` opens, for Todo's install bound to it) are a ceiling over that.
  */
 import type { Context, Hono } from 'hono';
 import type { DevDelegate } from '@substrat-run/dev-issuer';

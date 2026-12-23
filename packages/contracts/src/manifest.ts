@@ -521,6 +521,15 @@ export const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
  */
 export const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
 /**
+ * A supervised scope's way out (#3466, §8 of the target architecture), a fetcher: the platform entry
+ * exports it for a release carrying {@link PLATFORM_SCOPE_FACET_MODULE}, and the scope's supervisor makes
+ * it the facet's `globalOutbound` when the deployment points its facets at the egress gate
+ * (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound). Its props pin the tenant the supervisor pinned,
+ * which it writes into every call as the claimed tenant, over whatever the facet wrote. adapter-cloudflare's
+ * `FACET_EGRESS_ENTRYPOINT` is the same name.
+ */
+export const PLATFORM_FACET_EGRESS_ENTRYPOINT = 'SubstratFacetEgress';
+/**
  * The plane uploads a bundle carrying {@link PLATFORM_ROUTES_FACET_MODULE}. Behind a switch of its own,
  * off everywhere: a plane that does not list it refuses such a bundle.
  */

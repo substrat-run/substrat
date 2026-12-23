@@ -718,6 +718,23 @@ export function verticalResolutionContractSuite(
       await expect(read()).resolves.toEqual(home);
     });
 
+    it('a suspended caller may clear its binding, and never make, move or change one (#4401)', async () => {
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: other });
+      await host.admin.activateScope(staff, t, caller);
+      await host.admin.setPeerBinding(staff, t, caller, slug, secondary);
+      await host.admin.suspendScope(staff, t, caller);
+      const held = async () => (await host.admin.peerBindings(staff, t, caller)).map((b) => b.targetScopeId);
+      const refused = /calling app is not a live primary scope/;
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).rejects.toThrow(refused);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary, ['@acme/x.y@1'])).rejects.toThrow(refused);
+      expect(await held()).toEqual([secondary]);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, null)).resolves.toMatchObject({ changed: true, previous: secondary });
+      expect(await held()).toEqual([]);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).rejects.toThrow(refused);
+      await host.admin.archiveScope(staff, t, caller);
+    });
+
     // K-63: the binding records that its target is the caller's people master, and only a write that says so changes that.
     it("records a binding as the caller's people master, keeps the record when the binding moves, and drops it with the row", async () => {
       const caller = scopeId.parse(ulid());

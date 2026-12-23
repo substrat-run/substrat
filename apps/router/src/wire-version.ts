@@ -18,6 +18,8 @@
  * off the internet carries no caller and no actor, and one the signer cannot sign still goes with its
  * legacy headers.
  */
+import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import { wireLegacyWithheldFor } from '@substrat-run/contracts';
 import {
   wirePersonActor,
   type WireActor,
@@ -61,6 +63,11 @@ export class WireVersionRefused extends Error {
  * existed; on, signed as version 2 beside its legacy headers, and a call that cannot be signed throws
  * {@link WireVersionRefused} rather than go without the envelope. Writes the signer's count line (RFC
  * wire-signing §8) for every attempt, and the alarm for one it could not.
+ *
+ * K-58 step 7: to an app the router's `WIRE_LEGACY_WITHHOLD` names (`withhold`, contracts'
+ * `wireLegacyWithheldFor`, read against the call's own `vertical`), the call goes on the envelope
+ * alone, without the shared platform credential, and with the sign flag off it is refused, never sent
+ * with neither. The entry of a script that verifies hands the vertical its own value in its place.
  */
 export async function routerCall(input: {
   readonly signer: WireSigner | null;
@@ -68,18 +75,29 @@ export async function routerCall(input: {
   /** What every call names besides its caller lines; `kind` is always `call`. */
   readonly claims: WireRequestClaims & { readonly kind: 'call'; readonly aud: string };
   readonly identity: RouterCallIdentity;
+  /** The router's `WIRE_LEGACY_WITHHOLD`, as configured; unset withholds nothing. */
+  readonly withhold?: unknown;
 }): Promise<Request> {
-  const { signer, unsigned, claims, identity } = input;
+  const { signer, claims, identity } = input;
   const aud = claims.aud;
   const refuse = (reason: string): never => {
     console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'call', aud, v: 2, reason }));
     throw new WireVersionRefused(reason);
   };
-  if (!signer) return unsigned();
+  const withheld = wireLegacyWithheldFor(input.withhold, claims.vertical).withhold;
+  const unsigned = withheld ? () => withoutLegacyCredential(input.unsigned()) : input.unsigned;
+  if (!signer) return withheld ? refuse('unsigned') : unsigned();
   const result = await signer(unsigned(), { ...claims, ...(await wireCallerLinesOf(identity)) });
   console.log(JSON.stringify({ router: 'wire-sign', kind: 'call', aud, v: 2, outcome: result.outcome, ...(result.outcome === 'failed' ? { reason: result.reason } : {}) }));
   if (result.outcome === 'failed') return refuse(result.reason);
   return result.request;
+}
+
+/** The call without the shared platform credential: what goes to an app the router withholds it from. */
+function withoutLegacyCredential(request: Request): Request {
+  const headers = new Headers(request.headers);
+  headers.delete(PLATFORM_SECRET_HEADER);
+  return new Request(request, { headers });
 }
 
 /** What the platform's entry says when it could not verify a call itself (`WIRE_FAULT_BODY` in control-plane-api's `platform-entry/wire-gate.ts`). */
