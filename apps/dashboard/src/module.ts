@@ -2135,6 +2135,10 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may move or retire the installs a vertical still backs',
     permission: DASHBOARD_PERM.provisionApp,
     output: ok,
+    // The act behind this door is made at the control plane with the member's own credential, which
+    // carries no staff stamp, so under a staff session it would be recorded as the member's own.
+    // No session passes (#4708); staff use the control plane's own routes.
+    impersonation: 'refused',
   },
   'dashboard/authorize-findings-read': {
     summary: 'Answer whether the caller may read the team’s findings',
@@ -2155,16 +2159,23 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may replace an app’s data with an uploaded dump',
     permission: DASHBOARD_PERM.restoreAppData,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-subject-access': {
     summary: 'Answer whether the caller may download everything an app holds about one person',
     permission: DASHBOARD_PERM.subjectAccess,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-dead-letters': {
     summary: 'Answer whether the caller may see an app’s undelivered messages with content, and resend or discard them',
     permission: DASHBOARD_PERM.manageDeadLetters,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    // It would also show staff the messages' content, which the control plane withholds from them.
+    impersonation: 'refused',
   },
   'dashboard/authorize-support-grants': {
     summary: 'Answer whether the caller may give an app’s developer a time-bound read of the team’s traces, and revoke it',
@@ -2180,6 +2191,8 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may rewind an app to a migration bookmark',
     permission: DASHBOARD_PERM.provisionApp,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/mark-app-failed': {
     summary: 'Mark an app’s install failed',
