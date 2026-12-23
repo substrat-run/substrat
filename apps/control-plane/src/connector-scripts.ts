@@ -62,8 +62,8 @@ import { contractBindingOf, type PlatformBindings } from './platform-bindings.js
  * dispatch is a scoped role, which phase 1 carries over no hop, so it runs in process wherever the
  * flag places the probes.
  *
- * D-81 (#3640): a provider whose credential binding this environment enforces
- * (`CREDENTIAL_BINDING_ENFORCE`) has its probes served in process, through its own guard, whatever
+ * D-81 (#3640): a provider whose credential binding this environment enforces (every one that
+ * `CREDENTIAL_BINDING_OBSERVE` does not name) has its probes served in process, through its own guard, whatever
  * `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, unless (B16, owner decision 2026-12-08) it is
  * placed on its script, the deployed script declares that it enforces a binding carried in the call,
  * and the call carries one ({@link enforcedProbes}). No other call of it reaches a script.

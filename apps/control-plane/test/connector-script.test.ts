@@ -40,7 +40,9 @@ const host = () =>
     controlPlane: env.CONTROL_PLANE,
     secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
   });
-const bolagsverket = (over: Partial<ConnectorEnv>) => connectionInspectorsFor({ ...(env as unknown as ConnectorEnv), ...over })['bolagsverket']!;
+// Bolagsverket's binding is observed, as both environments name it, so its probes go where the flags place them.
+const bolagsverket = (over: Partial<ConnectorEnv>) =>
+  connectionInspectorsFor({ ...(env as unknown as ConnectorEnv), CREDENTIAL_BINDING_OBSERVE: 'bolagsverket', ...over })['bolagsverket']!;
 const REMOTE = { REMOTE_CONNECTORS: 'bolagsverket' };
 const candidate = (clientId: string) => ({ clientId, clientSecret: `${clientId}-secret` });
 const connection = async (): Promise<Connection> => (await host().admin.listConnections(staff, { tenantId: t })).find((c) => c.id === conn)!;
@@ -149,7 +151,7 @@ describe('a connector run as its own script (docs/rfc/connector-scripts.md)', ()
   });
 
   it('with its binding enforced, asks the script what it declares and sends the probe carrying the binding, which it holds (B16)', async () => {
-    const enforced = bolagsverket({ ...REMOTE, CREDENTIAL_BINDING_ENFORCE: 'bolagsverket' });
+    const enforced = bolagsverket({ ...REMOTE, CREDENTIAL_BINDING_OBSERVE: undefined });
     expect(await enforced.probeCandidate!(candidate('candidate-client'))).toMatchObject({ ok: true, refused: false });
     const seen = await harness();
     // The question first, admitting no host, then the call under the connector's own egress.

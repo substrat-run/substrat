@@ -179,15 +179,12 @@
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
 		"DEV_MODEL_ACCESS": "on",
-		// D-81 (#3640, owner decision 2026-12-21): a request that would carry one of these connectors' credentials to a
-		// host its connector does not declare is refused before it is sent. A week of production logs showed no
-		// `credential-binding` line over about 16k calls. Bolagsverket stays out, as in TEST: enforcing it stops the hop
-		// comparison. Off again: remove the line, and the guard observes and logs.
-		"CREDENTIAL_BINDING_ENFORCE": "scrive,fortnox,planima,microsoft365,woocommerce,shopify,stripe,ics",
-		// D-81 (#3633, owner decision 2026-12-21): a version pushed before a push refused a connector secret that names
-		// no host is refused when it is served again. The apps that lacked a binding are re-pushed, deleted or not live.
-		// Off again: remove the line.
-		"UNBOUND_CREDENTIAL_SERVE": "refuse",
+		// D-81 (#3640): a request that would carry a platform connector's credential to a host its connector does not
+		// declare is refused before it is sent, for every provider, with nothing set. The providers named here are only
+		// observed (sent as before, one `credential-binding` line each). Bolagsverket is named, as in TEST: enforcing it
+		// stops the hop comparison there (`PROBE_CONNECTOR_HOP`). Drop it once that has been read. A version whose
+		// connector binds a secret to no host is refused at every serve, with no setting (#3633).
+		"CREDENTIAL_BINDING_OBSERVE": "bolagsverket",
 		// D-84 (#3612, owner decision 2026-12-21): a version is admitted only on the bytes the control plane took a
 		// digest of at its push, and no upload goes out whose bytes read back differ. A release the platform built from
 		// a revision is admitted on publish; any other upload waits for staff to approve its exact bytes. A version with
@@ -691,16 +688,9 @@
 				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
 				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
 				"CONNECTOR_DELIVERY_IN_CALL": "scrive", // differs
-				// D-81 (#3640), TEST only: a request that would carry one of these connectors' credentials to a host its
-				// connector does not declare is refused before it is sent, rather than sent and logged. Production only
-				// logs (one `credential-binding` line each) until a week of its logs shows none. Bolagsverket is left
-				// out: enforcing it stops the hop comparison below. Once that has been read, this becomes "*". Off
-				// again: remove the line.
-				"CREDENTIAL_BINDING_ENFORCE": "scrive,fortnox,planima,microsoft365,woocommerce,shopify,stripe,ics", // differs
-				// D-81 (#3633), TEST only: a version pushed before a push refused a connector secret that names no host is
-				// refused when it is served again (a promote, a rollback, an environment's serve). A new push of the app
-				// clears it. Production leaves it unset until TEST has proven it. Off again: remove the line.
-				"UNBOUND_CREDENTIAL_SERVE": "refuse", // differs
+				// D-81 (#3640): every provider's credential binding is enforced with nothing set; Bolagsverket's is only
+				// observed, since enforcing it stops the hop comparison below. Drop it once that has been read.
+				"CREDENTIAL_BINDING_OBSERVE": "bolagsverket",
 				// D-73 (#3377), TEST only: a failure an app's own connector answers is settled by the same rules as a
 				// platform connector's (who refused, and with which status) instead of always being retried. Production
 				// leaves it unset until TEST has proven it. Off again: remove the line.

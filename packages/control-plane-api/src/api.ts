@@ -1256,16 +1256,6 @@ export interface ControlPlaneApiOptions {
    */
   bundleAdmission?: 'enforce';
   /**
-   * D-81: whether a serve refuses a version whose stored connectors hold a secret field naming no
-   * host (`sentTo`). A push has refused one since #3633; a version pushed before that is named by
-   * `GET /connectors/unbound-credentials` and, with this `'refuse'`, refused at a promote before
-   * anything moves, at its in-place upload on a promote (a backout or rollback is one, and so is an
-   * earlier major's release) and at an environment's serve, as a `conflict` with reason
-   * `credential_unbound`. A staff re-wrap is not refused: it re-serves the version that already runs.
-   * Absent ⇒ nothing is refused on this account (the default): what already runs keeps running.
-   */
-  unboundCredentialServe?: 'refuse';
-  /**
    * K-64: whether a child scope follows its parent onto another script. With `'on'`, a move of a
    * parent onto the newest major (`adopt-major`) or an environment's serve onto its own script moves
    * the parent's live children after it, each judged before anything moves, and `adopt-major`
@@ -6749,8 +6739,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   /**
    * The running versions whose vertical-defined connectors bind a secret field to no host (D-81,
-   * #3640): pushed before a push refused one and still running; served again only while
-   * `unboundCredentialServe` is off. One page of the
+   * #3640): pushed before a push refused one and still running; a serve refuses each of them
+   * (`unboundCredentialRefusal`) until it is pushed again with its hosts. One page of the
    * registry's verticals per call (`?cursor=<slug>`), each read for the versions that run: its
    * serving script's, its earlier majors', and every channel's.
    */
@@ -15518,7 +15508,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // D-81: a version whose connector binds a credential to no host is refused before it is uploaded.
     // Not on a re-wrap (the one caller handing its own values): it re-serves the version that already
     // runs, to replace that script's credentials, and puts nothing into service.
-    const unbound = options.unboundCredentialServe === 'refuse' && !opts.ownLegacyValues ? unboundCredentialRefusal(versionId, manifest) : null;
+    const unbound = opts.ownLegacyValues ? null : unboundCredentialRefusal(versionId, manifest);
     if (unbound) throw unbound;
     // #1902: the classes this upload DEPLOYS — the manifest's, plus the platform's sweeper when
     // the version's recorded decision supplies it. The upload, the migration delta and the
@@ -15912,7 +15902,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
     // D-81: as a production serve, a version whose connector binds a credential to no host is refused.
-    const unbound = options.unboundCredentialServe === 'refuse' ? unboundCredentialRefusal(versionId, manifest) : null;
+    const unbound = unboundCredentialRefusal(versionId, manifest);
     if (unbound) throw unbound;
     // D-83 with K-65 (owner decision 2026-12-06): a listed app's environment serves a newer major from a
     // fresh script of its own, as production does; a private app's serves every version in place.
@@ -16629,8 +16619,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const pruned = incoming ? bundlePrunedRefusal(slug, incoming) : null;
     if (pruned) throw pruned;
     // D-81: a version whose connector binds a credential to no host is refused before anything moves;
-    // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback.
-    if (options.unboundCredentialServe === 'refuse') {
+    // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback. A version
+    // of another app is the host's to refuse, below.
+    if (incoming) {
       const json = await c.var.admin.versionManifest(c.get('actor'), slug, versionId);
       const unbound = json ? unboundCredentialRefusal(versionId, storedDeployManifest.parse(JSON.parse(json))) : null;
       if (unbound) throw unbound;

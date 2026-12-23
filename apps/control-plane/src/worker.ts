@@ -2012,12 +2012,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   BUNDLE_ADMISSION?: string;
   /**
-   * D-81: `refuse` refuses a serve of a version whose vertical-defined connector holds a secret field
-   * naming no host, pushed before a push refused one (`unboundCredentialServe` in control-plane-api).
-   * Unset, such a version is named by `GET /connectors/unbound-credentials` and served as before.
-   */
-  UNBOUND_CREDENTIAL_SERVE?: string;
-  /**
    * K-64: `on` makes a child scope follow its parent onto another script: born on its parent's
    * script and version, moved after it by `adopt-major` and an environment's serve, and never moved
    * between majors alone (`childScopesFollow` in control-plane-api, `childFollowsParent` on the
@@ -8685,7 +8679,6 @@ export default {
         // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
-        ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
         managedTenantList: 'on' as const,
