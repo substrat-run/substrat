@@ -3028,7 +3028,7 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: 
     if (now.state === 'failed') throw new Error(`platform build failed: ${now.detail}`);
     if (now.state === 'published') {
       const { release } = now;
-      return { ...release, dataLoss: release.dataLoss ?? UNREPORTED_DATA_LOSS } as PushedRelease;
+      return { ...release, dataLoss: (release.dataLoss ?? UNREPORTED_DATA_LOSS) satisfies DataLossCheck } as PushedRelease;
     }
     if (now.state === 'publishing' && seen !== 'publishing') log(`build ${buildId} built; publishing its release`);
     seen = now.state;

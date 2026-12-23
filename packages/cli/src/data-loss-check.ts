@@ -69,8 +69,11 @@ export type DataLossCheck =
       /** The migration the replay stopped at, or, when it reached the end, the first of `skipped`. */
       readonly key: string;
       readonly message: string;
-      /** Migrations passed over; the ones after them were checked. */
-      readonly skipped: readonly Unchecked[];
+      /**
+       * Migrations passed over; the ones after them were checked. Absent when a platform from
+       * before the field reports a hosted build's check.
+       */
+      readonly skipped?: readonly Unchecked[];
     };
 
 interface Unchecked {
@@ -243,7 +246,7 @@ export function dataLossCheckRequired(
 
 /** The migration an incomplete replay stopped at; undefined when it only skipped some and reached the end. */
 function stoppedAt(check: Extract<DataLossCheck, { status: 'incomplete' }>): Unchecked | undefined {
-  return check.skipped.some((s) => s.key === check.key) ? undefined : { key: check.key, message: check.message };
+  return check.skipped?.some((s) => s.key === check.key) ? undefined : { key: check.key, message: check.message };
 }
 
 /** The one summary line, the same in the check's own output and the push's last line. */
@@ -255,10 +258,11 @@ export function formatDataLossCheck(check: DataLossCheck): string {
       return `data-loss check: SKIPPED (${check.why}) — the fence still refuses at promote`;
     case 'incomplete': {
       const stopped = stoppedAt(check) !== undefined;
+      const skipped = check.skipped ?? [];
       return (
         `data-loss check: INCOMPLETE (${check.notReplayed} of ${check.authored} authored migration(s) were not replayed` +
         (stopped ? ` after ${check.key} failed` : '') +
-        (check.skipped.length > 0 ? `${stopped ? ', with ' : ': '}${check.skipped.map((s) => s.key).join(', ')} skipped` : '') +
+        (skipped.length > 0 ? `${stopped ? ', with ' : ': '}${skipped.map((s) => s.key).join(', ')} skipped` : '') +
         ') — the fence still refuses at promote'
       );
     }
@@ -292,7 +296,7 @@ export async function checkMigrationDataLoss(
     return check;
   }
   if (check.status === 'incomplete') {
-    const unchecked = [...check.skipped, stoppedAt(check) ?? []].flat();
+    const unchecked = [...(check.skipped ?? []), stoppedAt(check) ?? []].flat();
     for (const u of unchecked) warn(`⚠ ${u.key} could not be replayed on synthetic data: ${u.message}`);
     if (unchecked.some((u) => /no such table: _substrat_/i.test(u.message))) {
       warn(

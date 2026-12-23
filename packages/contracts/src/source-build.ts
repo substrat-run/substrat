@@ -219,7 +219,15 @@ export const SOURCE_STREAM_END = 0x00;
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
   z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative() }),
   z.object({ status: z.literal('skipped'), why: z.string() }),
-  z.object({ status: z.literal('incomplete'), authored: z.number().int().nonnegative(), notReplayed: z.number().int().nonnegative(), key: z.string(), message: z.string() }),
+  z.object({
+    status: z.literal('incomplete'),
+    authored: z.number().int().nonnegative(),
+    notReplayed: z.number().int().nonnegative(),
+    key: z.string(),
+    message: z.string(),
+    /** Migrations passed over, the ones after them judged. A builder older than this names none. */
+    skipped: z.array(z.object({ key: z.string(), message: z.string() })).optional(),
+  }),
 ]);
 
 export const sourceBuildResult = z.object({

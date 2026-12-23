@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sourceDataLossCheck } from '@substrat-run/contracts';
 import {
   checkMigrationDataLoss,
   dataLossCheckRequired,
@@ -196,6 +197,13 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     );
     await expect(result).resolves.toMatchObject({ status: 'incomplete', notReplayed: 3, key: 'notes@0003' });
     expect(warn.at(-1)).toContain('(3 of 4 authored migration(s) were not replayed after notes@0003 failed, with notes@0002 skipped)');
+  });
+
+  it("a hosted build's check reads the same after the platform's schema, and without `skipped` from an older platform", () => {
+    const check = { status: 'incomplete', authored: 7, notReplayed: 1, key: 'notes@0004', message: 'malformed JSON' } as const;
+    const line = (parsed: unknown) => formatDataLossCheck(sourceDataLossCheck.parse(parsed));
+    expect(line({ ...check, skipped: [{ key: 'notes@0004', message: 'malformed JSON' }] })).toContain('(1 of 7 authored migration(s) were not replayed: notes@0004 skipped)');
+    expect(line(check)).toContain('(1 of 7 authored migration(s) were not replayed after notes@0004 failed)');
   });
 
   it("reads an older kernel's answer, which stops at the first failure and names no skipped one", async () => {
