@@ -77,6 +77,7 @@ import {
   pendingWantsIn,
   readCutoverIn,
   recordCutoverIn,
+  owedLedgerIn,
   recordOwedIn,
   rowChangeOf,
   settleWantIn,
@@ -280,17 +281,44 @@ abstract class DirectoryObjectBase extends DurableObject {
    * D-78: restore this object's whole storage to a point in time (`rewindDirectoryObjectStorage`). The
    * directory's staff door is the caller, and audits first (`ControlPlaneDO.rewindDirectoryObject`).
    */
-  async rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound> {
+  async rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound> {
     // Addressed to an instance the directory has fenced (K-68 step 3e): a restarted object is not it.
     if (session !== undefined && session !== this.session) {
       throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}the object restarted since the rewind was asked; ask again`);
     }
-    return { ...(await rewindDirectoryObjectStorage(this.ctx, input, Date.now())), session: this.session };
+    this.rewinding++;
+    try {
+      const out = await rewindDirectoryObjectStorage(this.ctx, input, Date.now());
+      // From here this instance is the storage the restore replaces: a first write it took would be numbered
+      // in a ledger the restore takes back, so it is refused, never taken. With no await before this, every
+      // write it did take is in the ledger read below, whose number the directory numbers above from now on.
+      this.rewound = true;
+      const ledger = this.kind === 'tenant' && appliedSeq !== undefined ? owedLedgerIn(this.sql, appliedSeq) : undefined;
+      return { ...out, session: this.session, ...(ledger ? { ledger } : {}) };
+    } finally {
+      this.rewinding--;
+    }
   }
 
-  /** This instance (`session`), which a rewind's restore replaces on its restart. */
-  rewindState(): { session: string } {
-    return { session: this.session };
+  /**
+   * Set once this instance's rewind is armed: it refuses first writes, and answers no owed write, until the
+   * restart replaces it. An owed write it answered would be from the storage the restore replaces.
+   */
+  protected rewound = false;
+  /** Rewind calls this instance is running: a directory whose reply was lost waits for none (`rewindState`). */
+  private rewinding = 0;
+
+  protected assertNotRewound(what = 'write'): void {
+    if (this.rewound) throw new Error(`directory object: this instance was rewound and restarts to the restored storage; the ${what} is refused, ask again`);
+  }
+
+  /**
+   * This instance (`session`), which a rewind's restore replaces on its restart; whether a rewind call is
+   * running in it, and whether one was armed. A directory that lost a rewind's reply reads it to learn
+   * when the call can no longer arm (K-68 step 3e).
+   */
+  rewindState(): { session: string; rewinding: boolean; rewound: boolean } {
+    return { session: this.session, rewinding: this.rewinding > 0, rewound: this.rewound };
   }
 
   /**
@@ -684,13 +712,14 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
   defineRoleFirst(owner: string, jurisdiction: Jurisdiction, input: DefineRoleFirst): { outcome: RoleOutcome; seq: number | null } {
     return this.tx(() => {
       this.assertBound(owner, jurisdiction);
+      this.assertNotRewound();
       if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a role of ${input.tenantId} is not ${owner}'s`);
       const now = new Date().toISOString();
       const outcome = defineRoleRow(this.sql, input.tenantId, input.role, input.reservation, input.seatedInScopes, now);
       if ('refused' in outcome) return { outcome, seq: null };
       const change = rowChangeOf(this.sql, '_substrat_roles', mirrorKeyColumns(this.sql, '_substrat_roles'), [input.tenantId, input.role.key]);
       stampFirstWrite(this.sql, change, input.version, now);
-      const seq = recordOwedIn(this.sql, [change], input.audit ? [{ ...input.audit, before: outcome.before }] : [], now);
+      const seq = recordOwedIn(this.sql, [change], input.audit ? [{ ...input.audit, before: outcome.before }] : [], now, [], input.owedAbove ?? 0);
       return { outcome, seq };
     });
   }
@@ -718,6 +747,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
   tupleFirst(owner: string, jurisdiction: Jurisdiction, input: TupleFirst): { result: TupleOpResult; seq: number | null } {
     return this.tx(() => {
       this.assertBound(owner, jurisdiction);
+      this.assertNotRewound();
       if (owner !== tenantOwnerOf(input.tenantId)) throw new Error(`a tuple of ${input.tenantId} is not ${owner}'s`);
       const touched = new Map<string, { table: string; key: readonly string[] }>();
       // A claiming table's row as it was before the unit (`directory-tenant-hostnames.ts` names a key before
@@ -755,7 +785,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
         return change;
       });
       for (const change of changes) stampFirstWrite(this.sql, change, input.version, now);
-      return { result, seq: recordOwedIn(this.sql, changes, audits, now, carried) };
+      return { result, seq: recordOwedIn(this.sql, changes, audits, now, carried, input.owedAbove ?? 0) };
     });
   }
 
@@ -770,6 +800,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
   owedAfter(owner: string, jurisdiction: Jurisdiction, appliedSeq: number): OwedWrite[] {
     return this.tx(() => {
       this.assertOwner(owner, jurisdiction, false);
+      this.assertNotRewound('owed read');
       return owedAfterIn(this.sql, appliedSeq);
     });
   }

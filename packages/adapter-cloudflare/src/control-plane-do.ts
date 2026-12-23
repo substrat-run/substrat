@@ -630,7 +630,7 @@ import {
   type RecordedSignIn,
   type SignInBegun,
 } from './directory-tenant-sign-in.js';
-import { connectionTenantIn, CUTOVER_RETRY_MS, cutBackTenantsSql, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutBackTenantsSql, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, REWIND_SETTLE_WAIT_MS, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -2996,8 +2996,8 @@ export class ControlPlaneDO extends DurableObject {
     | {
         stub: {
           bookmarks(): Promise<DirectoryObjectBookmarks>;
-          rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
-          rewindState(): Promise<{ session: string }>;
+          rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound>;
+          rewindState(): Promise<{ session: string; rewinding?: boolean; rewound?: boolean }>;
           exports: TenantDirectoryDO['exports'];
           restoreExport: TenantDirectoryDO['restoreExport'];
           installProjectionStatus(): Promise<InstallProjectionState | null>;
@@ -3035,7 +3035,7 @@ export class ControlPlaneDO extends DurableObject {
     target: string,
     input: DirectoryObjectRewindInput,
     actor: string,
-  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection }) | { refused: string }> {
+  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
     if (object.tenantId !== null && !input.force) {
@@ -3062,7 +3062,8 @@ export class ControlPlaneDO extends DurableObject {
       }
       // K-68 step 3f, part B: the apps the object had sent, read before its record of them goes back.
       const sent = await this.installAppsSent(object.stub);
-      const rewound = await object.stub.rewind(input);
+      const rewound = await this.rewindTenantObject(object.tenantId, object.stub, input, () => this.directoryObjectOf(object.tenantId!));
+      if ('refused' in rewound) return rewound;
       await this.refill(owner);
       return { ...rewound, installs: await this.reprojectInstalls(() => this.tenantObjectStub(object.tenantId!), sent, rewound.session) };
     } catch (err) {
@@ -3070,6 +3071,89 @@ export class ControlPlaneDO extends DurableObject {
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
       throw err;
     }
+  }
+
+  /**
+   * Rewind a tenant's object. One that is cut over (its flag not `off`) numbers the writes this directory
+   * applies, and a rewind takes its ledger back to the point, below what was applied; the drain skips every
+   * entry at or below that. So its first writes are held while the rewind is asked (`holdForRewind`), the
+   * object is told the applied mark, and the number its ledger had reached is what its next writes are
+   * numbered above (`raiseOwedFloor`). The rewound instance refuses any first write until it restarts.
+   * The writes it owed and this directory had not applied are lost unless the point holds them: the
+   * answer counts them (`owedLost`). A tenant that is not cut over is rewound as it always was.
+   *
+   * A reply lost after the object armed leaves no floor, so the floor cannot be what keeps a write from
+   * being skipped. What does: a drain answer read before the hold ended and applied after it is dropped
+   * (`DirectoryCutover.drain`); the armed instance answers no owed read; and the rewind is addressed to
+   * the instance read before it, so a late one cannot arm the restarted object. With the reply lost, the
+   * hold stays until the object is past the call, restarted or done with it (`rewindSettled`), so no drain
+   * after the release reads an instance that can still arm, and the refill is asked unless the object says
+   * it never armed. The owed writes the point lacks are lost then too, uncounted.
+   */
+  private async rewindTenantObject(
+    tenantId: string,
+    stub: {
+      rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound>;
+      rewindState(): Promise<{ session: string; rewinding?: boolean }>;
+    },
+    input: DirectoryObjectRewindInput,
+    fresh: () => { stub: { rewindState(): Promise<{ session: string; rewinding?: boolean; rewound?: boolean }> } } | { refused: string },
+  ): Promise<(DirectoryObjectRewound & { owedLost?: number }) | { refused: string }> {
+    const cutover = this.directoryCutover;
+    const cut = cutover && (cutoverFlagIn(this.sql, tenantId)?.state ?? 'off') !== 'off' ? cutover : null;
+    if (!cut) return stub.rewind(input);
+    const release = await cut.holdForRewind(tenantId);
+    if (!release) return { refused: `tenant ${tenantId} has first writes still running in its object; try again` };
+    try {
+      // Read once the writes are held. A drain may still apply past it, but only an answer the object gave
+      // before it armed, and before any write the restored object numbers: one applied later is dropped.
+      const applied = cutoverFlagIn(this.sql, tenantId)?.appliedSeq ?? 0;
+      const { session } = await stub.rewindState();
+      let rewound: DirectoryObjectRewound;
+      try {
+        rewound = await stub.rewind(input, session, applied);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        // The object may have armed and restarted to the point: the refill an answered rewind asks is asked
+        // here too, which costs a resend where it had not.
+        if (!message.includes(DIRECTORY_OBJECT_REWIND_REFUSED) && (await this.rewindSettled(tenantId, session, fresh)) !== 'not armed') {
+          await this.refill(tenantOwnerOf(tenantId)).catch(() => undefined);
+        }
+        throw err;
+      }
+      if (!rewound.ledger) return rewound;
+      cut.raiseOwedFloor(tenantId, rewound.ledger.seq);
+      if (rewound.ledger.unapplied > 0) {
+        console.error(JSON.stringify({ directoryObjectRewind: tenantId, owedLost: rewound.ledger.unapplied, appliedSeq: applied, ledgerSeq: rewound.ledger.seq }));
+      }
+      return { ...rewound, owedLost: rewound.ledger.unapplied };
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * After a rewind's reply was lost: wait until the object asked (`session`) is past the call, restarted
+   * or no longer running it, so no drain after the hold reads an instance that may still arm. An armed
+   * one answers no owed read. Answers `not armed` only where that instance says so; a restart reads as
+   * `armed`, an eviction being the one other cause. Gives up after `REWIND_SETTLE_WAIT_MS`, logged: the
+   * object was unreachable.
+   */
+  private async rewindSettled(
+    tenantId: string,
+    session: string,
+    fresh: () => { stub: { rewindState(): Promise<{ session: string; rewinding?: boolean; rewound?: boolean }> } } | { refused: string },
+  ): Promise<'armed' | 'not armed' | 'unknown'> {
+    const until = Date.now() + REWIND_SETTLE_WAIT_MS;
+    while (Date.now() < until) {
+      const object = fresh();
+      const state = 'refused' in object ? null : await object.stub.rewindState().catch(() => null);
+      if (state && state.session !== session) return 'armed';
+      if (state && state.rewinding !== true) return state.rewound === true ? 'armed' : 'not armed';
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    console.error(JSON.stringify({ directoryObjectRewind: tenantId, unsettled: session, waitedMs: REWIND_SETTLE_WAIT_MS }));
+    return 'unknown';
   }
 
   /**
