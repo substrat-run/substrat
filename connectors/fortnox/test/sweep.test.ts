@@ -1449,13 +1449,14 @@ describe('fortnox connector — inbound sync', () => {
         ['a server error', { status: 503 }],
         ['a network error', { throws: true }],
         ['an answer that is no invoice', { status: 200 }],
+        ['an answer that is not even an object', { status: 200, body: '[]' }],
       ] as const)('fails the pass at %s, setting nothing aside', async (_what, how) => {
         await bindInvoices();
         for (const n of ['1', '2', '3']) invoice(n, '2026-06-10 09:00');
         const fetch: typeof fortnox.fetch = async (input, init) => {
           if (!String(input).endsWith('/supplierinvoices/2')) return fortnox.fetch(input, init);
           if ('throws' in how) throw new TypeError('fetch failed');
-          return { ok: how.status === 200, status: how.status, headers: { get: () => null }, text: async () => '{"message":"try later"}' } as unknown as Awaited<ReturnType<typeof fortnox.fetch>>;
+          return { ok: how.status === 200, status: how.status, headers: { get: () => null }, text: async () => ('body' in how ? how.body : '{"message":"try later"}') } as unknown as Awaited<ReturnType<typeof fortnox.fetch>>;
         };
 
         const result = await pass(0, { fetch });

@@ -1355,8 +1355,9 @@ async function readInvoice(api: FortnoxApi, givenNumber: string): Promise<Invoic
     read = await api.supplierInvoice(givenNumber);
   } catch (err) {
     if (err instanceof FortnoxApiError && err.status === 404) return { gone: true };
-    // An answer without the invoice's own number is not an invoice, so it says nothing about this one.
-    if (err instanceof z.ZodError && !err.issues.some((i) => i.path[0] === 'GivenNumber')) {
+    // An answer without the invoice's own number, or that is no object at all (an issue at the root), is
+    // not an invoice, so it says nothing about this one.
+    if (err instanceof z.ZodError && !err.issues.some((i) => i.path.length === 0 || i.path[0] === 'GivenNumber')) {
       return { unreadable: unreadFields(err), error: invoiceReadFailure(givenNumber, err) };
     }
     return { failed: invoiceReadFailure(givenNumber, err) };
