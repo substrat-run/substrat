@@ -6,8 +6,6 @@ import {
   completeLogin,
   federatedLogout,
   verifySessionEnvelope,
-  verifyLogoutToken,
-  LogoutTokenRefused,
   readCookie,
   safePath,
   keepsSignedOutMarker,
@@ -24,14 +22,14 @@ import {
   FLOW_MAXAGE,
   type OidcEnv,
 } from '@substrat-run/oidc-rp';
-import { sameIssuer } from '@substrat-run/oidc-rp/discovery';
-import { BACKCHANNEL_LOGOUT_PATH, isPersonaIssuer, mcpResourceOf, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
+import { isPersonaIssuer, mcpResourceOf, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import type { AuthProvider, AuthSubject, ResolveOptions } from './provider.js';
 import { oidcAuthProvider, type DelegationOption } from './oidc.js';
 import { cookieDomainDecision } from './cookie-domain.js';
 import { mcpDiscovery } from './mcp-discovery.js';
 import type { RefreshStore } from './session-refresh.js';
 import type { EndedSessions } from './ended-sessions.js';
+import { BACKCHANNEL_LOGOUT_PATH, receiveBackchannelLogout, sessionHasEnded } from './backchannel-logout.js';
 
 /** Where the issuer posts a logout token (OIDC Back-Channel Logout 1.0): this path on any of the app's hostnames. */
 export { BACKCHANNEL_LOGOUT_PATH };
@@ -286,34 +284,6 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
     }
   }
 
-  /**
-   * The issuer says a session ended there. 200 once it is recorded; 400 for a token that must not
-   * be acted on; 503 when the issuer's keys could not be read, so it was never judged and may be
-   * sent again. The body is a problem document carrying the `error` member §2.8 asks for.
-   */
-  async function backchannelLogout(request: Request, ended: EndedSessions): Promise<Response> {
-    const answer = (status: number, error?: string, detail = ''): Response =>
-      new Response(error ? JSON.stringify({ ...problemForStatus(status, detail, BACKCHANNEL_LOGOUT_PATH), error, error_description: detail }) : null, {
-        status,
-        headers: { 'cache-control': 'no-store', ...(error ? { 'content-type': PROBLEM_CONTENT_TYPE } : {}) },
-      });
-    const [token, ...more] = new URLSearchParams(await request.text()).getAll('logout_token');
-    if (!token || more.length > 0) return answer(400, 'invalid_request', 'the body must carry one logout_token');
-    let logout;
-    try {
-      logout = await verifyLogoutToken(env, token);
-    } catch (err) {
-      if (err instanceof LogoutTokenRefused) {
-        console.warn('oidc.backchannel_logout.refused', { reason: err.message });
-        return answer(400, 'invalid_request', err.message);
-      }
-      console.error('oidc.backchannel_logout.unjudged', { reason: err instanceof Error ? err.message : String(err) });
-      return answer(503, 'temporarily_unavailable', "the issuer's keys could not be read");
-    }
-    await ended.record(logout);
-    return answer(200);
-  }
-
   async function handle(request: Request): Promise<Response> {
     const discovery = mcpDiscovery(request, cfg.issuer);
     if (discovery) return discovery;
@@ -428,7 +398,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
     }
 
     if (url.pathname === BACKCHANNEL_LOGOUT_PATH && request.method === 'POST' && cfg.endedSessions) {
-      return backchannelLogout(request, cfg.endedSessions);
+      return receiveBackchannelLogout(request, [env], cfg.endedSessions);
     }
 
     // Anything else under /api/auth/* (sign-up, password endpoints, …) has no server
@@ -476,8 +446,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
   async function endedHere(envelope: NonNullable<Awaited<ReturnType<typeof verifySessionEnvelope>>>): Promise<boolean> {
     if (!cfg.endedSessions) return false;
     const { issuedAt, issuerSid } = envelope;
-    const by = await cfg.endedSessions.endedBy({ sub: envelope.user.id, issuedAt, ...(issuerSid ? { issuerSid } : {}) });
-    return by.some((issuer) => sameIssuer(issuer, cfg.issuer));
+    return sessionHasEnded(cfg.endedSessions, { sub: envelope.user.id, issuedAt, ...(issuerSid ? { issuerSid } : {}) }, [cfg.issuer]);
   }
 
   /** The peer door (#3161): the bearer verifier's, which holds the delegation option. */

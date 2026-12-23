@@ -231,6 +231,11 @@ In the Auth Server's admin UI, under **Applications**, register one web applicat
 | Dashboard | `DASH_OIDC_CLIENT_ID`, `DASH_OIDC_CLIENT_SECRET` | `https://<dashboard host>/api/auth/callback` | the same two paths on the dashboard host |
 | Builder | `BUILDER_OIDC_CLIENT_ID`, `BUILDER_OIDC_CLIENT_SECRET` | `https://<builder host>/api/auth/callback` | the same two paths on the builder host |
 
+Give the dashboard's application a **Back-channel logout address** as well,
+`https://<dashboard host>/api/auth/backchannel-logout`. The auth server then tells the dashboard when a
+session ends there. Without it, a dashboard session lasts until the person signs out of the dashboard or
+it expires, seven days after the sign-in.
+
 The hosts are the ones in [the table above](#domains-and-zones). The test builder has no custom
 domain, so its host is its `workers.dev` URL, `substrat-builder-test.<account subdomain>.workers.dev`.
 The paths come from `packages/oidc-rp/src/index.ts`: the callback is the request's origin (or

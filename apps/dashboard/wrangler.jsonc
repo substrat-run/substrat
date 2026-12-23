@@ -37,13 +37,19 @@
 			// The retry backstop for this deployment's executors (#1184): a singleton whose
 			// alarm drains the team scopes' due deliveries — a team accept the inline path
 			// could not finish. The platform sweep does not reach these scopes.
-			{ "name": "SWEEPER", "class_name": "SweeperDO" }
+			{ "name": "SWEEPER", "class_name": "SweeperDO" },
+			// The sessions the issuer ended (OIDC Back-Channel Logout), asked on every signed-in
+			// request (src/session.ts). The issuer sends them once this app's client there has
+			//   https://app.substrat.net/api/auth/backchannel-logout
+			// registered as its back-channel logout address (app-test.substrat.net for TEST).
+			{ "name": "ENDED_SESSIONS", "class_name": "EndedSessionsDO" }
 		]
 	},
 	"migrations": [
 		{ "tag": "v1", "new_sqlite_classes": ["ScopeDO", "ControlPlaneDO"] },
 		{ "tag": "v2", "new_sqlite_classes": ["GithubRepoLinkDO"] },
-		{ "tag": "v3", "new_sqlite_classes": ["SweeperDO"] }
+		{ "tag": "v3", "new_sqlite_classes": ["SweeperDO"] },
+		{ "tag": "v4", "new_sqlite_classes": ["EndedSessionsDO"] }
 	],
 	// REQUIRED (dashboard.md §6): a service binding to the SHARED control plane — the
 	// directory the router reads. Apps provision there through the tenant-narrowed seam
@@ -133,13 +139,15 @@
 					{ "name": "SCOPE", "class_name": "ScopeDO" },
 					{ "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" },
 					{ "name": "GITHUB_REPO_LINK", "class_name": "GithubRepoLinkDO" },
-					{ "name": "SWEEPER", "class_name": "SweeperDO" }
+					{ "name": "SWEEPER", "class_name": "SweeperDO" },
+					{ "name": "ENDED_SESSIONS", "class_name": "EndedSessionsDO" }
 				]
 			},
 			"migrations": [
 				{ "tag": "v1", "new_sqlite_classes": ["ScopeDO", "ControlPlaneDO"] },
 				{ "tag": "v2", "new_sqlite_classes": ["GithubRepoLinkDO"] },
-				{ "tag": "v3", "new_sqlite_classes": ["SweeperDO"] }
+				{ "tag": "v3", "new_sqlite_classes": ["SweeperDO"] },
+				{ "tag": "v4", "new_sqlite_classes": ["EndedSessionsDO"] }
 			],
 			"kv_namespaces": [{ "binding": "ROUTES", "id": "${CF_KV_DASHBOARD_ROUTES_ID_TEST}" }], // differs: the test namespace
 			// Provision against the TEST control plane, not prod.

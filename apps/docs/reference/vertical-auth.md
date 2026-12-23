@@ -209,6 +209,25 @@ It does not reach what is not a session cookie: an access or ID token already is
 expires, and a live-read connection already open stays open until its session would have expired. An app that
 calls `instanceAuthFor` itself passes the request's `headers` to have this answered in the one hop.
 
+#### In an app that mounts its own sign-in
+
+A Worker that uses [`oidc-rp`](/reference/oidc-rp)'s mounted routes, with no tenant identity directory,
+gets the same from three pieces:
+
+- **`EndedSessionsDO`** and `deploymentEndedSessions(binding)`, from
+  `@substrat-run/vertical-auth/ended-sessions-do`: one Durable Object for the whole deployment, holding
+  only what ended. Export the class, bind it, and add it to the migrations as a SQLite class.
+- **`receiveBackchannelLogout(request, issuers, ended)`**, from
+  `@substrat-run/vertical-auth/backchannel-logout`: the answer to a `POST` at `BACKCHANNEL_LOGOUT_PATH`.
+  `issuers` is every issuer the app signs people in at, with its client id there.
+- **`sessionHasEnded(ended, session, issuers)`**, from the same place: ask it for every request, about a
+  session cookie that `verifySession` accepted, and treat `true` as signed out. If it throws, refuse the
+  request: nobody could say whether the session stands.
+
+Such an app is not one the platform runs in the issuer's tenant, so register the address as its client's
+`backchannel_logout_uri`. At the platform's auth server that is **Back-channel logout address** on the
+application.
+
 ## The identity directory
 
 `IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, the sessions the issuer ended, and the OIDC session-signing secret.

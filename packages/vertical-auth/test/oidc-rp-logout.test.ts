@@ -597,9 +597,11 @@ describe('a logout the issuer posts', () => {
     expect(seen).toEqual([]);
   });
 
-  it('is not answered 200 when it could not be recorded', async () => {
+  it('asks for it again when it could not be recorded', async () => {
     const endedSessions: EndedSessions = { ...recorder().endedSessions, record: async () => { throw new Error('storage'); } };
-    await expect(post(oidcRpAuthProvider({ ...cfg, endedSessions }), await logoutToken({ sub: 'u-1' }))).rejects.toThrow('storage');
+    const res = await post(oidcRpAuthProvider({ ...cfg, endedSessions }), await logoutToken({ sub: 'u-1' }));
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain('storage');
   });
 
   it('has no address on an app that records none, nor for a GET', async () => {

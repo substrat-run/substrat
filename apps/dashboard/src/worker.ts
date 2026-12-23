@@ -35,7 +35,8 @@ import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deleti
 import { globalFetch, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
-import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
+import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, SESSION_COOKIE, type EmailIdentityEnv, type SessionUser } from '@substrat-run/oidc-rp';
+import { mountBackchannelLogout, signedInUser, type SessionEnv } from './session.js';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
 import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
@@ -185,6 +186,9 @@ export class ControlPlaneDO extends AdapterControlPlaneDO {
   }
 }
 
+/** The sessions the issuer ended, which `session.ts` asks about every signed-in request. */
+export { EndedSessionsDO } from '@substrat-run/vertical-auth/ended-sessions-do';
+
 const STAFF = platformActorId.parse('01JZ000000000000000000DAS1');
 
 // The catalog (verticals a customer can instantiate + their provisioning specifics) and
@@ -192,7 +196,7 @@ const STAFF = platformActorId.parse('01JZ000000000000000000DAS1');
 // connected-mode gating is unit-testable. `CATALOG`/`readCatalog`/`availableCatalog`
 // are imported at the top of the file. The catalog is read, never written (#1343 phase 2).
 
-interface Env extends OidcEnv, EmailIdentityEnv {
+interface Env extends SessionEnv, EmailIdentityEnv {
   SCOPE: DurableObjectNamespace;
   /**
    * The dashboard's scope sweeper (#1184) — `SweeperDO` below. It drains the executor
@@ -1043,10 +1047,9 @@ function verifyGithubState(env: Env, token: string): Promise<GithubStateClaim | 
 async function resolveAccount(
   host: ScopeHost,
   env: Env,
-  sessionToken: string | undefined,
+  user: SessionUser | null,
   selectedTeamId?: string,
 ): Promise<DashboardNode | null> {
-  const user = await verifySession(env, sessionToken);
   if (!user) return null;
   return resolveAccountFor(host, env, user, selectedTeamId, { heal: true });
 }
@@ -1287,6 +1290,7 @@ app.use('*', dashboardRequestId());
 
 // OIDC relying party: /api/auth/login → /callback → /logout.
 mountOidcRoutes(app);
+mountBackchannelLogout(app);
 
 /**
  * A vertical's install specifics — REGISTRY-DRIVEN (marketplace-publish.md §3): read
@@ -1405,7 +1409,7 @@ async function sessionContext(c: Context<{ Bindings: Env }>): Promise<SessionCon
   // Only this account read accepts a CLI login. A supplied cookie always decides alone.
   const user = cookie === undefined && c.req.method === 'GET' && c.req.path === '/api/workspaces/deployments'
     ? await cliReader(c)
-    : await verifySession(c.env, cookie);
+    : await signedInUser(c);
   if (!user) throw new HTTPException(401, { message: 'unauthorized' });
   return { c, user, started };
 }
@@ -3855,7 +3859,7 @@ async function verifyAppIntegrationIn(ctx: TeamContext, appScopeId: string, prov
  */
 async function sendTestAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, id: string, from: string) {
   const { connectionId, cp } = await inspectableConnection(ctx, appScopeId, provider, id);
-  const user = await verifySession(ctx.c.env, getCookie(ctx.c, SESSION_COOKIE));
+  const user = await signedInUser(ctx.c);
   if (!user) throw new HTTPException(401, { message: 'unauthorized' });
   const me = identifyEmail(ctx.c.env, user);
   if (me.refused || !me.email) {
@@ -4846,7 +4850,7 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
  * at the app's issuer takes the seat. Undefined means the install opens today's first-sign-in window.
  */
 async function installerAddress(c: Context<{ Bindings: Env }>): Promise<string | undefined> {
-  const user = await verifySession(c.env, getCookie(c, SESSION_COOKIE));
+  const user = await signedInUser(c);
   return user?.email && emailRefusalOf(user) === null ? user.email : undefined;
 }
 
@@ -5776,7 +5780,7 @@ async function teamContext(c: Context<{ Bindings: Env }>): Promise<TeamContext> 
   const cookie = getCookie(c, SESSION_COOKIE);
   let node: DashboardNode | null;
   if (cookie !== undefined) {
-    node = await resolveAccount(host, c.env, cookie, teamId);
+    node = await resolveAccount(host, c.env, await signedInUser(c), teamId);
   } else {
     // No session: the CLI's sign-in, if it brought one (`cli-bearer.ts`). Reads only.
     const user = await cliReader(c);
@@ -6233,7 +6237,7 @@ async function listMembersIn(ctx: TeamContext, page: ListPageQuery) {
 
 /** The signed-in person's display name, for the invite email's "from". The session was verified by `teamContext`. */
 async function inviterName({ c }: TeamContext): Promise<string | null | undefined> {
-  return (await verifySession(c.env, getCookie(c, SESSION_COOKIE)))?.name;
+  return (await signedInUser(c))?.name;
 }
 
 /**
@@ -7332,7 +7336,7 @@ app.get('/api/github/callback', async (c) => {
   if (!state) throw new HTTPException(400, { message: 'invalid or expired state' });
 
   const host = hostFor(c.env);
-  const node = await resolveAccount(host, c.env, getCookie(c, SESSION_COOKIE), state.tenantId);
+  const node = await resolveAccount(host, c.env, await signedInUser(c), state.tenantId);
   if (!node || node.principal !== state.principal || node.tenantId !== state.tenantId) {
     throw new HTTPException(403, { message: 'state does not match your session' });
   }

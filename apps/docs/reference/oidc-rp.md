@@ -251,8 +251,9 @@ still valid: the issuer names none, or the person signed in before the session c
 
 **This package ends no session.** Its mounted routes have no address for an issuer to post to, and
 the session is a signed cookie with no store to mark it ended in. An app on
-[`vertical-auth`](/reference/vertical-auth#when-the-session-ends-at-the-issuer) has both. Another
-caller keeps that mark itself, and ends only sessions made up to `issuedAt`, so a repeated token
+[`vertical-auth`](/reference/vertical-auth#when-the-session-ends-at-the-issuer) has both, and an app
+that mounts these routes itself can [take both from there](/reference/vertical-auth#in-an-app-that-mounts-its-own-sign-in).
+Another caller keeps that mark itself, and ends only sessions made up to `issuedAt`, so a repeated token
 changes nothing. `peekSessionRef(cookie)` reads which session a cookie claims to be before it can be
 verified, for asking such a store early. Act on the answer only once `verifySessionEnvelope` accepts
 the same cookie.

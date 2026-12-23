@@ -59,6 +59,14 @@
     "./session-refresh": {
       "types": "./dist/session-refresh.d.ts",
       "default": "./dist/session-refresh.js"
+    },
+    "./backchannel-logout": {
+      "types": "./dist/backchannel-logout.d.ts",
+      "default": "./dist/backchannel-logout.js"
+    },
+    "./ended-sessions-do": {
+      "types": "./dist/ended-sessions-do.d.ts",
+      "default": "./dist/ended-sessions-do.js"
     }
   },
   "files": [

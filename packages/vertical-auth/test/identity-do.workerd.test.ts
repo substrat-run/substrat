@@ -17,6 +17,8 @@ const source = `
   import { identityPeopleStore } from ${src('people.ts')};
   import { identityRefreshStore } from ${src('session-refresh.ts')};
   import { identityEndedSessions } from ${src('ended-sessions.ts')};
+  import { EndedSessionsDO, deploymentEndedSessions } from ${src('ended-sessions-do.ts')};
+  export { EndedSessionsDO };
   export class PlantingIdentityDO extends IdentityDO {
     plantRefresh(sid, sub, updatedAt) {
       this.ctx.storage.sql.exec('INSERT INTO session_refresh (sid, sub, refresh_token, updated_at) VALUES (?, ?, ?, ?)', sid, sub, 'rt-' + sid, updatedAt);
@@ -51,6 +53,16 @@ const source = `
           asked: await identityEndedSessions(directory).endedBy(ann),
           otherSession: await identityEndedSessions(directory).endedBy(other),
           noSession: (await directory.authWiring('scope-a')).endedBy,
+        });
+      }
+      if (path === '/deployment-logout') {
+        const ann = { sub: 'ann', issuedAt: '2026-12-01T00:00:10.000Z', issuerSid: 's-1' };
+        const before = await deploymentEndedSessions(env.ENDED).endedBy(ann);
+        await deploymentEndedSessions(env.ENDED).record({ issuer: 'https://issuer.test', sid: 's-1', issuedAt: '2026-12-01T00:00:50.000Z' });
+        return Response.json({
+          before,
+          after: await deploymentEndedSessions(env.ENDED).endedBy(ann),
+          otherSession: await deploymentEndedSessions(env.ENDED).endedBy({ ...ann, issuerSid: 's-2' }),
         });
       }
       if (path === '/forget') {
@@ -125,7 +137,10 @@ beforeAll(async () => {
     modules: [{ type: 'ESModule', path: 'worker.js', contents: result.outputFiles[0]!.text }],
     compatibilityDate: RUNTIME_BASELINE,
     compatibilityFlags: [],
-    durableObjects: { IDENTITY: { className: 'PlantingIdentityDO', useSQLite: true } },
+    durableObjects: {
+      IDENTITY: { className: 'PlantingIdentityDO', useSQLite: true },
+      ENDED: { className: 'EndedSessionsDO', useSQLite: true },
+    },
   });
 });
 afterAll(async () => {
@@ -178,4 +193,10 @@ it('records a logout for the whole tenant, and answers it with the wiring', asyn
   expect(response.status, await response.clone().text()).toBe(200);
   const ended = ['https://issuer.test'];
   expect(await response.json()).toEqual({ before: [], wired: ended, otherScope: ended, asked: ended, otherSession: [], noSession: [] });
+});
+
+it('keeps what an issuer ended for a whole deployment in EndedSessionsDO, over real RPC', async () => {
+  const response = await runtime.dispatchFetch('https://acme.example/deployment-logout');
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toEqual({ before: [], after: ['https://issuer.test'], otherSession: [] });
 });
