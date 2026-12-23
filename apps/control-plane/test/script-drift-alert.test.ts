@@ -1,6 +1,5 @@
 /**
- * `src/script-drift-alert.ts`: the dispatch namespace's scripts held against the catalog the script fee is
- * counted from, once a day. The 21 December invoice is the case: 8,258 scripts, mostly archive and
+ * `src/script-drift-alert.ts`: the dispatch namespace's scripts held against the platform's catalog, once a day. The 21 December invoice is the case: 8,258 scripts, mostly archive and
  * failed-push scripts the catalog did not know of.
  */
 import { describe, expect, it } from 'vitest';

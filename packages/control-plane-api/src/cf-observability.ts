@@ -3156,6 +3156,34 @@ export async function listDispatchScripts(opts: {
 }
 
 /**
+ * {@link listDispatchScripts}, held to Cloudflare's own count of the namespace (`script_count`), read
+ * before and after the list. The list alone cannot tell its end from a page cut short, and a caller that
+ * acts on a name being ABSENT needs to know. Throws unless both counts are there, are over zero, and
+ * equal the names listed; an upload or a delete during the read is refused too, and asked again.
+ */
+export async function listAllDispatchScripts(opts: Parameters<typeof listDispatchScripts>[0]): Promise<string[]> {
+  const send = opts.fetch ?? ((input: string, init: { headers: Record<string, string> }) => fetch(input, init));
+  const counted = async (): Promise<number> => {
+    const res = await send(
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(opts.namespace)}`,
+      { headers: { authorization: `Bearer ${opts.apiToken}` } },
+    );
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Cloudflare dispatch namespace read failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+    const count = (JSON.parse(text) as { result?: { script_count?: unknown } | null }).result?.script_count;
+    if (typeof count !== 'number' || !(count > 0)) throw new Error('Cloudflare gave no script count for the dispatch namespace');
+    return count;
+  };
+  const before = await counted();
+  const names = await listDispatchScripts(opts);
+  const after = await counted();
+  if (names.length !== before || names.length !== after) {
+    throw new Error(`Cloudflare listed ${names.length} scripts and counted ${before} before and ${after} after: the list is not whole, or the namespace is changing`);
+  }
+  return names;
+}
+
+/**
  * The Cloudflare cost rollup's reader (#3316, #3311): one closed UTC day of the billed Workers and
  * Durable Objects analytics, as Cloudflare reports them, for the platform sweep to attribute
  * through the directory. Three GraphQL datasets, each read in keyset pages:

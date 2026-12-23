@@ -442,7 +442,7 @@ function seriesOf(all: readonly PricedLine[], inputs: PlatformUsageInputs, reads
 
 /**
  * What Cloudflare charges the account on dimensions no tenant is billed on (`UNBILLED_LIST_RATES`),
- * per dimension and per tenant on the days the rollup has read or counted from the catalog. List price, no markup: nothing here is charged.
+ * per dimension and per tenant on the days the rollup has read. List price, no markup: nothing here is charged.
  */
 function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['unbilled']> {
   const byDimension = new Map<CostDimension, string>();
@@ -461,44 +461,54 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
 
 /**
  * The list cost of every dimension no tenant is billed on, per day and tenant: what both the totals and the
- * per-day series read, so they always agree. Cloudflare's own script list is priced only on a day read before
- * the catalog was counted. The script fee is charged beyond the plan's included scripts: the day's fee is
- * worked out once on the count over the plan and shared over the holders by what they hold, rounded
+ * per-day series read, so they always agree. The script fee is priced on the count Cloudflare reports
+ * (`cloudflareCountByDay`), because that is what Cloudflare bills: the catalog keeps naming a script deleted
+ * behind its back, so its count is shown beside this one and never priced. Rows are priced here, at read, so
+ * a stored day follows this rule too. The plan's included scripts are taken off once per day, and the fee is
+ * shared over the holders Cloudflare's list named (`wfp_script_days`) by what they hold, rounded
  * cumulatively, so the shares add up to the day's fee however the holdings are grouped.
  */
 function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] {
   const out: { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] = [];
-  const catalog = catalogCountByDay(inputs);
-  const catalogRows = new Map<string, { tenantId: string | null; quantity: string }[]>();
+  const holders = new Map<string, { tenantId: string | null; quantity: string }[]>();
   for (const t of inputs.costs.totals) {
-    if (COST_DIMENSION_BILLED[t.dimension] !== null) continue;
-    // The catalog's count needs no analytics, so it is priced on a day the rollup has not read too.
-    if (t.dimension === 'wfp_catalog_script_days') {
-      catalogRows.set(t.day, [...(catalogRows.get(t.day) ?? []), { tenantId: t.tenantId, quantity: t.quantity }]);
+    if (COST_DIMENSION_BILLED[t.dimension] !== null || !reads.has(t.day)) continue;
+    if (t.dimension === 'wfp_script_days') {
+      holders.set(t.day, [...(holders.get(t.day) ?? []), { tenantId: t.tenantId, quantity: t.quantity }]);
       continue;
     }
-    if (!reads.has(t.day) || (t.dimension === 'wfp_script_days' && catalog.has(t.day))) continue;
     const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
     if (cost !== null) out.push({ day: t.day, dimension: t.dimension, tenantId: t.tenantId, costUsd: cost });
   }
-  for (const [day, rows] of catalogRows) {
-    const count = catalog.get(day) ?? 0;
-    const total = unbilledListCostOf('wfp_catalog_script_days', String(Math.max(0, count - WFP_SCRIPTS_INCLUDED)), day);
-    if (total === null || total === '0') continue;
+  for (const [day, count] of cloudflareCountByDay(inputs, reads)) {
+    const total = wfpScriptFeeOf(count, day);
+    if (compareDecimal(total, '0') <= 0) continue;
+    // A day read long after it ended has the count and no list of who held them: no tenant's.
+    const rows = holders.get(day) ?? [{ tenantId: null, quantity: '1' }];
+    const all = Number(sum(rows.map((r) => r.quantity)));
     // Rounded cumulatively: a share is what the running total gained, so none can come out negative.
     let held = '0';
     let given = '0';
     for (const r of rows) {
       held = addDecimal(held, r.quantity);
-      const upTo = mulDivDecimal(total, held, count);
-      out.push({ day, dimension: 'wfp_catalog_script_days', tenantId: r.tenantId, costUsd: sub(upTo, given) });
+      const upTo = mulDivDecimal(total, held, all);
+      out.push({ day, dimension: 'wfp_script_days', tenantId: r.tenantId, costUsd: sub(upTo, given) });
       given = upTo;
     }
   }
   return out;
 }
 
-/** Each counted day's catalog script count: the sum of the day's `wfp_catalog_script_days` rows. */
+/** Cloudflare's own count of the dispatch namespace's scripts per read day (`dispatch_scripts`): the script fee's basis. */
+function cloudflareCountByDay(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const t of inputs.costs.totals) {
+    if (t.dimension === 'dispatch_scripts' && reads.has(t.day)) out.set(t.day, Number(t.quantity));
+  }
+  return out;
+}
+
+/** Each counted day's catalog script count: the sum of the day's `wfp_catalog_script_days` rows. Never priced. */
 function catalogCountByDay(inputs: PlatformUsageInputs): Map<string, number> {
   const out = new Map<string, number>();
   for (const t of inputs.costs.totals) {
@@ -508,15 +518,19 @@ function catalogCountByDay(inputs: PlatformUsageInputs): Map<string, number> {
 }
 
 /**
- * The script counts per day: the catalog's, and Cloudflare's own list's when the day was read
- * (`dispatch_scripts`), the pair the daily reconciliation compares. Days with neither are left out.
+ * The script counts per day: Cloudflare's, which the fee is on, and the catalog's beside it, the pair the
+ * daily reconciliation compares. A day Cloudflare's count is missing for has no fee (null), never the
+ * catalog's. A read day with neither is listed too, both null, so a missing count shows.
  */
 function scriptCountsOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['scripts']> {
   const catalog = catalogCountByDay(inputs);
-  const cloudflare = new Map<string, number>();
-  for (const t of inputs.costs.totals) {
-    if (reads.has(t.day) && t.dimension === 'dispatch_scripts') cloudflare.set(t.day, Number(t.quantity));
-  }
-  const days = [...new Set([...catalog.keys(), ...cloudflare.keys()])].sort();
-  return { included: WFP_SCRIPTS_INCLUDED, days: days.map((day) => ({ day, catalog: catalog.get(day) ?? null, cloudflare: cloudflare.get(day) ?? null, feeUsd: catalog.has(day) ? wfpScriptFeeOf(catalog.get(day)!, day) : null })) };
+  const cloudflare = cloudflareCountByDay(inputs, reads);
+  const days = [...new Set([...reads, ...catalog.keys(), ...cloudflare.keys()])].sort();
+  return {
+    included: WFP_SCRIPTS_INCLUDED,
+    days: days.map((day) => {
+      const count = cloudflare.get(day);
+      return { day, catalog: catalog.get(day) ?? null, cloudflare: count ?? null, feeUsd: count === undefined ? null : wfpScriptFeeOf(count, day) };
+    }),
+  };
 }

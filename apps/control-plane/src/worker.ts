@@ -252,6 +252,7 @@ import {
   catalogScriptsOnDay,
   readCatalogScripts,
   listDispatchScripts,
+  listAllDispatchScripts,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
@@ -6890,8 +6891,8 @@ export default {
         } catch (err) {
           console.error('cost-jump: not judged', err instanceof Error ? err.message : String(err));
         }
-        // The same once-a-day moment reconciles the dispatch namespace's scripts against the catalog
-        // the script fee is counted from. Needs a token and a namespace; without them it asks nothing
+        // The same once-a-day moment reconciles the dispatch namespace's scripts, which the
+        // script fee is priced on, against the catalog. Needs a token and a namespace; without them it asks nothing
         // and says so here. Contained: loud, never sunk.
         try {
           const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
@@ -8520,6 +8521,9 @@ export default {
         humanStaffActor: humanStaffActorFor(env),
         fetchVerticalModules: fetchVerticalModulesFor(env),
         deleteVerticalScript: deleteVerticalScriptFor(env),
+        ...(env.CF_API_TOKEN && env.CF_ACCOUNT_ID && env.DISPATCH_NAMESPACE
+          ? { listNamespaceScripts: () => listAllDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: env.DISPATCH_NAMESPACE!, fetch: globalFetch }) }
+          : {}),
         // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
         ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),

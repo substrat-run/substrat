@@ -3,7 +3,7 @@ import type { StaffPlatformCosts } from '@substrat-run/contracts';
 
 /**
  * The Meters page's cost chart (#3316), as data: `GET /meters/platform-costs` cut by tenant, by
- * Cloudflare dimension, by app, or cost against billed, one value per day, with the largest few
+ * Cloudflare dimension, by app, or cost against billed and not billed, one value per day, with the largest few
  * series kept and the rest folded into one "other".
  *
  * Sums are decimal strings (`addDecimal`), so a tooltip adds up to what the tables beside it
@@ -11,8 +11,11 @@ import type { StaffPlatformCosts } from '@substrat-run/contracts';
  */
 
 export type Breakdown = 'tenant' | 'class' | 'app' | 'margin';
-/** `cost` is the platform's list price; `billed` is what tenants are charged (the markup in force on each day). */
-export type Metric = 'cost' | 'billed';
+/**
+ * `cost` is the platform's list price; `billed` is what tenants are charged (the markup in force on each
+ * day; previews at cost); `unbilled` is the part of `cost` in no tenant's price, cut by tenant only.
+ */
+export type Metric = 'cost' | 'billed' | 'unbilled';
 
 export interface ChartSeries {
   key: string;
@@ -35,6 +38,34 @@ export interface CostChartModel {
 
 export const TOP_N = 8;
 export const UNATTRIBUTED = 'unattributed';
+export const PLATFORM = 'platform';
+
+/**
+ * The part of a cost in nobody's price: cost − (price − markup), where price − markup is the cost the
+ * price was made from. A preview is priced at cost, with no markup, so it is billed and not in here. A
+ * cost with no price at all is not billed.
+ */
+export const notBilledOf = (r: { costUsd: string; markupUsd: string | null; priceUsd: string | null }): string =>
+  r.priceUsd === null || r.markupUsd === null ? r.costUsd : addDecimal(addDecimal(r.costUsd, `-${r.priceUsd}`), r.markupUsd);
+
+/**
+ * A tenant's days with its share of the script fee beside each, which no figure of the day carries (null: the
+ * plane sent no per-day fee). A day with a fee and no usage gets a row too, so the days add up to the tenant's.
+ */
+export function tenantDaysOf(
+  reading: StaffPlatformCosts,
+  tenant: StaffPlatformCosts['tenants'][number],
+): (StaffPlatformCosts['tenants'][number]['days'][number] & { scriptsUsd: string | null })[] {
+  const fee = new Map<string, string>();
+  for (const u of reading.series?.unbilled ?? []) {
+    if (u.tenantId === tenant.tenantId) fee.set(u.day, addDecimal(fee.get(u.day) ?? '0', u.costUsd));
+  }
+  const used = new Set(tenant.days.map((d) => d.day));
+  const feeOnly = [...fee.keys()].filter((day) => !used.has(day)).map((day) => ({ day, costUsd: '0', markupUsd: '0', priceUsd: '0', previewCostUsd: '0' }));
+  return [...tenant.days, ...feeOnly]
+    .sort((a, b) => (a.day < b.day ? -1 : 1))
+    .map((d) => ({ ...d, scriptsUsd: reading.series ? (fee.get(d.day) ?? '0') : null }));
+}
 
 /** What a reader calls each dimension. */
 export const DIMENSION_LABEL: Record<string, string> = {
@@ -50,7 +81,6 @@ export const DIMENSION_LABEL: Record<string, string> = {
   'container-disk': 'Container disk',
   'container-egress': 'Container egress',
   wfp_script_days: 'Script fee',
-  wfp_catalog_script_days: 'Script fee',
 };
 
 /** Whether the plane's answer carries the per-day cuts the class and app breakdowns need. */
@@ -95,7 +125,7 @@ function finish(days: CostChartModel['days'], raws: Raw[], topN: number, keepOrd
 /**
  * The chart's model for a reading. `nameOf` turns a tenant id into the name the tables show. The
  * dispatch-namespace script cost (`series.unbilled`) is cost with no price, so it is in every
- * cost cut and in no billed one.
+ * cost and not-billed cut and in no billed one.
  */
 export function costChartModel(
   reading: StaffPlatformCosts,
@@ -106,16 +136,20 @@ export function costChartModel(
 ): CostChartModel {
   const days = reading.days.map((d) => ({ day: d.day, read: d.read }));
   const rows = new Map<string, Raw>();
-  const cost = metric === 'cost';
+  const cost = metric !== 'billed';
   const unbilled = cost || breakdown === 'margin' ? (reading.series?.unbilled ?? []) : [];
 
   if (breakdown === 'tenant') {
     for (const t of reading.tenants) {
       const r = collect(rows, t.tenantId, nameOf(t.tenantId), t.tenantId);
-      for (const d of t.days) add(r, d.day, cost ? d.costUsd : (d.priceUsd ?? '0'));
+      for (const d of t.days) add(r, d.day, metric === 'unbilled' ? notBilledOf(d) : cost ? d.costUsd : (d.priceUsd ?? '0'));
     }
     if (cost) {
-      for (const d of reading.residual.days) add(collect(rows, UNATTRIBUTED, 'Unattributed'), d.day, d.costUsd);
+      // The platform's own scripts apart from what no one could be named for.
+      for (const d of reading.residual.days) {
+        add(collect(rows, PLATFORM, 'Platform'), d.day, d.platform);
+        add(collect(rows, UNATTRIBUTED, 'Unattributed'), d.day, addDecimal(d.unmapped, d.unknown));
+      }
       for (const u of unbilled) {
         const r = u.tenantId ? collect(rows, u.tenantId, nameOf(u.tenantId), u.tenantId) : collect(rows, UNATTRIBUTED, 'Unattributed');
         add(r, u.day, u.costUsd);
@@ -132,19 +166,23 @@ export function costChartModel(
     }
     for (const u of unbilled) add(collect(rows, '__none', 'No app'), u.day, u.costUsd);
   } else {
-    // Cost against billed: two series that are not stacked, so the gap between them is the margin the
-    // tables leave to be worked out. Cost is everything Cloudflare charges; billed is what tenants pay.
+    // Three series that are not stacked. Cost is everything Cloudflare charges; billed is what tenants
+    // pay; not billed is the part of cost in no price, so cost − not billed is what billed was priced from.
     const costRow = collect(rows, 'cost', 'Cost');
     const billedRow = collect(rows, 'billed', 'Billed');
+    const notBilledRow = collect(rows, 'unbilled', 'Not billed');
     for (const t of reading.tenants) {
       for (const d of t.days) {
         add(costRow, d.day, d.costUsd);
         add(billedRow, d.day, d.priceUsd ?? '0');
+        add(notBilledRow, d.day, notBilledOf(d));
       }
     }
-    for (const d of reading.residual.days) add(costRow, d.day, d.costUsd);
-    for (const u of unbilled) add(costRow, u.day, u.costUsd);
-    return finish(days, [costRow, billedRow], 2, true);
+    for (const row of [costRow, notBilledRow]) {
+      for (const d of reading.residual.days) add(row, d.day, d.costUsd);
+      for (const u of unbilled) add(row, u.day, u.costUsd);
+    }
+    return finish(days, [costRow, billedRow, notBilledRow], 3, true);
   }
   return finish(days, [...rows.values()], topN);
 }

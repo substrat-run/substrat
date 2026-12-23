@@ -8,8 +8,8 @@ import type { Breakdown, ChartSeries, CostChartModel, Metric } from '../lib/cost
 
 /**
  * Cost and billing per day (#3316), staff only, above the tables of the same reading. One stacked
- * bar per UTC day, cut by tenant, Cloudflare cost class, or app, or two bars (cost and billed) so the
- * margin shows. The eight largest series are kept and the rest folded into "other"; a tenant's
+ * bar per UTC day, cut by tenant, Cloudflare cost class, or app, or three bars (cost, billed and not
+ * billed) that compare. The eight largest series are kept and the rest folded into "other"; a tenant's
  * segment or legend entry opens it, as the table's name does.
  *
  * It reads `GET /meters/platform-costs` itself, for its own period, and draws with plain SVG like
@@ -33,6 +33,11 @@ const METRICS: { value: Metric; label: string }[] = [
   { value: 'cost', label: 'Cost' },
   { value: 'billed', label: 'Billed' },
 ];
+/** The cuts by class and app carry no markup, so what is not billed is known per tenant only. */
+const TENANT_METRICS: typeof METRICS = [...METRICS, { value: 'unbilled', label: 'Not billed' }];
+/** What each figure is, under the chart: the three do not compare without it. */
+const FIGURES =
+  "Billed: live usage at cost plus markup; previews are priced at cost (no markup). Not billed: cost in no tenant's price, which is the platform's own objects and scripts, what no tenant could be named for, and the script fee. Cost less Not billed is the cost Billed was priced from.";
 
 const H = 120;
 const muted = { color: 'var(--text-tertiary)' } as const;
@@ -61,7 +66,9 @@ export function CostChart({ api, tenants, onOpenTenant }: { api: Api; tenants: M
   const nameOf = useCallback((id: string) => tenants.get(id as TenantId)?.name ?? id, [tenants]);
   // An older plane has no per-day cuts by class or app: say so rather than draw an empty chart.
   const cut = reading && !hasSeries(reading) && (breakdown === 'class' || breakdown === 'app') ? 'This control plane does not yet report cost per class or app per day.' : null;
-  const model = useMemo(() => (reading && !cut ? costChartModel(reading, breakdown, metric, nameOf) : null), [reading, cut, breakdown, metric, nameOf]);
+  // "Not billed" is a tenant cut; another cut reads as cost.
+  const shown: Metric = metric === 'unbilled' && breakdown !== 'tenant' ? 'cost' : metric;
+  const model = useMemo(() => (reading && !cut ? costChartModel(reading, breakdown, shown, nameOf) : null), [reading, cut, breakdown, shown, nameOf]);
 
   return (
     <Card
@@ -70,7 +77,7 @@ export function CostChart({ api, tenants, onOpenTenant }: { api: Api; tenants: M
       actions={
         <span style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
           <Segmented label="Breakdown" options={BREAKDOWNS} value={breakdown} onChange={setBreakdown} />
-          {breakdown !== 'margin' && <Segmented label="Measure" options={METRICS} value={metric} onChange={setMetric} />}
+          {breakdown !== 'margin' && <Segmented label="Measure" options={breakdown === 'tenant' ? TENANT_METRICS : METRICS} value={shown} onChange={setMetric} />}
           <Segmented label="Period" options={PERIODS} value={period} onChange={setPeriod} />
         </span>
       }
@@ -84,9 +91,12 @@ export function CostChart({ api, tenants, onOpenTenant }: { api: Api; tenants: M
       ) : reading.state === 'not-read' ? (
         <div role="status" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>The cost rollup has read no day in this period, so there is nothing to draw. Nothing here means zero usage.</div>
       ) : model && model.series.length === 0 ? (
-        <div role="status" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>The days read hold no {metric === 'billed' ? 'billed ' : ''}usage in this cut.</div>
+        <div role="status" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>The days read hold no {shown === 'cost' ? '' : shown === 'billed' ? 'billed ' : 'unbilled '}usage in this cut.</div>
       ) : model ? (
-        <Chart model={model} stacked={breakdown !== 'margin'} label={`${BREAKDOWNS.find((b) => b.value === breakdown)!.label}, ${breakdown === 'margin' ? 'cost and billed' : metric}`} onOpenTenant={onOpenTenant} />
+        <>
+          <Chart model={model} stacked={breakdown !== 'margin'} label={`${BREAKDOWNS.find((b) => b.value === breakdown)!.label}, ${breakdown === 'margin' ? 'cost, billed and not billed' : shown === 'unbilled' ? 'not billed' : shown}`} onOpenTenant={onOpenTenant} />
+          <p style={{ margin: '10px 0 0', fontSize: 12, ...muted }}>{FIGURES}</p>
+        </>
       ) : null}
     </Card>
   );

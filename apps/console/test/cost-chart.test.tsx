@@ -2,17 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { StaffPlatformCosts, TenantId } from '@substrat-run/contracts';
-import { costChartModel, TOP_N } from '../src/lib/cost-series';
+import { costChartModel, notBilledOf, tenantDaysOf, TOP_N } from '../src/lib/cost-series';
 import { Chart } from '../src/views/CostChart';
 
 /** The cost chart's cuts (#3316): each one adds up to the same days, top-N folds the rest, and "billed" leaves the unbilled out. */
-const cost = (costUsd: string, priceUsd: string | null) => ({ costUsd, priceUsd, markupUsd: null, previewCostUsd: '0' });
-const tenant = (id: string, c: string, p: string | null) => ({ tenantId: id as TenantId, ...cost(c, p), topVerticals: [], days: [{ day: '2026-12-01', ...cost(c, p) }, { day: '2026-12-02', ...cost('0', '0') }] });
+const cost = (costUsd: string, priceUsd: string | null, markupUsd: string | null = null) => ({ costUsd, priceUsd, markupUsd, previewCostUsd: '0' });
+const tenant = (id: string, c: string, p: string | null, m: string | null = '0') => ({ tenantId: id as TenantId, ...cost(c, p, m), topVerticals: [], days: [{ day: '2026-12-01', ...cost(c, p, m) }, { day: '2026-12-02', ...cost('0', '0', '0') }] });
 
 const reading = {
   days: [{ day: '2026-12-01', read: true, readAt: null, error: null }, { day: '2026-12-02', read: false, readAt: null, error: null }],
-  tenants: [tenant('a', '3', '4'), tenant('b', '1', '2')],
-  residual: { costUsd: '0.5', unmapped: '0.5', platform: '0', unknown: '0', days: [{ day: '2026-12-01', costUsd: '0.5', unmapped: '0.5', platform: '0', unknown: '0' }] },
+  // a: 2 of its 3 is billed at 100 %, and 1 is the platform's own object. b: all billed.
+  tenants: [tenant('a', '3', '4', '2'), tenant('b', '1', '2', '1')],
+  residual: { costUsd: '0.5', unmapped: '0.1', platform: '0.3', unknown: '0.1', days: [{ day: '2026-12-01', costUsd: '0.5', unmapped: '0.1', platform: '0.3', unknown: '0.1' }] },
   series: {
     days: [{
       day: '2026-12-01',
@@ -29,12 +30,33 @@ describe('costChartModel (#3316)', () => {
   it('cuts the same day four ways that add up: cost counts the residual and the script fee, billed neither', () => {
     // 3 + 1 attributed, 0.5 residual, 0.25 script fee.
     for (const b of ['tenant', 'class', 'app'] as const) expect(day1(costChartModel(reading, b, 'cost', name))).toBe('4.75');
-    expect(costChartModel(reading, 'tenant', 'cost', name).series.map((s) => [s.label, s.tenantId])).toEqual([['name-a', 'a'], ['name-b', 'b'], ['Unattributed', undefined]]);
+    expect(costChartModel(reading, 'tenant', 'cost', name).series.map((s) => [s.label, s.tenantId])).toEqual([['name-a', 'a'], ['name-b', 'b'], ['Platform', undefined], ['Unattributed', undefined]]);
     expect(costChartModel(reading, 'class', 'cost', name).series.map((s) => s.label)).toEqual(['DO rows written', 'Requests', 'Script fee']);
     expect(day1(costChartModel(reading, 'tenant', 'billed', name))).toBe('6');
     expect(costChartModel(reading, 'class', 'billed', name).series.map((s) => s.label)).toEqual(['DO rows written', 'Requests']);
-    const [c, b] = costChartModel(reading, 'margin', 'cost', name).series;
-    expect([c!.label, c!.values[0], b!.label, b!.values[0]]).toEqual(['Cost', '4.75', 'Billed', '6']);
+  });
+
+  it("sets cost, billed and not billed side by side: cost less not billed is what the price was made from", () => {
+    const margin = costChartModel(reading, 'margin', 'cost', name).series.map((s) => [s.label, s.values[0]]);
+    // Not billed: a's own object 1, the residual 0.5, the script fee 0.25. 4.75 - 1.75 = 3 = 6 billed - 3 markup.
+    expect(margin).toEqual([['Cost', '4.75'], ['Billed', '6'], ['Not billed', '1.75']]);
+    const perTenant = costChartModel(reading, 'tenant', 'unbilled', name);
+    // b is wholly billed, so it is not in the cut; the platform's scripts are apart from the unattributed.
+    expect(perTenant.series.map((s) => [s.label, s.values[0]])).toEqual([['name-a', '1.25'], ['Platform', '0.3'], ['Unattributed', '0.2']]);
+    expect(day1(perTenant)).toBe('1.75');
+  });
+
+  it('counts a preview priced at cost as billed, and a cost with no price as not billed', () => {
+    expect(notBilledOf({ costUsd: '3', priceUsd: '3', markupUsd: '0' })).toBe('0');
+    expect(notBilledOf({ costUsd: '3', priceUsd: null, markupUsd: null })).toBe('3');
+  });
+
+  it("lists a tenant's script fee per day beside what is not billed, on a day without usage too", () => {
+    const unbilled = [...reading.series!.unbilled, { ...reading.series!.unbilled[0]!, day: '2026-12-03', costUsd: '0.5' }];
+    const days = tenantDaysOf({ ...reading, series: { ...reading.series!, unbilled } }, reading.tenants[0]!);
+    expect(days.map((d) => [d.day, d.scriptsUsd])).toEqual([['2026-12-01', '0.25'], ['2026-12-02', '0'], ['2026-12-03', '0.5']]);
+    expect([notBilledOf(days[0]!), notBilledOf(days[2]!)]).toEqual(['1', '0']);
+    expect(tenantDaysOf({ ...reading, series: undefined }, reading.tenants[0]!).every((d) => d.scriptsUsd === null)).toBe(true);
   });
 
   it('keeps the largest few and folds the rest into one other, which opens nothing', () => {
@@ -52,7 +74,7 @@ describe('Chart', () => {
   it('draws one rect per series and day with a value, a legend that opens tenants, and an accessible summary', () => {
     const model = costChartModel(reading, 'tenant', 'cost', name);
     const html = renderToString(createElement(Chart, { model, stacked: true, label: 'Tenant, cost', onOpenTenant: () => {} }));
-    expect((html.match(/<rect/g) ?? []).length).toBe(3 + 1); // three series on day 1, a tick for the unread day
+    expect((html.match(/<rect/g) ?? []).length).toBe(4 + 1); // four series on day 1, a tick for the unread day
     expect(html).toContain('aria-label="Open name-a"');
     expect(html).not.toContain('Open Unattributed');
     expect(html).toMatch(/aria-label="Cost per day, Tenant, cost: name-a \$3\.25/);
