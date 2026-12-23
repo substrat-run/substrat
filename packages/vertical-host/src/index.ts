@@ -694,7 +694,8 @@ export interface VerticalScopeHost {
   listDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<PermissionDenial[]>;
   summarizeDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<DenialSummary>;
   /** The operator's capability read (#1686): records, never a secret or a hash. */
-  listCapabilitiesLocal(scopeId: ScopeId, filter?: CapabilityFilter): Promise<CapabilityPage>;
+  /** `tenantId`, when the platform names it: the scope is held to it, as on the revoke below. */
+  listCapabilitiesLocal(scopeId: ScopeId, filter?: CapabilityFilter, tenantId?: TenantId): Promise<CapabilityPage>;
   /**
    * The far end of the operator's revoke (#1686): the record as it stood before, or null. `tenantId`,
    * when the platform names it, is the tenant the scope must be held for: a host refuses a scope it
@@ -796,13 +797,16 @@ export interface VerticalScopeHost {
     scopeId: ScopeId,
     permission: PermissionKey,
     expiresAt?: string,
+    /** The tenant the platform grants for, when it names one: a host refuses a scope it does not hold
+     *  for that tenant before it writes anything, and never as a 404. */
+    tenantId?: TenantId,
   ): Promise<void>;
   /**
    * The far end of `revokeFromConnection` (#2732): tombstone the scope's `connection:<id>` grant
    * tuple, `true` when one was live. Optional so a host built before it still satisfies this
    * interface; `/internal/connector-revoke` then answers 501.
    */
-  connectorRevokeLocal?(connectionId: ConnectionId, scopeId: ScopeId, permission: PermissionKey): Promise<boolean>;
+  connectorRevokeLocal?(connectionId: ConnectionId, scopeId: ScopeId, permission: PermissionKey, tenantId?: TenantId): Promise<boolean>;
   /**
    * The far end of the streamed upload's guard (RFC wire-signing §3.6, Q5): take an attachment the
    * connection landed back out, record and bytes, under the same gate a removal takes (the target's
@@ -827,8 +831,9 @@ export interface VerticalScopeHost {
     scopeId: ScopeId,
     moduleId: ModuleId,
     to: 'on' | 'off',
-    /** #2045: `fence`, the switch call's fence — see `/internal/system-switch`'s body. */
-    opts?: { tenantHeld?: boolean; fence?: string },
+    /** #2045: `fence`, the switch call's fence — see `/internal/system-switch`'s body. `tenantId`: the
+     *  tenant the platform switches for, which the scope is held to before anything moves. */
+    opts?: { tenantHeld?: boolean; fence?: string; tenantId?: TenantId },
   ): Promise<SystemSwitchOutcome>;
   /**
    * The far end of the lifecycle delivery (#1713): store the scope's lifecycle as the directory
@@ -1539,6 +1544,9 @@ const systemSwitchBody = z.object({
   // #2045: the switch call's fence — the scope refuses a move older than the one it applied.
   // Optional: a platform built before it sends none, and the move applies as it always did.
   fence: z.string().min(1).optional(),
+  // The tenant the platform switches for: the host holds the scope to it before anything moves (a
+  // 409, nothing switched). Optional and additive, as on `connectorGrantBody`.
+  tenantId: tenantIdOf.optional(),
 });
 
 /** `/internal/lifecycle` body (#1713) — the scope's lifecycle as the platform read it. */
@@ -1651,6 +1659,11 @@ const connectorGrantBody = z.object({
   scopeId: scopeIdOf,
   permission: permissionKeyOf,
   expiresAt: instant.optional(),
+  // The tenant the platform grants for: the host holds the scope to it before it writes (a 409,
+  // nothing granted). Optional: a control plane built before it sends none and is answered as
+  // before. Additive both ways, since this object is not strict: a deployment built before it
+  // drops the field.
+  tenantId: tenantIdOf.optional(),
 });
 
 /** `/internal/connector-revoke` body (#2732) — the delivery half of `revokeFromConnection`. */
@@ -2868,8 +2881,14 @@ export function mountPlatformSurface<Env extends object>(
   // K-3 check and the K-24 entry are the platform's, made before this is reached.
   app.get('/internal/capabilities', async (c) => {
     const s = scopeIdOf.parse(c.req.query('scopeId'));
-    const { scopeId: _scope, ...rest } = c.req.query();
-    return c.json(await deps.hostFor(c.env).listCapabilitiesLocal(s, capabilityFilterQuery.parse(rest)));
+    // `tenantId`: the tenant the platform reads for, which the host holds the scope to (a 409). A
+    // deployment built before it ignores the parameter, since the filter's object is not strict.
+    const { scopeId: _scope, tenantId: tenant, ...rest } = c.req.query();
+    return c.json(
+      await deps
+        .hostFor(c.env)
+        .listCapabilitiesLocal(s, capabilityFilterQuery.parse(rest), tenant === undefined ? undefined : tenantIdOf.parse(tenant)),
+    );
   });
 
   // The operator's capability revoke (#1686), the write beside that read: the platform's lever
@@ -3136,7 +3155,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = connectorGrantBody.parse(await c.req.json());
     await deps
       .hostFor(c.env)
-      .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt);
+      .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt, body.tenantId);
     return c.json({ granted: body.permission, scopeId: body.scopeId });
   });
 
@@ -3148,7 +3167,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = connectorRevokeBody.parse(await c.req.json());
     const host = deps.hostFor(c.env);
     if (!host.connectorRevokeLocal) return refuseStatus(c, 501, 'this deployment cannot revoke a connector grant — redeploy it');
-    const revoked = await host.connectorRevokeLocal(body.connectionId, body.scopeId, body.permission);
+    const revoked = await host.connectorRevokeLocal(body.connectionId, body.scopeId, body.permission, body.tenantId);
     return c.json({ revoked, scopeId: body.scopeId });
   });
 
@@ -3165,7 +3184,11 @@ export function mountPlatformSurface<Env extends object>(
       return refuseStatus(c, 501, 'this deployment cannot switch schedules (#1666) — redeploy it');
     }
     return c.json(
-      await host.systemSwitchLocal(body.scopeId, body.moduleId, body.to, { tenantHeld: body.tenantHeld, fence: body.fence }),
+      await host.systemSwitchLocal(body.scopeId, body.moduleId, body.to, {
+        tenantHeld: body.tenantHeld,
+        fence: body.fence,
+        ...(body.tenantId !== undefined ? { tenantId: body.tenantId } : {}),
+      }),
     );
   });
 
