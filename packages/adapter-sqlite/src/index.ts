@@ -2047,6 +2047,11 @@ const KERNEL_DDL = `
     requested_at TEXT NOT NULL,
     settled_at TEXT
   );
+  -- #4282: every read of the pending intents (the drain page, the caps, the alarm, the settle of a copy)
+  -- filters on status = 'pending', and settled rows stay. Partial, so it holds the pending rows alone
+  -- and a settled one pays nothing; an index ends in the rowid, which is the order and the cursor of the page.
+  -- IF NOT EXISTS in the spine DDL, so existing scopes get it on wake.
+  CREATE INDEX IF NOT EXISTS _substrat_platform_requests_pending ON _substrat_platform_requests (status) WHERE status = 'pending';
   -- K-35: refused permission checks. A denial rolls its operation back, so it is
   -- recorded here OUTSIDE that transaction, on the deny path — the one event where an
   -- actor's intent and the permission model visibly disagree, and which no other log

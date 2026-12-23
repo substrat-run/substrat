@@ -162,7 +162,12 @@ CREATE TABLE _substrat_platform_requests (
   requested_at  TEXT NOT NULL,
   settled_at    TEXT
 );
+CREATE INDEX _substrat_platform_requests_pending
+  ON _substrat_platform_requests (status) WHERE status = 'pending';
 ```
+
+The partial index (#4282) is what every read of the pending rows takes: the drain's page, the caps,
+the scope's alarm. Settled rows stay in the table and are not in the index.
 
 It is **spine** — written only by the kernel (module code may never write `_substrat_*`), read
 and settled only by the platform drain.
