@@ -1338,6 +1338,27 @@ async function cmdPromote(): Promise<void> {
     );
   }
   reportStoreBackfill(ch);
+  reportPeopleBindings(ch);
+}
+
+/**
+ * K-63: what a promote did for installs that now take their people from a master. Silent unless the
+ * version names one and something was bound or is owed. The master is the tenant's to choose, so an
+ * install the platform may not bind is a warning naming where the tenant chooses, never a retry.
+ */
+function reportPeopleBindings(result: PromoteResult, log: (line: string) => void = console.log): void {
+  const people = result.peopleBindings;
+  if (!people) return;
+  for (const b of people.bound) log(`  + install ${b.scopeId} (tenant ${b.tenantId}) takes its people from ${b.master} install ${b.targetScopeId}`);
+  if (people.choiceNeeded.length > 0 || people.failed?.length || people.error) {
+    console.error(
+      `\n⚠ these installs now take their people from another app, and no install of it is bound for them:\n` +
+        [...people.choiceNeeded, ...(people.failed ?? [])].map((e) => `  - install ${e.scopeId} (tenant ${e.tenantId}): ${e.master}, ${e.reason}`).join('\n') +
+        (people.error ? `\n  ${people.error}` : '') +
+        `\n  Each tenant chooses the master on the app's Peers panel; until then its calls to it may be refused.`,
+    );
+  }
+  if (people.otherTenants) log(`  + people master bindings settled for ${people.otherTenants} other installed tenant(s)`);
 }
 
 /**

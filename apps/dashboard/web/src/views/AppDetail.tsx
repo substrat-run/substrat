@@ -684,6 +684,14 @@ function OwnerSeatCard({ teamId, scopeId, seat, onClaimed, canClaim }: { teamId:
             This app takes its people from <span style={mono}>{seat.peopleFrom}</span>, so it has no owner seat of its own to claim.
             Who can use it is managed in <span style={mono}>{seat.peopleFrom}</span>.
           </span>
+          {seat.peopleChoice && (
+            // K-63: no binding records which install of the master this app asks about people, so the
+            // platform may refuse its calls to it. Only the team chooses the master; the peers panel below is where.
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', width: '100%' }}>
+              <Pill kind="warning">{seat.peopleChoice === 'unbound' ? 'not bound yet' : 'choice needed'}</Pill>
+              <span style={{ color: 'var(--text-secondary)' }}>{peopleChoiceText(seat.peopleChoice, seat.peopleFrom)}</span>
+            </div>
+          )}
         </div>
       ) : seat.state === 'claimed' ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
@@ -740,6 +748,20 @@ function OwnerSeatCard({ teamId, scopeId, seat, onClaimed, canClaim }: { teamId:
  * `versionId` is the version the environment runs: a seat its code does not keep is
  * remembered against it rather than asked for (and 501'd) on every render (#1345).
  */
+/** K-63: what the team must do so this app's calls to its people master are admitted (`seat.peopleChoice`). */
+function peopleChoiceText(choice: 'ambiguous' | 'not-installed' | 'bound-unavailable' | 'unbound', master: string): string {
+  switch (choice) {
+    case 'ambiguous':
+      return `Your team has several installs of ${master}. Choose which one this app takes its people from on the Peers panel below.`;
+    case 'not-installed':
+      return `Your team has no install of ${master}. Install it, then choose it on the Peers panel below.`;
+    case 'bound-unavailable':
+      return `The install of ${master} this app took its people from is gone. Choose another on the Peers panel below.`;
+    case 'unbound':
+      return `Nothing records which install of ${master} this app takes its people from yet. Choose it on the Peers panel below.`;
+  }
+}
+
 function ScopeOwnerSeat({ teamId, scopeId, versionId, active, canClaim }: { teamId: string; scopeId: string; versionId: string | null; active: boolean; canClaim: boolean }) {
   const [seat, setSeat] = useState<OwnerSeatView | null | undefined>(undefined);
   // A generation rather than the scope alone: the read is keyed by VERSION too, so an

@@ -687,6 +687,12 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * declaration. Such an app has no owner seat of its own to claim, whatever `state` its directory
  * reports, and its door refuses a claim link. ABSENT = not a dependent, or a control plane older
  * than the field.
+ *
+ * `peopleChoice` is added beside `peopleFrom` when no binding of the install records that master
+ * (`peer_bindings.people`), which a directory enforcing K-63 refuses its calls to the master for:
+ * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
+ * (none), `bound-unavailable` (the bound one went away), `unbound` (the platform may bind it without
+ * asking, as an install or a promote does, and has not yet). ABSENT = bound, or not a dependent.
  */
 export const ownerSeat = z.object({
   state: z.enum(['claimed', 'unclaimed', 'unknown']),
@@ -694,6 +700,7 @@ export const ownerSeat = z.object({
   firstSignIn: z.object({ open: z.boolean(), until: z.string().nullable() }).nullable(),
   claimLink: z.object({ expiresAt: z.string() }).nullable(),
   peopleFrom: verticalSlug.optional(),
+  peopleChoice: z.enum(['ambiguous', 'not-installed', 'bound-unavailable', 'unbound']).optional(),
 });
 export type OwnerSeat = z.infer<typeof ownerSeat>;
 
