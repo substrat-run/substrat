@@ -2638,6 +2638,30 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
     await compareAgain(directory);
     expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
+
+  it("a cut-over tenant's object refuses a push's reap and an expiry on a named environment's preview in the unit itself, and a name over a claimed preview (D-83)", async () => {
+    const { directory, world } = await verified();
+    const t = world.t as never;
+    await flip(directory, world.t, 'on');
+    const active = async (tag: string) => {
+      const s = ulid();
+      await directory.provisionScope(world.t, s, { ...scopeRecord(`meridian--${tag}`), kind: 'preview' }, NOW);
+      await directory.transitionScopeOrRefusal(world.t, s, ['provisioning'], 'active', 'activate');
+      return s;
+    };
+    const named = await active('held');
+    await directory.defineEnvironmentAndAudit({ tenantId: t, vertical: 'meridian', name: 'held' }, 'staff:test', entry(world.t, 'defineEnvironment') as never);
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    expect(await directory.setScopeExpiresAt(named, later, entry(world.t, 'setScopeExpiresAt') as never)).toBe('environment:held');
+    expect(await directory.setScopeExpiresAt(named, null, entry(world.t, 'setScopeExpiresAt') as never)).toBe(true);
+    expect(await directory.beginScopeScriptReap(world.t, named, undefined, true)).toBe('environment:held');
+
+    // The other order: a preview a push has claimed takes no name, refused in the object.
+    const claimed = await active('claimed');
+    expect(await directory.beginScopeScriptReap(world.t, claimed, undefined, true)).toBe('claimed');
+    expect(await directory.reply('defineEnvironmentAndAudit', [{ tenantId: t, vertical: 'meridian', name: 'claimed' }, 'staff:test', entry(world.t, 'defineEnvironment') as never]))
+      .toMatchObject({ failure: { code: 'conflict' } });
+  });
 });
 
 // -- the sixteenth family: failures, runs, usage, markup and findings ----------------------------

@@ -303,8 +303,11 @@ export async function reapScopeScriptCopies(
  */
 export async function claimScopeScriptReap(
   input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId,
-  /** #3314: the GC's form, claimed only while the expiry is still due (`beginScopeScriptReap`). */
-  opts?: { expiredBy?: string },
+  /**
+   * #3314: the GC's form, claimed only while the expiry is still due (`beginScopeScriptReap`). D-83:
+   * `unlessEnvironment`, a push's form, refused (`conflict`) for a named environment's preview.
+   */
+  opts?: { expiredBy?: string; unlessEnvironment?: boolean },
 ): Promise<void> {
   await input.admin.beginScopeScriptReap(input.actor, tenantId, scopeId, opts).catch((error: unknown) => {
     if (errorCodeOf(error) === 'precondition_failed') {

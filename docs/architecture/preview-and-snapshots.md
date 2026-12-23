@@ -323,6 +323,18 @@ leftover and reaped. A preview still `provisioning` never served anyone (no scop
 and a `reaped` one holds nothing, so a push replaces either as before, once a create in flight is past
 its reclaim time. A world build that did not finish never suspends one (scope-facets.md §9).
 
+What a push read at its start does not decide its two writes, since a person may name the tag while it
+runs. Its reap claim (`beginScopeScriptReap` with `unlessEnvironment`) is refused in its own write when
+the scope is a named environment's preview, and naming a preview refuses one a push has claimed
+(`defineEnvironmentIn`), so of the two the one that writes first wins and the push is answered `409`
+with nothing reaped. The expiry a push renews is refused in its own write too (`setScopeExpiresAt`, an
+environment stays pinned), and the push carries on with the pin it found. On SQLite and on a Cloudflare
+tenant not cut over, or cut over for its scopes and its environments both, each judgement is in the same
+transaction or tenant-object unit as the write. One interleaving is left, on Cloudflare only: a tenant
+whose scopes are cut over and whose environments are not yet (K-68) is judged on the directory's copy
+before the write in its object, and a name landing between the two is not seen; closing it needs the two
+families in one object, which the cut-over of the environments gives.
+
 A named environment that has never served from a script of its own is served by its preview's carry:
 each `preview create --tag test` copies the preview's data onto the pushed version's script and binds
 it there, as before. That push is judged the same way, against the version the preview is bound to

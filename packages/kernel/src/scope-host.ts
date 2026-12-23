@@ -3399,7 +3399,9 @@ export interface HostAdmin {
    * after its FIRST creation regardless of activity. `null` pins the fork until it is
    * deliberately deleted (the "absent = pinned" the snapshot body already models). Audited.
    * Refused (`conflict`) once a reap has claimed the scope (`beginScopeScriptReap`, #3314): the
-   * deadline no longer decides anything, and a pin that reported success would be a lie.
+   * deadline no longer decides anything, and a pin that reported success would be a lie. Refused
+   * (`conflict`) too for an expiry on a named environment's active preview (D-83), judged in this write
+   * (`environmentPinRefusalIn`): an environment stays pinned.
    */
   setScopeExpiresAt(
     actor: PlatformActorId,
@@ -3554,8 +3556,13 @@ export interface HostAdmin {
    * `expiresAt` is set and at or before that instant, in the same write, so a fork pinned or
    * renewed after the sweep listed it is refused (`precondition_failed`) before anything is
    * unrouted or wiped. Once claimed, `setScopeExpiresAt` refuses, so a pin cannot land on a fork
-   * the reap has already taken. A reaper resuming its own claim is admitted whatever the expiry. */
-  beginScopeScriptReap(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { expiredBy?: string }): Promise<void>;
+   * the reap has already taken. A reaper resuming its own claim is admitted whatever the expiry.
+   *
+   * `opts.unlessEnvironment` is a push's form (D-83): the claim is refused (`conflict`) when the scope is
+   * a named environment's preview, judged in the claim's own write, so a tag named an environment while
+   * the push ran is never reaped by it. Naming one refuses a preview already claimed, in turn. Only
+   * `environment rm --delete-data` reaps an environment's preview, and it claims without it. */
+  beginScopeScriptReap(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { expiredBy?: string; unlessEnvironment?: boolean }): Promise<void>;
   /**
    * Record, immediately before the first `substrat.fence` on a scope whose row outlives it, that its
    * stores are being fenced (D-71). It cannot be undone, as the fence cannot, and from then on the host

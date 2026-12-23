@@ -1820,6 +1820,47 @@ describe('a seeded preview (#3108)', () => {
       expect(served.status, await served.text()).toBeLessThan(300);
       expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('active');
     });
+
+    // The two writes a push makes after it read the tag: each is judged again in the directory write
+    // itself, so a person naming the tag in between is never undone by the push.
+    const namedMidPush = (tag: string) => () => host.admin.defineEnvironment(staff, { tenantId: tenant, vertical: APP, name: tag });
+
+    it('refuses a refresh whose tag was named an environment after the push read it, in the reap claim, before anything goes', async () => {
+      app = api();
+      const first = await created({ tag: 'qa', versionId: versions[1], empty: true, ttlHours: null });
+      const claim = host.admin.beginScopeScriptReap.bind(host.admin);
+      const define = namedMidPush('qa');
+      const spy = vi.spyOn(host.admin, 'beginScopeScriptReap').mockImplementationOnce(async (...args) => {
+        await define();
+        return claim(...args);
+      });
+      const res = await push('qa', { refresh: true });
+      spy.mockRestore();
+      const text = await res.text();
+      expect(res.status, text).toBe(409);
+      expect(text).toContain("'qa' was named an environment");
+      expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+      expect((await host.admin.listEnvironments(staff, tenant, APP)).find((e) => e.name === 'qa')?.scopeIds).toEqual([first.scopeId]);
+    });
+
+    it('keeps the pin on a tag named an environment after the push read it, and serves the push', async () => {
+      app = api();
+      const first = await created({ tag: 'uat', versionId: versions[1], empty: true, ttlHours: null });
+      const setExpiry = host.admin.setScopeExpiresAt.bind(host.admin);
+      const define = namedMidPush('uat');
+      let asked: string | null | undefined;
+      const spy = vi.spyOn(host.admin, 'setScopeExpiresAt').mockImplementationOnce(async (...args) => {
+        asked = args[3];
+        await define();
+        return setExpiry(...args);
+      });
+      // No --ttl none: this push asks for the default expiry.
+      const res = await create({ tag: 'uat', versionId: versions[1], empty: true });
+      spy.mockRestore();
+      expect(res.status, await res.text()).toBeLessThan(300);
+      expect(asked).toEqual(expect.any(String)); // the write the directory refused was an expiry
+      expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+    });
   });
 
   it('a version with no sample world is "unseeded", with no login delivered; seed needs a clean room and an issuer', async () => {

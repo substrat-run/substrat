@@ -19008,14 +19008,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const reapPreview = async (
     c: ReqCtx,
     preview: Scope,
+    /**
+     * D-83: a push's reap. Its claim is refused, in the claim's own directory write, when the tag is a
+     * named environment, so a tag named while the push ran is never reaped by it. Claimed on every host
+     * for that, a co-located one included. `environment rm --delete-data` reaps without it.
+     */
+    opts?: { unlessEnvironment?: boolean },
   ): Promise<{ storageStranded: boolean }> => {
     const actor = c.get('actor');
     const dispatch = options.resolveVerticalRef;
     // #2285: every refusal that can be decided up front comes before anything is destroyed, so a
     // refused reap (a copy move in flight, a copy nothing can reach, stores that cannot be named)
     // leaves the preview routed, signing in, and whole.
-    if (dispatch) await claimScopeScriptReap({ admin: c.var.admin, actor }, preview.tenantId, preview.id);
-    else await assertNoUnreachableScopeCopies(c.var.admin, actor, preview.tenantId, preview.id);
+    if (dispatch || opts?.unlessEnvironment) {
+      await claimScopeScriptReap({ admin: c.var.admin, actor }, preview.tenantId, preview.id,
+        opts?.unlessEnvironment ? { unlessEnvironment: true } : undefined);
+    }
+    if (!dispatch) await assertNoUnreachableScopeCopies(c.var.admin, actor, preview.tenantId, preview.id);
     const fenceStores = await platformStoresFence(c, preview);
     // A preview is still routed until its row goes: unroute before the wipe.
     await unrouteScope(c.var.admin, actor, preview, options.provisionHostname);
@@ -20063,8 +20072,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // newer push polling meanwhile waits, rather than carry from the binding this one replaces.
         if (finishedJob) await options.copyJobs?.forget(finishedJob.spec.id).catch(() => undefined);
       }
-      // Renew (or clear) the preview's GC deadline so a reused preview does not silently die.
-      await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, expiresAt);
+      // Renew (or clear) the preview's GC deadline so a reused preview does not silently die. D-83: the
+      // directory refuses an expiry on a named environment's preview in this write, so a tag named since
+      // this push read it stays pinned, which is what that refusal keeps: the push goes on.
+      await c.var.admin.setScopeExpiresAt(actor, tenantId, existing.id, expiresAt).catch(async (e: unknown) => {
+        if (expiresAt !== null && errorCodeOf(e) === 'conflict' && (await c.var.admin.listEnvironments(actor, tenantId, slug)).some((e) => !e.production && e.name === opts.tag)) return;
+        throw e;
+      });
       const hostname = await bindPreviewHostname(c.var.admin, actor, baseHostname, tenantId, existing.id, opts.tag, surface);
       await assertServesBoundVersion(existing.id);
       // The fork it was made from, not whichever prod scope this call picked: a reuse is the
@@ -20112,7 +20126,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // #2450: a job still copying holds a live lease, which a reap waits on; stop it first. A newer
       // push's copy is not this create's to stop, a refresh's included: it refuses instead.
       await cancelPreviewJobs(c, existing, { mine, tag: opts.tag });
-      await reapPreview(c, existing).catch((e: unknown) => {
+      await reapPreview(c, existing, { unlessEnvironment: true }).catch((e: unknown) => {
         if (errorCodeOf(e) !== 'not_found') throw e;
       });
     }
