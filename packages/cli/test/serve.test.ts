@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId, scopeId, verticalSlug } from '@substrat-run/contracts';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, SIGN_IN_UNAVAILABLE_DETAIL, principalId, scopeId, verticalSlug } from '@substrat-run/contracts';
 import { LOCAL_CLIENT_ID, LocalPlatformError, childTypesOnce, chooseInnerPorts, loadState, localClientIds, localConfigFor, localPlatform, localUlid, servedIdentity, type LocalChild } from '../src/serve.js';
 
 const dirs: string[] = [];
@@ -224,7 +224,7 @@ describe('localPlatform.bootstrap: the node an un-routed request reaches (#4592)
    * worker written before `DEV_NODE_*` existed did. Its sign-in door redirects to the issuer the
    * node was given, or answers the 503 of an instance with no sign-in.
    */
-  function entryWithNode(ownNode: { tenantId: string; scopeId: string }) {
+  function entryWithNode(ownNode: { tenantId: string; scopeId: string }, refusal: string) {
     const auth = new Map<string, { issuer: string; clientId: string }>();
     const fetch = (async (input: string, init?: RequestInit) => {
       const url = new URL(input);
@@ -235,7 +235,7 @@ describe('localPlatform.bootstrap: the node an un-routed request reaches (#4592)
       }
       if (url.pathname === '/api/auth/login') {
         const given = auth.get(`${ownNode.tenantId}/${ownNode.scopeId}`);
-        if (!given) return new Response(JSON.stringify({ detail: 'this instance has no sign-in configured' }), { status: 503 });
+        if (!given) return new Response(JSON.stringify({ detail: refusal }), { status: 503 });
         return new Response(null, { status: 302, headers: { location: `${given.issuer}/authorize?client_id=${given.clientId}&response_type=code` } });
       }
       if (url.pathname === '/internal/seed-world') return new Response('{}', { status: 501 });
@@ -243,18 +243,23 @@ describe('localPlatform.bootstrap: the node an un-routed request reaches (#4592)
     }) as typeof globalThis.fetch;
     return fetch;
   }
-  const said = async (ownNode: { tenantId: string; scopeId: string }) => {
+  const said = async (ownNode: { tenantId: string; scopeId: string }, refusal: string = SIGN_IN_UNAVAILABLE_DETAIL, issuer = AUTH.issuer) => {
     const lines: string[] = [];
-    const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entryWithNode(ownNode), log: (l) => lines.push(l) });
-    await platform.bootstrap({ ...AUTH, fresh: false });
+    const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entryWithNode(ownNode, refusal), log: (l) => lines.push(l) });
+    await platform.bootstrap({ ...AUTH, issuer, fresh: false });
     return lines;
   };
 
   it('says nothing when the entry answers from the contracts\' dev node, and says so plainly when it carries its own', async () => {
     expect(await said(NODE)).toEqual([]);
-    const lines = await said({ tenantId: '01JZ0000000000000000000PC1', scopeId: '01JZ0000000000000000000PC2' });
+    const own = { tenantId: '01JZ0000000000000000000PC1', scopeId: '01JZ0000000000000000000PC2' };
+    const lines = await said(own);
     expect(lines).toEqual([expect.stringContaining('the entry answers un-routed requests from a different node than DEV_NODE_*')]);
     expect(lines[0]).toContain('answers 503');
+    // As a project pinned to a vertical-host from before #3462 refuses.
+    expect(await said(own, 'this instance has no sign-in configured')).toEqual(lines);
+    // The configured node refuses an issuer it does not accept in the same words, so that names no other node.
+    expect(await said(own, SIGN_IN_UNAVAILABLE_DETAIL, 'http://id.example.test')).toEqual([]);
 
     // A refusal for another reason (an issuer not up yet) is not taken for another node.
     const busy = fakeEntry({ '/api/auth/login': { status: 503, body: { detail: 'the issuer did not answer' } }, '/internal/seed-world': { status: 501, body: {} } });

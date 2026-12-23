@@ -213,6 +213,12 @@ export const SCOPE_GATE_REASONS = { notActive: 'scope_not_active', unrecorded: '
 /** What the router answers, with a 404, for a hostname with no serving scope behind it. */
 export const NO_APPLICATION_DETAIL = 'No application is configured for this hostname.';
 
+/**
+ * What an app tells a visitor when its sign-in configuration selects no provider (#3462), whatever
+ * is wrong with it. The reason is the operator's: it goes to the app's own log, never in the answer.
+ */
+export const SIGN_IN_UNAVAILABLE_DETAIL = 'Sign-in is not available in this app right now. Contact the people who run it.';
+
 /** Is this a scope-gate refusal (`SCOPE_GATE_REASONS`)? Read by shape, like `errorCodeOf`. */
 export function isScopeGateRefusal(err: unknown): boolean {
   const reason = (err as SubstratError | null)?.extensions?.reason;

@@ -85,6 +85,7 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import {
   PEER_CLIENT_OPERATION,
+  SIGN_IN_UNAVAILABLE_DETAIL,
   entityRef,
   errorCodeOf,
   isStoreProofShape,
@@ -923,17 +924,25 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     return routed;
   };
 
-  /** The provider a configuration selects; a refusal is its HTTP status, not a 500. */
-  const providerOf = (instance: InstanceAuth): AuthProvider => {
+  /**
+   * The provider a configuration selects; a refusal is its HTTP status, not a 500. Its message names
+   * settings and issuers, so it is logged for the operator and the caller reads a neutral one (#3462).
+   */
+  const providerOf = (instance: InstanceAuth, node: DoorNode): AuthProvider => {
     try {
       return instance.provider();
     } catch (err) {
-      if (err instanceof AuthConfigError) throw new HTTPException(err.status, { message: err.message });
-      throw err;
+      if (!(err instanceof AuthConfigError)) throw err;
+      console.error(
+        JSON.stringify({ host: 'door-sign-in-unavailable', tenantId: node.tenantId, scopeId: node.scopeId, status: err.status, message: err.message }),
+      );
+      throw new HTTPException(err.status, { message: SIGN_IN_UNAVAILABLE_DETAIL });
     }
   };
-  const authProvider = async (env: E, req: Request): Promise<AuthProvider> =>
-    providerOf(await wiring(env, deps.nodeFor(req, env), undefined, req.headers));
+  const authProvider = async (env: E, req: Request): Promise<AuthProvider> => {
+    const node = deps.nodeFor(req, env);
+    return providerOf(await wiring(env, node, undefined, req.headers), node);
+  };
 
   /**
    * The people who have arrived, per isolate. Arriving is safe to repeat, so this only saves the
@@ -970,7 +979,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // Sign-in is the routed scope's (`sites`): one login across a tenant's scopes.
     const instance = await wiring(env, routed, undefined, req.headers);
     const place = node.scopeId === routed.scopeId;
-    const subject = await providerOf(instance).resolve(req.headers);
+    const subject = await providerOf(instance, routed).resolve(req.headers);
     const directory = deps.directory(env, node);
     if (people) {
       // A dependent: the master's answer, never the owner seat or an invite.
@@ -1202,7 +1211,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         actors = asked.actors;
       }
       const instance = await wiring(env, node, { actors, channels: ['peer'] });
-      const provider = providerOf(instance);
+      const provider = providerOf(instance, node);
       // D-96: the install that made the call answers who the person is, and its answer is kept for its calls alone.
       const answer = await admitDelegated(peopleDeps(env, node, deps.directory(env, node), master, caller.scope), node.scopeId, { token, callerVertical, install: caller.scope }, {
         master: master.master,
@@ -1245,7 +1254,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         ? await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor })
         : await actorsOf(node, caller.vertical, 'door-caller-client-unavailable', { caller: caller.vertical }, caller.scope);
       if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'caller-conflict' : 'unavailable' };
-      const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }));
+      const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }), node);
       const subject = provider.resolveOnBehalf ? await provider.resolveOnBehalf(token) : null;
       if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
       const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
