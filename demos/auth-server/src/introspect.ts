@@ -4,6 +4,7 @@ import {
   type ScopeTable,
   type ScopeTablePage,
 } from '@substrat-run/contracts';
+import { isWireNonceTable } from '@substrat-run/kernel';
 
 /**
  * Read-only introspection of one issuer DO's SQLite (kernel-design §5.4's admin-query
@@ -97,12 +98,12 @@ function rowCountOf(sql: SqlExec, table: string): number {
   return Number((sql.exec(`SELECT COUNT(*) AS c FROM "${table}"`).toArray()[0] as { c: number }).c);
 }
 
-/** Every table in the issuer's DB, with row counts; SQLite internals flagged and runtime tables excluded. */
+/** Every table in the issuer's DB, with row counts; SQLite's and the platform's own flagged, runtime tables excluded. */
 export function introspectTables(sql: SqlExec): ScopeTable[] {
   return tableNames(sql).map((name) => ({
     name,
     rowCount: rowCountOf(sql, name),
-    system: name.startsWith('sqlite_'),
+    system: name.startsWith('sqlite_') || isWireNonceTable(name),
   }));
 }
 

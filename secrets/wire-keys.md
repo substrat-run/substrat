@@ -363,8 +363,8 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
 
 - **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
   or that is given no lists, keeps the shared ones: it could be reached on nothing else.
-- **Only where the envelope alone proves every call.** Its record must say its scope host keeps
-  nonces and its entry binds streamed uploads (the same two holds `signed-only` reads). In `dual` the
+- **Only where the envelope alone proves every call.** Its record must say its host keeps
+  nonces (its scope host, or the auth server's issuer object) and its entry binds streamed uploads (the same two holds `signed-only` reads). In `dual` the
   entry hands a call it cannot prove all the way (no store to spend a state-changing call's nonce in,
   a streamed upload with no marker) on as it came, with the shared value, and the app's own check
   would refuse that against a value of its own (403 `not a platform call`). Such an app keeps the

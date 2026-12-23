@@ -1,4 +1,5 @@
 import { DUMP_OBJECTS_QUERY, dumpObjectsOf, isRuntimeTable, type DumpObjectRow, type ScopeDumpTable } from '@substrat-run/contracts';
+import { isWireNonceTable } from '@substrat-run/kernel';
 import type { SqlExec } from './introspect.js';
 
 /**
@@ -16,7 +17,8 @@ import type { SqlExec } from './introspect.js';
  *
  * Mirrors the platform ScopeDO's `exportDump` (adapter-cloudflare scope-do.ts): every
  * issuer table with its DDL, indexes and positional rows. SQLite and the runtime own
- * their internal tables. KV and alarms expose names in sqlite_master but forbid SQL reads. Safe as
+ * their internal tables. KV and alarms expose names in sqlite_master but forbid SQL reads. The nonces
+ * of signed platform calls stay behind too: they are this object's, not the issuer's data. Safe as
  * a consistent snapshot because the DO is single-threaded — no concurrent writer.
  */
 export function exportDump(sql: SqlExec): ScopeDumpTable[] {
@@ -29,7 +31,7 @@ export function exportDump(sql: SqlExec): ScopeDumpTable[] {
     .toArray() as { name: string; sql: string }[];
   const objects = dumpObjectsOf(sql.exec(DUMP_OBJECTS_QUERY).toArray() as DumpObjectRow[]);
   // Filter by ownership before reading. Any failure reading an issuer table fails the entire export.
-  return defs.filter(({ name }) => !isRuntimeTable(name)).map(({ name, sql: ddl }) => {
+  return defs.filter(({ name }) => !isRuntimeTable(name) && !isWireNonceTable(name)).map(({ name, sql: ddl }) => {
     const cursor = sql.exec(`SELECT * FROM "${name}"`);
     const columns = cursor.columnNames;
     const rows = Array.from(cursor.raw(), (row) => {

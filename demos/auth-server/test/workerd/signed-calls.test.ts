@@ -1,0 +1,128 @@
+import { createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
+import {
+  importWireSigningKey,
+  signWireEnvelope,
+  WIRE_AUDIENCE_VAR,
+  WIRE_ENVELOPE_HEADER,
+  WIRE_PLATFORM_KEYS_VAR,
+  WIRE_ROUTER_KEYS_VAR,
+  WIRE_SIGNATURE_HEADER,
+  WIRE_STATE_VAR,
+  type WireSigningKey,
+} from '@substrat-run/contracts/wire-signing';
+import { ulid, WIRE_NONCE_CAP } from '@substrat-run/kernel';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import entry from '../../.workerd-uploaded/substrat-platform-entry.js';
+import type { AuthServerDO } from '../../src/auth-do.js';
+
+/**
+ * K-58: the issuer accepts a signed platform call that changes state, and accepts it once. Run through the
+ * platform's own entry in front of the real worker, given the settings an upload gives a deployment.
+ */
+const AUD = 'acme-auth-server';
+const TENANT = ulid();
+let key: WireSigningKey;
+let lists: Record<string, string>;
+beforeAll(async () => {
+  const [router, platform] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
+  key = await importWireSigningKey(platform.privateKey);
+  lists = { [WIRE_ROUTER_KEYS_VAR]: router.publicKey, [WIRE_PLATFORM_KEYS_VAR]: platform.publicKey, [WIRE_AUDIENCE_VAR]: AUD };
+});
+afterEach(() => vi.restoreAllMocks());
+
+const SHARED = { 'x-substrat-platform': env.PLATFORM_SECRET };
+const issuerOf = (scope: string) => env.AUTH.get(env.AUTH.idFromName(scope)) as DurableObjectStub<AuthServerDO>;
+
+/** One platform call's headers, signed as the control plane signs it. */
+async function signed(method: string, target: string, body: string, scope: string): Promise<Record<string, string>> {
+  const issued = await signWireEnvelope(key, {
+    iss: 'platform', kind: 'call', aud: AUD, tenantId: TENANT, scopeId: scope, actor: 'platform', method, target, body,
+  });
+  return { [WIRE_ENVELOPE_HEADER]: issued.header, [WIRE_SIGNATURE_HEADER]: issued.signature };
+}
+
+async function send(state: 'dual' | 'signed-only', method: string, target: string, body: string, headers: Record<string, string>): Promise<Response> {
+  const ctx = createExecutionContext();
+  const res = await entry.fetch(
+    new Request(`https://auth-server.test${target}`, {
+      method, headers: { 'content-type': 'application/json', ...headers }, ...(method === 'GET' ? {} : { body }),
+    }),
+    { ...env, ...lists, [WIRE_STATE_VAR]: state },
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
+const call = async (state: 'dual' | 'signed-only', path: string, body: object, scope: string) => {
+  const text = JSON.stringify(body);
+  return send(state, 'POST', path, text, await signed('POST', path, text, scope));
+};
+const install = (scope: string) => ({ tenantId: TENANT, scopeId: scope, owner: ulid(), slug: 'acme-auth', name: 'Acme Auth' });
+
+/** The entry's own count of each judged call: what the platform reads before it moves a deployment. */
+function wireLines() {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  return () =>
+    log.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.includes('"substrat":"wire"') ? (JSON.parse(line) as { outcome: string; fault: string | null }) : null))
+      .filter((line) => line !== null)
+      .map(({ outcome, fault }) => ({ outcome, fault }));
+}
+
+describe('a signed platform call to the issuer (K-58)', () => {
+  it('signed only: an install is provisioned, configured and wiped with no shared credential', async () => {
+    const lines = wireLines();
+    const scope = ulid();
+    expect((await call('signed-only', '/internal/provision', install(scope), scope)).status).toBe(201);
+    const config = { scopeId: scope, entries: [{ key: 'ALLOW_SIGNUP', value: 'true' }] };
+    expect((await call('signed-only', '/internal/configure', config, scope)).status).toBe(200);
+    expect((await call('signed-only', '/internal/delete-scope', { scopeId: scope }, scope)).status).toBe(200);
+    // The wipe took the store with it: a later claim makes it again.
+    expect(await issuerOf(scope).claimWireNonce('A'.repeat(22), Math.floor(Date.now() / 1000) + 60)).toBe(true);
+    expect(lines()).toEqual(Array.from({ length: 3 }, () => ({ outcome: 'signed-accepted', fault: null })));
+  });
+
+  it('dual: accepts the signature or the shared credential, and one envelope once', async () => {
+    const lines = wireLines();
+    const scope = ulid();
+    const body = JSON.stringify(install(scope));
+    const envelope = await signed('POST', '/internal/provision', body, scope);
+    const sent = (headers: Record<string, string>) => send('dual', 'POST', '/internal/provision', body, headers);
+
+    expect((await sent(envelope)).status, 'the signature alone').toBe(201);
+    expect((await sent(envelope)).status, 'the same envelope again').toBe(403);
+    expect((await sent({ ...envelope, ...SHARED })).status, 'a spent envelope beside the shared credential').toBe(201);
+    expect((await sent(SHARED)).status, 'the shared credential alone').toBe(201);
+    expect((await sent({})).status, 'neither').toBe(403);
+    expect(lines().map((l) => l.outcome)).toEqual(['signed-accepted', 'refused', 'legacy-accepted', 'legacy-accepted', 'refused']);
+  });
+
+  it('keeps the nonces out of an export, and marks them the platform’s own in the table list', async () => {
+    wireLines();
+    const scope = ulid();
+    expect((await call('dual', '/internal/provision', install(scope), scope)).status).toBe(201);
+    const read = async (path: string) => {
+      const res = await send('dual', 'GET', `${path}?scopeId=${scope}`, '', SHARED);
+      return (await res.json()) as { name: string; system?: boolean; rowCount?: number }[];
+    };
+    const nonces = (tables: { name: string }[]) => tables.filter((t) => t.name.startsWith('_substrat_wire_'));
+    expect(nonces(await read('/internal/tables'))).toEqual([
+      { name: '_substrat_wire_nonce_count', rowCount: 1, system: true },
+      { name: '_substrat_wire_nonces', rowCount: 1, system: true },
+    ]);
+    const dump = await read('/internal/export');
+    expect(dump.map((t) => t.name)).toContain('config');
+    expect(nonces(dump)).toEqual([]);
+  });
+
+  it('refuses a claim once the store is full', async () => {
+    const issuer = issuerOf(ulid());
+    const nonce = 'A'.repeat(22);
+    const until = Math.floor(Date.now() / 1000) + 60;
+    expect(await issuer.claimWireNonce(nonce, until)).toBe(true);
+    await runInDurableObject(issuer, (_i, state) => state.storage.sql.exec('UPDATE _substrat_wire_nonce_count SET live = ?', WIRE_NONCE_CAP));
+    await expect(() => issuer.claimWireNonce(`${'B'.repeat(21)}A`, until)).rejects.toThrow(/wire nonce store/);
+  });
+});

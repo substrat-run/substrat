@@ -72,7 +72,7 @@ export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
     'its entry verifies version 1 only, so it would refuse every call the signers send on version 2, which today it serves on the shared credential beside it: push it again',
   streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
   nonceStore:
-    'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in `dual` if it registers no scope host, as an auth server does not',
+    'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in `dual` if it registers no host to keep them',
   /** An upload's alone: the counts are judged by a walk, so an upload keeps the state a walk left. */
   notWalked: 'an upload does not move a script from `dual`: the next applied walk does, on the script’s own counts',
 } as const;
@@ -199,14 +199,15 @@ const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?${WIRE_NONC
  * modules as the platform's entry finds out at run time: the entry asks the scope host the bundle
  * registered (`nonceStoreOf`) for its claim. So a bundle has the store when all three are in it:
  *
- * - it registers a scope host (`registersScopeHost`): the registry key reaches a bundle only with
- *   `mountPlatformSurface`;
+ * - it registers a host (`registersScopeHost`): the registry key reaches a bundle only with
+ *   `mountPlatformSurface`, or with an app's own registration, as the auth server's of its issuer object;
  * - the host defines the claim (`claimWireNonceLocal`);
  * - and the table it spends a nonce in is built.
  *
  * Names alone are no evidence. `@substrat-run/contracts` and the kernel name the method (in a comment a
- * bundler keeps) and the table in every bundle, so an auth server, which has no scope host, read as
- * keeping nonces, and in `signed-only` would have refused every platform call that changes state.
+ * bundler keeps) and the table in every bundle, so an auth server from before it
+ * registered a store of its own read as keeping nonces, and in `signed-only` would have refused every
+ * platform call that changes state.
  *
  * Text only, as `wireUpCallsOf` reads up-calls: a bundler keeps all three, a property the entry looks
  * up, a registry key and SQL text. A build that loses one reads as having no store, which keeps the
@@ -258,7 +259,7 @@ export const WIRE_UPLOAD_WARNINGS = {
   drainPrompt:
     'this version asks for its scope drains with the shared credential, not over the drain binding the platform gives it: its bundle was built on an @substrat-run/adapter-cloudflare before 0.260. Push it again built on a current release',
   nonceStore:
-    'this version keeps no nonces, so it cannot be moved to signed calls only and holds the platform there: either its bundle was built on an @substrat-run/adapter-cloudflare before 0.163, and pushing it again built on a current release mends it, or it registers no scope host with mountPlatformSurface, as an auth server does not, and it stays as it is',
+    'this version keeps no nonces, so it cannot be moved to signed calls only and holds the platform there: either its bundle was built on an @substrat-run/adapter-cloudflare before 0.163, and pushing it again built on a current release mends it, or it registers no host to keep them (mountPlatformSurface registers one), and it stays as it is until it does',
 } as const;
 
 /**
