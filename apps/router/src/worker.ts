@@ -96,14 +96,13 @@ import {
   scopeId as scopeIdSchema,
   substratError,
   toProblem,
-  wireLegacyWithheldFor,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
-import { routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { legacyWithheldFor, routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
@@ -917,7 +916,7 @@ async function dispatch(
   // the envelope alone, as a signed-only one does: no shared router credential beside it, and one that
   // cannot be signed is refused, never sent with neither. A binding outside the namespace (no `aud`)
   // carries no entry to verify, so it keeps its legacy headers whatever the setting says.
-  if (aud !== null && wireLegacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug).withhold) signedOnly = true;
+  if (aud !== null && legacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug)) signedOnly = true;
   const assertion = { secret: env.ROUTER_SECRET, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
   // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the

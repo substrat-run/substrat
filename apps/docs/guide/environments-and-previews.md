@@ -230,7 +230,8 @@ every app:
   A call is answered with the `result` of the entry whose operation and input match it exactly.
   A call the recording does not hold is refused, and nothing is ever sent to the other app's
   production. The scrub removes credential fields and e-mail addresses only, so read the file
-  before you send it. Until this is on, such a call is refused as described above.
+  before you send it. Until this is on, such a call is refused as described above. A queued
+  call is answered from the recording too, once queued peer calls (above) are on as well.
 - **Pairing with an environment of another name.** Your environment can call another
   environment of the other app, whatever it is named, in place of the one with the same name:
 

@@ -11,7 +11,11 @@
  * move is one bounded scope task; a removal takes every role, and withdraws an open invite with its
  * link. Every scope row those writes leave is in the facet, and none in the supervisor.
  *
- * The one install is fresh, and storage carries across `it`s in this pool: one `it`.
+ * Run twice: against the entry whose scope class runs as a facet (`manyfold.test`), and against the one
+ * whose scopes and routes all do (`routes.test`, 25d A), which holds the door module's options as data:
+ * the roles the listing names come from that data there.
+ *
+ * Each run is a fresh install, so the storage that carries across `it`s in this pool is not shared.
  */
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
@@ -31,12 +35,13 @@ const e = env as unknown as SupervisedEnv;
 const host = new CloudflareScopeHost({ scope: e.SCOPE, permissions });
 for (const m of MODULES) host.registerModule(m);
 
-const ORIGIN = 'https://manyfold.test';
 const headers = { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET };
-const post = (path: string, body: unknown) => SELF.fetch(`${ORIGIN}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+
+const post = (origin: string, path: string, body: unknown) =>
+  SELF.fetch(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
 
 /** A fresh install, provisioned the way the platform does: through the generated app's `/internal/provision`. */
-async function install(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId }> {
+async function install(origin: string): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId }> {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   const owner = principalId.parse(ulid());
@@ -49,7 +54,7 @@ async function install(): Promise<{ t: TenantId; s: ScopeId; owner: PrincipalId 
     grantedAt: null,
     grantedBy: null,
   }));
-  expect((await post('/internal/provision', { tenantId: t, scopeId: s, owner, entitlements, slug, name: slug })).status).toBe(201);
+  expect((await post(origin, '/internal/provision', { tenantId: t, scopeId: s, owner, entitlements, slug, name: slug })).status).toBe(201);
   return { t, s, owner };
 }
 
@@ -58,8 +63,8 @@ interface Members {
   members: { principal: string; roles: string[]; logins: number; email: string | null; owner: boolean }[];
   invites: { principal: string; roleKey: string; roles: string[]; email: string | null }[];
 }
-async function members(t: TenantId, s: ScopeId): Promise<Members> {
-  const res = await SELF.fetch(`${ORIGIN}/internal/members?tenantId=${t}&scopeId=${s}`, { headers });
+async function members(origin: string, t: TenantId, s: ScopeId): Promise<Members> {
+  const res = await SELF.fetch(`${origin}/internal/members?tenantId=${t}&scopeId=${s}`, { headers });
   expect(res.status).toBe(200);
   return (await res.json()) as Members;
 }
@@ -73,23 +78,23 @@ const supervisorTables = (s: ScopeId) =>
   );
 
 describe('Manyfold’s member verbs against a supervised scope (#3466)', () => {
-  it('lists, invites, moves and removes members, with every row in the facet', async () => {
-    const { t, s, owner } = await install();
+  it.each(['https://manyfold.test', 'https://routes.test'])('lists, invites, moves and removes members, with every row in the facet, at %s', async (ORIGIN) => {
+    const { t, s, owner } = await install(ORIGIN);
     const caller = { tenantId: t, scopeId: s, caller: owner };
 
     // The listing: the roles the door declares, the owner of record at the owner role, no invites.
-    expect(await members(t, s)).toEqual({
+    expect(await members(ORIGIN, t, s)).toEqual({
       roles: ['viewer', 'author', 'editor', 'publisher', 'admin'],
       members: [{ principal: owner, roles: ['admin'], logins: 0, email: null, owner: true }],
       invites: [],
     });
 
     // An invite mints its principal and seats it at the role, in the scope; the directory lists it.
-    const invited = await post('/internal/members/invite', { ...caller, origin: ORIGIN, roleKey: 'viewer', email: 'reader@example.com' });
+    const invited = await post(ORIGIN, '/internal/members/invite', { ...caller, origin: ORIGIN, roleKey: 'viewer', email: 'reader@example.com' });
     expect(invited.status).toBe(201);
     const link = (await invited.json()) as { principal: PrincipalId; roleKey: string; email: string | null; acceptUrl: string };
-    expect(link).toMatchObject({ roleKey: 'viewer', email: 'reader@example.com', acceptUrl: expect.stringMatching(/^https:\/\/manyfold\.test\//) });
-    expect((await members(t, s)).invites).toEqual([
+    expect(link).toMatchObject({ roleKey: 'viewer', email: 'reader@example.com', acceptUrl: expect.stringMatching(new RegExp(`^${ORIGIN.replace(/\./g, '\\.')}/`)) });
+    expect((await members(ORIGIN, t, s)).invites).toEqual([
       expect.objectContaining({ principal: link.principal, roleKey: 'viewer', roles: ['viewer'], email: 'reader@example.com' }),
     ]);
 
@@ -97,13 +102,13 @@ describe('Manyfold’s member verbs against a supervised scope (#3466)', () => {
     // moved: one bounded scope task on the supervised scope. An invitee's role is not moved.
     const member = principalId.parse(ulid());
     expect(await host.assignScopeRoleBounded(t, s, owner, member, 'author')).toMatchObject({ covered: true });
-    const moved = await post('/internal/members/role', { ...caller, principal: member, from: 'author', to: 'editor' });
+    const moved = await post(ORIGIN, '/internal/members/role', { ...caller, principal: member, from: 'author', to: 'editor' });
     expect(moved.status).toBe(200);
     expect(await moved.json()).toEqual({ principal: member, from: 'author', to: 'editor' });
-    expect((await post('/internal/members/role', { ...caller, principal: link.principal, from: 'viewer', to: 'editor' })).status).toBe(409);
+    expect((await post(ORIGIN, '/internal/members/role', { ...caller, principal: link.principal, from: 'viewer', to: 'editor' })).status).toBe(409);
     // The listing's order is the scope's; compare by principal.
     const byPrincipal = (a: { principal: string }, b: { principal: string }) => a.principal.localeCompare(b.principal);
-    expect((await members(t, s)).members.sort(byPrincipal)).toEqual(
+    expect((await members(ORIGIN, t, s)).members.sort(byPrincipal)).toEqual(
       [
         { principal: owner, roles: ['admin'], logins: 0, email: null, owner: true },
         { principal: member, roles: ['editor'], logins: 0, email: null, owner: false },
@@ -111,16 +116,16 @@ describe('Manyfold’s member verbs against a supervised scope (#3466)', () => {
     );
 
     // Removal: every role taken, and the invitee's invite withdrawn with its link.
-    const removedMember = await post('/internal/members/remove', { ...caller, principal: member });
+    const removedMember = await post(ORIGIN, '/internal/members/remove', { ...caller, principal: member });
     expect(removedMember.status).toBe(200);
     expect(await removedMember.json()).toEqual({ revoked: ['editor'], unbound: 0, inviteWithdrawn: false });
-    const removedInvitee = await post('/internal/members/remove', { ...caller, principal: link.principal });
+    const removedInvitee = await post(ORIGIN, '/internal/members/remove', { ...caller, principal: link.principal });
     expect(removedInvitee.status).toBe(200);
     expect(await removedInvitee.json()).toEqual({ revoked: ['viewer'], unbound: 0, inviteWithdrawn: true });
     // A second removal finds nobody to remove.
-    expect((await post('/internal/members/remove', { ...caller, principal: member })).status).toBe(404);
+    expect((await post(ORIGIN, '/internal/members/remove', { ...caller, principal: member })).status).toBe(404);
 
-    expect(await members(t, s)).toEqual({
+    expect(await members(ORIGIN, t, s)).toEqual({
       roles: ['viewer', 'author', 'editor', 'publisher', 'admin'],
       members: [{ principal: owner, roles: ['admin'], logins: 0, email: null, owner: true }],
       invites: [],

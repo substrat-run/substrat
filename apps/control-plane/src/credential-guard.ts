@@ -8,33 +8,35 @@ import type { CredentialGuard, CredentialGuardAt } from '@substrat-run/control-p
  * registration's `credentialHosts`, judged as the vertical-defined path judges (the kernel's
  * `credentialBoundFetch`).
  *
- * These connectors run live integrations, and a binding that names one host too few would break one.
- * So the guard OBSERVES by default: every request is sent exactly as before, the runtime following
- * its redirects, and each request that carries a bound value somewhere its binding does not admit is
- * one `credential-binding` log line (provider, connection, field, host, method; never the value or
- * the path). A provider named in `CREDENTIAL_BINDING_ENFORCE` is ENFORCED instead: such a request is
- * refused before it is sent, a redirect is followed by hand and judged hop by hop while a bound value
- * rides, and the refusal is a failed use of the connection, where its health shows uses.
+ * ENFORCED for every provider: a request that carries a bound value somewhere its binding does not
+ * admit is refused before it is sent, a redirect is followed by hand and judged hop by hop while a
+ * bound value rides, and the refusal is a failed use of the connection, where its health shows uses.
+ * Each such request is also one `credential-binding` log line (provider, connection, field, host,
+ * method; never the value or the path).
  *
- * Turning it on, per provider: leave it observing until its quiet cadence has run (a sweep, a token
- * refresh, a dispatch, a probe, a rotation), with no `credential-binding` line for it in the logs of
- * the environment; then name it in `CREDENTIAL_BINDING_ENFORCE`, test first. An observed line is
- * exactly a request enforcing would refuse, except a `hop: "redirect"` line, which says the runtime
- * followed a redirect off the bound host with the value on the request that started it.
+ * The exception is named, never the rule: a provider listed in `CREDENTIAL_BINDING_OBSERVE` is only
+ * OBSERVED, every request sent exactly as before, the runtime following its redirects, with the same
+ * line for each request enforcing would refuse (a `hop: "redirect"` line says the runtime followed a
+ * redirect off the bound host with the value on the request that started it). Leaving the setting out
+ * enforces every provider, a new one included; there is no wildcard. Until 2026-12 the switch ran the
+ * other way (`CREDENTIAL_BINDING_ENFORCE`, a list of enforced providers), and both environments
+ * enforced every provider but Bolagsverket, whose probes TEST times both ways (`PROBE_CONNECTOR_HOP`),
+ * a comparison enforcing turns off.
  */
 
 export interface CredentialGuardEnv {
   /**
-   * Providers whose first-party connector's credential binding is ENFORCED, comma-separated
-   * (`stripe,planima`), or `*` for every one. Unset or empty: every provider is observed only.
+   * Providers whose first-party connector's credential binding is only OBSERVED, comma-separated
+   * (`bolagsverket`). Every other provider is enforced. Unset or empty: every provider is enforced.
+   * A `*` names no provider: the rule cannot be turned off for all at once.
    */
-  CREDENTIAL_BINDING_ENFORCE?: string;
+  CREDENTIAL_BINDING_OBSERVE?: string;
 }
 
-/** Whether `provider`'s binding is enforced in this environment. */
+/** Whether `provider`'s binding is enforced in this environment: always, unless it is named to be observed. */
 export function enforcesCredentialBinding(env: CredentialGuardEnv, provider: string): boolean {
-  const listed = (env.CREDENTIAL_BINDING_ENFORCE ?? '').split(',').map((p) => p.trim()).filter(Boolean);
-  return listed.includes('*') || listed.includes(provider);
+  const observed = (env.CREDENTIAL_BINDING_OBSERVE ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  return !observed.includes(provider);
 }
 
 /** The credential's string values: what a request could carry. */

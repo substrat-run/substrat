@@ -144,6 +144,7 @@ export { causedByMod } from './caused-by-module.js';
 // #1184: the membership executor — accept, redelivery, rollback, and the authority bound.
 export { membershipExecutorContractSuite } from './membership-executor-suite.js';
 export { scopeMembershipContractSuite } from './scope-membership-suite.js';
+export { declaredRolesContractSuite, DECLARED_ROLES_FIXTURE, type DeclaredRolesFixture } from './declared-roles-suite.js';
 // #2430: a key reserved to a system principal at the role doors, and the declared module list.
 export { reservedRoleContractSuite } from './reserved-role-suite.js';
 export { roleStateContractSuite } from './role-state-suite.js';

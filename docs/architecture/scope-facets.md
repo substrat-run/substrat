@@ -58,7 +58,8 @@ The facet's network is the platform's egress gate (#3476) when the supervisor's
 `SUBSTRAT_FACET_EGRESS` is `gate` and the script binds the gate (`SUBSTRAT_EGRESS_GATE`, with the
 version's static props: app, version, declared hosts). Off in every environment (owner decision
 2026-12-08). Its `globalOutbound` is then the script's own exit, `SubstratFacetEgress`
-(`FacetEgressEntrypoint`, `src/facet-egress.ts`), whose props carry the pinned tenant, read when the
+(`FacetEgressEntrypoint`, `src/facet-egress.ts`), read by that name alone: the supervisor is built in
+the app's own entry, so it takes no option naming another export. The exit's props carry the pinned tenant, read when the
 facet loads; a pin changes the isolate id, so the facet reloads with it. The exit writes that tenant
 on each call as a claim (`x-substrat-egress-tenant`), replacing any the bundle wrote and writing none
 before a pin, and hands the call to the gate. The gate judges with the static props alone and keys
@@ -70,8 +71,16 @@ The exit is the platform's code, not the app's: for a release carrying a scope f
 it beside the platform entry as its own module (`substrat-platform-facet-egress.js`, built from
 `facet-egress.ts` by `tools/platform-entry-emit.mts`), and the entry exports it under contracts'
 `PLATFORM_FACET_EGRESS_ENTRYPOINT`, standing over any export of that name in the app's own entry. A
-release with no scope facet carries none. No upload sets `SUBSTRAT_FACET_EGRESS`, so nothing reaches
-the exit from a facet yet. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
+release with no scope facet carries none. The uploader writes `SUBSTRAT_FACET_EGRESS=gate` only on a
+release carrying a scope facet of an app the control plane's `FACET_EGRESS_APPS` names (`all`, or registry
+app IDs), which no environment sets, so no facet has a network today. For such an app the upload is
+refused, with nothing uploaded and the serving version unchanged, when this control plane names no gate,
+when the version carries no declared outbound hosts or predates them (the gate would then admit any
+host the platform does not deny), or when the release carries no facet exit. A routes facet in the same
+release reads the same switch. The variable is plain text, so it follows the setting at each upload and
+serve: naming an app takes effect at its next upload or serve, and taking it out takes effect only when
+its facets reload there, in practice on its next version; a facet already loaded keeps the exit it was
+loaded with until then. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
 with the gate as the platform packages it: with the switch on, a facet's call reaches the gate and
 never the script's own network, the gate's line names the pinned tenant as claimed where the facet
 wrote another, and an undeclared host and an address are refused at the gate with nothing sent; with
@@ -973,9 +982,8 @@ Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's ow
 with `routesFacet`, its routes facet as the CLI packages it. Todo's export route answers from the facet,
 through the door handle on the pinned node, with the same status and document as the entry that mounts
 it in the script; a request no route matched reaches the entry; an unrouted request and a forged
-assertion are refused as the entry refuses them. No app declares it yet. The door module is still
-imported by the entry for its data, so it is evaluated in the script; the provision module and the
-operations are not, where every scope runs as a facet too (below).
+assertion are refused as the entry refuses them. No app declares it yet. Where every scope runs as a
+facet too, the entry imports none of the provision module, the operations or the door module (below).
 
 **The way out, and the isolation as uploaded.** The routes have no network unless the deployment points
 its facets at the platform's egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound as
@@ -996,8 +1004,8 @@ another; an undeclared host and an address are refused at the gate with nothing 
 the routes have no network at all (the section above). Through a real scope, another tenant's scope is
 `404` whatever tenant the routes name (`scope-facets/routes-isolate.test.ts`).
 
-What this does not yet show: that no code the app wrote runs in the script. The app's door module, its
-world and the module that configures its host are still evaluated there, and code there can reach the gate's binding and name
+What this does not yet show: that no code the app wrote runs in the script. The app's world is still
+evaluated there (below), and code there can reach the gate's binding and name
 any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
 claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
 
@@ -1046,6 +1054,22 @@ Todo in local workerd: its entry rendered so imports nothing of Todo's but the w
 operation routes, the reads batch, the reference and the MCP endpoint answers as the entry that imports
 the code (`demos/todo/test/workerd/supervised.test.ts`).
 
-Still to build: the rest of the app's code out of the script. The entry still imports the world, the
-door module and the host module; then the uploader assembling
+**The door module as data.** Such an entry holds the door module's options as data as well. The module is
+mostly data already (the roles an invite may name, whether a tenant holds several sites, the members
+section's roles), and its code is the five hooks the routes facet runs (`me`, `inviteLinks.admits`,
+`ownerClaim.onClaimed`, `invites.send` and `cancel`), any other function being refused there. So
+`doorDeclarationOf` (vertical-host) writes the options as one JSON value with a marker where each hook
+stands, refusing any other function and anything JSON does not carry as it is; `substrat entry` has the
+vertical-host the app pins make it; and the entry reads it back (`readDoorDeclaration`, which refuses a
+marker where no hook goes) and hands it to `bridgedDoorOptions`, which puts the routes facet's bridge where
+each marker is. The routes facet still imports the module and runs the hooks from it. Shown in vertical-host
+(`test/door-declaration.test.ts`: the door bridged from the JSON is the one bridged from the module) and
+with Manyfold in local workerd, whose door module declares sites, an invite link's hook, `me` and member
+roles: its entry rendered so imports nothing of Manyfold's but the world, and the member reads and writes
+answer as through the entry that runs the module in the script, the roles from the data
+(`demos/manyfold/test/workerd-supervised/`). A host module (`configureHost`) is refused in such an entry:
+it is code run on every host the script builds.
+
+Still to build: the rest of the app's code out of the script. The entry still imports the world, whose
+`build` runs operations; then the uploader assembling
 the main module from the platform's build, the gate trusting the claim once it does; then TEST.

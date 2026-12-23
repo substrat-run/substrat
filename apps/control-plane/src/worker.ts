@@ -29,7 +29,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
@@ -98,6 +98,7 @@ import {
   mailInRelayRequest,
   errorCodeOf,
   type ErrorCode,
+  wireLegacyWithheldFor,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
@@ -243,6 +244,7 @@ import {
   intentCapsBrokerApps,
   readSignalsApps,
   scopeFacetMoveApps,
+  facetEgressApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -1990,12 +1992,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   OBSERVABILITY_VOLUME_ROLLUP?: string;
   /**
-   * D-81: `refuse` refuses a serve of a version whose vertical-defined connector holds a secret field
-   * naming no host, pushed before a push refused one (`unboundCredentialServe` in control-plane-api).
-   * Unset, such a version is named by `GET /connectors/unbound-credentials` and served as before.
-   */
-  UNBOUND_CREDENTIAL_SERVE?: string;
-  /**
    * K-64: `on` makes a child scope follow its parent onto another script: born on its parent's
    * script and version, moved after it by `adopt-major` and an environment's serve, and never moved
    * between majors alone (`childScopesFollow` in control-plane-api, `childFollowsParent` on the
@@ -2069,6 +2065,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_CREDENTIAL_WITHDRAW?: string;
   /**
+   * K-58 step 7, the signer's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
+   * contracts' `wireLegacyWithheldFor`. Every call this control plane makes to a script of an app it names
+   * goes on the envelope alone, without the shared platform credential, but only to a script whose record
+   * holds a platform value of its own (`ownValuesHolderAt`); one it cannot sign is refused and not sent.
+   */
+  WIRE_LEGACY_WITHHOLD?: string;
+  /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
    * less, so this is a floor: TEST sets `1` and traces everything, production sets nothing and
@@ -2123,6 +2126,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   VERTICAL_READ_SIGNALS?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
   SCOPE_FACET_MOVE_APPS?: string;
+  /**
+   * §8 of the target architecture (D-91): `all`, or exact registry app IDs, comma-separated, whose
+   * scope facets reach the network through the egress gate (`SUBSTRAT_FACET_EGRESS=gate` on their
+   * scripts). Such an app's upload of a supervised release is refused unless the gate is bound with the
+   * version's declared hosts. Unset ⇒ none: a facet has no network. Takes effect at the app's next upload
+   * or serve; taken out, a facet already loaded keeps its exit until it reloads there. No wrangler config sets it.
+   */
+  FACET_EGRESS_APPS?: string;
   /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
@@ -2394,6 +2405,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...readSignalsUploadOptions(env),
     // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
     ...scopeFacetMoveUploadOptions(env),
+    // §8 (D-91): no app unless named; no wrangler config sets it.
+    ...facetEgressUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -2546,6 +2559,18 @@ function scopeFacetMoveUploadOptions(env: Env): { scopeFacetMoveApps?: ReadonlyS
     console.warn(`No pushed app moves a scope into a facet. SCOPE_FACET_MOVE_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { scopeFacetMoveApps: selection.apps } : {};
+}
+
+let facetEgressRefusalLogged = false;
+
+/** §8 (D-91): the apps whose scripts get `SUBSTRAT_FACET_EGRESS=gate`; a refused setting names none, once logged. */
+function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetEgressApps?: ReadonlySet<string> | 'all' } {
+  const selection = facetEgressApps(env.FACET_EGRESS_APPS);
+  if (selection.state === 'refused' && !facetEgressRefusalLogged) {
+    facetEgressRefusalLogged = true;
+    console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;
@@ -3221,7 +3246,26 @@ function resolveVerticalFor(
  */
 function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string, on: ClientScope | null): VerticalClient {
   const fetcher = dispatch.get(ref);
-  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher), on);
+  // K-58 step 7: to a script of an app `WIRE_LEGACY_WITHHOLD` names, and only one whose record holds a
+  // platform value of its own, a call goes on the envelope alone, without the shared platform credential.
+  const withhold = legacyWithholdOf(env.WIRE_LEGACY_WITHHOLD);
+  const fetch = platformSignedFetch(
+    {
+      sign: env.WIRE_SIGN,
+      key: env.WIRE_PLATFORM_KEY,
+      ...(withhold
+        ? {
+            withhold: async () => {
+              const holder = await ownValuesHolderAt(deploymentValuesFor(env), ref);
+              return holder !== undefined && wireLegacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, holder.vertical).withhold;
+            },
+          }
+        : {}),
+    },
+    ref,
+    fetcher.fetch.bind(fetcher),
+    on,
+  );
   return new VerticalClient({ fetch, platformSecret: secret });
 }
 
@@ -8710,7 +8754,6 @@ export default {
           : {}),
         // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
-        ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
         managedTenantList: 'on' as const,

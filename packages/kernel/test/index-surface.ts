@@ -867,6 +867,9 @@ export const INDEX_VALUE_EXPORTS = [
   'declaredOperations',
   // #3691: the payloads a vertical's modules state, for the event contract its /api/docs serves (vertical-host).
   'declaredPayloadsOf',
+  // #1343 2b: a host's role definitions declared in code; both adapters build and judge them with these.
+  'declaredRoleSource',
+  'declaredRolesRefusal',
   // D-83 (#3530 step 3): naming a pinned preview an environment, in the directory's transaction.
   'defineEnvironmentIn',
   'delegatedRevokeSql',

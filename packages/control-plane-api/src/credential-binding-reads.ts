@@ -21,8 +21,8 @@ export const CREDENTIAL_UNBOUND_REASON = 'credential_unbound';
 /**
  * D-81: a serve's refusal of a version whose stored connectors hold a secret field naming no host,
  * or null. Such a version was pushed before a push refused one (#3633); a serve puts it back into
- * service, so with the switch on (`unboundCredentialServe` in the API options) the serve is where it
- * is refused, naming each connector and field, and the way through: push again with `sentTo`.
+ * service, so the serve is where it is refused (always, since the switch that once held it was
+ * removed once both environments had run with it on), naming each connector and field, and the way through: push again with `sentTo`.
  * `hosts: []` is a binding (the value is sent nowhere) and is never refused here.
  */
 export function unboundCredentialRefusal(

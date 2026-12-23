@@ -25,6 +25,8 @@ const BASE: EntryConfig = {
 const DECLARATIONS = { format: 1, modules: [{ format: 1, manifest: { id: 'todo' } }], roles: [{ key: 'admin', permissions: ['todo:read'], source: 'vertical' }] };
 /** What `operationSurfaceOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
 const SURFACE = { kind: 'substrat.operation-surface', version: 1, base: '/api', operations: {}, tools: [], answers: {}, document: { openapi: '3.1.0' } };
+/** What `doorDeclarationOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
+const DOOR_DECLARATION = { kind: 'substrat.door-declaration', version: 1, door: { sites: true, me: 'substrat:routes-facet-hook' } };
 const FACETS: EntryConfig = {
   ...BASE,
   operations: [],
@@ -71,12 +73,25 @@ describe('renderEntry with the routes facet (25d A)', () => {
   });
 
   it('runs a door module\'s hooks in the facet, and leaves the module no other code to hand the door', () => {
-    const out = renderEntry({ ...FACETS, door: './door.js' });
-    expect(out).toContain("import { bridgedDoorOptions, pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch } from '@substrat-run/vertical-host/routes-door';");
-    expect(out).toContain('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant),\n  target: routesScopeTarget,\n');
+    const out = renderEntry({ ...BASE, door: './door.js', supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } });
+    expect(out).toContain("import { bridgedDoorOptions, pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch, type RoutesHooksHandle } from '@substrat-run/vertical-host/routes-door';");
+    expect(out).toContain("import { DOOR } from './door.js';");
+    expect(out).toContain('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,\n  target: routesScopeTarget,\n');
     expect(out).toContain('  ...bridgedDoorOptions(DOOR satisfies EntryDoor, ROUTES_HOOKS),\n');
     expect(out).toMatch(/export type EntryDoor = Omit<WorkerDoorDeps<Env>, [^>]*'storeCalls'>;/);
     expect(out.indexOf('const ROUTES_HOOKS')).toBeLessThan(out.indexOf('const door = workerDoor'));
+    expect(out).not.toContain('readDoorDeclaration');
+  });
+
+  it('holds the door module\'s options as data, importing no door module, when it holds the modules so', () => {
+    const out = renderEntry({ ...FACETS, door: './door.js', doorDeclaration: DOOR_DECLARATION });
+    expect(out).not.toContain("from './door.js'");
+    expect(out).toContain('  readDoorDeclaration,\n');
+    expect(out).toContain(`const DOOR = readDoorDeclaration<EntryDoor>(${JSON.stringify(DOOR_DECLARATION, null, 2)});\n`);
+    // The facet's bridges stand where the markers are, as they stood where the module's hooks were.
+    expect(out).toContain('  ...bridgedDoorOptions(DOOR satisfies EntryDoor, ROUTES_HOOKS),\n');
+    expect(out.indexOf('export type EntryDoor')).toBeLessThan(out.indexOf('const DOOR ='));
+    expect(out.indexOf('const DOOR =')).toBeLessThan(out.indexOf('const door = workerDoor'));
   });
 
   it('holds the modules as their declarations, importing no provision module, when every scope runs as a facet too', () => {
@@ -85,7 +100,7 @@ describe('renderEntry with the routes facet (25d A)', () => {
     expect(out).toContain("import { declaredApp, type ScopeStub } from '@substrat-run/kernel';");
     expect(out).toContain(`const DECLARED_APP = declaredApp(${JSON.stringify(DECLARATIONS, null, 2)});\n`);
     expect(out).toContain(
-      'const MODULES = DECLARED_APP.modules;\nconst permissions = DECLARED_APP.permissions;\nconst ROLES = permissions.roles;\n' +
+      'const MODULES = DECLARED_APP.modules;\nconst permissions = DECLARED_APP.permissions;\nconst ROLES = [...permissions.roles];\n' +
         'const envSpec = DECLARED_APP.envSpec;\nconst SERVICE_ROLES = DECLARED_APP.serviceRoles ?? [];\n',
     );
     // Before the first thing that reads them.
@@ -127,6 +142,14 @@ describe('renderEntry with the routes facet (25d A)', () => {
     ['declarations beside a scope class in the script', { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } }, /declarations: only an entry whose scopes all run as facets/],
     ['declarations with the routes in the script', { supervisor: { app: 'todo' } }, /declarations: only an entry whose scopes all run as facets/],
     ['a master\'s people', { people: { master: 'todo', resolve: 'todo/resolve-person' } }, /rolesFromMaster is code/],
+    ['a door module without its declaration', { door: './door.js' }, /doorDeclaration: every scope and the routes run in their facets/],
+    ['a door declaration without a door module', { doorDeclaration: DOOR_DECLARATION }, /doorDeclaration: only an entry that holds its modules as data/],
+    [
+      'a door declaration beside a scope class in the script',
+      { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true }, declarations: undefined, operationSurface: undefined, operations: BASE.operations, door: './door.js', doorDeclaration: DOOR_DECLARATION },
+      /doorDeclaration: only an entry that holds its modules as data/,
+    ],
+    ['a host module', { host: './host.js' }, /host: an entry whose scopes and routes all run in their facets runs none of the app's code/],
   ])('refuses %s', (_case, patch, message) => {
     const config = { ...FACETS, ...patch } as EntryConfig;
     expect(() => renderEntry(config)).toThrow(EntryEmitError);

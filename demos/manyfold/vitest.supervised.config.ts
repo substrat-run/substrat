@@ -13,6 +13,12 @@
  * facet is the CLI's `bundleScopeFacet` over Manyfold, the module a supervised upload would carry
  * as `SCOPE_FACET`. Nothing is checked in: Manyfold's own entry stays the scope class as one object.
  *
+ * Beside it runs the same declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as
+ * `https://routes.test`: every scope and the routes run in their facets, so that entry holds Manyfold's
+ * modules, operations and document as data, and its door module's options too (`doorDeclarationFor`, as
+ * `substrat entry` makes them), importing none of those modules. Its routes run in the facet
+ * `bundleRoutesFacet` packages (bound as `ROUTES_FACET`), which runs the door module's hooks.
+ *
  * Written to `.workerd-uploaded/supervised/` (gitignored). Built output (model-emit, the CLI and
  * every package Manyfold imports): run their build first.
  */
@@ -21,7 +27,8 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
-import { bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
+import { appDeclarationsFor, doorDeclarationFor, operationSurfaceFor } from '@substrat-run/cli/dist/entry.js';
+import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
@@ -78,6 +85,37 @@ if (envSpec === undefined) {
 }
 
 writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug } }));
+// The entry whose scopes and routes all run in their facets (25d A): it shares the scope class above, and
+// holds the modules, the operations, the document and the door module's options as the data `substrat entry`
+// makes with Manyfold's own kernel and vertical-host.
+const routesEntry = renderEntry({
+  ...configAt(out, envSpec),
+  operations: [],
+  document: undefined,
+  supervisor: { app: slug, routesFacet: true },
+  declarations: await appDeclarationsFor(here, permissions, { envSpec, serviceRoles: false }),
+  operationSurface: await operationSurfaceFor(here, [{ file: decl.model, bag: decl.operations }], decl.document),
+  ...(decl.door !== undefined ? { doorDeclaration: await doorDeclarationFor(here, decl.door) } : {}),
+});
+// Of the app's own modules, only the world is still imported into the script (`WORLD.build`).
+for (const [what, file] of [['provision', permissions], ['model', decl.model], ['document', decl.document], ['door', decl.door], ['routes', decl.routes]] as const) {
+  if (file !== undefined && routesEntry.includes(specifier(out, file))) throw new Error(`vitest.supervised.config.ts: the routes-facet entry imports the ${what} module`);
+}
+writeFileSync(join(out, 'routes.generated.ts'), routesEntry);
+writeFileSync(
+  join(out, 'test-worker.ts'),
+  `// The generated entries, unchanged, picked by host. Never part of an upload.
+import supervised from './worker.generated.js';
+import routes from './routes.generated.js';
+export * from './worker.generated.js';
+// The routes facet's two handles, which a local run's loader reaches through the script's own exports.
+export { RoutesDoorHandle, RoutesLiveDoor } from './routes.generated.js';
+export default {
+  fetch: (request: Request, env: any, ctx: ExecutionContext) =>
+    (new URL(request.url).hostname === 'routes.test' ? routes : supervised).fetch(request, env, ctx),
+};
+`,
+);
 
 const { build: _build, assets: _assets, ...derived } = resolveWranglerConfig(here).cfg;
 const config = join(here, 'node_modules/.cache/workerd-test/supervised.json');
@@ -86,7 +124,7 @@ writeFileSync(
   config,
   JSON.stringify({
     ...derived,
-    main: join(out, 'worker.generated.ts'),
+    main: join(out, 'test-worker.ts'),
     // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
     compatibility_date: '2026-07-01',
     compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],
@@ -98,6 +136,8 @@ writeFileSync(
       OIDC_ISSUER: 'https://binding-issuer.test',
       SUBSTRAT_VERSION_ID: '01JTESTSVPRV1SED0000000000',
       SCOPE_FACET: await bundleScopeFacet(here),
+      // Manyfold's routes facet, as the CLI packages it: what `routes.test` loads.
+      ROUTES_FACET: await bundleRoutesFacet(here),
       // Read by the suite only — the worker never looks at it.
       TEST_INSTALL_ENTITLEMENTS: JSON.stringify(pkg.substrat.entitlements?.length ? pkg.substrat.entitlements : [slug]),
     },

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, orgId, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin, type ScopeHost } from '@substrat-run/kernel';
-import { MODULES, provisionDashboard } from '../src/index.js';
+import { DECLARED_ROLES, MODULES, provisionDashboard } from '../src/index.js';
+import { permissions } from '../src/provision.js';
 import { registerDashboardMembership } from '../src/membership.js';
 import { dashboardRoutes } from '../src/routes.js';
 
@@ -127,7 +128,8 @@ function removeSeam(real: SqliteScopeHost): ScopeHost {
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'substrat-members-team-'));
-  host = new SqliteScopeHost({ dir });
+  // #1343 2b: the scope class's declaration, its switch read from this test's env as the object reads its own.
+  host = new SqliteScopeHost({ dir, permissions, declaredRoles: { roles: DECLARED_ROLES.roles, when: () => DECLARED_ROLES.when(env) } });
   shared.host = host;
   shared.sessions.clear();
   shared.scopesOpened.length = 0;
@@ -602,6 +604,65 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       // The take is what failed, after the unlink: the error handler answers it as a 400.
       expect(await (await req('POST', inTeam(t, '/leave'), { sub: 'sub-sam' })).json()).toMatchObject({ status: 400, detail: 'scope unavailable' });
       expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-sam')).toBeUndefined();
+    });
+  });
+
+  describe('role definitions the dashboard scope reads from code (#1343 2b)', () => {
+    const principalOf = async (t: Team, sub: string) => (await host.admin.resolveIdentity(t.tenant, PROVIDER, sub))!.principal;
+    /** Whether `who` may list the roster inside the team's dashboard scope: a member's read, asked directly. */
+    const canList = async (t: Team, who: Awaited<ReturnType<typeof principalOf>>) =>
+      (await host.getScope(who, t.tenant, t.dashScope))
+        .invoke('dashboard/list-members', { limit: 1 })
+        .then(
+          () => true,
+          () => false,
+        );
+    const setDefinitions = (on: boolean) => {
+      env.DASHBOARD_SCOPE_ROLE_DEFINITIONS = on ? 'on' : 'off';
+    };
+
+    it('with the switch on, a stored definition no longer narrows or widens a role inside the scope; off, it does again', async () => {
+      const t = await team('sub-owner');
+      await join_(t, 'sub-vic', 'viewer');
+      const vic = await principalOf(t, 'sub-vic');
+      // A stored `viewer` narrowed to its findings key: off it is what the scope reads, on it is not.
+      const findingsOnly = DECLARED_ROLES.roles.find((r) => r.key === 'viewer')!.permissions.filter((p) => p !== 'dashboard:read');
+      expect(findingsOnly).toHaveLength(1);
+      await host.admin.defineRole(staff, t.tenant, { key: 'viewer', permissions: findingsOnly, source: 'vertical' });
+      expect(await canList(t, vic)).toBe(false);
+      setDefinitions(true);
+      expect(await canList(t, vic)).toBe(true);
+      setDefinitions(false);
+      expect(await canList(t, vic)).toBe(false);
+    });
+
+    it.each([
+      ['off', false],
+      ['on', true],
+    ])('with the switch %s, a removed member loses access at once beside a concurrent removal and a stored widening, and stays out once switched off again', async (_, on) => {
+      setDefinitions(on);
+      const t = await team('sub-owner');
+      for (const sub of ['sub-rae', 'sub-sam', 'sub-tom']) await join_(t, sub, 'member');
+      const [rae, sam, tom] = [await principalOf(t, 'sub-rae'), await principalOf(t, 'sub-sam'), await principalOf(t, 'sub-tom')];
+      expect([await canList(t, rae), await canList(t, sam)]).toEqual([true, true]);
+      const [raeRow, samRow] = [(await rowOf(t, 'sub-rae@team.test'))!, (await rowOf(t, 'sub-sam@team.test'))!];
+
+      // Two removals at once, and a stored definition of their role widened while they run.
+      const [a, b] = await Promise.all([
+        req('DELETE', inTeam(t, `/members/${raeRow.id}`)),
+        req('DELETE', inTeam(t, `/members/${samRow.id}`)),
+        host.admin.defineRole(staff, t.tenant, { key: 'member', permissions: [...DECLARED_ROLES.roles.find((r) => r.key === 'admin')!.permissions], source: 'vertical' }),
+      ]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      expect([await canList(t, rae), await canList(t, sam)]).toEqual([false, false]);
+      expect(await canList(t, tom)).toBe(true);
+      expect((await req('GET', inTeam(t, '/members'), { sub: 'sub-rae' })).status).toBe(401);
+
+      setDefinitions(!on);
+      expect([await canList(t, rae), await canList(t, sam)]).toEqual([false, false]);
+      setDefinitions(false);
+      expect([await canList(t, rae), await canList(t, sam)]).toEqual([false, false]);
+      expect((await req('GET', inTeam(t, '/members'), { sub: 'sub-sam' })).status).toBe(401);
     });
   });
 
