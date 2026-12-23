@@ -78,6 +78,15 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     expect(mock.requests.slice(before).filter((r) => r === 'GET /v1/account')).toHaveLength(1);
   });
 
+  it('leaves the checkouts of a scope nothing can land in unread (#4141)', async () => {
+    w = await world(new StripeMock());
+    await w.bind();
+    await w.checkout({ reference: 'order-1' });
+    // Left unread, not gone: `missing` is what Stripe no longer has.
+    expect(await w.sweep(new Set([w.scopeId]))).toMatchObject({ checked: 0, missing: 0, failed: [] });
+    expect(w.served).toEqual([]);
+  });
+
   // D-73's state half: each call carries its checkout row and its scope's binding, and its write of the row
   // comes back as a compare-and-swap over what it was carried, which the platform applies. Answered, the
   // call is handed no door into its scope and the platform lands what it answers too.

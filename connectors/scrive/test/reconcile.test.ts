@@ -195,6 +195,14 @@ describe('scrive connector — return path (record signatures back)', () => {
 
   const detail = (instanceId: string) => stub.invoke<ReturnType<typeof getProtocol>>('protocol/get', { instanceId });
 
+  it('reads Scrive for no dispatch whose scope nothing can land in (#4141)', async () => {
+    await issue();
+    const read = vi.fn(scrive.fetch);
+    const swept = await sweepOn(host, connId, { fetch: read, baseUrl: BASE, inactiveScopes: new Set([s]) });
+    expect(swept).toMatchObject({ found: 1, skipped: 1, polled: 0, failed: [] });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('records both signatures once the provider closes the document', async () => {
     await grantRecordSignature();
     const { instanceId, requestIds, docId } = await issue();

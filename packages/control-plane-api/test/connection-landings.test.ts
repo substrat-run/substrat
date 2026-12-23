@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   assertAllowed,
+  CONNECTOR_SWEEP_SCOPES_INACTIVE,
   NO_BINDING,
   runPlatformSweep,
   ulid,
@@ -51,10 +52,17 @@ import { connectionBindingOptions } from '../src/index.js';
 import { connectionBindingDoor, firstPartyConnectionDoor, sweepFirstPartyConnection } from '../src/first-party-connections.js';
 
 /** Planima's sweep as the control plane composes it (#3377): a `sweep-connection` call answered by the connector, landed by the platform. */
-async function planimaSweep(host: ScopeHost, id: string, fetch: FetchLike, options: { apiBase?: string; now?: () => number; sleep?: (ms: number) => Promise<void> }) {
+async function planimaSweep(
+  host: ScopeHost,
+  id: string,
+  fetch: FetchLike,
+  options: { apiBase?: string; now?: () => number; sleep?: (ms: number) => Promise<void> },
+  inactiveScopes?: ReadonlySet<string>,
+) {
   const { apiBase, ...clocks } = options;
   const swept = await sweepFirstPartyConnection<PlanimaConnectionSweepResult>(host, id, 'planima', { fetch }, {
     bindings: planimaConnectionBindings,
+    inactiveScopes,
     config: planimaCallConfig({ apiBase }),
     serve: async (request, io) => {
       // The test's clocks ride beside the call, as they do for the connector's own suite; the host is in the call.
@@ -191,8 +199,11 @@ describe('declared connection landings (#2316)', () => {
     return id;
   };
 
+  /** Every provider request a sweep made. */
+  let requests: string[];
   const fetch: FetchLike = (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+    requests.push(url);
     return url.startsWith(planima.apiBase) ? planima.fetch(input, init) : fortnox.fetch(input, init);
   };
   const fortnoxSweeper: ConnectorSweeper = (h, id, o) =>
@@ -212,7 +223,7 @@ describe('declared connection landings (#2316)', () => {
   };
   const sweepers: Record<string, ConnectorSweeper> = {
     fortnox: fortnoxSweeper,
-    planima: (h, id, o) => planimaSweep(h, id, o.fetch, { apiBase: planima.apiBase, now: () => NOW, sleep: async () => {} }),
+    planima: (h, id, o) => planimaSweep(h, id, o.fetch, { apiBase: planima.apiBase, now: () => NOW, sleep: async () => {} }, o.inactiveScopes),
   };
   /** `connectionBindersFor`, over this test's host. */
   const binders: Record<string, ConnectionBinder> = {
@@ -241,7 +252,7 @@ describe('declared connection landings (#2316)', () => {
       },
     },
   };
-  const pass = (sweepEveryMinutes?: Record<string, number>, recordFailure?: PlatformSweepOptions['recordFailure']) =>
+  const pass = (sweepEveryMinutes?: Record<string, number>, recordFailure?: PlatformSweepOptions['recordFailure'], extra?: Partial<PlatformSweepOptions>) =>
     runPlatformSweep(host, {
       actor: staff,
       fetch,
@@ -251,6 +262,7 @@ describe('declared connection landings (#2316)', () => {
       recordSweepRun: (e) => void runs.push(e),
       ...(recordFailure ? { recordFailure } : {}),
       connectionLandings: { read: (slug, versionId) => host.versionConnectionLandings(slug, versionId), binders },
+      ...extra,
     });
   /** The last sweep row each connection got, by id. */
   const lastRun = (id: ConnectionId) => runs.filter((r) => r.connectionId === id).at(-1);
@@ -279,6 +291,7 @@ describe('declared connection landings (#2316)', () => {
     planPages = [];
     sweepers.fortnox = fortnoxSweeper;
     runs = [];
+    requests = [];
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)), fetch });
     host.registerModule(crm);
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
@@ -291,6 +304,76 @@ describe('declared connection landings (#2316)', () => {
   afterEach(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A pass whose sweep rows reach the real ledger, as the control plane writes them, with staff's failures. */
+  const recordedPass = async (extra?: Partial<PlatformSweepOptions>) => {
+    const before = runs.length;
+    const filed: Parameters<NonNullable<PlatformSweepOptions['recordFailure']>>[0][] = [];
+    await pass(undefined, (e) => void filed.push(e), extra);
+    const rows = runs.slice(before);
+    for (const row of rows) await host.admin.recordSweepRun(row);
+    return { rows, filed };
+  };
+
+  it('leaves a connection whose landing scope is archived alone, says why once, and resumes on unarchive (#4141)', async () => {
+    await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
+    const id = await connect('planima');
+    expect((await recordedPass()).rows).toEqual([expect.objectContaining({ connectionId: id, outcome: 'ok' })]);
+
+    await host.admin.archiveScope(staff, t, s);
+    requests = [];
+    const first = await recordedPass();
+    const second = await recordedPass();
+    expect(requests).toEqual([]);
+    expect([...first.filed, ...second.filed]).toEqual([]);
+    expect(first.rows).toEqual([expect.objectContaining({ connectionId: id, outcome: 'skipped', error: CONNECTOR_SWEEP_SCOPES_INACTIVE })]);
+    expect(second.rows).toEqual([]);
+
+    await host.admin.unarchiveScope(staff, t, s);
+    const resumed = await recordedPass();
+    expect(resumed.rows).toEqual([expect.objectContaining({ connectionId: id, outcome: 'ok' })]);
+    expect(requests).not.toEqual([]);
+  });
+
+  it('closes a sweep the pass died in between two archivings, so it is not reported for ever (#4141)', async () => {
+    await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
+    const id = await connect('planima');
+    await recordedPass();
+    await host.admin.archiveScope(staff, t, s);
+    await recordedPass();
+    // Restored, swept, the pass died in it (an attempt with no outcome), and archived again.
+    await host.admin.recordSweepRun({ kind: 'connector-attempt', unit: id, outcome: 'started', tenantId: null, connectionId: id });
+
+    const later = { recordSweepAttempt: async () => {}, clock: () => Date.now() + 86_400_000 };
+    expect((await recordedPass(later)).rows).toEqual([expect.objectContaining({ outcome: 'skipped', error: CONNECTOR_SWEEP_SCOPES_INACTIVE })]);
+    expect(await recordedPass(later)).toEqual({ rows: [], filed: [] });
+  });
+
+  it('polls the active landing scope of a connection and leaves its archived one out (#4141)', async () => {
+    const version = await publish(manifestDeclaring(DECLARED));
+    const other = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: other, jurisdiction: 'eu', vertical: SLUG });
+    await host.admin.activateScope(staff, t, other);
+    for (const scope of [s, other]) await host.admin.bindScopeVersion(staff, t, scope, version);
+    const id = await connect('planima');
+    // Both scopes are bound and neither is landed yet, so each still has a plan to take.
+    const real = sweepers.planima!;
+    sweepers.planima = async () => ({});
+    await recordedPass();
+    sweepers.planima = real;
+
+    await host.admin.archiveScope(staff, t, other);
+    const after = await recordedPass();
+    expect(after.filed).toEqual([]);
+    expect(after.rows).toEqual([expect.objectContaining({ connectionId: id, outcome: 'ok' })]);
+    expect(planPages.length).toBeGreaterThan(0);
+
+    // Restored, the other scope takes what it was left out of.
+    await host.admin.unarchiveScope(staff, t, other);
+    const landed = planPages.length;
+    await recordedPass();
+    expect(planPages.length).toBeGreaterThan(landed);
   });
 
   it('grants, binds and lands every connection of a declared provider in one pass', async () => {

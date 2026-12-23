@@ -193,6 +193,14 @@ describe('an outside connection bound and swept through its release (#2614)', ()
     expect(bindings).toEqual([expect.objectContaining({ connectionId: row.id, options: { folder: '/docs' } })]);
   });
 
+  it('calls nothing for a bound scope nothing can land in (#4141)', async () => {
+    await outsideConnectorBinder(deps()).bind(host, row, target(a, { folder: '/Inbox' }));
+    const before = await cursorOf(a);
+    const swept = await outsideConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH, inactiveScopes: new Set([a]) });
+    expect(swept).toEqual({ found: 0, failed: [], landed: 0 });
+    expect(await cursorOf(a)).toEqual(before);
+  });
+
   it("lands what the release read in the bound scope, through the binding's operation only, and moves the cursor only after", async () => {
     const binder = outsideConnectorBinder(deps());
     await binder.bind(host, row, target(a, { folder: '/Inbox' }));

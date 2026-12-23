@@ -180,6 +180,17 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(uses).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])('calls nothing for a scope nothing can land in, and sweeps the rest (#4141, whole connection: %s)', async (whole) => {
+    onServing = new Set([a, b]);
+    declaration = declare(whole ? { sweepsConnection: true } : {});
+    await bind(a);
+    await bind(b);
+    answer = async () => ok({ result: whole ? { scopes: [], more: false } : { landed: 0, more: false } });
+    await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH, inactiveScopes: new Set([b]) });
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(calls[0]!.request)).not.toContain(b);
+  });
+
   describe('a whole connection in one call (#3376)', () => {
     beforeEach(() => {
       onServing = new Set([a, b]);

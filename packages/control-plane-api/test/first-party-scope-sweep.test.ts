@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { assertAllowed, credentialBoundFetch, ulid, undeclaredOperations, webCryptoSecretBox, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import { connectionId, moduleManifest, permissionKey, platformActorId, scopeId, tenantId, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
-import { FortnoxMock, bindFortnoxScope, fortnoxCallConfig, fortnoxCredentialHosts, fortnoxScopeBinding, runFortnoxCall, type FortnoxLedgerPage } from '@substrat-run/connector-fortnox';
-import { connectionBindingDoor, sweepFirstPartyScope } from '../src/first-party-connections.js';
+import { FortnoxMock, bindFortnoxScope, fortnoxCallConfig, fortnoxBoundScopes, fortnoxCredentialHosts, fortnoxScopeBinding, runFortnoxCall, type FortnoxLedgerPage } from '@substrat-run/connector-fortnox';
+import { connectionBindingDoor, firstPartyConnectionDoor, sweepFirstPartyScope, sweepFirstPartyScopes } from '../src/first-party-connections.js';
 import type { CredentialGuard } from '../src/keyed-connector-calls.js';
 
 /**
@@ -108,6 +108,22 @@ describe('a first-party scope sweep over the contract (#3377)', () => {
       binding: { scopeId: s, operation: OPERATION, permission: LEDGER_RECORD },
       config: { apiBase: fortnox.apiBase, oauthBase: fortnox.oauthBase },
     });
+  });
+
+  it('passes by a bound scope nothing can land in, opening and reading nothing for it (#4141)', async () => {
+    const serve = vi.fn(runFortnoxCall);
+    const read = vi.fn(fortnox.fetch);
+    const door = firstPartyConnectionDoor(host, id, 'fortnox', { fetch: read, guard: guard() });
+    const swept = await sweepFirstPartyScopes({ state: door.state, open: (at) => door.open(at) }, 'fortnox', {
+      scopes: fortnoxBoundScopes,
+      inactiveScopes: new Set([s]),
+      binding: (state, scope) => fortnoxScopeBinding(id, state, scope),
+      config: {},
+      serve,
+    });
+    expect(swept).toEqual({ found: 0, results: [], failed: [] });
+    expect(serve).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('calls nothing for a scope with no binding, nor for a binding the connector will not open (another scope’s own)', async () => {

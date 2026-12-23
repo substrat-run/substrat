@@ -556,9 +556,11 @@ function openedOnce(deps: VerticalConnectorDeps, connection: Connection): () => 
  * (`connectorSweepAnswerOf`).
  */
 export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection: Connection): ConnectorSweeper {
-  return async (_host, connectionId) => {
+  return async (_host, connectionId, opts) => {
     if (connectionId !== connection.id) throw new Error(`this sweeper was built for connection ${connection.id}, not ${connectionId}`);
-    const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter((r) => r.value !== null);
+    const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter(
+      (r) => r.value !== null && !opts.inactiveScopes?.has(r.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length)),
+    );
     if (rows.length === 0) return { found: 0, failed: [], landed: 0 };
     // Opened before any call, as it always was: a credential that will not open fails the
     // connection's pass, not each of its bindings.

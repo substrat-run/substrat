@@ -114,6 +114,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
+  // #4141: the text of the row a connection gets when no scope it lands in is active.
+  'CONNECTOR_SWEEP_SCOPES_INACTIVE',
   'CONNECT_LINKS_DDL',
   'CONTAINER_OBJECT_CLASS',
   // D-85 (#3752): the container pass's door, its local runner and the box's registry, which both adapters reach.

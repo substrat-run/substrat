@@ -665,7 +665,7 @@ const SCRIVE: ConnectorRegistration = {
   ownDispatch: (env) => scriveDispatch(env, { own: true }),
   sweep: (env) => async (h, id, o) => {
     required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL');
-    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o));
+    const result = await sweepScriveReconciliations(scriveDoor(env, h, id, o), o.inactiveScopes);
     // #1927: a signature Scrive holds and the instance does not needs a person. The
     // ledger row carries it for the activity view; this puts it in the worker's logs
     // too. Ids only — the reasons name the parties.
@@ -760,7 +760,7 @@ const ofRow = (row: Pick<Connection, 'tenantId'>): ConnectionOfTenant => ({ tena
  * spend one budget of invoice details and one rate window between them, as one pass always did. One
  * scope failing never stops another, and the pass answers what it always answered.
  */
-async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of }: SweepIo): Promise<FortnoxSweepResult> {
+async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of, inactiveScopes }: SweepIo): Promise<FortnoxSweepResult> {
   const door = firstPartyConnectionDoor(h, id, 'fortnox', { fetch, of, timeoutMs: FORTNOX_SWEEP_TIMEOUT_MS, guard: guardFor(env, 'fortnox') });
   const pass = fortnoxSweepPass();
   const swept = await sweepFirstPartyScopes<{ swept: FortnoxSweepResult }>(
@@ -769,6 +769,7 @@ async function sweepFortnox(env: ConnectorEnv, h: ScopeHost, id: string, { fetch
     'fortnox',
     {
       scopes: fortnoxBoundScopes,
+      inactiveScopes,
       binding: (state, scopeId) => fortnoxScopeBinding(id, state, scopeId),
       config: fortnoxCallConfig(fortnoxOptions(env)),
       serve: (request, io) => runFortnoxCall(request, { ...io, pass }),
@@ -892,11 +893,12 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * off its pages (`planimaSyncOfPages`), a call that answered no scope found its plan unchanged, and a
  * scope whose read failed is its call's failure, which the platform already counts.
  */
-async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of }: SweepIo): Promise<PlanimaSweepResult> {
+async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of, inactiveScopes }: SweepIo): Promise<PlanimaSweepResult> {
   const placed = placedConnectionSweep(env, planimaSpec(env), host);
   type Answered = PlanimaConnectionSweepResult | { scopes: { scopeId: string; land: unknown[] }[]; more: boolean; report?: undefined };
   const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, of, guard: guardFor(env, 'planima') }, {
     bindings: planimaConnectionBindings,
+    inactiveScopes,
     config: planimaConfig(env),
     serve: placed.serve,
     ...(placed.bindingsPerCall ? { bindingsPerCall: placed.bindingsPerCall } : {}),
@@ -1226,7 +1228,7 @@ const STRIPE: ConnectorRegistration = {
       pass,
       landsByAnswer(env, 'stripe') ? { carried: true, answered: true } : carriesState(env, 'stripe') ? { carried: true, live: door.state } : {},
     );
-    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass);
+    return sweepStripe(firstPartyPassReturnDoor(door, 'stripe', calls), pass, o.inactiveScopes);
   },
   checkout: (env) => async (h, row, scopeId, request) => {
     try {
@@ -1642,7 +1644,7 @@ const LOOPBACK_MAIL: ConnectorRegistration = {
  * connection's state live, the call's scope and its attachments, and the unrecorded egress with the use
  * recorder. One scope failing never stops another, and the pass answers what it always answered.
  */
-async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of }: SweepIo): Promise<Microsoft365SweepResult> {
+async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { fetch, of, inactiveScopes }: SweepIo): Promise<Microsoft365SweepResult> {
   const door = environmentOwnableConnectionDoor(h, id, MICROSOFT365_PROVIDER, {
     fetch,
     of,
@@ -1652,6 +1654,7 @@ async function sweepMicrosoft365(env: ConnectorEnv, h: ScopeHost, id: string, { 
   });
   const swept = await sweepFirstPartyScopes<{ sync: Microsoft365SyncResult }>(door, MICROSOFT365_PROVIDER, {
     scopes: microsoft365BoundScopes,
+    inactiveScopes,
     binding: microsoft365ScopeBinding,
     config: microsoft365CallConfig(microsoft365Options(env)),
     serve: (request, io) => runMicrosoft365Call(request, io),

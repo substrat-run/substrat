@@ -2021,7 +2021,11 @@ export interface ScriveSweepResult {
  * door makes: a row whose connection cannot be opened, or whose call fails, is a `failed`
  * entry, and the sweep goes on.
  */
-export async function sweepScriveReconciliations(door: ScriveReturnDoor): Promise<ScriveSweepResult> {
+export async function sweepScriveReconciliations(
+  door: ScriveReturnDoor,
+  /** Scopes nothing can land in (#4141): their dispatches are skipped unread, and polled again once active. */
+  inactiveScopes?: ReadonlySet<string>,
+): Promise<ScriveSweepResult> {
   const entries = await door.state.list(DISPATCH_PREFIX);
   const result: ScriveSweepResult = {
     found: entries.length,
@@ -2039,7 +2043,8 @@ export async function sweepScriveReconciliations(door: ScriveReturnDoor): Promis
     // one (#3127) is settled too: its parties are never all recorded, and polling it on every
     // pass, forever, is what this used to do.
     const done = new Set(state.recordedRequestIds ?? []);
-    if (state.withdrawn || (state.parties.length > 0 && state.parties.every((p) => done.has(p.requestId)))) {
+    const settled = state.withdrawn || (state.parties.length > 0 && state.parties.every((p) => done.has(p.requestId)));
+    if (settled || inactiveScopes?.has(state.scopeId)) {
       result.skipped += 1;
       continue;
     }

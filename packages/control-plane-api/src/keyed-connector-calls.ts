@@ -439,7 +439,8 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
   const bindings = keyedBindings(spec.provider);
   return async (host, connectionId, opts): Promise<KeyedSweepResult> => {
     const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
-    for (const binding of await inTurn(host, spec.provider, connectionId, await bindings.list(host, connectionId, opts.of), opts.of)) {
+    const bound = (await bindings.list(host, connectionId, opts.of)).filter((b) => !opts.inactiveScopes?.has(b.scopeId));
+    for (const binding of await inTurn(host, spec.provider, connectionId, bound, opts.of)) {
       result.found += 1;
       try {
         // A scope's own connection lands in that scope alone, whatever wrote the binding (#3201).
