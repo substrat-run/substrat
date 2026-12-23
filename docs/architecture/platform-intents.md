@@ -167,7 +167,10 @@ CREATE INDEX _substrat_platform_requests_pending
 ```
 
 The partial index (#4282) is what every read of the pending rows takes: the drain's page, the caps,
-the scope's alarm. Settled rows stay in the table and are not in the index.
+the scope's alarm. Settled rows stay in the table and are not in the index. Nothing in a kernel
+scope deletes them, whatever their kind, the `sweep-runs` reports of its own scheduled work included
+(#4282 was filed assuming that settled rows are pruned). An app that keeps a journal of its own
+prunes it by its own rule (§3e).
 
 **One kind is pruned (#4282): the platform's own `sweep-runs` reports.** A report that settled `done`
 has landed in the directory, which is where it is read, so the scope's copy goes after seven days
@@ -395,7 +398,7 @@ An issuer inside a Durable Object may not reach an app's hostname, and has no re
 - **Nothing waits for a dead app.** The drain runs these after everything else it listed. One attempt ends after 5 s, an
   app that is down is not called again in the pass, and past 10 s of logouts the rest wait for a later pass.
 - **The token is shown nowhere.** Every settle clears it, with no flag to ask, and no view shows it while the row is
-  pending (§3d). No error text quotes the app's answer or a thrown message.
+  pending (§3j). No error text quotes the app's answer or a thrown message.
   An issuer with a journal of its own has to clear it in its own settle, with `clearedIntentPayload`.
 
 ### 3c. `provision-reconcile` — a scope asking for its own reconcile (K-69)
@@ -412,28 +415,6 @@ again when it gave up or was answered for another version (a drain that ran befo
 serving pointer moved), at most three times a version. The handler reads the directory and writes the
 receipt as its own actor (`RECONCILE_ON_WAKE_ACTOR`), so the admin log says which path reconciled an
 install.
-
-### 3d. What a person may see of an intent
-
-A payload is whatever the app wrote, and some hold a message or a token. So every door that shows the journal to a
-person goes through one allowlist by kind, `packages/contracts/src/platform-request-view.ts`: a kind names the payload
-and result fields that show, a kind not named there shows none, and `_substratHidden` stands beside what is left when
-something was left out. The row's own columns always show: kind, state, times, attempts, who asked and the error. A mail
-shows its addresses, never its subject, text or links, pending or settled. A connector delivery shows its event's
-envelope; the content is in the event's own history.
-
-| Door | What it does |
-|---|---|
-| `GET …/intents` | The view above |
-| The table browser | The same, for the journal's rows. The working tables of a copy in progress are refused |
-| The SQL console | A statement over the journal may name neither `payload` nor `result`, nor select `*` |
-| An export, masked | The same view, for every kind |
-| A full export, and a backup read over HTTP | A message kind (`send-email`, `connect-link-send`, `deliver-logout`) is reduced and the rest is whole. A reduced row fails its kind's parse, so a restored one is refused, never sent |
-| The delivery broker's dead letters and queue | An intent's row is reduced the same way; an event's is the app's own data |
-
-The control plane applies it, so it holds whatever version an app is on. The drain, the app's own code
-(`ctx.platformRequests`) and a stored backup read or keep the row itself. A new kind that support should be able to
-read adds its fields to that file.
 
 ### 3d. `connect-provider` — a request a page redeems, not the drain (#3374)
 
@@ -639,6 +620,28 @@ writes it on the pass that reaches the ceiling.
 An app built before the event types refuses a settle that carries one, with a `400`. The drain then settles
 without it, for every kind: the outcome is on the row, and the work does not run again.
 
+### 3j. What a person may see of an intent
+
+A payload is whatever the app wrote, and some hold a message or a token. So every door that shows the journal to a
+person goes through one allowlist by kind, `packages/contracts/src/platform-request-view.ts`: a kind names the payload
+and result fields that show, a kind not named there shows none, and `_substratHidden` stands beside what is left when
+something was left out. The row's own columns always show: kind, state, times, attempts, who asked and the error. A mail
+shows its addresses, never its subject, text or links, pending or settled. A connector delivery shows its event's
+envelope; the content is in the event's own history.
+
+| Door | What it does |
+|---|---|
+| `GET …/intents` | The view above |
+| The table browser | The same, for the journal's rows. The working tables of a copy in progress are refused |
+| The SQL console | A statement over the journal may name neither `payload` nor `result`, nor select `*` |
+| An export, masked | The same view, for every kind |
+| A full export, and a backup read over HTTP | A message kind (`send-email`, `connect-link-send`, `deliver-logout`) is reduced and the rest is whole. A reduced row fails its kind's parse, so a restored one is refused, never sent |
+| The delivery broker's dead letters and queue | An intent's row is reduced the same way; an event's is the app's own data |
+
+The control plane applies it, so it holds whatever version an app is on. The drain, the app's own code
+(`ctx.platformRequests`) and a stored backup read or keep the row itself. A new kind that support should be able to
+read adds its fields to that file.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and
@@ -791,7 +794,7 @@ every scope, so the idle cost falls only when that lands.
   `ctx.platformRequests` in the app (2b above), `ScopeHost.listPlatformRequestHistory` for the
   platform, and `GET /tenants/:t/scopes/:s/intents` on the control plane — which is what the
   dashboard's integration detail renders, `lastError` **verbatim and untruncated**. What it shows of a payload is
-  §3d's.
+  §3j's.
 - **Retry classification (#618).** `pending` means *try again*, and a handler that throws gets it by
   default — correct for a provider outage, wrong for a provider's refusal. A **4xx carrying a
   status** (`isTerminalProviderError`, `packages/control-plane-api/src/provider-error.ts`) settles `failed` on
