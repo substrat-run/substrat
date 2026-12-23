@@ -2100,18 +2100,24 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/delete-app-snapshot': {
     summary: 'Authorize deleting an app’s snapshot',
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/export-app-data': {
     summary: 'Authorize exporting an app’s data',
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/restore-app-data': {
     summary: 'Authorize restoring an app’s data',
@@ -2124,12 +2130,16 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/unbind-app-hostname': {
     summary: 'Authorize unbinding a custom hostname from an app',
     permission: DASHBOARD_PERM.provisionApp,
     input: snapshotAppInput,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-scope-change': {
     summary: 'Answer whether the caller may move or retire the installs a vertical still backs',
@@ -2144,16 +2154,22 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may read the team’s findings',
     permission: DASHBOARD_PERM.readFindings,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's read as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-findings-change': {
     summary: 'Answer whether the caller may act on the team’s findings',
     permission: DASHBOARD_PERM.manageFindings,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-event-lake-read': {
     summary: 'Answer whether the caller may read the team’s lake events',
     permission: DASHBOARD_PERM.readEventLake,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's read as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-restore': {
     summary: 'Answer whether the caller may replace an app’s data with an uploaded dump',
@@ -2181,6 +2197,8 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may give an app’s developer a time-bound read of the team’s traces, and revoke it',
     permission: DASHBOARD_PERM.giveSupportAccess,
     output: ok,
+    // As `authorize-scope-change`: the control plane would record a staff session's act as the member's own.
+    impersonation: 'refused',
   },
   'dashboard/authorize-support-trace-read': {
     summary: 'Answer whether the caller may read another team’s trace under a support grant',

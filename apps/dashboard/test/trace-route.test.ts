@@ -140,6 +140,22 @@ describe('GET /api/teams/:team/traces/:traceId (#3628)', () => {
     expect(asked).toEqual([]);
   });
 
+  it('a staff session on the owner follows it through the lines, and the lake is not asked (#5015)', async () => {
+    const opened = vi.spyOn(host, 'getScope').mockImplementation(async (principal, t, s) => {
+      const session = await host.admin.beginImpersonation(staff, { tenantId: t, scopeId: s, principal, reason: 'looking into a support case' });
+      return host.getImpersonatedScope(session.id, t, s);
+    });
+    try {
+      const res = await get('owner', `${TRACE}?at=${at()}`);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { sources: Record<string, { state: string }> }).sources.lake!.state).toBe('not-permitted');
+      expect(linesFor).toEqual([tenant]);
+      expect(asked).toEqual([]);
+    } finally {
+      opened.mockRestore();
+    }
+  });
+
   it('a malformed trace id is the declaration\'s 400, before the plane is asked', async () => {
     expect((await get('owner', `NOT-A-TRACE?at=${at()}`)).status).toBe(400);
     expect(linesFor).toEqual([]);
