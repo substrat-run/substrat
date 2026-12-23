@@ -539,6 +539,12 @@ export function owedLedgerIn(sql: SqlStorage, appliedSeq: number): { seq: number
 /** How long a rewind waits for a cut-over tenant's running first writes before it is refused. */
 export const REWIND_HOLD_WAIT_MS = 5_000;
 
+/**
+ * How long a rewind whose reply was lost keeps the tenant's first writes held, waiting to learn that the
+ * object it asked is no longer mid-rewind: restarted, or done with the call (armed or not).
+ */
+export const REWIND_SETTLE_WAIT_MS = 30_000;
+
 /** Owed writes one answer carries at most; the directory asks again until none is left. */
 export const OWED_PAGE = 50;
 
@@ -1332,32 +1338,52 @@ export class DirectoryCutover {
   private readonly sql: SqlStorage;
   /** First writes running in this directory, per tenant: a flip off completes only at zero. */
   private readonly running = new Map<string, number>();
-  /** Tenants whose object a rewind is being asked of: no first write starts (`holdForRewind`). */
-  private readonly rewinding = new Set<string>();
+  /** Holds of a rewind of the tenant's object, per tenant: no first write starts (`holdForRewind`). */
+  private readonly rewinding = new Map<string, number>();
+  /**
+   * Per tenant, bumped when a rewind's hold ends. A drain drops an answer it read before a change of it:
+   * the object may have given that answer from the storage the restore replaces, and applied after the
+   * restored object numbered a new write, it would move the applied mark past that write, which the next
+   * drain then skips. One applied while the hold stands is applied before any such write. In memory, as
+   * the drains are: a reset of the directory ends them.
+   */
+  private readonly rewindEpoch = new Map<string, number>();
   /**
    * The last number a rewound object had given an owed write when its rewind was armed, per tenant: what
    * a first write is numbered above until the directory has applied past it (`raiseOwedFloor`). Held in
-   * memory on purpose. What it guards against is a drain still running here with an answer the object
-   * gave before its restore, which may apply entries numbered above what was applied when the rewind was
-   * asked; a reset of this directory ends any such drain with it, and the applied mark alone is the floor.
+   * memory on purpose: with the answers from before the restore dropped (`rewindEpoch`) and refused by the
+   * rewound instance, the applied mark alone is a safe floor once this directory resets.
    */
   private readonly owedFloor = new Map<string, number>();
 
   /**
    * Hold the tenant's first writes for a rewind of its object: none starts from now, and the ones running
-   * are waited for, up to `waitMs`. Answers the release, or null when some were still running (nothing is
-   * held then). Both live in this instance, so a reset of the directory releases them with the writes.
+   * (their drains included) are waited for, up to `waitMs`. Answers the release, or null when some were still
+   * running (nothing is held then). Both live in this instance, so a reset of the directory releases them
+   * with the writes. Each hold is its own: a second rewind's release does not lift the first's.
    */
   async holdForRewind(tenantId: string, waitMs = REWIND_HOLD_WAIT_MS): Promise<(() => void) | null> {
-    this.rewinding.add(tenantId);
+    this.rewinding.set(tenantId, (this.rewinding.get(tenantId) ?? 0) + 1);
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      const n = (this.rewinding.get(tenantId) ?? 1) - 1;
+      if (n === 0) this.rewinding.delete(tenantId);
+      else this.rewinding.set(tenantId, n);
+      this.bumpRewindEpoch(tenantId);
+    };
     const until = this.now() + waitMs;
     while ((this.running.get(tenantId) ?? 0) > 0 && this.now() < until) await new Promise((r) => setTimeout(r, 10));
-    const release = () => void this.rewinding.delete(tenantId);
     if ((this.running.get(tenantId) ?? 0) > 0) {
       release();
       return null;
     }
     return release;
+  }
+
+  private bumpRewindEpoch(tenantId: string): void {
+    this.rewindEpoch.set(tenantId, (this.rewindEpoch.get(tenantId) ?? 0) + 1);
   }
 
   /** A rewind of the tenant's object was armed when its ledger stood at `seq`: number first writes above it. */
@@ -1824,8 +1850,13 @@ export class DirectoryCutover {
   async drain(tenantId: string): Promise<boolean> {
     const owner = tenantOwnerOf(tenantId);
     for (let page = 0; page < DRAIN_PAGES; page++) {
+      // Not with an answer read before a rewind's hold ended: it may be from the storage the restore
+      // replaces (`rewindEpoch`). What the restored object owes is drained on the next pass. The rewound
+      // instance answers no owed read, so one read after the release is from the restored storage.
+      const epoch = this.rewindEpoch.get(tenantId) ?? 0;
       const applied = this.flag(tenantId)?.applied_seq ?? 0;
       const owed = await this.options.sender.owedAfter(owner, Number(applied));
+      if ((this.rewindEpoch.get(tenantId) ?? 0) !== epoch) return false;
       if (owed.length === 0) {
         // Nothing owed: the directory's copy holds every scope write the object made. No other scope
         // write can be between its object's commit and this read: each runs in one exclusive step.
