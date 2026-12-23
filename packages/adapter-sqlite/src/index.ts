@@ -811,6 +811,8 @@ import {
   setEnvironmentServingIn,
   environmentServeChangeAudit,
   environmentBindRefusalIn,
+  environmentPinRefusalIn,
+  environmentReapRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
   setEnvironmentConnectorRecordingIn,
@@ -14278,6 +14280,14 @@ export class SqliteScopeHost implements ScopeHost {
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
         // #3314: `expiredBy` claims only while the expiry is set and due, in the claim's own write.
         const expiredBy = opts?.expiredBy;
+        // D-83: a push's claim is refused for a named environment's preview, judged here with no await
+        // between this read and the claim's write, as `defineEnvironmentIn` judges a claim in its own.
+        if (opts?.unlessEnvironment) {
+          const claimed = (this.directory.prepare('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
+            .get(tenantId, scopeId) as { reap_claimed_at: string | null } | undefined)?.reap_claimed_at;
+          const named = claimed ? null : environmentReapRefusalIn(switchSqlOf(this.directory), tenantId, scopeId);
+          if (named) throw named;
+        }
         const result = this.directory.prepare(
           `UPDATE scopes SET reap_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
            WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
@@ -14629,9 +14639,14 @@ export class SqliteScopeHost implements ScopeHost {
         if (!scope || scope.tenant_id !== tenantId) {
           throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         }
-        const set = this.directoryWriteAndAudit(() => this.directory
-          .prepare('UPDATE scopes SET expires_at = ? WHERE scope_id = ? AND reap_claimed_at IS NULL')
-          .run(expiresAt, scopeId).changes > 0,
+        const set = this.directoryWriteAndAudit(() => {
+          // D-83: an environment stays pinned, judged in this write (no await between the read and the update).
+          const unpinned = environmentPinRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, expiresAt);
+          if (unpinned) throw unpinned;
+          return this.directory
+            .prepare('UPDATE scopes SET expires_at = ? WHERE scope_id = ? AND reap_claimed_at IS NULL')
+            .run(expiresAt, scopeId).changes > 0;
+        },
           () => this.recordAdmin(actor, 'setScopeExpiresAt', { tenantId, scopeId },
             { expiresAt: scope.expires_at }, { expiresAt }));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);

@@ -1801,6 +1801,97 @@ describe('a seeded preview (#3108)', () => {
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
   });
 
+  // A push never reaps or empties a named environment that may hold a person's data: that takes a
+  // person naming it (`substrat environment rm <name> --delete-data`). `refresh` names a tag, and is what
+  // a stuck create is told to reach for, so on an environment it is refused rather than read as that word;
+  // an operator's archive is reversible and holds its data, so a push does not read it as a leftover.
+  describe('a push never reaps a named environment', () => {
+    const named = async (tag: string) => {
+      const first = await created({ tag, versionId: versions[1], empty: true, ttlHours: null });
+      const defined = await app.request(`/verticals/${encodeURIComponent(APP)}/environments`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ name: tag }),
+      });
+      expect(defined.status, await defined.text()).toBeLessThan(300);
+      return first;
+    };
+    const push = (tag: string, extra: Record<string, unknown> = {}) =>
+      create({ tag, versionId: versions[1], empty: true, ttlHours: null, ...extra });
+
+    it('refuses a refresh, keeps the environment serving, and a push without it serves it as it is', async () => {
+      app = api();
+      const first = await named('staging');
+      const res = await push('staging', { refresh: true });
+      const text = await res.text();
+      expect(res.status, text).toBe(409);
+      expect(text).toContain("'staging' is a named environment");
+      expect(text).toContain('substrat environment rm staging --delete-data');
+      expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+      const again = await push('staging');
+      expect(again.status, await again.text()).toBeLessThan(300);
+      // An unnamed tag still refreshes: the word replaces it there, as it always has.
+      const pr = await created({ tag: 'pr-1', versionId: versions[1], empty: true });
+      const refreshed = await created({ tag: 'pr-1', versionId: versions[1], empty: true, refresh: true });
+      expect(refreshed.scopeId).not.toBe(pr.scopeId);
+    });
+
+    it("refuses a push to an environment an operator archived, which keeps its data, and serves it once restored", async () => {
+      app = api();
+      const first = await named('staging');
+      await host.admin.archiveScope(staff, tenant, first.scopeId);
+      for (const extra of [{}, { refresh: true }]) {
+        const res = await push('staging', extra);
+        expect(res.status, await res.clone().text()).toBe(409);
+        expect(await res.text()).not.toContain('reclaimed');
+        expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('archived');
+      }
+      await host.admin.unarchiveScope(staff, tenant, first.scopeId);
+      const served = await push('staging');
+      expect(served.status, await served.text()).toBeLessThan(300);
+      expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('active');
+    });
+
+    // The two writes a push makes after it read the tag: each is judged again in the directory write
+    // itself, so a person naming the tag in between is never undone by the push.
+    const namedMidPush = (tag: string) => () => host.admin.defineEnvironment(staff, { tenantId: tenant, vertical: APP, name: tag });
+
+    it('refuses a refresh whose tag was named an environment after the push read it, in the reap claim, before anything goes', async () => {
+      app = api();
+      const first = await created({ tag: 'qa', versionId: versions[1], empty: true, ttlHours: null });
+      const claim = host.admin.beginScopeScriptReap.bind(host.admin);
+      const define = namedMidPush('qa');
+      const spy = vi.spyOn(host.admin, 'beginScopeScriptReap').mockImplementationOnce(async (...args) => {
+        await define();
+        return claim(...args);
+      });
+      const res = await push('qa', { refresh: true });
+      spy.mockRestore();
+      const text = await res.text();
+      expect(res.status, text).toBe(409);
+      expect(text).toContain("'qa' was named an environment");
+      expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+      expect((await host.admin.listEnvironments(staff, tenant, APP)).find((e) => e.name === 'qa')?.scopeIds).toEqual([first.scopeId]);
+    });
+
+    it('keeps the pin on a tag named an environment after the push read it, and serves the push', async () => {
+      app = api();
+      const first = await created({ tag: 'uat', versionId: versions[1], empty: true, ttlHours: null });
+      const setExpiry = host.admin.setScopeExpiresAt.bind(host.admin);
+      const define = namedMidPush('uat');
+      let asked: string | null | undefined;
+      const spy = vi.spyOn(host.admin, 'setScopeExpiresAt').mockImplementationOnce(async (...args) => {
+        asked = args[3];
+        await define();
+        return setExpiry(...args);
+      });
+      // No --ttl none: this push asks for the default expiry.
+      const res = await create({ tag: 'uat', versionId: versions[1], empty: true });
+      spy.mockRestore();
+      expect(res.status, await res.text()).toBeLessThan(300);
+      expect(asked).toEqual(expect.any(String)); // the write the directory refused was an expiry
+      expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+    });
+  });
+
   // CodeRabbit on #5065: a refresh reaps the preview before anything is seated, so keepWorld beside it would
   // keep nothing. Refused at validation, before any reap: the preview, its data and its sign-in stay.
   it('keepWorld together with refresh is refused before anything is reaped', async () => {

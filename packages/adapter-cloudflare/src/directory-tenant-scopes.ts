@@ -38,6 +38,8 @@ import {
   type ScopeCopyMoveConfirmation,
   type SubjectErasureFence,
   type SwitchSql,
+  environmentPinnedNameIn,
+  environmentPreviewOfScopeIn,
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import { confirmCopyMoveIn } from './directory-tenant-copies.js';
@@ -667,7 +669,15 @@ export function fenceScopeStoresIn(
   return written;
 }
 
-export type ReapClaim = 'claimed' | 'pending' | 'missing' | 'not-due';
+export type ReapClaim = 'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}`;
+
+/** The kernel's rules over this store's SQL, for the environments that live beside its scopes once cut over. */
+const kernelSqlOf = (sql: SqlStorage): SwitchSql => ({
+  all: (q, ...params) => sql.exec(q, ...params).toArray() as Record<string, unknown>[],
+  run: (q, ...params) => {
+    sql.exec(q, ...params);
+  },
+});
 
 /**
  * A reaper's claim on a scope (#3314): only with no copy move pending (`copiesPending`, the directory's
@@ -782,7 +792,9 @@ export type ScopeOp =
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
   | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
   | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string } & OwnedOnWire)
-  | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null }
+  // `judgeEnvironment` (D-83): this object holds the tenant's environments, so an expiry on a named
+  // environment's preview is refused in this unit, answered as `environment:<name>`.
+  | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null; judgeEnvironment?: boolean }
   | { kind: 'signIn'; scopeId: string; signIn: ScopeSignIn | null; audit: ScopeAdminEntry | null }
   | { kind: 'keepAlive'; scopeId: string; status: string; expectedExpiresAt: string | null; expiresAt: string | null; audit: ScopeAdminEntry | null }
   | {
@@ -802,7 +814,8 @@ export type ScopeOp =
   | { kind: 'signInTaint'; scopeId: string }
   | { kind: 'signInAbandon'; scopeId: string; hold: string }
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
-  | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean }
+  // `unlessEnvironment` (D-83): a push's claim, refused in this unit for a named environment's preview.
+  | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean; unlessEnvironment?: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
   | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; entitlements?: string[] | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
@@ -837,8 +850,11 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
     case 'archiveFamily':
       return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at);
-    case 'expiresAt':
+    case 'expiresAt': {
+      const pinned = op.judgeEnvironment ? environmentPinnedNameIn(kernelSqlOf(store.sql), tenantId, op.scopeId, op.expiresAt) : null;
+      if (pinned !== null) return `environment:${pinned}`;
       return setScopeExpiresAtIn(store, op.scopeId, op.expiresAt, op.audit);
+    }
     case 'signIn':
       return setScopeSignInIn(store, tenantId, op.scopeId, op.signIn, op.audit);
     case 'keepAlive':
@@ -859,8 +875,15 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       return fenceScopeStoresIn(
         store, tenantId, op.scopeId, op.archivedBy ?? undefined, op.tenantRefusal ? fromWireFailure(op.tenantRefusal) : null, op.audit,
       );
-    case 'claimReap':
+    case 'claimReap': {
+      if (op.unlessEnvironment) {
+        const claimed = store.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, op.scopeId)
+          .toArray()[0] as { reap_claimed_at: string | null } | undefined;
+        const env = claimed?.reap_claimed_at ? null : environmentPreviewOfScopeIn(kernelSqlOf(store.sql), tenantId, op.scopeId);
+        if (env) return `environment:${env.name}`;
+      }
       return claimScopeReapIn(store, tenantId, op.scopeId, op.expiredBy ?? undefined, op.copiesPending);
+    }
     case 'claimErasure':
       return claimSubjectErasureIn(store, tenantId, op.scopeId, op.fence, op.vertical);
     case 'provisioned':

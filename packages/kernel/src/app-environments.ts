@@ -373,6 +373,12 @@ export function defineEnvironmentIn(
   if (preview.expires_at !== null) {
     throw substratError('conflict', `the preview tagged '${name}' expires at ${preview.expires_at}: an environment is pinned, so pin it first (${create})`);
   }
+  // A push reaping it claimed it first (`environmentReapRefusalIn`): naming it now would name what is being
+  // removed. Judged in this write, as the claim judges the name in its own, so the two never interleave.
+  const claim = sql.all('SELECT reap_claimed_at FROM scopes WHERE scope_id = ?', preview.scope_id)[0]?.['reap_claimed_at'];
+  if (claim) {
+    throw substratError('conflict', `the preview tagged '${name}' is being replaced by a push: name it once that push has finished`);
+  }
   const created = !isEnvironmentTag(sql, tenantId, vertical, name);
   if (created) {
     sql.run(
@@ -513,6 +519,51 @@ export function environmentPreviewOfScopeIn(
   if (previewOf(liveScopesOf(sql, tenantId, row.vertical), row.vertical, name)?.scope_id !== scopeId) return null;
   return { tenantId: tenantId as TenantId, vertical: row.vertical, name };
 }
+
+/**
+ * A push never reaps a named environment's preview (D-83): its data goes only with a person naming it
+ * (`environment rm <name> --delete-data`). Judged in the reap claim's own write (`beginScopeScriptReap`
+ * with `unlessEnvironment`), so a tag named an environment while a push runs is never reaped by it:
+ * `defineEnvironmentIn` refuses a claimed preview in its own write in turn. Null when `scopeId` is no
+ * environment's preview.
+ */
+export function environmentReapRefusalIn(sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string): Error | null {
+  const env = environmentPreviewOfScopeIn(sql, tenantId, scopeId);
+  return env === null ? null : environmentReapRefusal(env.name);
+}
+
+/** The refusal `environmentReapRefusalIn` answers, for a store that read the environment itself. */
+export const environmentReapRefusal = (name: string): Error =>
+  substratError('conflict', `'${name}' was named an environment, so a push does not replace it or its data: push again without ` +
+    `refresh to serve it as it is, or delete it with its data (substrat environment rm ${name} --delete-data)`);
+
+/**
+ * An environment is pinned (D-83): `defineEnvironmentIn` names only a pinned preview, and nothing may set
+ * an expiry on it after, which the GC sweep would reap it by. Judged in the expiry's own write, so a push
+ * that read the tag as no environment cannot unpin one named since. A `provisioning` row is a create that
+ * never served anyone, so its expiry is its own. Null when the expiry may be written.
+ */
+export function environmentPinRefusalIn(
+  sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string, expiresAt: string | null,
+): Error | null {
+  const name = environmentPinnedNameIn(sql, tenantId, scopeId, expiresAt);
+  return name === null ? null : environmentPinRefusal(name);
+}
+
+/** `environmentPinRefusalIn`'s judgement as the environment's name, for a store that answers across a hop. */
+export function environmentPinnedNameIn(
+  sql: SwitchSql, tenantId: TenantId | string, scopeId: ScopeId | string, expiresAt: string | null,
+): string | null {
+  if (expiresAt === null) return null;
+  const env = environmentPreviewOfScopeIn(sql, tenantId, scopeId);
+  if (env === null) return null;
+  const status = (sql.all('SELECT status FROM scopes WHERE scope_id = ?', scopeId)[0] as { status?: string } | undefined)?.status;
+  return status === 'provisioning' ? null : env.name;
+}
+
+/** The refusal `environmentPinRefusalIn` answers, for a store that read the environment itself. */
+export const environmentPinRefusal = (name: string): Error =>
+  substratError('conflict', `'${name}' was named an environment, which stays pinned: its preview takes no expiry (push with --ttl none)`);
 
 /**
  * The checkpoints of a bind that moves a named environment's preview onto `versionId` (#3638, D-83),

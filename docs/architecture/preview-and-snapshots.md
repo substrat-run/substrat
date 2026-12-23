@@ -277,7 +277,7 @@ record, and two at once could leave the script running the one whose record lost
 own bindings, no tenant store and nothing of production's (a secret put by hand on production's
 script is not on it). The scope is still a preview, so it still causes no outbound effects and is
 no end of an edge. Its route runs the version it is bound to, which is what its script was last
-served. A `--refresh` is refused, since it would fork afresh beside the script; the name comes off
+served. A `--refresh` is refused, as on every named environment (below); the name comes off
 only with the data (an archived preview keeps its data, so it counts) (`environment rm test --delete-data`, which reaps the preview through every
 script that holds it). The environment's own script is then deleted from the namespace (D-83, owner
 decision 2026-12-06), with its Durable Object classes and their storage, and only when
@@ -314,13 +314,35 @@ promote to production, never counts here, and this one never counts for them. Th
 it again in the write that moves what the environment serves, on both adapters. Production's promote
 is unchanged.
 
+**A push never reaps or empties a named environment** (D-83), wherever it is served from: its data is
+the point of it and may hold a person's work, so only a person naming it removes it (`environment rm
+<name> --delete-data`). A `--refresh` on one is refused: it names a tag, not the environment, and it is
+what a stuck create is told to reach for, so it is not read as that word. A push to one whose preview an
+operator suspended, archived or is archiving is refused too, with the data kept, rather than read as a
+leftover and reaped. A preview still `provisioning` never served anyone (no scope returns to that status)
+and a `reaped` one holds nothing, so a push replaces either as before, once a create in flight is past
+its reclaim time. A world build that did not finish never suspends one (scope-facets.md §9).
+
+What a push read at its start does not decide its two writes, since a person may name the tag while it
+runs. Its reap claim (`beginScopeScriptReap` with `unlessEnvironment`) is refused in its own write when
+the scope is a named environment's preview, and naming a preview refuses one a push has claimed
+(`defineEnvironmentIn`), so of the two the one that writes first wins and the push is answered `409`
+with nothing reaped. The expiry a push renews is refused in its own write too (`setScopeExpiresAt`, an
+environment stays pinned), and the push carries on with the pin it found. On SQLite each judgement is in
+the same directory transaction as the write. On Cloudflare it is in the control-plane object's write for a
+tenant not cut over, and in the tenant object's unit for one whose scopes and environments are both cut over
+(K-68). A tenant whose scopes are cut over and whose environments are not yet (separate families, so a
+staged cut-over passes through it) writes a claim and an expiry first in its object, in a scope step, and the
+directory learns them only once that step's owed write drains. So its environment writes run in the same
+scope step (`environmentWrite`), which drains first: a name never lands between a claim's read and its
+write, and reads the claim once it is there.
+
 A named environment that has never served from a script of its own is served by its preview's carry:
 each `preview create --tag test` copies the preview's data onto the pushed version's script and binds
 it there, as before. That push is judged the same way, against the version the preview is bound to
-(#3638), before anything is copied, and with `--refresh` before anything is reaped. The directory
+(#3638), before anything is copied. The directory
 judges a carry again in the bind's own write (`environmentBindRefusalIn`, both adapters), so no door
-that binds an environment's preview moves it unacknowledged. A refresh's fresh fork is a new scope
-with no bound version, so the route's judgement is the only one it meets. It is answered on the same path: `preview
+that binds an environment's preview moves it unacknowledged. It is answered on the same path: `preview
 create --tag test --version-id <id> --ack-migrations --review <token>` binds the version the refusal
 named without pushing again (a new push is a new version, which the review was not read for), and the
 acknowledgement is recorded on that bind's `bindScopeVersion` admin row alone. The environment does

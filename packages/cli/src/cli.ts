@@ -473,7 +473,9 @@ Usage:
                                               environment, before any prod scope exists).
                                               Re-running the same --tag rebinds the new push
                                               onto the same scope and renews its TTL; --refresh
-                                              re-forks from prod. --ttl is the GC backstop
+                                              re-forks from prod (refused on a named environment,
+                                              whose data goes only with environment rm
+                                              --delete-data). --ttl is the GC backstop
                                               (default 72h; 'none' pins the preview until deleted).
                     [--sample <n>] [--max-rows <n>] [--sample-over-cap <n>]
                                               --sample copies the newest n rows of each table
