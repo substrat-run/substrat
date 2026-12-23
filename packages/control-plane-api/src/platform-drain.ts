@@ -189,6 +189,8 @@ export interface PlatformRequestOutcome {
    * settled, so no attempt is counted: an attempt is something the provider saw.
    */
   status: 'done' | 'failed' | 'pending' | 'deferred';
+  /** On `deferred`: only this pass's own bound was in the way, so the report says `more`. */
+  more?: true;
   result?: unknown;
   error?: string;
   /**
@@ -255,10 +257,16 @@ export interface PlatformDrainReport {
   };
   /**
    * #3365: the drain stopped at its deadline or its last round with intents it had not reached,
-   * or with new ones arriving. A caller that can come back (`ScopeDrainKickDO`) drains again soon.
-   * Absent otherwise, and always absent from a single-round drain with no deadline.
+   * or with new ones arriving, or a handler deferred one for want of time in this pass alone. A caller
+   * that can come back (`PlatformDrainKickDO`) drains again soon. Absent otherwise.
    */
   more?: true;
+  /**
+   * A logout was settled, or not started for want of time. An issuer holds few in its journal and puts the
+   * next ones there when it is read again, so a caller that listed once asks for another drain. Absent
+   * when each one listed is waiting out an app that is down.
+   */
+  logoutsFollow?: true;
   /**
    * K-69 check mode (`PlatformDrainOptions.holdFrom`): pending intents requested at or after the
    * hold, left to their scope's own wake and counted in `pending`, not run. Absent when none were.
@@ -648,6 +656,10 @@ export async function drainScopePlatformRequests(
     }
     if (outcome.status === 'deferred') {
       report.pending++;
+      if (outcome.more) {
+        report.more = true;
+        if (kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
+      }
       return;
     }
     // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is
@@ -730,7 +742,10 @@ export async function drainScopePlatformRequests(
       if (!event || (e as { status?: unknown } | null)?.status !== 400) throw e;
       return client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, settle);
     });
-    if (status !== 'pending') settledHere.add(id);
+    if (status !== 'pending') {
+      settledHere.add(id);
+      if (kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
+    }
     report[status]++;
   };
   // #4183: the pending read, one bounded page at a time, so no call carries more than a page. A
@@ -814,6 +829,8 @@ export async function drainScopePlatformRequests(
         // #3365: a deadline stops between intents, never inside one; what is left is `more`.
         if (opts?.deadline !== undefined && clock() >= opts.deadline) {
           report.more = true;
+          // They are last, so any that were listed are among what is left.
+          if (pending.at(-1)!.kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
           return report;
         }
         if (request.id !== null) tried.add(request.id);

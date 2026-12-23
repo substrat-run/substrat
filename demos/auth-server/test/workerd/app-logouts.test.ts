@@ -10,6 +10,7 @@ import { createLocalJWKSet, decodeJwt, jwtVerify, type JSONWebKeySet } from 'jos
 import { DELIVER_LOGOUT_WINDOW_MS, PLATFORM_REQUEST_HEADER } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { verifyLogoutToken } from '@substrat-run/oidc-rp';
+import { MAX_PENDING_LOGOUTS_PER_APP } from '../../src/app-logouts.js';
 import { ANN, BO, LOGOUT_URI, ORIGIN, SHAPES, cookieOf, issuer, provisionBo } from './issuer-world.js';
 
 let posted: string[];
@@ -42,7 +43,8 @@ async function world(partitioned: boolean) {
       expect(protectedHeader.typ).toBe('logout+jwt');
       expect(payload.events).toEqual({ 'http://schemas.openid.net/event/backchannel-logout': {} });
       // It outlives the platform's last attempt.
-      expect(payload.exp! - payload.iat!).toBe(DELIVER_LOGOUT_WINDOW_MS / 1000 + 3600);
+      // The seconds between the end and its signing are in there too.
+      expect(payload.exp! - payload.iat!).toBeGreaterThanOrEqual(DELIVER_LOGOUT_WINDOW_MS / 1000 + 3600);
       const app = [desk, shop].find((a) => a.appScope === scopeId)!;
       expect(payload.aud).toBe(app.clientId);
       out.push([names[app.clientId], ...(payload.sid ? [`sid ${String(payload.sid)}`] : []), ...(payload.sub ? [`sub ${payload.sub}`] : [])].join(' '));
@@ -204,6 +206,60 @@ describe.each(SHAPES)('what the apps are told, people in %s', (_where, partition
     expect(await i.told()).toEqual([]);
     await i.ok(scim(false));
     expect(await i.told()).toEqual([`desk sub ${id}`]);
+  });
+
+  // Creates and deactivates 40 people through the real server, in partitions one call each: well over the usual 2 s.
+  it('a SCIM bulk deactivation of more people than there is room for: every app hears of each', async () => {
+    const i = await world(partitioned);
+    const { bulk } = await provisionBo(i, i.admin);
+    const count = MAX_PENDING_LOGOUTS_PER_APP + 8;
+    const made = await bulk(Array.from({ length: count }, (_, n) => ({
+      method: 'POST', path: '/Users', bulkId: `b${n}`,
+      data: { schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: `u${n}`, emails: [{ value: `u${n}@bulk.test`, primary: true }] },
+    })));
+    const ids = made.map((o) => o.location!.split('/').pop()!);
+    expect(new Set(ids).size).toBe(count);
+    await i.inPeople((sql) => {
+      for (const app of [i.desk, i.shop]) sql.exec("INSERT INTO user_client_activity (user_id, client_id, last_token_at) SELECT user_id, ?, 1 FROM scim_user WHERE user_name <> 'bo'", app.clientId);
+    });
+    const patch = (id: string) => ({ method: 'PATCH', path: `/Users/${id}`, data: {
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'replace', value: { active: false } }] } });
+    await bulk(ids.map(patch));
+
+    const all: string[] = [];
+    const rounds: number[] = [];
+    for (;;) {
+      const some = await i.told();
+      if (!some.length) break;
+      all.push(...some);
+      rounds.push(some.length);
+    }
+    expect(all.sort()).toEqual(['desk', 'shop'].flatMap((app) => ids.map((id) => `${app} sub ${id}`)).sort());
+    expect(rounds).toEqual([2 * MAX_PENDING_LOGOUTS_PER_APP, 2 * 8]);
+    const left = await runInDurableObject(i.stub, (_i, state) => ({
+      waiting: state.storage.sql.exec('SELECT * FROM waiting_logout').toArray(),
+      journal: JSON.stringify(state.storage.sql.exec("SELECT * FROM platform_request WHERE kind = 'deliver-logout'").toArray()),
+    }));
+    expect(left.waiting).toEqual([]);
+    expect(ids.filter((id) => left.journal.includes(id))).toEqual([]);
+
+  }, 60_000);
+
+  it('an erased person waits by id alone, and an app that was down for the whole window still hears of them', async () => {
+    const i = await world(partitioned);
+    const bo = await i.signUp(BO);
+    await i.desk.openApp(bo.cookie);
+    await i.ok(i.adminCall(`/users/${bo.id}`, 'DELETE'));
+    await i.stub.listPlatformRequests(i.tenantId, i.scope);
+    const giveUp = await runInDurableObject(i.stub, (_i, state) => {
+      state.storage.sql.exec("UPDATE platform_request SET requested_at = '2020-01-01T00:00:00.000Z' WHERE kind = 'deliver-logout'");
+      return String(state.storage.sql.exec("SELECT id FROM platform_request WHERE kind = 'deliver-logout'").one().id);
+    });
+    await i.stub.settlePlatformRequest(i.tenantId, i.scope, giveUp, { status: 'failed', lastError: 'gave up' });
+    const row = await runInDurableObject(i.stub, (_i, state) => state.storage.sql.exec('SELECT * FROM waiting_logout').one());
+    expect(row).toMatchObject({ user_id: bo.id, clients: JSON.stringify([i.desk.clientId]) });
+    expect(JSON.stringify(row)).not.toContain(BO.email);
+    expect(await i.told()).toEqual([`desk sub ${bo.id}`]);
   });
 
   it('a merge: the account that retires, once it has', async () => {

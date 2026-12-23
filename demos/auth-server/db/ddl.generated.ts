@@ -395,6 +395,21 @@ export const SCHEMA_STATEMENTS: string[] = [
     settled_at TEXT)`,
   // The drain's read (pending, oldest first) and the settled-row prune (oldest settled first).
   `CREATE INDEX IF NOT EXISTS platform_request_status_idx ON platform_request (status, requested_at)`,
+  // Who the platform's apps still have to be told about (`src/app-logouts.ts`), until there is room in
+  // the journal above: one row for a person who was shut out (`session_id` empty) or for one session
+  // that ended, with the clients not told yet as a JSON array. No token: that is signed when a row is
+  // handed over. No foreign key, because it has to outlive an erased person until their apps know.
+  // Deleted with its last client, or once every app session from before `ended_at` has run out.
+  `CREATE TABLE IF NOT EXISTS waiting_logout (
+    user_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    ended_at INTEGER NOT NULL,
+    others_stay INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL,
+    clients TEXT NOT NULL,
+    PRIMARY KEY (user_id, session_id)) WITHOUT ROWID`,
+  // Oldest first, and the sweep of what has run out.
+  `CREATE INDEX IF NOT EXISTS waiting_logout_ended_at_idx ON waiting_logout (ended_at)`,
   // What has expired, found by its expiry (K-71, `src/expiry-prune.ts`): the prune walks
   // each of these in bounded batches oldest first, and reads one `min` from each to arm its
   // alarm. The verification one also turns Better Auth's own delete-every-expired-row, which

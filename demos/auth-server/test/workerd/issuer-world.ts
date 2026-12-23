@@ -92,8 +92,9 @@ export async function issuer(partitioned: boolean) {
     await stub.setInstanceConfig([{ key: CLIENT_REDIRECTS_CONFIG_PREFIX + appScope, value: JSON.stringify({ clientId, hostnames: [hostname] }) }]);
     return { clientId, appScope, ...application(clientId, redirect) };
   };
-  /** The logouts waiting for the platform, oldest first, taken as its drain would by settling them. */
+  /** The logouts the platform's drain is handed, oldest first, taken as it would: read, then settled. */
   const takeLogouts = async () => {
+    await stub.listPlatformRequests(tenantId, scope);
     const rows = await runInDurableObject(stub, (_i, state) =>
       state.storage.sql.exec("SELECT id, payload FROM platform_request WHERE kind = ? AND status = 'pending' ORDER BY rowid", DELIVER_LOGOUT_KIND).toArray());
     for (const r of rows) await stub.settlePlatformRequest(tenantId, scope, String(r.id), { status: 'done' });
@@ -114,10 +115,12 @@ export async function issuer(partitioned: boolean) {
 }
 
 export type World = Awaited<ReturnType<typeof issuer>>;
+/** One Bulk request, every operation of which has to succeed. */
+export type ScimBulk = (operations: unknown[]) => Promise<{ location?: string }[]>;
 export type ScimSet = (active: boolean, query?: string) => Promise<Response>;
 
 /** Bo, provisioned over SCIM (it changes only whom it made), with a password to sign in with. */
-export async function provisionBo(i: World, admin: string): Promise<{ id: string; scim: ScimSet }> {
+export async function provisionBo(i: World, admin: string): Promise<{ id: string; scim: ScimSet; bulk: ScimBulk }> {
   const at = (path: string, headers: Record<string, string>, method: string, body: unknown) =>
     i.stub.fetch(new Request(`${ORIGIN}${path}`, { method, headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }));
   const registered = await at('/__admin/clients', { cookie: admin }, 'POST', { application_type: 'machine', client_name: 'Portal', client_credentials_scopes: ['users:provision'] });
@@ -133,7 +136,14 @@ export async function provisionBo(i: World, admin: string): Promise<{ id: string
   const scim: ScimSet = (active, query = '') => at(`/scim/v2/Users/${id}${query}`, bearer, 'PATCH', {
     schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'replace', value: { active } }],
   });
-  return { id, scim };
+  const bulk: ScimBulk = async (Operations) => {
+    const res = await at('/scim/v2/Bulk', bearer, 'POST', { schemas: ['urn:ietf:params:scim:api:messages:2.0:BulkRequest'], Operations });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const answers = ((await res.json()) as { Operations: { status: string; location?: string }[] }).Operations;
+    expect(answers.filter((o) => !o.status.startsWith('2'))).toEqual([]);
+    return answers;
+  };
+  return { id, scim, bulk };
 }
 
 export const SHAPES = [['its own object', false], ['partitions', true]] as const;
