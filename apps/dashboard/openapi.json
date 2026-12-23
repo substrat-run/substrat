@@ -3103,6 +3103,9 @@
                     "peopleFrom": {
                       "type": "string",
                       "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+                    },
+                    "peopleChoice": {
+                      "type": "string"
                     }
                   },
                   "required": [

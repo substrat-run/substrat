@@ -188,6 +188,7 @@ How the platform works **today** — present tense. A document here may not open
 | [oidc-only-demos.md](architecture/oidc-only-demos.md) | `built` | Remove the credential store from the apps. |
 | [orchestration.md](architecture/orchestration.md) | `built` | Portal-driven app deploy. Superseded in part by D-37/K-33. |
 | [orphan-attachment-sweep.md](architecture/orphan-attachment-sweep.md) | `built` | How the platform collects attachment bytes no row names, and the runbook for turning it on. |
+| [people-master-binding.md](architecture/people-master-binding.md) | `building` | How an install of an app that takes its people from another is bound to one install of it, and the runbook for refusing unbound calls in production. |
 | [permission-registry-enforcement.md](architecture/permission-registry-enforcement.md) | `built` | The permission registry, derived from TypeScript. Logged as D-47. |
 | [platform-intents.md](architecture/platform-intents.md) | `built` | How a sandbox-clean app requests a privileged platform action. |
 | [platform-neutral-surface.md](architecture/platform-neutral-surface.md) | `built` | What Substrat exposes, minus Cloudflare. |
