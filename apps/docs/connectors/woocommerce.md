@@ -193,8 +193,9 @@ One product or order that cannot land never holds up the ones after it, or the o
   `validation_failed`.
 - **A removal your app refuses** does not hold back the removals after it. It is kept on the same
   list with its error, and reported to your app again at every hourly check until your app takes it;
-  the pass that met it is reported as failed. At most 50 are listed for products and 50 for orders,
-  and the rest are still reported again.
+  the pass that met it is reported as failed. A new one joins the list only while
+  it holds fewer than 50 products, or 50 orders, so that records that cannot land still have room; the
+  rest are still reported again.
 
 A skipped record is kept with its error, tried again by id once an hour, and leaves the list the
 moment it lands — then, or when it is next saved at the store. The connection's activity says
