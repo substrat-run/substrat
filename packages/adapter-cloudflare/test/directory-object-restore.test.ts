@@ -5,7 +5,7 @@ import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import type { ExportReader } from '../src/directory-object-restore.js';
 import { tenantDirectoryStub, type TenantDirectoryDO } from '../src/directory-objects.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
-import { insertOf, NOW } from './directory-split-fixture.js';
+import { insertOf, NOW, seed } from './directory-split-fixture.js';
 
 /**
  * D-78: one tenant's directory object restored from its own export into a fresh object under a new
@@ -191,5 +191,37 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
     expect(await directory.restoreDirectoryObject(tenantId, { key, force: true }, 'staff')).toMatchObject({ key, rows: { tenants: 1 } });
     // Above the last write the directory applied, so the object's next one is not taken for an old one.
     expect(await runInDurableObject(source, (_i, state) => state.storage.sql.exec('SELECT seq FROM directory_mirror_owed_seq').toArray())).toEqual([{ seq: 40 }]);
+  });
+
+  // A tenant created after the backfill's run finished is carried by the dual-write alone, so the run never
+  // recorded it: its restore must still have the backfill send what the directory wrote after the export.
+  it('the backfill sends again what the directory wrote after the export, also for a tenant its finished run never reached', async () => {
+    const directory = env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(`restore-refill-${ulid()}`)) as unknown as DurableObjectStub<ControlPlaneDO>;
+    const inDirectory = <T>(fn: (sql: SqlStorage) => T) => runInDurableObject(directory, (_i, state) => fn(state.storage.sql));
+    await inDirectory((sql) => void seed(sql));
+    await directory.settleDirectoryBackfill();
+    expect(await directory.directoryBackfillStatus()).toMatchObject({ phase: 'done', filled: 3 });
+
+    const tenantId = ulid();
+    await inDirectory((sql) => insertOf(sql, 'tenants', { tenant_id: tenantId, slug: `r-${tenantId.toLowerCase()}`, name: 'R', status: 'active', created_at: NOW }));
+    await directory.settleDirectoryMirror();
+    const object = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    const bucket = memoryBucket();
+    const key = await exported(object, tenantId, bucket);
+    // Written after the export: the dual-write carries them to the object, and the restore takes them back.
+    const orgs = [ulid(), ulid()].sort();
+    await inDirectory((sql) => {
+      for (const org of orgs) sql.exec(`INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'O', ?)`, org, tenantId, `o-${org.toLowerCase()}`, NOW);
+    });
+    await directory.settleDirectoryMirror();
+    const orgsInObject = () => runInDurableObject(object, (_i, state) => state.storage.sql.exec('SELECT org_id FROM orgs ORDER BY org_id').toArray().map((r) => r.org_id));
+    expect(await orgsInObject()).toEqual(orgs);
+
+    await reading(object, bucket);
+    expect(await directory.restoreDirectoryObject(tenantId, { key, force: true }, 'staff')).toMatchObject({ key, rows: { tenants: 1 } });
+    expect(await orgsInObject()).toEqual([]);
+    await directory.settleDirectoryBackfill();
+    expect(await orgsInObject()).toEqual(orgs);
+    expect(await directory.directoryBackfillStatus()).toMatchObject({ phase: 'done', filled: 4, failing: 0 });
   });
 });
