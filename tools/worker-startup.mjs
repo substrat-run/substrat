@@ -14,11 +14,12 @@
  * So this reads the heap a bundle's module scope leaves allocated, which is steady across runs
  * and machines (35.6 MB locally, 35.7 MB in CI), and refuses one over its budget.
  *
- * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config;
- * `substrat push` builds a vertical the same way, and the ids `tools/wrangler-config.mjs` fills in
- * do not change the code). It is imported in a fresh Node process, each `cloudflare:*` import
- * answered by a stub (`packages/cli/src/startup-heap.ts`, which a platform build measures a pushed
- * app with too).
+ * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config; the
+ * ids `tools/wrangler-config.mjs` fills in do not change the code). These workers deploy unminified,
+ * so they are measured unminified; `substrat push` minifies a vertical's bundle (#4929), so a number
+ * here is not comparable with the one a push reports. It is imported in a fresh Node process, each
+ * `cloudflare:*` import answered by a stub (`packages/cli/src/startup-heap.ts`, which a platform
+ * build measures a pushed app with too).
  *
  * Measured, module-scope heap (and `wrangler check startup`, workerd, local, busy CPU):
  *   dashboard  0.261 (deployed) 83 MB, 0.262 (refused) 84 MB (300-390 ms) -> zod 4.6, one zod: 36 MB (135-160 ms)

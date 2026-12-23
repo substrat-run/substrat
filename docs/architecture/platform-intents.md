@@ -167,7 +167,10 @@ CREATE INDEX _substrat_platform_requests_pending
 ```
 
 The partial index (#4282) is what every read of the pending rows takes: the drain's page, the caps,
-the scope's alarm. Settled rows stay in the table and are not in the index.
+the scope's alarm. Settled rows stay in the table and are not in the index. Nothing in a kernel
+scope deletes them, whatever their kind, the `sweep-runs` reports of its own scheduled work included
+(#4282 was filed assuming that settled rows are pruned). An app that keeps a journal of its own
+prunes it by its own rule (§3e).
 
 It is **spine** — written only by the kernel (module code may never write `_substrat_*`), read
 and settled only by the platform drain.

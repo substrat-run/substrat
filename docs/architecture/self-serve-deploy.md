@@ -394,9 +394,10 @@ judged as a new request.
 The control plane names the host in the target only while the running version declares the field and the
 address in the credential that call carries is the one a person typed in on the dashboard or the
 platform's own form (`vc:host` in the connection's state). It does so only where
-`CONNECTION_TYPED_HOSTS=on`, which no environment sets: a router older than the field refuses a call that
-carries it, and a release deploys the control plane before the router. So turn it on once the router and
-the egress worker that take the field are live, and back off before either is rolled back past it.
+`CONNECTION_TYPED_HOSTS=on`, which production's configuration sets and TEST's does not. A router older than
+the field refuses a call that carries it, and a release deploys the control plane before the router. So
+it is turned on only once the router and the egress worker that take the field are live, and off again before
+either is rolled back past it.
 
 **Legacy is unenforced, never broken — and never invisible.** A version pushed by a
 pre-#303 CLI has no `outbound` field, resolves `hosts: null`, and passes through

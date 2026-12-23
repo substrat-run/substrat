@@ -145,12 +145,8 @@ Some customers run the server themselves, such as their own file storage, so you
 ```
 
 A call for that connection may then reach that one host, beside the hosts your version declares. No other
-connection and no other request your app makes gets it.
-
-::: warning Not switched on yet
-On the hosted platform the address is checked and saved, but no call reaches it yet. A local run with
-`devConnectorPlatform` does reach it.
-:::
+connection and no other request your app makes gets it. A local run with `devConnectorPlatform` does
+the same.
 
 - **One field, required and not secret.** A push refuses anything else.
 - **The address is `https://`, on port 443, with a public name.** An IP address, a private name and the
@@ -174,10 +170,6 @@ sees this credential. One connector can have both kinds of field.
 no credential at all: its hooks are typed without `ctx.secret`, and a push refuses a secret field
 without `injectAs`. If your hooks read a field that is not secret, such as a region, use the ordinary
 form, where `ctx.secret` still carries it.
-
-Adding a value to a request is on in the platform's test environment and not in production yet. Until
-it is, a request that needs an injected field has no way to authenticate there. Declare no `injectAs` in
-an app you run in production for now.
 
 `ctx.fetch` holds you to it. A request that carries a secret's value, in a header (a `Basic` pair
 included), the URL or the body, to a host, method or path its field does not name, is refused before
