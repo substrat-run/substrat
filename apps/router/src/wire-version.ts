@@ -84,13 +84,31 @@ export async function routerCall(input: {
     console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'call', aud, v: 2, reason }));
     throw new WireVersionRefused(reason);
   };
-  const withheld = wireLegacyWithheldFor(input.withhold, claims.vertical).withhold;
+  const withheld = legacyWithheldFor(input.withhold, claims.vertical);
   const unsigned = withheld ? () => withoutLegacyCredential(input.unsigned()) : input.unsigned;
   if (!signer) return withheld ? refuse('unsigned') : unsigned();
   const result = await signer(unsigned(), { ...claims, ...(await wireCallerLinesOf(identity)) });
   console.log(JSON.stringify({ router: 'wire-sign', kind: 'call', aud, v: 2, outcome: result.outcome, ...(result.outcome === 'failed' ? { reason: result.reason } : {}) }));
   if (result.outcome === 'failed') return refuse(result.reason);
   return result.request;
+}
+
+/** The last refusal of `WIRE_LEGACY_WITHHOLD` this isolate warned about. */
+let warnedWithholdRefusal: string | undefined;
+
+/**
+ * K-58 step 7: whether the router withholds the shared values from `vertical` (its registry slug), as
+ * contracts' `wireLegacyWithheldFor` reads the router's `WIRE_LEGACY_WITHHOLD`. A value it refuses
+ * withholds nothing, as before, and is no longer silent: the isolate warns once per reason, naming the
+ * reason and never the value, since a typo here leaves every app on the shared values.
+ */
+export function legacyWithheldFor(setting: unknown, vertical: string | null | undefined, warn: (line: string) => void = (line) => console.warn(line)): boolean {
+  const read = wireLegacyWithheldFor(setting, vertical);
+  if (read.refused !== undefined && read.refused !== warnedWithholdRefusal) {
+    warnedWithholdRefusal = read.refused;
+    warn(JSON.stringify({ router: 'wire-legacy-withhold-refused', reason: read.refused }));
+  }
+  return read.withhold;
 }
 
 /** The call without the shared platform credential: what goes to an app the router withholds it from. */

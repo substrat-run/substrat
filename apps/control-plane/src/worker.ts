@@ -29,7 +29,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
@@ -98,6 +98,7 @@ import {
   mailInRelayRequest,
   errorCodeOf,
   type ErrorCode,
+  wireLegacyWithheldFor,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
@@ -2084,6 +2085,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_CREDENTIAL_WITHDRAW?: string;
   /**
+   * K-58 step 7, the signer's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
+   * contracts' `wireLegacyWithheldFor`. Every call this control plane makes to a script of an app it names
+   * goes on the envelope alone, without the shared platform credential, but only to a script whose record
+   * holds a platform value of its own (`ownValuesHolderAt`); one it cannot sign is refused and not sent.
+   */
+  WIRE_LEGACY_WITHHOLD?: string;
+  /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
    * less, so this is a floor: TEST sets `1` and traces everything, production sets nothing and
@@ -3236,7 +3244,26 @@ function resolveVerticalFor(
  */
 function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string, on: ClientScope | null): VerticalClient {
   const fetcher = dispatch.get(ref);
-  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher), on);
+  // K-58 step 7: to a script of an app `WIRE_LEGACY_WITHHOLD` names, and only one whose record holds a
+  // platform value of its own, a call goes on the envelope alone, without the shared platform credential.
+  const withhold = legacyWithholdOf(env.WIRE_LEGACY_WITHHOLD);
+  const fetch = platformSignedFetch(
+    {
+      sign: env.WIRE_SIGN,
+      key: env.WIRE_PLATFORM_KEY,
+      ...(withhold
+        ? {
+            withhold: async () => {
+              const holder = await ownValuesHolderAt(deploymentValuesFor(env), ref);
+              return holder !== undefined && wireLegacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, holder.vertical).withhold;
+            },
+          }
+        : {}),
+    },
+    ref,
+    fetcher.fetch.bind(fetcher),
+    on,
+  );
   return new VerticalClient({ fetch, platformSecret: secret });
 }
 

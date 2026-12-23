@@ -1,4 +1,4 @@
-import { PLATFORM_SECRET_HEADER, RELAY_CALLER_HEADER, relayCaller, scopeId, type RelayCaller, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_SECRET_HEADER, RELAY_CALLER_HEADER, relayCaller, scopeId, wireRolloutOf, type RelayCaller, type ScopeId, type TenantId, type WireRollout } from '@substrat-run/contracts';
 import { assertPlatformCall, deploymentCredentialDigest, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { refuse } from './problem.js';
 
@@ -136,6 +136,39 @@ function heldDigests(values: DeploymentValues, nowMs: number, missed = false): P
     held = { readAt: nowMs, digests };
   }
   return held.digests;
+}
+
+/** The last refusal of `WIRE_LEGACY_WITHHOLD` this isolate warned about. */
+let warnedWithholdRefusal: string | undefined;
+
+/**
+ * K-58 step 7: the control plane's `WIRE_LEGACY_WITHHOLD`, read as contracts' `wireRolloutOf` reads it,
+ * or null when it withholds from nothing (unset, `off`, or refused). A refused value withholds nothing,
+ * as before, and the isolate warns once per reason, naming the reason and never the value: a typo here
+ * leaves every app on the shared value. A caller then names the app by its registry slug
+ * (`ownValuesHolderAt`'s `vertical`), never by a script name.
+ */
+export function legacyWithholdOf(value: unknown, warn: (line: string) => void = (line) => console.warn(line)): Exclude<WireRollout, { kind: 'off' }> | null {
+  const setting = wireRolloutOf(value);
+  if ('refused' in setting) {
+    if (setting.refused !== warnedWithholdRefusal) {
+      warnedWithholdRefusal = setting.refused;
+      warn(JSON.stringify({ substrat: 'wire-legacy-withhold-refused', reason: setting.refused }));
+    }
+    return null;
+  }
+  return setting.kind === 'off' ? null : setting;
+}
+
+/**
+ * K-58 step 7: the script `deploymentRef` names, when the held set says it holds a platform value of its
+ * own, from the same per-isolate read the relay's check makes. `undefined` for any other script, and for
+ * one a set cut at its page cap did not reach: a caller that withholds the shared credential only from a
+ * script found here never withholds it from one that still verifies the shared one.
+ */
+export async function ownValuesHolderAt(values: DeploymentValues, deploymentRef: string, nowMs: number = Date.now()): Promise<DeploymentScript | undefined> {
+  for (const script of (await heldDigests(values, nowMs)).values()) if (script.deploymentRef === deploymentRef) return script;
+  return undefined;
 }
 
 /**
