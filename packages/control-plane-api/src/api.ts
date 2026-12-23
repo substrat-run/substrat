@@ -26,6 +26,7 @@ import {
   markupRowInput,
   type MarkupRow,
   permissionKey,
+  entityGrantRevoke,
   parseHostname,
   withLabel,
   RESERVED_LABEL_SEPARATOR,
@@ -2695,6 +2696,13 @@ const tenantRoleAssignmentBody = z
     roleKey: roleKeySchema,
   })
   .strict();
+
+/**
+ * A per-entity grant to take back (#4586): the person, the key and the entity. The node comes
+ * from the PATH, after the K-3 cross-check, for the reason `tenantRoleAssignmentBody` spells
+ * out; strict, so a body that tried to name a node, or anything else, is refused, not stripped.
+ */
+const entityGrantRevokeBody = entityGrantRevoke.pick({ principalId: true, permission: true, entity: true }).strict();
 
 /**
  * The schedule kill switch's body (#1666) — the module and the reason. The node comes
@@ -20911,6 +20919,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       node: { tenantId, scopeId: null },
     });
     return c.body(null, 204);
+  });
+
+  // -- per-entity grants: the revoke (#4586) ----------------------------------
+  //
+  // Staff take back one permission one person holds on one record — the share an app made with
+  // `ctx.grant` (or staff made with `grant`), during an incident or a support case, without the
+  // app offering an operation for it. A K-21 tombstone: the row stays as evidence, a later grant
+  // revives it, and a declared shape's top-up does not hand the key back. Idempotent: a repeat,
+  // or a grant never made, answers `changed: false`. Audited intent-then-outcome as
+  // `revokeEntityGrant`. Only the revoke: a grant door is a separate decision (#4586).
+  // On the shared control plane an app's scope is revoked in the app's own deployment (the host's
+  // `entityGrantDelegation`); an app it cannot reach, or one pushed before that route, answers 503
+  // `unavailable` with nothing revoked.
+  //
+  // **Staff and the platform service token ONLY**, as the schedule switch below: builders are
+  // refused by BUILDER_ROUTES (default-deny), and a tenant-scoped credential (#977), which
+  // would pass this path's `/tenants/<pin>` confinement, is refused by `confinedTenant`.
+  // The node comes from the PATH, and the scope is checked to be the tenant's before
+  // anything is reached (K-3): the scope's tuple store has no tenant cross-check below.
+  app.delete('/tenants/:tenantId/scopes/:scopeId/entity-grants', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) {
+      return refuse(c, 'forbidden', 'forbidden: taking back a per-entity grant is staff-only');
+    }
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const body = entityGrantRevokeBody.parse(await c.req.json());
+    const actor = c.get('actor');
+    if (!(await c.var.admin.getScopeRecord(actor, tenantId, scopeId))) {
+      return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    }
+    return c.json(await c.var.admin.revokeEntityGrant(actor, { ...body, node: { tenantId, scopeId } }));
   });
 
   // -- the schedule kill switch (#1666) --------------------------------------

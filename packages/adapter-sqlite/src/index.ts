@@ -65,6 +65,7 @@ import {
   isSubstratError,
   connection,
   capabilityGrant,
+  entityGrantRevoke,
   connectionGrant,
   connectionRevoke,
   connectionGrantRecord,
@@ -12486,6 +12487,28 @@ export class SqliteScopeHost implements ScopeHost {
           },
           logError: (message, fields) => console.error(message, fields),
         });
+      },
+      revokeEntityGrant: async (actor, raw) => {
+        // #4586: `ctx.revoke`'s tombstone (K-21), made by the platform. Parsed and the object
+        // built before anything is reached, so a kernel namespace as the entity type (`scope`,
+        // `tenant`) is refused rather than aimed at a scope-wide grant.
+        const revoke = entityGrantRevoke.parse(raw);
+        const { tenantId, scopeId } = revoke.node;
+        const object = entityObjectRef(revoke.entity, 'revokeEntityGrant');
+        this.assertScope(tenantId, scopeId); // K-3: another tenant's scope reads as absent
+        // One unit on the scope actor (#1678), as `unassignRole` at a scope node.
+        const changes = await auditedScopePermissionWrite({
+          action: 'revokeEntityGrant', request: { ...revoke },
+          record: (after) => this.recordAdmin(actor, 'revokeEntityGrant', { tenantId, scopeId }, revoke, after),
+          write: () => onNode(revoke.node, () => {
+            const rt = this.runtime(tenantId, scopeId);
+            const r = delegatedRevokeSql(revoke.principalId, revoke.permission, object, new Date().toISOString());
+            return rt.db.prepare(r.sql).run(...r.params).changes;
+          }),
+          outcome: (n) => ({ phase: n === 0 ? 'refused' : 'applied', details: { changed: n !== 0 } }),
+          logError: (message, fields) => console.error(message, fields),
+        });
+        return { changed: changes !== 0 };
       },
       reconcileEntityGrantShapes: async (actor, node, shapes, opts) => {
         const limit = shapeTopUpBatch(opts?.batch);

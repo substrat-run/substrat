@@ -22,6 +22,7 @@ export type {
   PeerSwitchDelegation,
   ImportCursorDelegation,
   CapabilityDelegation,
+  EntityGrantDelegation,
   SystemSwitchDelegation,
   LifecycleDelegation,
   LifecycleDeliveryReport,

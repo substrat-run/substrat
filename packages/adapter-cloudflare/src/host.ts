@@ -102,6 +102,9 @@ import {
   principalBecomeCapabilityInput,
   principalBindLinkInput,
   capabilityGrant,
+  entityGrantRevoke,
+  entityGrantRevokeRequest,
+  type EntityGrantRevokeRequest,
   principalId,
   connectionGrant,
   connectionRevoke,
@@ -3406,6 +3409,23 @@ export interface CapabilityDelegation {
 }
 
 /**
+ * Staff's revoke of one per-entity grant, reaching the deployment that serves a scope (#4586). The
+ * capability revoke's reach for another verb: a hosted scope's tuples live in its app's dispatch
+ * deployment, and the shared control plane's own `SCOPE` namespace is the module-less placeholder,
+ * where a tombstone would take nothing while the person kept the access. It crosses
+ * `/internal/entity-grants/revoke`; the admin rows stay on this side. Throws a `status` 501 error
+ * when the deployment predates the route (nothing was revoked), which the host answers
+ * `unavailable`. Set only on the shared control plane's host.
+ */
+export interface EntityGrantDelegation {
+  revoke(args: Omit<EntityGrantRevokeRequest, 'tenantId' | 'scopeId'> & {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    served: { vertical: string; verticalVersionId: string | null; servingRef: string | null };
+  }): Promise<{ changed: boolean }>;
+}
+
+/**
  * The Tier-2 drain's reach into the deployment actually serving a scope (#1334).
  *
  * The same problem `ConnectorDelegation` solves, for the other direction: on the shared
@@ -3697,6 +3717,12 @@ export interface CloudflareScopeHostOptions {
    * in the placeholder namespace, where the link it names does not exist.
    */
   capabilityDelegation?: CapabilityDelegation;
+  /**
+   * #4586: route staff's revoke of a per-entity grant (`HostAdmin.revokeEntityGrant`) to the
+   * deployment serving the scope. Set only on the shared control plane's host. Unset, a scope
+   * served elsewhere is refused `unavailable`, never tombstoned in the placeholder namespace.
+   */
+  entityGrantDelegation?: EntityGrantDelegation;
   /**
    * #1334: route the Tier-2 drain's read and stamp to the deployment actually serving
    * the scope. Set only on the shared control plane's host, exactly like
@@ -4338,6 +4364,7 @@ export class CloudflareScopeHost implements ScopeHost {
   /** #1705 PR 3: the replay lever's reach into the deployment serving a consumer scope. */
   private readonly importCursorDelegation?: ImportCursorDelegation;
   private readonly capabilityDelegation?: CapabilityDelegation;
+  private readonly entityGrantDelegation?: EntityGrantDelegation;
   /**
    * #1819: the last read of the rewind hold, and when it was taken (before the read went out).
    * Per instance, so per pass: the host is built per request, and never outlives one.
@@ -4425,6 +4452,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.peerSwitchDelegation = options.peerSwitchDelegation;
     this.importCursorDelegation = options.importCursorDelegation;
     this.capabilityDelegation = options.capabilityDelegation;
+    this.entityGrantDelegation = options.entityGrantDelegation;
     this.admin = this.buildAdmin();
   }
 
@@ -5378,6 +5406,20 @@ export class CloudflareScopeHost implements ScopeHost {
    * for the control plane's admin log; null when the scope holds no such capability. No
    * lifecycle gate: a revoke only narrows, so a held scope still takes one. Idempotent.
    */
+  /**
+   * The far end of staff's revoke of a per-entity grant (#4586), in the deployment that serves the
+   * scope: `ctx.revoke`'s tombstone in this deployment's ScopeDO, named for the platform actor. The
+   * control plane made the K-3 check and writes the admin rows. Whether a live grant was taken.
+   */
+  async revokeEntityGrantLocal(raw: EntityGrantRevokeRequest): Promise<{ changed: boolean }> {
+    const r = entityGrantRevokeRequest.parse(raw);
+    const changed = await this.scopeStub(r.scopeId).revokeTuple(
+      `principal:${r.principalId}`, `granted:${r.permission}`, entityObjectRef(r.entity, 'revokeEntityGrant'),
+      new Date().toISOString(), { ...this.roleWriter('revokeEntityGrant', r.actor), tenantId: r.tenantId },
+    );
+    return { changed };
+  }
+
   async revokeCapabilityLocal(
     scopeId: ScopeId,
     capabilityId: CapabilityId,
@@ -8790,7 +8832,8 @@ export class CloudflareScopeHost implements ScopeHost {
         this.peerSwitchDelegation ||
         this.eventDrainDelegation ||
         this.importCursorDelegation ||
-        this.capabilityDelegation,
+        this.capabilityDelegation ||
+        this.entityGrantDelegation,
     );
   }
 
@@ -10513,6 +10556,58 @@ export class CloudflareScopeHost implements ScopeHost {
           logError: (message, fields) => console.error(message, fields),
         });
         if (refusal) throw substratError('forbidden', refusal);
+      },
+      revokeEntityGrant: async (actor, raw) => {
+        // #4586: `ctx.revoke`'s tombstone (K-21), made by the platform. Parsed and the object built
+        // before anything is reached, so a kernel namespace as the entity type (`scope`, `tenant`)
+        // is refused rather than aimed at a scope-wide grant. Where it lands is settled before the
+        // audit opens, as the capability revoke's is: another tenant's scope is `not_found` and a
+        // reaped one `conflict` (K-3), with nothing written.
+        const revoke = entityGrantRevoke.parse(raw);
+        const { tenantId, scopeId } = revoke.node;
+        const object = entityObjectRef(revoke.entity, 'revokeEntityGrant');
+        const rec = await this.scopeRecordForRead(tenantId, scopeId);
+        const delegation = this.entityGrantDelegation;
+        let write: () => Promise<boolean>;
+        if (rec.vertical !== null && delegation) {
+          // On the shared control plane an app's scope is a placeholder here: the tuple is in the
+          // app's deployment, so the revoke goes there, between this side's intent and outcome.
+          const served = { vertical: rec.vertical, verticalVersionId: rec.vertical_version_id, servingRef: rec.serving_ref };
+          write = async () =>
+            (await delegation.revoke({ tenantId, scopeId, served, principalId: revoke.principalId, permission: revoke.permission, entity: revoke.entity, actor })).changed;
+        } else {
+          if (this.servesScopesElsewhereNow && rec.vertical !== null) {
+            // Never tombstoned in the placeholder, which would answer `changed: false` while the
+            // person kept the access.
+            throw substratError(
+              'unavailable',
+              `revokeEntityGrant cannot reach scope ${scopeId}: it is served by the '${rec.vertical}' deployment, ` +
+                'and this host has no reach into it. Nothing was revoked.',
+            );
+          }
+          write = () => this.scopeStub(scopeId).revokeTupleAndAuditIntent(
+            `principal:${revoke.principalId}`, `granted:${revoke.permission}`, object, new Date().toISOString(),
+            { ...this.roleWriter('revokeEntityGrant', actor), tenantId },
+          );
+        }
+        try {
+          const changed = await auditedScopePermissionWrite({
+            action: 'revokeEntityGrant', request: { ...revoke },
+            record: (after) => this.recordAdmin(actor, 'revokeEntityGrant', { tenantId, scopeId, vertical: rec.vertical }, revoke, after),
+            write,
+            outcome: (changed) => ({ phase: changed ? 'applied' : 'refused', details: { changed } }),
+            logError: (message, fields) => console.error(message, fields),
+          });
+          return { changed };
+        } catch (error) {
+          // A deployment built before the route proves nothing changed (501): audited `refused`
+          // above, and answered `unavailable`, since the app needs a new push. Any other failure may
+          // have landed, so its intent stays open for the settle to close `unknown`.
+          if ((error as { status?: unknown } | null)?.status === 501) {
+            throw substratError('unavailable', error instanceof Error ? error.message : String(error));
+          }
+          throw error;
+        }
       },
       reconcileEntityGrantShapes: async (actor, node, shapes, opts) => {
         // #2184: the bound types are the reconcile route's answer to the platform, not part of this

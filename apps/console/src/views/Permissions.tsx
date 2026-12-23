@@ -34,12 +34,12 @@ import { usePagedList } from '../lib/use-paged-list';
 
 /**
  * The writes that change permission state at runtime: the three that create it, and a role given to a
- * person or taken back (#4576, the team page's Roles card).
+ * person or taken back (#4576, the team page's Roles card), and one per-entity grant staff took back (#4586).
  */
-const REVIEWABLE = ['defineRole', 'grant', 'grantToOrg', 'assignRole', 'unassignRole'] as const;
+const REVIEWABLE = ['defineRole', 'grant', 'grantToOrg', 'assignRole', 'unassignRole', 'revokeEntityGrant'] as const;
 
 /** What a review card calls its write. */
-const REVIEW_TITLES: Readonly<Record<string, string>> = { defineRole: 'Role redefined', assignRole: 'Role given', unassignRole: 'Role taken back' };
+const REVIEW_TITLES: Readonly<Record<string, string>> = { defineRole: 'Role redefined', assignRole: 'Role given', unassignRole: 'Role taken back', revokeEntityGrant: 'Entity grant taken back' };
 export const reviewTitle = (action: string): string => REVIEW_TITLES[action] ?? 'Capability grant';
 
 /** The review queue's page — kept at the pre-pagination read size. */
