@@ -1,5 +1,22 @@
 # @substrat-run/control-plane
 
+## 0.22.20
+
+### Patch Changes
+
+- c5b7951: Logouts an issuer has waiting are drained until none are left, not a few at each scheduled pass.
+- d559afb: Planima: read a numeric field sent as a decimal string. Such a value no longer refuses the whole scope's sync; any other string is still refused, naming the field.
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+- c5cb46d: Deleting a team in the dashboard now deletes its tenant on the platform too, and is retried until it has. `POST /tenants/:tenantId/delete` is new; a deleted tenant's credentials can no longer publish, and it is not charged for later months.
+- Updated dependencies [c5b7951]
+- Updated dependencies [9c5d997]
+- Updated dependencies [c5cb46d]
+  - @substrat-run/control-plane-api@0.282.0
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/kernel@0.282.0
+  - @substrat-run/adapter-cloudflare@0.282.0
+  - @substrat-run/vertical-host@0.282.0
+
 ## 0.22.19
 
 ### Patch Changes

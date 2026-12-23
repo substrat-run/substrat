@@ -1,5 +1,14 @@
 # @substrat-run/dashboard-web
 
+## 0.23.44
+
+### Patch Changes
+
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+- c5cb46d: Deleting a team in the dashboard now deletes its tenant on the platform too, and is retried until it has. `POST /tenants/:tenantId/delete` is new; a deleted tenant's credentials can no longer publish, and it is not charged for later months.
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+
 ## 0.23.43
 
 ### Patch Changes

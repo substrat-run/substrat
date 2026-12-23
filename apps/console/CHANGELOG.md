@@ -1,5 +1,17 @@
 # @substrat-run/console
 
+## 0.16.9
+
+### Patch Changes
+
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+- Updated dependencies [c5b7951]
+- Updated dependencies [9c5d997]
+- Updated dependencies [c5cb46d]
+  - @substrat-run/control-plane-api@0.282.0
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/kernel@0.282.0
+
 ## 0.16.8
 
 ### Patch Changes

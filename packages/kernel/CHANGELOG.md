@@ -1,5 +1,16 @@
 # @substrat-run/kernel
 
+## 0.282.0
+
+### Minor Changes
+
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+
+### Patch Changes
+
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+
 ## 0.281.0
 
 ### Patch Changes

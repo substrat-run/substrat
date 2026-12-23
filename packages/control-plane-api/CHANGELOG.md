@@ -1,5 +1,20 @@
 # @substrat-run/control-plane-api
 
+## 0.282.0
+
+### Minor Changes
+
+- 9c5d997: A promote review asks for exactly what the promote refuses, and names each Durable Object class added or removed.
+- c5cb46d: Deleting a team in the dashboard now deletes its tenant on the platform too, and is retried until it has. `POST /tenants/:tenantId/delete` is new; a deleted tenant's credentials can no longer publish, and it is not charged for later months.
+
+### Patch Changes
+
+- c5b7951: Logouts an issuer has waiting are drained until none are left, not a few at each scheduled pass.
+- Updated dependencies [9c5d997]
+  - @substrat-run/contracts@0.274.0
+  - @substrat-run/kernel@0.282.0
+  - @substrat-run/control-plane-client@0.22.0
+
 ## 0.281.0
 
 ### Minor Changes
