@@ -17,12 +17,15 @@
  * **What it records.** Only a call the target answered: a refusal has no result to replay, and the
  * router refuses a call a recording does not hold anyway. Never a call made for a person
  * (`onBehalf`): the router never answers one from a recording, so recording it would only carry a
- * person's data. A second answer to the same call (operation and input, as canonical JSON) replaces
+ * person's data. Nor a person question (D-96, `asks: 'person'`): it carries no token, but its answer
+ * is what that person may read. A second answer to the same call (operation and input, as canonical JSON) replaces
  * the first, so the file holds what each call answered last. Within the contract's caps (calls and
  * bytes), a call that would not fit is not recorded, and that is said once per edge.
  *
- * A file already there, unscrubbed, is added to, so several runs can build one recording; a file that
- * is not a raw peer recording is replaced, and that is said.
+ * A file already there, unscrubbed, is added to, so several runs can build one recording. A file
+ * marked scrubbed is never overwritten: it is what a person read and gave, and this run's calls to
+ * that edge are not recorded, which is said once. Any other file that is not a raw peer recording is
+ * replaced, and that is said.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -62,7 +65,9 @@ export function peerCallRecorder(dir: string, log: (line: string) => void): (ans
   const recordings = new Map<string, PeerRecording>();
   const full = new Set<string>();
 
-  const load = (file: string): PeerRecording => {
+  /** Edges whose file is a scrubbed recording: never written to. */
+  const kept = new Set<string>();
+  const load = (file: string): PeerRecording | null => {
     let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
@@ -77,13 +82,22 @@ export function peerCallRecorder(dir: string, log: (line: string) => void): (ans
     }
     const parsed = peerRecording.safeParse(json);
     if (parsed.success && !parsed.data.scrubbed) return parsed.data;
+    if (parsed.success) {
+      log(`${file} is a scrubbed recording: it is left as it is, and this run's calls to that edge are not recorded`);
+      return null;
+    }
     log(`${file} is not a raw peer recording; this run's recording replaces it`);
     return { version: 1, scrubbed: false, calls: [] };
   };
 
   return (answered) => {
     const file = peerRecordingPath(dir, answered.caller, answered.target);
+    if (kept.has(file)) return;
     const recording = recordings.get(file) ?? load(file);
+    if (recording === null) {
+      kept.add(file);
+      return;
+    }
     recordings.set(file, recording);
     const call: RecordedPeerCall = {
       operation: answered.operation,
