@@ -102,6 +102,7 @@ import {
   principalBecomeCapabilityInput,
   principalBindLinkInput,
   capabilityGrant,
+  entityGrantRevoke,
   principalId,
   connectionGrant,
   connectionRevoke,
@@ -10513,6 +10514,33 @@ export class CloudflareScopeHost implements ScopeHost {
           logError: (message, fields) => console.error(message, fields),
         });
         if (refusal) throw substratError('forbidden', refusal);
+      },
+      revokeEntityGrant: async (actor, raw) => {
+        // #4586: `ctx.revoke`'s tombstone (K-21), made by the platform, on `unassignRole`'s
+        // scope-node path. Parsed and the object built before anything is reached, so a kernel
+        // namespace as the entity type (`scope`, `tenant`) is refused rather than aimed at a
+        // scope-wide grant. `revokeTuple` records a membership take only for a role tuple, so
+        // the writer it is handed names who took the grant and nothing more.
+        const revoke = entityGrantRevoke.parse(raw);
+        const { tenantId, scopeId } = revoke.node;
+        const object = entityObjectRef(revoke.entity, 'revokeEntityGrant');
+        await this.assertScope(tenantId, scopeId); // K-3: another tenant's scope reads as absent
+        const subject = `principal:${revoke.principalId}`;
+        const relation = `granted:${revoke.permission}`;
+        const writer = { ...this.roleWriter('revokeEntityGrant', actor), tenantId };
+        if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
+          const changed = await this.scopeStub(scopeId).revokeTuple(subject, relation, object, new Date().toISOString(), writer);
+          if (changed) await this.recordAdmin(actor, 'revokeEntityGrant', { tenantId, scopeId }, revoke, null);
+          return { changed };
+        }
+        const changed = await auditedScopePermissionWrite({
+          action: 'revokeEntityGrant', request: { ...revoke },
+          record: (after) => this.recordAdmin(actor, 'revokeEntityGrant', { tenantId, scopeId }, revoke, after),
+          write: () => this.scopeStub(scopeId).revokeTupleAndAuditIntent(subject, relation, object, new Date().toISOString(), writer),
+          outcome: (changed) => ({ phase: changed ? 'applied' : 'refused', details: { changed } }),
+          logError: (message, fields) => console.error(message, fields),
+        });
+        return { changed };
       },
       reconcileEntityGrantShapes: async (actor, node, shapes, opts) => {
         // #2184: the bound types are the reconcile route's answer to the platform, not part of this

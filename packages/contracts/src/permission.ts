@@ -201,6 +201,20 @@ export const capabilityGrant = z.object({
 export type CapabilityGrant = z.infer<typeof capabilityGrant>;
 
 /**
+ * One per-entity grant taken back by the platform (#4586): `HostAdmin.revokeEntityGrant`, the
+ * inverse of a `capabilityGrant` narrowed to an entity. Always a scope node and always an entity:
+ * it is `ctx.revoke`'s write, made by staff from outside the scope, and nothing wider. Strict, so
+ * a stray field (an `expiresAt`, a `grantedBy`) is refused rather than read as meaning something.
+ */
+export const entityGrantRevoke = z.strictObject({
+  principalId,
+  permission: permissionKey,
+  node: z.strictObject({ tenantId, scopeId }),
+  entity: entityRef,
+});
+export type EntityGrantRevoke = z.infer<typeof entityGrantRevoke>;
+
+/**
  * A capability granted to a MODULE's system principal rather than a person (#383) —
  * the scheduler analogue of `connectionGrant`.
  *

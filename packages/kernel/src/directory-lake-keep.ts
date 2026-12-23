@@ -30,6 +30,8 @@ const PHASE = ['operationId', 'phase', 'changed', 'superseded'] as const;
 const NODE = ['node.tenantId', 'node.scopeId'] as const;
 const STATUS = both(['status'], ['status']);
 const ROLE = [...PHASE, ...NODE, 'principalId', 'orgId', 'roleKey', 'expiresAt'] as const;
+/** #4586: one per-entity grant taken back — the request, and the phase it reached. */
+const REVOKE = [...PHASE, ...NODE, 'principalId', 'permission', 'entity.entityType', 'entity.entityId'] as const;
 const SWITCH_PEER = [...PHASE, 'vertical', 'calls', 'permissions'] as const;
 const SWITCH_SYSTEM = [...PHASE, 'moduleId', 'permissions', 'schedules'] as const;
 /** Never `plan`: it is stored as whatever string the grant was given. */
@@ -64,6 +66,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   unassignRole: both(ROLE, ROLE),
   grant: after(...PHASE, ...NODE, 'principalId', 'permission', 'entity.entityType', 'entity.entityId', 'expiresAt', 'grantedBy'),
   grantEntityShape: after(...PHASE, ...NODE, 'principalId', 'permission', 'permissions', 'entityType', 'entity.entityType', 'entity.entityId', 'grantedBy'),
+  revokeEntityGrant: both(REVOKE, REVOKE),
   reconcileEntityGrantShapes: after(...NODE, 'shapes', 'retired', 'toppedUp'),
   grantToOrg: after(...PHASE, ...NODE, 'orgId', 'permission', 'entity.entityType', 'entity.entityId'),
   grantToSystem: after(...PHASE, ...NODE, 'moduleId', 'permission', 'expiresAt', 'grantedBy'),
