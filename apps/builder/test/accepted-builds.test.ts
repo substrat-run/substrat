@@ -313,6 +313,24 @@ describe('a build accepted without a waiting client', () => {
 		for (const named of Object.values(login)) expect(left).not.toContain(named);
 	});
 
+	it('keeps a build it could not give up whole, and gives it up at a later alarm, so nothing it kept is left behind (#4443)', async () => {
+		const { storage, runs, abandon, isolate, advance } = setup({ attempts: 1 });
+		const builds = isolate();
+		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+		await builds.tick();
+		runs.starts[0]!.end(new Error('lost'));
+		await settle();
+		abandon.mockRejectedValueOnce(new Error('the kept release could not be deleted'));
+		advance(30);
+		await builds.tick();
+		expect(stored(storage)).toBeDefined();
+		expect(storage.alarms.at(-1)).toBe(1_060);
+		await builds.tick();
+		expect(abandon).toHaveBeenCalledTimes(2);
+		expect(stored(storage)).toBeUndefined();
+		expect(runs.starts).toHaveLength(1);
+	});
+
 	it('ends undelivered once its hand-overs run out, however long ago it was accepted', async () => {
 		const { storage, runs, deliver, abandon, isolate, advance } = setup({ deliveries: 2, expiryMs: 10 });
 		deliver.mockResolvedValue({ retry: 'the control plane answered 502' });

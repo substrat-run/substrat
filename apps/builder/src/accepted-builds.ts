@@ -383,9 +383,12 @@ export class AcceptedBuilds {
 	async #giveUp(build: AcceptedBuild, reason: AbandonReason): Promise<void> {
 		try {
 			await this.opts.abandon(build, reason);
-		} finally {
-			await this.#forget(build);
+		} catch (error) {
+			// Its entry is what a later alarm finds it by, so it stays until what the build kept is deleted.
+			console.error('source.build.accepted.abandon_failed', { buildId: build.buildId, reason }, error);
+			return void (await this.storage.setAlarm(this.#now() + this.#heartbeatMs));
 		}
+		await this.#forget(build);
 	}
 
 	/** Deletes a build that has ended, and the snapshot it kept, if any. */
