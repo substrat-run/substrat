@@ -19,7 +19,7 @@ const PROJECTED = JSON.parse(stored('{}')) as Record<string, unknown>;
 const sealed = (plain: string, over: Record<string, unknown> = {}) => ({ version: 1, owner: `tenant:${TENANT}`, keyId: 'k', ciphertext: plain, ...over });
 
 /** The lake's directory table, holding `versions` of the admin row: [captured_at, seq, _archive or none]. */
-function lakeOf(versions: [string, number, unknown?][]) {
+function lakeOf(versions: [string, number | string | null, unknown?][]) {
   const db = new DatabaseSync(':memory:');
   db.exec(`ATTACH ':memory:' AS kernel; CREATE TABLE kernel.directory (dataset TEXT, row_key TEXT, captured_at TEXT, seq INTEGER, row TEXT)`);
   const insert = db.prepare('INSERT INTO kernel.directory VALUES (?, ?, ?, ?, ?)');
@@ -58,6 +58,19 @@ describe('the admin log\'s whole archive, one row (K-70)', () => {
   });
 
   it.each([
+    ['newer than', '2026-08-02T00:00:00.000Z', 'opened'],
+    ['older than', '2026-07-31T00:00:00.000Z', 'no-archive'],
+  ])('ranks a backfilled version (no seq) by its time, %s a captured one, in either order the engine answers', async (_why, backfilledAt, status) => {
+    // The backfill ships its versions with no seq (`backfillDirectoryLake`): sealed here, and the captured one not.
+    const backfilled: [string, null, unknown] = [backfilledAt, null, sealed(WHOLE)];
+    const captured: [string, number] = ['2026-08-01T00:00:00.000Z', 7];
+    for (const versions of [[backfilled, captured], [captured, backfilled]]) {
+      const { admin } = adminOf();
+      expect(await readAdminArchive({ admin, actor, lake: lakeOf(versions) }, ID)).toMatchObject({ status });
+    }
+  });
+
+  it.each([
     ['no version in the lake', [], 'missing'],
     // An older sealed copy never answers for a newer version that carries none.
     ['a newest version with no seal, behind a sealed older one', [['2026-08-01T00:00:00.000Z', 1, sealed(WHOLE)], ['2026-08-01T00:00:00.000Z', 2]], 'no-archive'],
@@ -80,6 +93,8 @@ describe('the admin log\'s whole archive, one row (K-70)', () => {
     // an older sealed copy; refused rather than opened.
     const unordered = lakeOf([['2026-08-01T00:00:00.000Z', 1, sealed(stored('{"old":true}'))], ['not a time', 2]]);
     await expect(readAdminArchive({ admin, actor, lake: unordered }, ID)).rejects.toMatchObject({ reason: 'unordered' });
+    const badSeq = lakeOf([['2026-08-01T00:00:00.000Z', 1, sealed(stored('{"old":true}'))], ['2026-08-01T00:00:00.000Z', 'x']]);
+    await expect(readAdminArchive({ admin, actor, lake: badSeq }, ID)).rejects.toMatchObject({ reason: 'unordered' });
     await expect(readAdminArchive({ admin, actor, lake: lakeOf([]) }, "x' OR '1'='1")).rejects.toMatchObject({ reason: 'key-outside-alphabet' });
     await expect(readAdminArchive({ admin, actor, lake: undefined }, ID)).rejects.toMatchObject({ reason: 'no-lake' });
     const { openAdminArchive: _gone, ...closed } = admin as unknown as Record<string, unknown>;

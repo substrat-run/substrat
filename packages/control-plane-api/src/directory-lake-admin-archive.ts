@@ -35,7 +35,8 @@ export type AdminArchiveReadStatus = 'opened' | 'missing' | 'no-archive' | 'shre
 /**
  * Why the read answers nothing: the host or the control plane cannot (`unsupported`, `no-lake`), the id
  * cannot be asked for (`key-outside-alphabet`), or the lake's versions do not say which is newest
- * (`answer-full`: more than it reads; `unordered`: a version whose `captured_at` or `seq` does not parse).
+ * (`answer-full`: more than it reads; `unordered`: a version whose `captured_at` is not a time, or whose
+ * `seq` is present and not a number).
  */
 export type AdminArchiveReadRefusal = 'unsupported' | 'no-lake' | 'key-outside-alphabet' | 'answer-full' | 'unordered';
 
@@ -63,7 +64,12 @@ export interface AdminArchiveReadDeps {
   lake: LakeQueryEngine | undefined;
 }
 
-const num = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? Number(v) : Number.NaN);
+/**
+ * A version's `seq`: a backfilled version ships none (`backfillDirectoryLake`), and ranks lowest, as in every
+ * other directory lake read. One that is present but not a number is NaN, and refused.
+ */
+const seqOf = (v: unknown): number =>
+  v === null || v === undefined || v === '' ? -1 : typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : Number.NaN;
 const capturedMsOf = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : Number.NaN);
 const objectOf = (v: unknown): Record<string, unknown> | null => {
   try {
@@ -104,8 +110,10 @@ export async function readAdminArchive(deps: AdminArchiveReadDeps, id: string): 
   if (answered.length === 0) return { id, status: 'missing', capturedAt: null, projection: null, entry: null };
 
   // A version whose order does not parse would compare false against every other, leaving whichever row
-  // the engine answered first as "newest", which may be an older sealed copy. So it is refused instead.
-  const ordered = answered.map((raw) => ({ raw, at: capturedMsOf(raw['captured_at']), seq: num(raw['seq']) }));
+  // the engine answered first as "newest", which may be an older sealed copy. So it is refused instead:
+  // a `captured_at` that is not a time, or a `seq` that is there and not a number. A missing `seq` is a
+  // backfilled version's, and ranks below a captured one of the same time.
+  const ordered = answered.map((raw) => ({ raw, at: capturedMsOf(raw['captured_at']), seq: seqOf(raw['seq']) }));
   if (ordered.some((v) => !Number.isFinite(v.at) || !Number.isFinite(v.seq))) {
     throw new AdminArchiveReadRefused('unordered', `a lake version of ${id} has no readable captured_at or seq, so the newest cannot be told`);
   }
