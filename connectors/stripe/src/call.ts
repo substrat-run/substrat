@@ -12,6 +12,7 @@ import {
   type ConnectorScriptCallRequest,
 } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
+import { maskKeys } from './api.js';
 import type { StripeConnection, StripeScopeDoor, StripeState } from './connection.js';
 import { createStripeCheckout, probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
 
@@ -80,9 +81,13 @@ import { createStripeCheckout, probeStripeConnection, probeStripeSecret, reconci
  * beside its message: the status, who refused (#841) and the taxonomy code and permission key of a
  * refusal that was the platform's (contracts' `connectorCallFailureOf`, read by the drain's own rules),
  * as WooCommerce's and Bolagsverket's do. The platform rebuilds such an answer as the error it reads
- * (`ConnectorCallFailed`), with the status and attribution the thrown error had. A `reconcile` and a
- * `checkout` still have their throw handed back in process (`rethrow`): the sweep's pass door reads the
- * first, and the checkout relay answers the vertical from the second (`StripeCheckoutRefusal`'s status).
+ * (`ConnectorCallFailed`), with the status and attribution the thrown error had. A `reconcile` answers
+ * its failure the same way, and the two outcomes the sweep reports by name (a checkout Stripe no longer
+ * has, a row written under another account) as its result, so the pass reads them off the answer rather
+ * than off an error's class, which no hop carries. A `checkout` alone still has its throw handed back in
+ * process (`rethrow`): the checkout relay tells a refusal the app is shown (`StripeCheckoutRefusal`'s
+ * status and words) from a Stripe failure it only logs by the error's class, and an answer carries none.
+ * An answered error never carries a Stripe key: its words are masked as the sweep's report is.
  */
 
 /** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
@@ -100,8 +105,8 @@ export interface StripeCallDeps {
   /** The configuration for a call that carries none. */
   options?: StripeCallOptions;
   /**
-   * In process only: a `reconcile` or a `checkout` throws what the connector threw instead of answering
-   * `ok: false`. Every other role answers its failure with the facts the drain reads, whatever this says.
+   * In process only: a `checkout` throws what the connector threw instead of answering `ok: false`.
+   * Every other role answers its failure with the facts the drain reads, whatever this says.
    */
   rethrow?: boolean;
   /**
@@ -143,7 +148,8 @@ export interface StripeCallLanding {
 }
 
 const ERROR_MAX = 600;
-const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
+/** An answered error's words: masked before they are cut, so no key, nor the start of one, is answered. */
+const message = (e: unknown): string => maskKeys(e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
 
 /**
  * The options a call's configuration names: the API base, for a deployment pointed at a stub, and the
@@ -235,7 +241,6 @@ export async function runStripeCall(body: unknown, deps: StripeCallDeps): Promis
     };
     return answer;
   } catch (e) {
-    if (deps.rethrow && req.role === 'reconcile') throw e;
     return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
   }
 }
@@ -409,7 +414,7 @@ export function stripeCheckoutCalls(options: StripeCallOptions): {
  * API base, for a deployment pointed at a stub), and the call served by {@link runStripeCall} with the
  * ledger and the call's one scope's door handed beside it. `options` are one pass's
  * ({@link stripeSweepPass}), so the pass's calls share what it remembers. A call the connector does
- * not admit throws.
+ * not admit throws; one that failed answers so, and the pass door rebuilds it as `ConnectorCallFailed`.
  */
 export function stripeReturnCalls(
   options: StripeCallOptions,
@@ -428,6 +433,7 @@ export function stripeReturnCalls(
 ): {
   config(): Record<string, string>;
   carriedState?: typeof stripeCallState;
+  /** `rethrow` is read by no `reconcile`, which answers its failure (#3377); accepted so a caller that still sends it is served. */
   serve(request: unknown, io: { fetch: FetchLike; state?: StripeState; scope(): Promise<StripeScopeDoor>; rethrow?: boolean }): Promise<ConnectorCallResponse>;
   /** With `answered`: each call is made through this, handed the egress alone, and answers what it lands. */
   serveAnswered?(request: unknown, io: { fetch: FetchLike; rethrow?: boolean }): Promise<ConnectorCallResponse>;
@@ -442,13 +448,12 @@ export function stripeReturnCalls(
         // Handed none, the platform carried the rows in the call and applies the swaps answered.
         landing: { ...(io.state ? { state: io.state } : {}), scope: io.scope, ...(how.live ? { live: how.live } : {}) },
         options,
-        ...(io.rethrow ? { rethrow: true } : {}),
       }),
     // Handed no state and no scope: the platform carried the rows, and lands and swaps what the call answers.
     ...(how.answered
       ? {
           serveAnswered: (request: unknown, io: { fetch: FetchLike; rethrow?: boolean }) =>
-            runStripeCall(request, { fetch: io.fetch, landing: {}, options, ...(io.rethrow ? { rethrow: true } : {}) }),
+            runStripeCall(request, { fetch: io.fetch, landing: {}, options }),
         }
       : {}),
   };

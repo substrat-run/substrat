@@ -132,7 +132,7 @@ export function entryVia(e: Pick<AuditEntry, 'actor' | 'onBehalfOf'>): string | 
 }
 
 /** "assigned role on Acme HR" — the sentence after the actor's bold name. */
-const SCOPE_PERMISSION_ACTIONS = new Set(['issueProjectClone', 'assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'mintCapability']);
+const SCOPE_PERMISSION_ACTIONS = new Set(['issueProjectClone', 'assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'revokeEntityGrant', 'mintCapability']);
 const scopePermissionPhase = (e: Pick<AuditEntry, 'action'> & Partial<Pick<AuditEntry, 'after'>>): string | null =>
   SCOPE_PERMISSION_ACTIONS.has(e.action) && e.after && typeof e.after === 'object' && 'phase' in e.after
     ? String(e.after.phase) : null;

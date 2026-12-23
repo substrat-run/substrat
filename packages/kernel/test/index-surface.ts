@@ -1289,6 +1289,8 @@ export const INDEX_VALUE_EXPORTS = [
   'pausedUntilAt',
   'payerOf',
   'payerSql',
+  // #4401: who may write a peer binding (a suspended caller only clears); both adapters' judges run it.
+  'peerBindingCallerMay',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
   // K-63: what a binding write that only changes the live row it read (`expectHeld`) is refused with.

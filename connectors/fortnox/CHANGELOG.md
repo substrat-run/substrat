@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.17.1
+
+### Patch Changes
+
+- 9aa277d: An answer from Fortnox that is not an invoice at all fails the pass and is read again, instead of setting the supplier invoice aside as unreadable.
+
 ## 0.17.0
 
 ### Minor Changes

@@ -87,7 +87,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
         events.push(`serve ${ref}`);
         at(ref);
       },
-      fetchVerticalModules: async () => [{ name: 'worker.js', content: new Uint8Array([1]), contentType: 'application/javascript+module' }],
+      fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
       resolveVerticalRef: async (ref) => (gone.has(ref) ? undefined : clientFor(ref)),
       resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),
       scopeBackups: backups,

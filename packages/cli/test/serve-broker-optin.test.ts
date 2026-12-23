@@ -100,6 +100,7 @@ describe('the supervised broker opt-in (#3466)', () => {
     ['the opt-in alone', () => ({ dir: project({ broker: 'supervised' }) }), /substrat serve refused: substrat\.entry\.broker is "supervised", and substrat\.entry\.scopes is not/],
     ['an authored broker binding', () => ({ dir: project(BOTH, { durable_objects: { bindings: [{ name: 'SUBSTRAT_DELIVERY_BROKER', class_name: 'Mine' }] } }) }), /Rename the binding/],
     ['an authored local-serve marker, with no opt-in at all', () => ({ dir: project(undefined, { vars: { SUBSTRAT_LOCAL_SERVE: LOCAL_SERVE_MARKER } }) }), /mark of a local run/],
+    ['--record-peers with no peer to record', () => ({ dir: project(), recordPeers: true }), /--record-peers records the calls between served apps/],
     ['a peer giving it alone, before the main project starts', () => ({ dir: project(), peers: [{ dir: project({ broker: 'supervised' }, {}, 'peer') }] }), /substrat serve refused: substrat\.entry\.broker/],
   ])('serve refuses %s before any workerd starts', async (_name, options, message) => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);

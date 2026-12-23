@@ -27,6 +27,8 @@ import {
  * the next one, and a rollback to the first.
  */
 describe('a supplied sweeper on the serving script: one class set, recorded and migrated (#1902)', () => {
+  // The entry registers the scope host the supplied sweeper runs, as a current vertical-host's does (#1646).
+  const ENTRY = `globalThis[Symbol.for("${PLATFORM_SWEEP_HOST_KEY}")] = () => null; export default {}`;
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
@@ -42,8 +44,9 @@ describe('a supplied sweeper on the serving script: one class set, recorded and 
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      // The bytes every push here sends, which an upload reads back from the archive script (D-84).
       fetchVerticalModules: async () => [
-        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
+        { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
       ],
     });
     await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'sweep-serve', name: 'sweep-serve' });
@@ -88,9 +91,7 @@ describe('a supplied sweeper on the serving script: one class set, recorded and 
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest(manifest(version, extra))));
     fd.set('tenant', 'sweep-serve');
-    // The entry registers the scope host the supplied sweeper runs, as a current vertical-host's does (#1646).
-    const entry = `globalThis[Symbol.for("${PLATFORM_SWEEP_HOST_KEY}")] = () => null; export default {}`;
-    fd.set('worker.js', new Blob([entry], { type: 'application/javascript+module' }), 'worker.js');
+    fd.set('worker.js', new Blob([ENTRY], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return res.json();

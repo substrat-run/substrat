@@ -1,12 +1,11 @@
 /**
  * Todo uses Notes' notepad contract AS the person signed in to Todo (D-89 part C, owner decision
- * 2026-12-21): the access Todo has had through Notes' `delegations` and `peers` entries naming it, held
- * by the contract binding alone.
+ * 2026-12-21): the access Todo had through Notes' `delegations` and `peers` entries naming it, held by
+ * the contract binding alone now that Notes names Todo nowhere.
  *
- * Notes runs here as the version that no longer names Todo (no `peers` entry, no `delegations` entry
- * for it): what admits Todo is its install's binding to this Notes for `@notes/notepad@1`, whose running
- * version uses the contract as the person. So a call Todo makes for a person reads and writes with the
- * offer's keys, within what that person holds here, and a call Todo makes as itself is refused: the
+ * What admits Todo is its install's binding to this Notes for `@notes/notepad@1`, whose running version
+ * uses the contract as the person (`bindTodo`). So a call Todo makes for a person reads and writes with
+ * the offer's keys, within what that person holds here, and a call Todo makes as itself is refused: the
  * binding seats no key for the app, and the door admits it to none of the contract's operations.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,30 +14,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { Hono } from 'hono';
-import { definePermissions, errorCodeOf, type PrincipalId } from '@substrat-run/contracts';
-import { heldVersion } from '@substrat-run/contract-tests';
-import { ulid } from '@substrat-run/kernel';
+import { errorCodeOf, type PrincipalId } from '@substrat-run/contracts';
 import { createDevIssuer, devDelegate, devLogin, devPeople, devRefreshStore, type DevDelegate } from '@substrat-run/dev-issuer';
 import { PERSONAS } from '@substrat-run/demo-todo/src/personas.js';
 import { createApp as createTodoApp } from '@substrat-run/demo-todo/src/app.js';
-import { todoManifest } from '@substrat-run/demo-todo/src/manifest.js';
-import { NOTES_PERMISSIONS, NOTEPAD_CONTRACT } from '../spec/model.js';
+import { NOTEPAD_CONTRACT } from '../spec/model.js';
 import { DELEGATIONS, NOTES_CLIENT_ID, NOTES_DELEGATIONS, TODO_CLIENT_ID } from '../src/delegations.js';
 import { NOTES_PERM } from '../src/manifest.js';
-import { MODULES, ROLES, rolesFromMaster } from '../src/provision.js';
+import { rolesFromMaster } from '../src/provision.js';
 import { DEV_PROVIDER, seedPair, type Pair } from '../src/seed.js';
 import { NOTES_VIA_TODO, notesCallRoutes } from '../src/todo-calls.js';
+import { bindTodo } from './bind-todo.js';
 
 const ISSUER = 'http://localhost:18879';
 const TODO = 'http://todo.test';
 const issuer = createDevIssuer({ personas: PERSONAS, delegations: DELEGATIONS, allowedRedirectPrefixes: [TODO] });
 
-// Notes as its next version: nothing in it names Todo. Its offer of the notepad stays.
-const unnamed = MODULES.map((m) => ({ ...m, manifest: { ...m.manifest, peers: undefined, delegations: undefined } }));
-const NOTES_UNNAMED = {
-  modules: unnamed as unknown as typeof MODULES,
-  permissions: definePermissions({ modules: unnamed, roles: ROLES, entityGrants: [], keys: NOTES_PERMISSIONS }),
-};
 // What its door takes a call for a person by: the offer's implied delegation alone.
 const THROUGH_CONTRACT = NOTES_DELEGATIONS.filter((d) => d.contract !== undefined);
 const NOTEPAD_KEYS = [NOTES_PERM.noteRead, NOTES_PERM.noteWrite, NOTES_PERM.itemNoteRead];
@@ -70,26 +61,6 @@ const notes = (session: Headers, text?: string) =>
   });
 const codeOf = (call: Promise<unknown>) => call.then(() => 'answered', (e: unknown) => errorCodeOf(e));
 
-/** Todo's install, as Notes' directory knows it, running a version whose use of the notepad is Todo's own declaration. */
-async function bindTodo(): Promise<void> {
-  const { staff, tenant, scope } = pair.world;
-  const admin = pair.notes.admin;
-  const id = ulid();
-  await admin.registerVertical(staff, { slug: 'todo', name: 'Todo', source: 'cli' });
-  await admin.publishVersion(staff, await heldVersion({
-    id, verticalSlug: 'todo', version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
-    manifestJson: JSON.stringify({
-      version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
-      registry: { permissions: [], roles: [], entityGrants: [], uses: (todoManifest.uses ?? []).filter((u) => u.as === 'person' || u.personalData) },
-    }),
-  }));
-  await admin.admitVersion(staff, id);
-  await pair.notes.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: 'todo' });
-  await admin.activateScope(staff, tenant, scope);
-  await admin.bindScopeVersion(staff, tenant, scope, id);
-  await admin.setPeerBinding(staff, tenant, scope, 'notes', pair.node.scopeId, [NOTEPAD_CONTRACT]);
-}
-
 beforeAll(async () => {
   realFetch = globalThis.fetch;
   globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -98,7 +69,7 @@ beforeAll(async () => {
   }) as typeof globalThis.fetch;
 
   dir = mkdtempSync(join(tmpdir(), 'notes-notepad-'));
-  pair = await seedPair(dir, NOTES_UNNAMED);
+  pair = await seedPair(dir);
   const { world } = pair;
   const store = devRefreshStore(new Database(':memory:'));
   const todoLogin = devLogin({ issuer: ISSUER, clientId: TODO_CLIENT_ID, refreshStore: store, directory: pair.todo.admin, actor: world.staff, provider: DEV_PROVIDER });
@@ -128,7 +99,7 @@ beforeAll(async () => {
     }),
     pair.node,
   );
-  await bindTodo();
+  await bindTodo(pair);
 
   ada = await signIn('dev|ada');
   await pair.notes.admin.assignRole(world.staff, { principalId: world.ada.principal, roleKey: 'writer', node: pair.node });

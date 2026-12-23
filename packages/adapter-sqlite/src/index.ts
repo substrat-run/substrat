@@ -65,6 +65,7 @@ import {
   isSubstratError,
   connection,
   capabilityGrant,
+  entityGrantRevoke,
   connectionGrant,
   connectionRevoke,
   connectionGrantRecord,
@@ -772,6 +773,7 @@ import {
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
   peerBindingFor,
+  peerBindingCallerMay,
   peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
@@ -12509,6 +12511,28 @@ export class SqliteScopeHost implements ScopeHost {
           logError: (message, fields) => console.error(message, fields),
         });
       },
+      revokeEntityGrant: async (actor, raw) => {
+        // #4586: `ctx.revoke`'s tombstone (K-21), made by the platform. Parsed and the object
+        // built before anything is reached, so a kernel namespace as the entity type (`scope`,
+        // `tenant`) is refused rather than aimed at a scope-wide grant.
+        const revoke = entityGrantRevoke.parse(raw);
+        const { tenantId, scopeId } = revoke.node;
+        const object = entityObjectRef(revoke.entity, 'revokeEntityGrant');
+        this.assertScope(tenantId, scopeId); // K-3: another tenant's scope reads as absent
+        // One unit on the scope actor (#1678), as `unassignRole` at a scope node.
+        const changes = await auditedScopePermissionWrite({
+          action: 'revokeEntityGrant', request: { ...revoke },
+          record: (after) => this.recordAdmin(actor, 'revokeEntityGrant', { tenantId, scopeId }, revoke, after),
+          write: () => onNode(revoke.node, () => {
+            const rt = this.runtime(tenantId, scopeId);
+            const r = delegatedRevokeSql(revoke.principalId, revoke.permission, object, new Date().toISOString());
+            return rt.db.prepare(r.sql).run(...r.params).changes;
+          }),
+          outcome: (n) => ({ phase: n === 0 ? 'refused' : 'applied', details: { changed: n !== 0 } }),
+          logError: (message, fields) => console.error(message, fields),
+        });
+        return { changed: changes !== 0 };
+      },
       reconcileEntityGrantShapes: async (actor, node, shapes, opts) => {
         const limit = shapeTopUpBatch(opts?.batch);
         const { tenantId, scopeId } = node;
@@ -13232,7 +13256,8 @@ export class SqliteScopeHost implements ScopeHost {
           const caller = this.directory.prepare(
             'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?',
           ).get(callerScopeId) as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
-          if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
+          // A suspended caller may only clear (#4401): a team delete releases two suspended apps bound to each other.
+          if (!caller || caller.tenant_id !== tenantId || !peerBindingCallerMay(caller.status, targetScopeId) || !isPrimaryScopeRow(caller)) {
             throw substratError('not_found', 'calling app is not a live primary scope in this tenant');
           }
           const tenant = this.peerTenant(tenantId);
@@ -17367,12 +17392,18 @@ export class SqliteScopeHost implements ScopeHost {
         return { existed };
       },
       // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      // The access row is written whatever the opening does: one that throws part-way (a wrapping key
+      // this box does not hold) still leaves a row, counting nothing opened.
       openAdminArchive: async (actor, items) => {
-        const opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
-          .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
-        this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
-          opened.filter((o) => o !== null).length);
-        return opened;
+        let opened: (string | null)[] = [];
+        try {
+          opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+            .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+          return opened;
+        } finally {
+          this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+            opened.filter((o) => o !== null).length);
+        }
       },
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;

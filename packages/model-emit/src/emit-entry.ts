@@ -66,7 +66,7 @@ export interface EntryConfig {
   readonly provision: string;
   /** Whether the provision module exports `envSpec` (the declared per-instance settings). */
   readonly envSpec: boolean;
-  /** The declared operations whose `http` the routes are mounted from. */
+  /** The declared operations whose `http` the routes are mounted from. None with `operationSurface`. */
   readonly operations: readonly EntryOperationsImport[];
   /** The role the owner seat takes; one of `ROLES`. */
   readonly ownerRole: string;
@@ -173,6 +173,14 @@ export interface EntryConfig {
    * registers every module and runs no handler: a call reaching one refuses, naming the facet.
    */
   readonly declarations?: unknown;
+  /**
+   * The declared operations as data (25d A, scope-facets.md §9): what `mountOperations` reads off them, made
+   * by `operationSurfaceOf` with the vertical-host the vertical pins, the app's `API_DOCUMENT` inside it.
+   * Given exactly with `declarations`: the entry then imports neither the operations nor the document
+   * module, and mounts the routes, the MCP tools and the reference from this. The input is parsed where it
+   * always was, by the scope's host in the facet.
+   */
+  readonly operationSurface?: unknown;
 }
 
 /** What a supervised entry needs beyond the object form (#3466). */
@@ -282,7 +290,6 @@ function lit(s: string): string {
 /** Render the entry module for `config`. Throws `EntryEmitError` on a config it cannot spell. */
 export function renderEntry(config: EntryConfig): string {
   if (config.sources.length === 0) fail('sources: name at least one file the entry is emitted from');
-  if (config.operations.length === 0) fail('operations: name at least one export of declared operations');
   if (!config.ownerRole) fail('ownerRole: name the role the owner seat takes');
   specifier('provision', config.provision);
   if (config.world !== undefined) specifier('world', config.world);
@@ -333,6 +340,15 @@ export function renderEntry(config: EntryConfig): string {
   }
   if (!declared && config.declarations !== undefined) {
     fail('declarations: only an entry whose scopes all run as facets (supervisor without newScopesOnly) and whose routes run in theirs (routesFacet) holds the modules as data');
+  }
+  // 25d A (§9): and its operations and document as data too, so the script imports none of the app's spec.
+  if (declared) {
+    if (config.operationSurface === undefined) fail('operationSurface: every scope and the routes run in their facets, so the entry holds the operations as data (operationSurfaceOf); pass it');
+    if (config.operations.length > 0) fail('operations: an entry that holds its operations as data (operationSurface) imports none; name none');
+    if (config.document !== undefined) fail('document: an entry that holds its operations as data carries the document inside operationSurface; name no module');
+  } else {
+    if (config.operationSurface !== undefined) fail('operationSurface: only an entry that holds its modules as data (declarations) holds its operations so');
+    if (config.operations.length === 0) fail('operations: name at least one export of declared operations');
   }
   // `rolesFromMaster` is code: a dependent's people are not data yet.
   if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
@@ -409,6 +425,7 @@ export function renderEntry(config: EntryConfig): string {
   line('  mountOperations,');
   line('  mountPlatformSurface,');
   line('  problemResponse,');
+  if (declared) line('  readOperationSurface,');
   line('  readRoutedNode,');
   line('  refuse,');
   line('  refuseStatus,');
@@ -449,6 +466,13 @@ export function renderEntry(config: EntryConfig): string {
     line('const ROLES = permissions.roles;');
     if (config.envSpec) line('const envSpec = DECLARED_APP.envSpec;');
     if (config.services !== undefined) line('const SERVICE_ROLES = DECLARED_APP.serviceRoles ?? [];');
+    line();
+    line('/**');
+    line(' * The declared operations as data (25d A): their routes, what their schemas say about each route, the MCP');
+    line(' * tools and the API document, made by the vertical-host it pins (`operationSurfaceOf`). The script mounts');
+    line(" * them from this and imports none of the app's spec; the scope's host parses each input in the facet.");
+    line(' */');
+    line(`const OPERATIONS = readOperationSurface(${JSON.stringify(config.operationSurface, null, 2)});`);
     line();
   }
   const objectScopeClass = () => {
@@ -796,7 +820,7 @@ export function renderEntry(config: EntryConfig): string {
     line('// The app\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');
     line('mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });');
   }
-  const bag = names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
+  const bag = declared ? 'OPERATIONS' : names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
   // The reference at /api/docs offers the modules' event contract beside the HTTP one (#3691): the
   // modules the host registers, as `tools/asyncapi-emit.mts` reads them for the checked-in contract.
   const document = config.document !== undefined ? 'document: API_DOCUMENT, ' : '';

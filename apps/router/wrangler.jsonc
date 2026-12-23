@@ -19,6 +19,10 @@
 // WIRE_SIGN is exactly `on`; off, the router sends what it sent before. Pushed with
 // scripts/secrets.mjs as WIRE_ROUTER_KEY and WIRE_ROUTER_SIGN; runbook secrets/wire-keys.md.
 //
+// Optional (K-58 step 7): WIRE_LEGACY_WITHHOLD, `off` (unset), `canary:<app>` or `fleet`. To an app it
+// names the router sends routes and calls on the envelope alone, with neither shared value; one it
+// cannot sign is refused. A person's step: runbook secrets/wire-keys.md.
+//
 // Route reads and peer-call answers (#3395, K-72) come from the ROUTES KV namespace below, which
 // the control plane's directory publishes: memory → KV → the directory, which answers every key the
 // read model does not hold (not published yet, residency-pinned, a refusal) and is asked to publish

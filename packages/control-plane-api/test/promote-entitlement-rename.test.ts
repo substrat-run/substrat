@@ -40,7 +40,7 @@ describe('a promote that renames the entitlement its installs grant (#3721)', ()
       authenticate: UNSAFE_devPlatformActorAuth(),
       deployVertical: async () => {},
       fetchVerticalModules: async () => [
-        { name: 'worker.js', content: new Uint8Array([1]), contentType: 'application/javascript+module' },
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
       resolveVerticalRef: async () => client,
       resolveVerticalVersion: async (slug: string, versionId: string) => (void deploymentRefFor(slug, versionId), client),

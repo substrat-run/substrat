@@ -1,5 +1,18 @@
 # @substrat-run/control-plane-api
 
+## 0.285.0
+
+### Minor Changes
+
+- a67af49: A plugin built in the studio for one place is published only if the app still lets its builder build there: the app is asked again just before the publish. If it says no, or does not answer in five tries, nothing is published.
+
+### Patch Changes
+
+- Updated dependencies [a67af49]
+- Updated dependencies [27e0ee9]
+  - @substrat-run/contracts@0.276.0
+  - @substrat-run/kernel@0.285.0
+
 ## 0.284.0
 
 ### Minor Changes

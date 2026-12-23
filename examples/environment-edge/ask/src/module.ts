@@ -3,7 +3,7 @@
  * delivers to edge-answer afterwards. The import handler records each `answer.given` that arrives.
  * In a named environment (D-83) both reach that environment's pair or nothing, never an install.
  */
-import { eventsEmittedBy, isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, PEER_INVOKE_KIND, peerInvokeAnswerOf, peersDeclaredBy, permissionKey, z } from '@substrat-run/contracts';
+import { eventsEmittedBy, isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, PEER_INVOKE_KIND, peerInvokeAnswerOf, peersDeclaredBy, permissionKey, substratError, z } from '@substrat-run/contracts';
 import { assertAllowed, operationsFor, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
 import { askEntities, askOperations } from '../spec/model.js';
 
@@ -11,6 +11,9 @@ export const ASK_PERM = {
   ask: permissionKey.parse('ask:ask'),
   receive: permissionKey.parse('ask:receive'),
 };
+
+/** The one text `ask/queue` fails on after it has queued, so a rollback can be read on TEST. */
+const ROLLBACK_TEXT = 'rollback';
 
 /** Append-only and ordered: once a version has shipped, add a new one, never edit it. */
 const migrations: SqlMigration[] = [
@@ -61,6 +64,9 @@ const bound = operationsFor(askOperations)({
     const now = ctx.now();
     ctx.sql.exec('INSERT INTO edge_questions (id, text, created_at) VALUES (?, ?, ?)', [id, input.text, now]);
     ctx.emit({ type: 'ask.queued', schemaVersion: 1, entity: { entityType: 'question', entityId: id }, piiClass: 'none', payload: { id } });
+    // The proof of a rollback (D-90): the text `rollback` fails after the request and the question were written,
+    // so the transaction ends and neither exists afterwards: no intent in the journal, no question here.
+    if (input.text === ROLLBACK_TEXT) throw substratError('conflict', 'edge-ask ends this transaction after queueing', { reason: 'fixture_rollback' });
     return { id, text: input.text, created_at: now };
   },
 

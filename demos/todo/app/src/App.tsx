@@ -14,8 +14,7 @@
  * has no list of who exists, exactly as a deployed one would not.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { useAutoRefresh } from '@substrat-run/ui';
-import { act, api, ApiError, reads, useLive, walk, type Item, type List, type Paged } from './api.js';
+import { act, api, reads, useLive, walk, type Item, type List } from './api.js';
 import { AccountMenu, ItemsTable, ListsTable, useSession } from './elements.js';
 import { ItemNotesPanel, NotesPage, useItemNotes, useNotesPlugin } from './notes-plugin.js';
 import { Plugins } from './plugins.js';
@@ -29,9 +28,6 @@ const isDraft = (item: Item) => item.id.startsWith('draft ');
 
 /** The current value of a `wa-input` (or any control) an input event came from. */
 const valueOf = (e: { target: EventTarget | null }) => (e.target as HTMLInputElement).value;
-
-/** A move against a list that is no longer where this screen shows it (#119). */
-const stale = (error: unknown) => error instanceof ApiError && (error.status === 409 || error.status === 404);
 
 function useHash(): string {
   const [hash, setHash] = useState(() => window.location.hash);
@@ -209,44 +205,28 @@ function ViewsNav({ current, notesOn = false }: { current: ListsShown | 'table' 
 }
 
 /** Each view is its own read: the server decides what is in it. */
-function readOf(shown: ListsShown): () => Promise<Paged<List>> {
-  if (shown === 'trash') return () => api.trashedLists();
-  return () => api.myLists(shown === 'archived' ? { view: 'archived' } : {});
-}
+const readOf = (shown: ListsShown) =>
+  shown === 'trash' ? reads.trashedLists({}) : reads.myLists(shown === 'archived' ? { view: 'archived' } : {});
 
 export function Lists({ shown = 'active', notesOn = false }: { shown?: ListsShown; notesOn?: boolean }) {
-  const [lists, setLists] = useState<List[] | null>(null);
+  // The screen outlives the grant: a list shared with you and then un-shared goes from this screen
+  // when its scope says so, and the library asks again after each write here, whichever way it ends
+  // (#4361). The screen holds no timer of its own.
+  const live = useLive(readOf(shown));
+  const lists = live.status === 'ready' ? live.data : null;
   const [error, setError] = useState<unknown>(null);
   const [name, setName] = useState('');
   const copy = VIEW_COPY[shown];
 
-  const load = useCallback(async () => {
-    try {
-      setLists((await readOf(shown)()).entries);
-      setError(null);
-    } catch (e) {
-      setError(e);
-      if (denied(e)) setLists(null);
-    }
-  }, [shown]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  // The screen outlives the grant: a list shared with you and then un-shared stays
-  // on this screen until something re-asks. Focus, visibility and a slow poll do.
-  useAutoRefresh(load);
-
   // A refused move is a 403 about THAT list, not a wall over the screen: the rows stay.
-  // A 409 or 404 is this view gone stale — another tab moved or binned the list — so the
-  // view is read again and the stale row goes; the message is set after, since a good
-  // read clears it.
+  // A 409 or 404 is this view gone stale — another tab moved or binned the list — and the
+  // view has been asked for again by the time it ends, so the stale row is gone and the
+  // message says why.
   const move = async (fn: () => Promise<unknown>) => {
     setError(null);
     try {
-      await fn();
-      void load();
+      await act(fn);
     } catch (e) {
-      if (stale(e)) await load();
       setError(e);
     }
   };
@@ -256,10 +236,9 @@ export function Lists({ shown = 'active', notesOn = false }: { shown?: ListsShow
     const form = e.currentTarget;
     setError(null);
     try {
-      await api.createList({ name: name.trim() });
+      await act(() => api.createList({ name: name.trim() }));
       setName('');
       form.reset();
-      load();
     } catch (e) {
       setError(e);
     }
@@ -270,9 +249,9 @@ export function Lists({ shown = 'active', notesOn = false }: { shown?: ListsShow
       <ViewsNav current={shown} notesOn={notesOn} />
       <h2>{copy.title}</h2>
       <p className="sub">{copy.sub}</p>
-      <Problem error={error} />
+      <Problem error={error ?? live.error} />
       {lists === null ? (
-        !error && <p className="empty">Loading…</p>
+        !error && (live.status === 'loading' || live.status === 'idle') && <p className="empty">Loading…</p>
       ) : lists.length === 0 ? (
         <div className="card">
           <p className="empty">{copy.empty}</p>
