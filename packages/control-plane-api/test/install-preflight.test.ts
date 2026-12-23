@@ -537,6 +537,9 @@ describe('the install preflight (#3611)', () => {
       app.request(`/tenants/${installer}/scopes/${viewer}/contract-bindings`, { method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const rows = async () => (await host.admin.peerBindings(staff, installer, viewer)).map((b) => [b.targetScopeId, b.contracts]);
 
+    // A plain pick for calls carries no contract, so it chooses none: the use is still the tenant's to choose.
+    await host.admin.setPeerBinding(staff, installer, viewer, 'installer/stand', second);
+    expect(await (await bind({})).json()).toMatchObject({ detail: expect.stringContaining('choice_required') });
     expect((await bind({ uses: { [person]: second } })).status).toBe(200);
     const again = await bind({});
     expect([again.status, await rows()]).toEqual([200, [[second, [person]]]]);
