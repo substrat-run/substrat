@@ -327,6 +327,23 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       expect(await hostsOf(tenant, mine)).toEqual(before);
     });
 
+    it('a staff write session on the owner is refused bind and unbind (403), and nothing is bound at the plane (#5015)', async () => {
+      const bind = (domain: string) => send('POST', `/api/teams/${tenant}/apps/${mine}/hostnames`, { body: { surface: 'admin', domain } });
+      expect((await bind('admin.acme.example')).status).toBe(201);
+      const before = await hostsOf(tenant, mine);
+      const opened = vi.spyOn(host, 'getScope').mockImplementation(async (principal, t, s) => {
+        const session = await host.admin.beginImpersonation(staff, { tenantId: t, scopeId: s, principal, reason: 'looking into a support case', mode: 'write' });
+        return host.getImpersonatedScope(session.id, t, s);
+      });
+      try {
+        expect((await bind('second.acme.example')).status).toBe(403);
+        expect((await send('DELETE', `/api/teams/${tenant}/apps/${mine}/hostnames/admin.acme.example`)).status).toBe(403);
+      } finally {
+        opened.mockRestore();
+      }
+      expect(await hostsOf(tenant, mine)).toEqual(before);
+    });
+
     it('a viewer of team A holds nothing in team B: a 404 there, whichever team the cookie pins', async () => {
       for (const [name, method, path, body] of calls(second, theirs)) {
         expect((await send(method, path, { sub: subs.viewer, cookieTeam: tenant, body })).status, name).toBe(404);

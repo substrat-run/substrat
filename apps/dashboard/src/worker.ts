@@ -4632,10 +4632,11 @@ async function listAppHostnamesIn(ctx: TeamContext, appScopeId: string) {
 
 /**
  * A refused permission, by its code (#113): the kernel's own check, or the plane's 403 relayed.
- * Either keeps its 403 through `onError` rather than being folded into a route's 409.
+ * Either keeps its 403 through `onError` rather than being folded into a route's 409. `forbidden` is
+ * the kernel's refusal of a staff session, at an operation that declares `impersonation: 'refused'`.
  */
 const isPermissionDenial = (e: unknown): boolean =>
-  errorCodeOf(e) === 'permission_denied' || (e instanceof ControlPlaneError && e.problemCode === 'permission_denied');
+  errorCodeOf(e) === 'permission_denied' || errorCodeOf(e) === 'forbidden' || (e instanceof ControlPlaneError && e.problemCode === 'permission_denied');
 
 /**
  * Bind a hostname to a surface of this app. A platform hostname (`domain` omitted)
