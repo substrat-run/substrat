@@ -4198,3 +4198,29 @@ describe('mountPlatformSurface — service accounts on a copy (#4322)', () => {
     expect(await (await call(fakeHost(), {}, '/internal/service-accounts/carry', { accounts: {} })).json()).toEqual({ missing: [] });
   });
 });
+
+describe('staff’s revoke of a per-entity grant (#4586)', () => {
+  const body = { tenantId: TENANT, scopeId: SCOPE, principalId: '01JZ0000000000000000PRN001', permission: 'crate:read', entity: { entityType: 'crate', entityId: 'c1' }, actor: OPERATOR };
+  const post = (host: VerticalScopeHost, headers: Record<string, string> = authed({ 'content-type': 'application/json' })) =>
+    appWith(host).request('/internal/entity-grants/revoke', { method: 'POST', headers, body: JSON.stringify(body) }, ENV);
+
+  it('tombstones in the host and answers whether a live grant was taken', async () => {
+    const args: unknown[] = [];
+    const host = fakeHost({ revokeEntityGrantLocal: async (r) => (args.push(r), { changed: true }) });
+    const res = await post(host);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ changed: true });
+    expect(args).toEqual([body]);
+  });
+
+  it('a host without the verb answers 404, which the control plane reads as an app that needs a new push', async () => {
+    expect((await post(fakeHost())).status).toBe(404);
+  });
+
+  it('is behind the platform secret, and revokes nothing without it', async () => {
+    const args: unknown[] = [];
+    const host = fakeHost({ revokeEntityGrantLocal: async (r) => (args.push(r), { changed: true }) });
+    expect((await post(host, { 'content-type': 'application/json' })).status).toBe(403);
+    expect(args).toEqual([]);
+  });
+});

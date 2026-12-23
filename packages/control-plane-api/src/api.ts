@@ -20916,8 +20916,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // revives it, and a declared shape's top-up does not hand the key back. Idempotent: a repeat,
   // or a grant never made, answers `changed: false`. Audited intent-then-outcome as
   // `revokeEntityGrant`. Only the revoke: a grant door is a separate decision (#4586).
-  // On the shared control plane an app's scope is answered 503 `unavailable`, with nothing written:
-  // its tuples are in the app's own deployment, which this door cannot reach yet.
+  // On the shared control plane an app's scope is revoked in the app's own deployment (the host's
+  // `entityGrantDelegation`); an app it cannot reach, or one pushed before that route, answers 503
+  // `unavailable` with nothing revoked.
   //
   // **Staff and the platform service token ONLY**, as the schedule switch below: builders are
   // refused by BUILDER_ROUTES (default-deny), and a tenant-scoped credential (#977), which
