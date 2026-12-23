@@ -2332,7 +2332,8 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    */
   async failingSyncs(): Promise<FailingSync[] | null> {
     try {
-      const q = new URLSearchParams({ tenantId: this.tenantId });
+      // Connections only: a dashboard page shows no schedule here, and finding them costs reads.
+      const q = new URLSearchParams({ tenantId: this.tenantId, kind: 'connector' });
       return (await this.call<FailingSyncReport>(`/failing-syncs?${q}`)).entries;
     } catch (e) {
       return e instanceof ControlPlaneError && e.status === 404 ? [] : null;

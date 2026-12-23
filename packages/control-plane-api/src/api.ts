@@ -1,7 +1,7 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { SubstratError, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, failingSync, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
@@ -2731,7 +2731,7 @@ const sweepRunsQuery = z.object({
   ...listPageQuery.shape,
 });
 
-const failingSyncsQuery = z.object({ tenantId: tenantIdSchema.optional() });
+const failingSyncsQuery = z.object({ tenantId: tenantIdSchema.optional(), kind: failingSync.shape.kind.optional() });
 
 const modelUsageQuery = z.object({
   tenantId: tenantIdSchema.optional(),
@@ -21796,7 +21796,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // -- syncs that keep failing: no success for a day while attempted ---------------
   app.get('/failing-syncs', async (c) => {
-    const q = failingSyncsQuery.parse({ tenantId: confinedTenant(c.get('principal')) ?? c.req.query('tenantId') });
+    const q = failingSyncsQuery.parse({
+      tenantId: confinedTenant(c.get('principal')) ?? c.req.query('tenantId'),
+      kind: c.req.query('kind'),
+    });
     return c.json(await readFailingSyncs(c.var.admin, c.get('actor'), q));
   });
 

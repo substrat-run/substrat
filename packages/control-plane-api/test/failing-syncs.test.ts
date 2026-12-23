@@ -139,6 +139,19 @@ describe('failing syncs', () => {
     expect((await app.request(`/failing-syncs?tenantId=${other}`, { headers: asAcme })).status).toBe(403);
   });
 
+  it('reads nothing about schedules when only connections are asked for', async () => {
+    expect(units(await read(asAcme, `?tenantId=${acme}&kind=connector`))).toEqual([ids.failing]);
+    const asked: unknown[] = [];
+    const admin = new Proxy(host.admin, {
+      get: (target, p) => {
+        const method = (Reflect.get(target, p) as (...a: unknown[]) => unknown).bind(target);
+        return p === 'listSweepRuns' ? (...a: unknown[]) => (asked.push((a[1] as { kind: string }).kind), method(...a)) : method;
+      },
+    });
+    await readFailingSyncs(admin, staff, { tenantId: acme, kind: 'connector' });
+    expect(asked).not.toContain('schedule');
+  });
+
   it('drops a schedule switched off since it was last attempted', async () => {
     const admin = new Proxy(host.admin, {
       get: (target, p) =>

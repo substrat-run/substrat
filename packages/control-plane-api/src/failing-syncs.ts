@@ -87,6 +87,8 @@ export async function readFailingSyncs(
   actor: PlatformActorId,
   options: {
     tenantId?: TenantId;
+    /** Only this kind, reading nothing for the other. */
+    kind?: FailingSync['kind'];
     now?: number;
     /** How far the failed schedule runs of every tenant are read back. */
     discovery?: { pages: number; pageSize: number };
@@ -107,7 +109,8 @@ export async function readFailingSyncs(
   };
   const gone = (status: string) => status === 'archiving' || status === 'archived' || status === 'reaped';
 
-  const listed = await admin.listConnections(actor, options.tenantId ? { tenantId: options.tenantId } : {});
+  const listed =
+    options.kind === 'schedule' ? [] : await admin.listConnections(actor, options.tenantId ? { tenantId: options.tenantId } : {});
   const connections = listed.filter((c) => c.revokedAt === null);
   const recent = await recentSweeps(admin, actor, connections, {
     since: overdueBefore,
@@ -155,13 +158,16 @@ export async function readFailingSyncs(
     });
   }
 
-  const scheduled = await walk(
-    admin,
-    actor,
-    { kind: 'schedule', outcome: 'failed', since: windowStart, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
-    discovery.pages,
-    discovery.pageSize,
-  );
+  const scheduled =
+    options.kind === 'connector'
+      ? { rows: [], truncated: false }
+      : await walk(
+          admin,
+          actor,
+          { kind: 'schedule', outcome: 'failed', since: windowStart, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
+          discovery.pages,
+          discovery.pageSize,
+        );
   truncated ||= scheduled.truncated;
   const byUnit = new Map<string, SweepRunEntry[]>();
   for (const r of scheduled.rows) byUnit.set(r.unit, [...(byUnit.get(r.unit) ?? []), r]);
