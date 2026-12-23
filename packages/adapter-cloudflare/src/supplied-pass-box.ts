@@ -409,6 +409,10 @@ interface EgressProps {
  * hop is settled at none of its bytes before the next is admitted. Past the budget a read is refused
  * with a 429 that says when it opens (a `budget` line), and a budget that answers no verdict refuses
  * it with a 503 (`unbudgeted`). A script uploaded without the binding reads as it did before it.
+ *
+ * A read that fails, before its answer or in its body, is a `failed` line and an error naming its host
+ * alone, as the egress worker's are: the runtime's error is dropped, since it can repeat the address,
+ * and an address can be signed (#4880).
  */
 export class SubstratPassEgress extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
@@ -499,11 +503,16 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       sent = true;
       try {
         upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
-      } catch (err) {
+      } catch {
+        // The runtime's error is dropped: it can repeat the address, which can be signed (#4880).
+        const status = signal.aborted ? 504 : 502;
+        const detail = signal.aborted
+          ? `'${url.hostname}' did not answer this public read within its time limit`
+          : `'${url.hostname}' could not be reached for this public read`;
         await settle(0);
-        line('failed', { detail: String(err) });
+        line('failed', { detail });
         await count(0);
-        return Response.json({ type: 'about:blank', title: 'public read failed', status: 502, detail: String(err) }, { status: 502, headers: { 'content-type': 'application/problem+json' } });
+        return Response.json({ type: 'about:blank', title: 'public read failed', status, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
       }
       const next = publicReadRedirect({ status: upstream.status, location: upstream.headers.get('location') }, url.href);
       if (next === null) break;
@@ -525,8 +534,12 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     for (const h of PUBLIC_READ_DROPPED_RESPONSE_HEADERS) out.delete(h);
     // The most this read may carry: the job's maximum, within what the budget reserved for it.
     const max = Math.min(props.maxBytes, hold?.reserved ?? props.maxBytes);
+    // A HEAD, a 1xx, a 204 or a 304 carries no body whatever its content-length says (a HEAD repeats
+    // the length the GET would carry), so only a response that can have one is capped by it.
+    const bodiless =
+      request.method.toUpperCase() === 'HEAD' || upstream.status < 200 || upstream.status === 204 || upstream.status === 304;
     const declared = Number(upstream.headers.get('content-length') ?? NaN);
-    if (Number.isFinite(declared) && declared > max) {
+    if (!bodiless && Number.isFinite(declared) && declared > max) {
       await upstream.body?.cancel();
       await settle(0);
       return refuse(413, `'${url.hostname}' answered with ${declared} bytes, past the ${max} this job's public read may carry`);
@@ -544,7 +557,20 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     // container (`requests` 0), so whatever a pass has read is counted by the time it can commit.
     const capped = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        const next = await reader.read();
+        let next: ReadableStreamReadResult<Uint8Array>;
+        try {
+          next = await reader.read();
+        } catch {
+          // The host went away, or the time limit passed: settled at what reached the container, and
+          // the runtime's error dropped, since it can repeat the address (#4880).
+          const detail = signal.aborted
+            ? `'${url.hostname}' did not finish this public read within its time limit`
+            : `'${url.hostname}' stopped answering this public read before its body ended`;
+          await settle(bytes);
+          line('failed', { status: upstream.status, bytes, detail });
+          controller.error(new Error(detail));
+          return;
+        }
         if (next.done) {
           await settle(bytes);
           line('public-read', { status: upstream.status, bytes });
