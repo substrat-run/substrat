@@ -4063,7 +4063,7 @@ export function capabilityDelegationOver(
             `capability ${a.capabilityId} was not revoked`,
         );
       }
-      return client.revokeCapability({ scopeId: a.scopeId, capabilityId: a.capabilityId, actor: a.actor });
+      return client.revokeCapability({ scopeId: a.scopeId, capabilityId: a.capabilityId, actor: a.actor }, a.tenantId);
     },
   };
 }
