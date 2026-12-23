@@ -10,7 +10,7 @@ import { createControlPlaneApi } from './setup/build-fixtures.js';
  * patcher, Cloudflare stubbed at `fetch`: an upload replaces a script's bindings, a settings read answers
  * them as Cloudflare does (no `props`), and a settings write is recorded and applied.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,6 +101,8 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  /** The bundle a push sends, which an upload reads back from the archive script (D-84). */
+  let source = 'export default {}';
   const appOf = (over: Partial<Parameters<typeof createControlPlaneApi>[0]> = {}) =>
     createControlPlaneApi({
       host,
@@ -110,7 +112,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
         const kind = 'application/javascript+module';
         return [
           { name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode('export default {}'), contentType: kind },
-          { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind },
+          { name: 'worker.js', content: new TextEncoder().encode(source), contentType: kind },
         ];
       },
       resolveVertical: async () => fakeVertical,
@@ -133,7 +135,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest(manifest(version, stores))));
     fd.set('tenant', pin);
-    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    fd.set('worker.js', new Blob([source], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request('/verticals/notes/deploy', { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as { id: string; verticalSlug: string };
@@ -410,6 +412,11 @@ describe('a store attach keeps the doors an upload gave a script', () => {
   it('a script holding values of its own is not given the shared ones back: refused, unless the withdrawal names the app and the upload mints its own', async () => {
     const app = appOf();
     const t = await tenant('own-co');
+    // A bundle whose scope host keeps nonces, so the envelope alone proves every call below.
+    source = KEEPS_NONCES;
+    onTestFinished(() => {
+      source = 'export default {}';
+    });
     const { slug, stem } = await served(app, 'own-co', '0.1.0', true);
     // The serving script was re-wrapped: its record holds values of its own (read so here, since a
     // record of them needs key lists and an entry that verifies, which this plane does not give).
@@ -444,7 +451,6 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     expect(uploads.length).toBe(before);
     expect(scripts.get(stem)).toEqual(held);
     const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
-    const kind = 'application/javascript+module';
     const holding = appOf({
       deployVertical: createWfpUploader({
         accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' },
@@ -453,11 +459,6 @@ describe('a store attach keeps the doors an upload gave a script', () => {
       }),
       wireCredentialWithdraw: 'fleet',
       wireUpload: { rollout: 'fleet', routerKeys: `${r1!.publicKey},${r2!.publicKey}`, platformKeys: `${p1!.publicKey},${p2!.publicKey}` },
-      // A bundle whose scope host keeps nonces, so the envelope alone proves every call.
-      fetchVerticalModules: async () => [
-        { name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode('export default {}'), contentType: kind },
-        { name: 'worker.js', content: new TextEncoder().encode(KEEPS_NONCES), contentType: kind },
-      ],
     });
     const minted = await installAs(holding, 'third');
     expect(minted.status, await minted.clone().text()).toBe(201);

@@ -10,7 +10,7 @@ import { world, type World } from './world.js';
 /**
  * A failed Stripe call answered over the contract with what the drain decides from (#3377): the
  * status, who refused (#841) and the taxonomy code, rather than its throw handed back in process.
- * Only a `reconcile` still throws, for the sweep's pass door (`checkout.test.ts`).
+ * Only a `checkout` still throws, for the checkout relay (`checkout.test.ts`).
  */
 let w: World | undefined;
 afterEach(() => {

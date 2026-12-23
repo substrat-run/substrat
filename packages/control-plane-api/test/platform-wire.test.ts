@@ -348,6 +348,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
     ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue'),
     revokeCapability: [{ scopeId: S, capabilityId: X, actor: Y }],
+    revokeEntityGrant: [{ ...both, principalId: X, permission: 'crate:read', entity: { entityType: 'crate', entityId: X }, actor: Y }],
     connectorUploadAttachment: [{ ...both, connectionId: X, filename: 'a.txt', contentType: 'text/plain', body: new Uint8Array([1]) }],
     facetEvents: [S, { groupBy: { kind: 'type' } }],
     listPlatformRequestPage: [T, S, null],

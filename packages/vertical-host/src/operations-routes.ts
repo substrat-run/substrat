@@ -61,12 +61,13 @@ export { answered } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError } from './errors.js';
-import { observeOutputFields, outputWalkOf } from './field-coverage.js';
+import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { defOf, transparentInner } from './zod-structural.js';
 import { mountReads, type MountReadsOptions } from './reads-route.js';
 import { codeEndpointPath, mcpToolName, mountMcp, type MountMcpOptions } from './mcp.js';
 import { UNREAD, waitForRun, WAIT_POLL_MS } from './run-wait.js';
 import { assertDistinctToolNames, assertMcpPathFree, carriesAct, routeAnsweringAt, servedPathOf } from './mcp-guard.js';
+import { isOperationSurface, readOperationSurface, type OperationSurface } from './operation-surface.js';
 
 export type ResolveStub = (c: Context) => Promise<ScopeStub>;
 
@@ -166,16 +167,39 @@ function repeatedFields(input: HttpDecl['input']): Map<string, ((raw: string) =>
   return out;
 }
 
+/** How a URL's string is typed for a declared field: what `coercionKindOf` reads off a schema, as data. */
+export type CoercionKind = 'number' | 'bigint' | 'boolean';
+
+/** The coercion a declared field wants, or none (§ `coercionKindOf`). */
+function coercerFor(schema: unknown): ((raw: string) => unknown) | undefined {
+  const kind = coercionKindOf(schema);
+  return kind === undefined ? undefined : coercerOf(kind);
+}
+
 /**
  * The coercion a declared field wants, looking through the wrappers that do not
  * change its type — `optional`, `nullable`, `default`, `catch`, `readonly`, and
  * a pipe's input side (`z.coerce.number()` is one, and coercing ahead of it is
  * idempotent rather than wrong).
  */
-function coercerFor(schema: unknown, depth = 0): ((raw: string) => unknown) | undefined {
+function coercionKindOf(schema: unknown, depth = 0): CoercionKind | undefined {
   if (depth > 8) return undefined; // a cycle cannot happen in a Zod schema, but a bound is cheap
   const def = defOf(schema);
   switch (def?.type) {
+    case 'number':
+    case 'bigint':
+    case 'boolean':
+      return def.type;
+    default: {
+      const inner = transparentInner(def);
+      return inner === undefined ? undefined : coercionKindOf(inner, depth + 1);
+    }
+  }
+}
+
+/** The coercer for a kind: a value the declared type cannot accept is passed through unchanged. */
+function coercerOf(kind: CoercionKind): (raw: string) => unknown {
+  switch (kind) {
     case 'number':
       return (raw) => {
         if (raw.trim() === '') return raw;
@@ -188,11 +212,57 @@ function coercerFor(schema: unknown, depth = 0): ((raw: string) => unknown) | un
       // Only the two spellings a URL can mean unambiguously. `?flag` with no
       // value arrives as '' and stays '' — "present" is not "true" here.
       return (raw) => (raw === 'true' ? true : raw === 'false' ? false : raw);
-    default: {
-      const inner = transparentInner(def);
-      return inner === undefined ? undefined : coercerFor(inner, depth + 1);
-    }
   }
+}
+
+/**
+ * What `mountOperations` reads off one operation's schemas, as data (25d A): the literals the route
+ * pins, how each query field is typed, which fields a query repeats (and how each value is typed),
+ * whether the operation takes input, and how its answer is walked for field coverage (#1331).
+ *
+ * `mountOperations` reads every operation through this, whether it was handed the code or its
+ * surface (`operationSurfaceOf`), so the two cannot read one declaration two ways.
+ */
+export interface RouteFacts {
+  readonly pinned: Readonly<Record<string, unknown>>;
+  readonly coerce: Readonly<Record<string, CoercionKind>>;
+  /** A field declared as an array, and its element's kind (`null`: taken as text). */
+  readonly repeated: Readonly<Record<string, CoercionKind | null>>;
+  readonly takesInput: boolean;
+  readonly outputWalk?: OutputWalk;
+}
+
+/** One operation's `RouteFacts`, read off its declaration. */
+export function routeFactsOf(op: object): RouteFacts {
+  const decl = op as HttpDecl;
+  const coerce: Record<string, CoercionKind> = {};
+  for (const [field, schema] of Object.entries(decl.input?.shape ?? {})) {
+    const kind = coercionKindOf(schema);
+    if (kind) coerce[field] = kind;
+  }
+  const repeated: Record<string, CoercionKind | null> = {};
+  for (const [field, schema] of Object.entries(decl.input?.shape ?? {})) {
+    let def = defOf(schema);
+    for (let depth = 0; def && def.type !== 'array' && depth < 8; depth++) def = defOf(transparentInner(def));
+    if (def?.type === 'array') repeated[field] = coercionKindOf(def.element) ?? null;
+  }
+  const outputWalk = outputWalkOf(decl.output, decl.paged !== undefined);
+  return {
+    pinned: pinnedFields(decl.input),
+    coerce,
+    repeated,
+    takesInput: decl.input !== undefined,
+    ...(outputWalk ? { outputWalk } : {}),
+  };
+}
+
+/** One declared operation as the mount reads it: its route, and the facts its schemas state. */
+interface MountedDecl {
+  readonly http: NonNullable<HttpDecl['http']>;
+  readonly paged?: HttpDecl['paged'];
+  readonly concurrency?: HttpDecl['concurrency'];
+  readonly waits?: HttpDecl['waits'];
+  readonly facts: RouteFacts;
 }
 
 export interface MountOperationsOptions {
@@ -309,7 +379,7 @@ export interface MountDocsOptions {
 }
 
 /** What a derived document is called when the vertical names nothing. */
-const DEFAULT_DOCUMENT_INFO: ApiDocumentInfo = { title: 'API', version: '0' };
+export const DEFAULT_DOCUMENT_INFO: ApiDocumentInfo = { title: 'API', version: '0' };
 
 /** A request body, or the 400 it deserves. */
 function parseBody(raw: string): unknown {
@@ -411,12 +481,14 @@ function assertNoUnreachable(declared: readonly (readonly [string, { http: { met
  * `buildOpenApiDocument` writes every path under `/api`, the fleet's convention; a mount under
  * another base, or on a Hono app with a base path of its own, is re-rooted at `served`.
  */
-function openApiDocumentOf(
+export function openApiDocumentOf(
   operations: Readonly<Record<string, object>>,
   info: ApiDocumentInfo,
   served: string,
+  only?: readonly string[],
 ): Record<string, unknown> {
-  const document = buildOpenApiDocument(info, apiCatalogFrom(operations));
+  const listed = only === undefined ? operations : Object.fromEntries(only.map((name) => [name, operations[name]!]));
+  const document = buildOpenApiDocument(info, apiCatalogFrom(listed));
   if (served === '/api') return document;
   const paths = document['paths'] as Record<string, unknown>;
   return {
@@ -459,19 +531,35 @@ function openApiDocumentOf(
 export function mountOperations(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   app: Hono<any, any, any>,
-  operations: Readonly<Record<string, object>>,
+  operations: Readonly<Record<string, object>> | OperationSurface,
   resolveStub: ResolveStub,
   options: MountOperationsOptions = {},
 ): { operation: string; method: string; path: string }[] {
   const base = options.basePath ?? '/api';
   const known = options.knownOperations ? new Set(options.knownOperations) : undefined;
   const mounted: { operation: string; method: string; path: string }[] = [];
+  // 25d A: the operations as data, mounted where the code is not (`operationSurfaceOf`). Read whole
+  // before anything is registered, so a surface this copy cannot read mounts nothing.
+  const surface = isOperationSurface(operations) ? readOperationSurface(operations, servedPathOf(app, base)) : undefined;
+  if (surface && options.docs !== false && options.docs?.info !== undefined) {
+    throw new Error('mountOperations: an operation surface carries its document, so `docs.info` cannot name another');
+  }
+  const declaredOps: Readonly<Record<string, object>> = surface ? surface.operations : (operations as Readonly<Record<string, object>>);
 
-  const declared = Object.keys(operations)
-    .map((name) => [name, operations[name] as HttpDecl | undefined] as const)
-    .filter((entry): entry is readonly [string, HttpDecl & { http: NonNullable<HttpDecl['http']> }] =>
-      Boolean(entry[1]?.http),
-    )
+  const declared = Object.keys(declaredOps)
+    .map((name) => {
+      const op = declaredOps[name] as (HttpDecl & { facts?: RouteFacts }) | undefined;
+      if (!op?.http) return undefined;
+      const decl: MountedDecl = {
+        http: op.http,
+        ...(op.paged === undefined ? {} : { paged: op.paged }),
+        ...(op.concurrency === undefined ? {} : { concurrency: op.concurrency }),
+        ...(op.waits === undefined ? {} : { waits: op.waits }),
+        facts: surface ? op.facts! : routeFactsOf(op),
+      };
+      return [name, decl] as const;
+    })
+    .filter((entry): entry is readonly [string, MountedDecl] => entry !== undefined)
     // Path specificity decides dispatch; method and name only keep the table
     // deterministic for two operations that share a path (`GET`/`POST /lists`).
     .sort(
@@ -494,7 +582,7 @@ export function mountOperations(
       ? []
       : [mcpPath, ...(options.mcp?.code ? [options.mcp.code.path ?? codeEndpointPath(mcpPath)] : [])];
   if (mcpPath !== undefined) {
-    assertDistinctToolNames(operations, mcpToolName, 'mountOperations');
+    assertDistinctToolNames(declaredOps, mcpToolName, 'mountOperations');
     for (const at of mcpPaths) assertMcpPathFree(app, at, 'mountOperations');
   }
   for (const [name, op] of declared) {
@@ -533,8 +621,8 @@ export function mountOperations(
           path: `${base}${toHonoPath(op.http.path)}`,
           paged: op.paged !== undefined,
           tagged: op.concurrency !== undefined,
-          pinned: pinnedFields(op.input),
-          takesInput: op.input !== undefined || pathParams(op.http.path).length > 0,
+          pinned: op.facts.pinned,
+          takesInput: op.facts.takesInput || pathParams(op.http.path).length > 0,
         })),
       resolveStub,
       { ...(options.reads === true ? {} : options.reads), ...(options.onError ? { onError: options.onError } : {}) },
@@ -548,7 +636,8 @@ export function mountOperations(
       authenticate: resolveStub,
       document: () =>
         docs.document ??
-        openApiDocumentOf(Object.fromEntries(declared), docs.info ?? DEFAULT_DOCUMENT_INFO, servedPathOf(app, base)),
+        surface?.document ??
+        openApiDocumentOf(operations as Readonly<Record<string, object>>, docs.info ?? DEFAULT_DOCUMENT_INFO, servedPathOf(app, base), declared.map(([name]) => name)),
       ...(docs.modules !== undefined ? { events: (document) => eventContractOf(docs.modules!, document) } : {}),
     });
   }
@@ -566,12 +655,12 @@ export function mountOperations(
     const params = pathParams(path);
     const full = `${base}${toHonoPath(path)}`;
     const takesBody = method === 'POST' || method === 'PUT' || method === 'PATCH';
-    const pinned = pinnedFields(op.input);
-    const coercers = queryCoercers(op.input);
-    const repeated = repeatedFields(op.input);
+    const pinned = op.facts.pinned;
+    const coercers = Object.fromEntries(Object.entries(op.facts.coerce).map(([field, kind]) => [field, coercerOf(kind)]));
+    const repeated = new Map(Object.entries(op.facts.repeated).map(([field, kind]) => [field, kind === null ? undefined : coercerOf(kind)]));
     // #1331: which declared fields to ask a response about, resolved once here so a route
     // whose declaration names none pays nothing per request, armed or not.
-    const outputWalk = outputWalkOf(op.output, op.paged !== undefined);
+    const outputWalk = op.facts.outputWalk;
 
     /** Types the values a URL hands over as strings, per the declared shape. */
     const typed = (values: Record<string, string | undefined>): Record<string, unknown> => {
@@ -652,7 +741,7 @@ export function mountOperations(
           ...(page.order === undefined ? {} : { order: page.order }),
           ...(q[LIST_SORT_PARAM] === undefined ? {} : { sort: q[LIST_SORT_PARAM] }),
         };
-      } else if (!op.input && params.length === 0) {
+      } else if (!op.facts.takesInput && params.length === 0) {
         payload = undefined;
       }
 
@@ -855,7 +944,7 @@ export function mountOperations(
   // declaration that could disagree. Not added to `mounted` — the return value names
   // operation routes, and this is one endpoint carrying all of them.
   if (options.mcp !== false) {
-    mountMcp(app, operations, resolveStub, {
+    mountMcp(app, surface ?? operations, resolveStub, {
       // D-90: a tool call waits as the route does, unless the MCP options say otherwise.
       ...(options.maxWaitMs === undefined ? {} : { maxWaitMs: options.maxWaitMs }),
       ...(options.waitPollMs === undefined ? {} : { waitPollMs: options.waitPollMs }),

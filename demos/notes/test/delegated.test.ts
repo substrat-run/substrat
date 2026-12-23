@@ -1,8 +1,9 @@
 /**
  * Todo calls Notes AS the person signed in to Todo (#3161) — over HTTP, through Todo's own routes.
  *
- * Both apps on their own hosts, the local broker between them, and the dev issuer in process with
- * Notes' declared delegation (`src/delegations.ts`). Nothing is stubbed on the way: each person
+ * Both apps on their own hosts, the local broker between them, Todo's install bound to Notes for the
+ * notepad contract it uses as the person (`bindTodo`, D-89 part C), and the dev issuer in process with
+ * the delegation Notes' offer implies (`src/delegations.ts`). Nothing is stubbed on the way: each person
  * signs in at Todo through the real login round-trip (with `offline_access`, so Todo keeps the
  * refresh token it acts from), Todo trades it for a token addressed to Notes, and Notes' person
  * contract door admits whoever the token names. Only the door's clock is the test's, so the time
@@ -18,11 +19,11 @@ import { errorCodeOf, type PrincipalId } from '@substrat-run/contracts';
 import { PEOPLE_TTL_SECONDS, createDevIssuer, devDelegate, devLogin, devPeople, devRefreshStore, type DevDelegate } from '@substrat-run/dev-issuer';
 import { PERSONAS } from '@substrat-run/demo-todo/src/personas.js';
 import { createApp as createTodoApp } from '@substrat-run/demo-todo/src/app.js';
-import { DELEGATIONS, NOTES_CLIENT_ID, TODO_CLIENT_ID } from '../src/delegations.js';
-import { notesManifest } from '../src/manifest.js';
+import { DELEGATIONS, NOTES_CLIENT_ID, NOTES_DELEGATIONS, TODO_CLIENT_ID } from '../src/delegations.js';
 import { rolesFromMaster } from '../src/provision.js';
 import { DEV_PROVIDER, installNotes, seedPair, type Pair } from '../src/seed.js';
 import { NOTES_VIA_TODO, notesCallRoutes } from '../src/todo-calls.js';
+import { bindTodo } from './bind-todo.js';
 
 // Loopback, as the real dev issuer is (the relying party takes plain http only there). Nothing
 // listens on it: `fetch` to it is handed to the issuer in this process.
@@ -108,7 +109,7 @@ beforeAll(async () => {
   const people = devPeople({
     login: notesLogin,
     master: 'todo',
-    delegations: notesManifest.delegations ?? [],
+    delegations: NOTES_DELEGATIONS,
     db: new Database(join(dir, 'people.sqlite')),
     host: pair.notes,
     actor: world.staff,
@@ -119,6 +120,7 @@ beforeAll(async () => {
     now: () => new Date(now),
   });
   pair.servePeople(people, pair.node);
+  await bindTodo(pair);
 
   ada = await signIn('dev|ada');
   bjorn = await signIn('dev|bjorn');
@@ -205,7 +207,7 @@ describe('Todo calls Notes as the person signed in to Todo', () => {
     expect((await notes(bjorn)).status).toBe(403);
   });
 
-  it('refuses everyone through Todo while the operator has Todo switched off as a peer here, and admits them again once on', async () => {
+  it('refuses everyone through Todo while the operator has Todo switched off here, under the name its binding recorded, and admits them again once on', async () => {
     const peerSwitch = { vertical: 'todo', node: pair.node, reason: 'incident' };
     await pair.notes.admin.revokeFromPeer(pair.world.staff, peerSwitch);
     try {

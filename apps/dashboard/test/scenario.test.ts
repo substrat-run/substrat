@@ -907,6 +907,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       ensureTenant: async () => {}, grantEntitlement: async () => {}, provisionScope: async () => {},
       assertNothingBoundTo: async () => {}, activateScope: async () => {}, listChannels: async () => [],
       bindHostname: async () => {}, setHostnameStatus: async () => {},
+      // The failed attempt's scope, as a directory that holds none answers it: nothing to archive.
+      scopeStatus: async () => null,
       provisionInstance: async (_slug: string, input: { config: unknown }) => {
         seen.push(input.config);
         if (seen.length === 4 || seen.length === 7) return {};

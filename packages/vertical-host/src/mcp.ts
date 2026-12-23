@@ -98,6 +98,7 @@ import { appsCall, appsSearch, MCP_APPS_CALL_TOOL, MCP_APPS_SEARCH_TOOL, MCP_APP
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
+import { isOperationSurface, readOperationSurface, type OperationSurface } from './operation-surface.js';
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
 import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
 import { MCP_LEGACY_VERSIONS, MCP_PROTOCOL_VERSIONS, mcpEraOf, mcpLineOf, modernReply } from './mcp-protocol.js';
@@ -449,7 +450,8 @@ export const MCP_RUN_STATUS_TOOL = {
  * when the operation declares no output the mount can read. A paged read's declared `output` is
  * the ENTRY, so its answer is spelled as the page the mount serves around it.
  */
-function answerSchemaOf(op: McpDecl): Record<string, unknown> | undefined {
+export function answerSchemaOf(decl: object): Record<string, unknown> | undefined {
+  const op = decl as McpDecl;
   if (!(op.output as { _zod?: unknown } | undefined)?._zod) return undefined;
   const declared = jsonSchemaOf(op.output as z.ZodType, 'output');
   if (!op.paged) return declared;
@@ -1032,13 +1034,15 @@ function statusOf(err: unknown): number | undefined {
 export function mountMcp(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   app: Hono<any, any, any>,
-  operations: Readonly<Record<string, object>>,
+  operations: Readonly<Record<string, object>> | OperationSurface,
   resolveStub: (c: Context) => Promise<ScopeStub>,
   options: MountMcpOptions & { readonly basePath?: string } = {},
 ): { path: string; tools: number; codePath?: string } {
+  // 25d A: the tools and their answers as data, where the operations' code is not (`operationSurfaceOf`).
+  const surface = isOperationSurface(operations) ? readOperationSurface(operations) : undefined;
   // Every refusal comes before anything is registered, named for this mount.
-  assertDistinctToolNames(operations, mcpToolName, 'mountMcp');
-  const tools = mcpToolsOf(operations);
+  assertDistinctToolNames(surface ? surface.operations : (operations as Readonly<Record<string, object>>), mcpToolName, 'mountMcp');
+  const tools = surface ? [...surface.tools] : mcpToolsOf(operations as Readonly<Record<string, object>>);
   const path = options.path ?? mcpEndpointPath(options.basePath);
   assertMcpPathFree(app, path, 'mountMcp');
   const codePath = options.code ? (options.code.path ?? codeEndpointPath(path)) : undefined;
@@ -1329,7 +1333,9 @@ export function mountMcp(
     const reads = tools.filter((t) => t.annotations.readOnlyHint);
     const index = keywordToolIndex(reads);
     const answers = new Map(
-      reads.map((t) => [t.name, answerSchemaOf(operations[t.operation] as McpDecl)] as const),
+      reads.map((t) =>
+        [t.name, surface ? surface.answers[t.name] : answerSchemaOf((operations as Readonly<Record<string, object>>)[t.operation]!)] as const,
+      ),
     );
     const search: typeof call = async (id, params, stub, invocation, ceiling) => {
       const name = params?.['name'];

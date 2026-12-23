@@ -153,6 +153,9 @@ describe('the dashboard’s declared outputs (#2426)', () => {
     await call(own, 'dashboard/consume-connect-link', { linkId: link.id, provider: 'fortnox', accountRef: '1', accountLabel: 'One AB' });
     await call(own, 'dashboard/restore-connect-link', { linkId: link.id });
     await call(own, 'dashboard/revoke-connect-link', { linkId: link.id });
+    const github = { id: ulid(), account: 'acme', label: 'GitHub — acme', scopes: ['contents:read'], keyId: 'k', ciphertext: 'c', createdBy: 'p', createdAt: '2026-12-20T10:00:00.000Z', revokedAt: null };
+    await call(own, 'dashboard/adopt-github-connections', { rows: [github] });
+    await call(own, 'dashboard/github-connections', { ids: [github.id] });
 
     // -- AI-written text (#1749)
     await call(own, 'dashboard/explanation-budget');

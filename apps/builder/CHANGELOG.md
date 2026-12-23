@@ -1,5 +1,27 @@
 # @substrat-run/builder
 
+## 0.20.12
+
+### Patch Changes
+
+- a67af49: A plugin built in the studio for one place is published only if the app still lets its builder build there: the app is asked again just before the publish. If it says no, or does not answer in five tries, nothing is published.
+- a1232a8: A build whose container is lost under it, as one started while the builder is being redeployed can be, is started again by itself, up to three starts in all and never ahead of a newer push of the same app.
+- Updated dependencies [a67af49]
+- Updated dependencies [27e0ee9]
+- Updated dependencies [4069e14]
+- Updated dependencies [ca16caf]
+- Updated dependencies [30c1683]
+  - @substrat-run/contracts@0.276.0
+  - @substrat-run/control-plane-api@0.285.0
+  - @substrat-run/adapter-cloudflare@0.285.0
+  - @substrat-run/cli@0.102.3
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.61
+  - @substrat-run/kernel@0.285.0
+  - @substrat-run/model-providers@0.7.1
+  - @substrat-run/builder-generator@0.12.97
+
 ## 0.20.11
 
 ### Patch Changes
