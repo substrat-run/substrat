@@ -1,0 +1,31 @@
+{
+  "entities": {
+    "order": {
+      "table": "fixture_orders",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider_status": {
+            "type": "string"
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "landed_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider_status",
+          "connection_id",
+          "landed_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

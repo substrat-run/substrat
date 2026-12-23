@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "scrubbed": true,
+  "calls": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://shop.invalid/wp-json/wc/v3/orders/10",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "<redacted>"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain;charset=UTF-8"
+        },
+        "body": {
+          "encoding": "utf8",
+          "data": "{\"id\":10,\"number\":\"10\",\"status\":\"processing\",\"currency\":\"SEK\",\"prices_include_tax\":true,\"discount_total\":\"0.00\",\"shipping_total\":\"0.00\",\"total\":\"10.00\",\"total_tax\":\"2.00\",\"customer_id\":7,\"customer_note\":\"\",\"billing\":{\"first_name\":\"Ada\",\"last_name\":\"Example\",\"company\":\"\",\"address_1\":\"Exempelvägen 0\",\"address_2\":\"\",\"city\":\"Ingenstans\",\"state\":\"\",\"postcode\":\"000 00\",\"country\":\"SE\",\"email\":\"redacted@example.invalid\",\"phone\":\"\"},\"shipping\":{\"first_name\":\"Ada\",\"last_name\":\"Example\",\"company\":\"\",\"address_1\":\"Exempelvägen 0\",\"address_2\":\"\",\"city\":\"Ingenstans\",\"state\":\"\",\"postcode\":\"000 00\",\"country\":\"SE\"},\"date_created_gmt\":\"2026-11-02T10:00:00\",\"date_modified\":\"2026-11-02T10:00:00\",\"date_modified_gmt\":\"2026-11-02T10:00:00\",\"date_paid_gmt\":\"2026-11-02T10:00:00\",\"date_completed_gmt\":null,\"line_items\":[]}"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "url": "https://shop.invalid/wp-json/wc/v3/orders/10",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "<redacted>",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "encoding": "utf8",
+          "data": "{\"status\":\"completed\"}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain;charset=UTF-8"
+        },
+        "body": {
+          "encoding": "utf8",
+          "data": "{\"id\":10,\"number\":\"10\",\"status\":\"completed\",\"currency\":\"SEK\",\"prices_include_tax\":true,\"discount_total\":\"0.00\",\"shipping_total\":\"0.00\",\"total\":\"10.00\",\"total_tax\":\"2.00\",\"customer_id\":7,\"customer_note\":\"\",\"billing\":{\"first_name\":\"Ada\",\"last_name\":\"Example\",\"company\":\"\",\"address_1\":\"Exempelvägen 0\",\"address_2\":\"\",\"city\":\"Ingenstans\",\"state\":\"\",\"postcode\":\"000 00\",\"country\":\"SE\",\"email\":\"redacted@example.invalid\",\"phone\":\"\"},\"shipping\":{\"first_name\":\"Ada\",\"last_name\":\"Example\",\"company\":\"\",\"address_1\":\"Exempelvägen 0\",\"address_2\":\"\",\"city\":\"Ingenstans\",\"state\":\"\",\"postcode\":\"000 00\",\"country\":\"SE\"},\"date_created_gmt\":\"2026-11-02T10:00:00\",\"date_modified\":\"2026-11-20T12:00:00\",\"date_modified_gmt\":\"2026-11-20T12:00:00\",\"date_paid_gmt\":\"2026-11-02T10:00:00\",\"date_completed_gmt\":null,\"line_items\":[]}"
+        }
+      }
+    }
+  ]
+}
