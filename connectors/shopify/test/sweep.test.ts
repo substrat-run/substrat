@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CommerceChange } from '@substrat-run/contracts';
-import { SHOPIFY_SAVE_EVERY_ROWS } from '../src/index.js';
+import type { FetchLike } from '@substrat-run/kernel';
+import { SHOPIFY_ROW_ATTEMPTS, SHOPIFY_SAVE_EVERY_ROWS } from '../src/index.js';
 import { ROW_COST, ShopifyMock, type ShopifyMockOptions } from '../src/mock.js';
 import { SHOPIFY_ORDERS_PAGE, SHOPIFY_PRODUCTS_PAGE } from '../src/api.js';
 import { NOW, ORDERS, PRODUCTS, gid, line, order, product, variant } from './fixture.js';
@@ -218,6 +219,41 @@ describe('shopify sweep', () => {
     }
     expect((await w.binding()).lastSync).toMatchObject({ reconciledAt: expect.any(String) });
     expect((await w.binding()).lastSync?.reconciling).toBeUndefined();
+  });
+
+  it('moves past a record that alone spends every pass, and its retry never holds the delete check (#4445)', async () => {
+    // Too many variants for the changed list, so its own read is what spends the pass.
+    const big = product(12, '2026-11-01T10:30:00Z', { hasOnlyDefaultVariant: false, variants: Array.from({ length: 11 }, (_, i) => variant(1200 + i)) });
+    const { mock, w } = await start({ products: [big, product(13, '2026-11-01T11:00:00Z'), product(14, '2026-11-01T12:00:00Z')] });
+    const spent = (): FetchLike => {
+      let out = false;
+      return async (input, init) => {
+        out ||= String(init?.body).includes('MoreVariants');
+        if (out) throw Object.assign(new Error("this connection's sweep read more than its 32 MiB of response bodies for one pass"), { name: 'SweepBudgetSpent' });
+        return mock.fetch(input, init);
+      };
+    };
+    const pass = () => w.sweep({ fetch: spent() });
+    const lastSync = async () => (await w.binding()).lastSync;
+
+    for (let n = 1; n < SHOPIFY_ROW_ATTEMPTS; n += 1) {
+      expect((await pass()).failed).toEqual([expect.objectContaining({ error: expect.stringMatching(/^product 12: /), said: expect.stringMatching(/^product 12 did not land/) })]);
+      expect((await lastSync())?.stalled).toEqual([expect.objectContaining({ id: 12, attempts: n })]);
+    }
+    expect(w.landed).toEqual([]);
+    // Skipped on the third pass, which goes on to land what needs no read of its own.
+    await pass();
+    expect((await lastSync())?.skipped).toEqual([expect.objectContaining({ id: 12, attempts: SHOPIFY_ROW_ATTEMPTS, error: expect.stringMatching(/one pass/) })]);
+    expect(ids(w.landed, 'product')).toEqual(['13', '14']);
+    await pass();
+    expect(ids(w.landed, 'order')).toEqual(['501', '502']);
+
+    // That pass opened the round and spent its limit on the retry; the next goes on with the check.
+    expect((await lastSync())?.reconciling).toBeDefined();
+    mock.products.splice(mock.products.findIndex((p) => p.id === gid('Product', 13)), 1);
+    expect((await pass()).failed).toEqual([]);
+    expect(w.landed.at(-1)).toMatchObject({ change: 'removed', productId: '13' });
+    expect((await lastSync())?.skipped).toEqual([expect.objectContaining({ id: 12 })]);
   });
 
   it('walks orders again from the start, once, when the app is given read_all_orders', async () => {
