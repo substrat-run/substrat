@@ -106,8 +106,17 @@ declare const clearTimeout: (handle: unknown) => void;
  * sweeper }` to the registry, and a provider with no entry is simply skipped.
  */
 export interface ConnectorSweeper {
-  /** `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it. */
-  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike; of?: ConnectionOfTenant }): Promise<unknown>;
+  /**
+   * `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it.
+   * `inactiveScopes` (#4141): scopes of that tenant that are not active, so nothing can land there. A
+   * sweeper reads nothing from its provider for them and reports nothing about them; what it holds for
+   * them stays, and is swept again once the scope is active.
+   */
+  (
+    host: ScopeHost,
+    connectionId: ConnectionId,
+    opts: { fetch: FetchLike; of?: ConnectionOfTenant; inactiveScopes?: ReadonlySet<string> },
+  ): Promise<unknown>;
 }
 
 /**
@@ -196,6 +205,13 @@ function tenantSentence(provider: string, f: SweepFailure): string {
 
 /** `n noun`, with the noun's plural when `n` is not one. */
 const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+/** The text of the one sweep row a connection gets when no scope it lands in is active (#4141). */
+export const CONNECTOR_SWEEP_SCOPES_INACTIVE =
+  'nothing was polled: every app this connection lands in is archived or otherwise not active; it is polled again once one is active';
+
+/** Every scope status in which nothing can land. */
+const NOT_ACTIVE_STATUSES: ScopeStatus[] = scopeStatus.options.filter((status) => status !== 'active');
 
 /** The text a connection's sweep row carries when a poll found no binding to sweep. */
 export const NO_BINDING = 'connection has no binding: nothing was polled for any scope';
@@ -4703,6 +4719,16 @@ async function sweepConnections(
   const connections = options.connections ?? (await host.admin.listConnections(options.actor, {}));
   const paused = backgroundPauseReader(host.admin, options.actor, 'connector-sweep', () => new Date(clock()));
   const landings = options.connectionLandings ? new LandingPass(host, options.actor, options.connectionLandings, concurrency, listScopes) : null;
+  // #4141: each tenant's scopes nothing can land in, read once a pass.
+  const inactiveByTenant = new Map<TenantId, Promise<ReadonlySet<string>>>();
+  const inactiveScopesOf = (tenantId: TenantId): Promise<ReadonlySet<string>> => {
+    let found = inactiveByTenant.get(tenantId);
+    if (!found) {
+      found = listScopes({ tenantId, status: NOT_ACTIVE_STATUSES }).then((scopes) => new Set<string>(scopes.map((s) => s.id)));
+      inactiveByTenant.set(tenantId, found);
+    }
+    return found;
+  };
   await mapBounded(connections, concurrency, async (c) => {
     // #1232: the connection's durable sweep record. A connection row carries no
     // scope (a connection spans scopes by construction) and no version.
@@ -4858,6 +4884,34 @@ async function sweepConnections(
     };
     const landingSaid = landingFailed.length > 0 ? [`${counted(landingFailed.length, 'declared landing')} could not be granted or bound`] : [];
     const landingFailures: SweepFailure[] = landingFailed.map((f) => ({ ...f, landing: true }));
+    // #4141: nothing can land in a scope that is not active, so nothing is read for it. Judged on every
+    // pass from the directory alone, so a restored scope is polled again with no other step, and after
+    // the landings, which may just have bound an active one. A scope this cannot read is left to the
+    // sweeper, which fails it as before.
+    let inactive: ReadonlySet<string> = new Set();
+    try {
+      inactive = await inactiveScopesOf(c.tenantId);
+      if (inactive.size > 0) {
+        const binder = options.connectionLandings ? binderOf(options.connectionLandings, c) : undefined;
+        const bound = [...(c.ownerScopeId ? [c.ownerScopeId] : []), ...(binder ? (await binder.list(host, c)).map((b) => b.scopeId) : [])];
+        if (bound.length > 0 && bound.every((id) => inactive.has(id))) {
+          if (landingFailed.length > 0) {
+            fail(landingSaid, landingFailures);
+          } else {
+            // Said once: a standing condition is one row, not one a pass. Any other outcome since
+            // (a restored scope, then archived again) says it afresh.
+            const [latest] = await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 });
+            if (latest?.outcome !== 'skipped' || latest.error !== CONNECTOR_SWEEP_SCOPES_INACTIVE) {
+              record('skipped', { error: CONNECTOR_SWEEP_SCOPES_INACTIVE });
+            }
+          }
+          report.connectionsSkipped += 1;
+          return;
+        }
+      }
+    } catch (err) {
+      report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}` });
+    }
     const everyMinutes = options.sweepEveryMinutes?.[c.provider];
     if (everyMinutes) {
       try {
@@ -4911,6 +4965,7 @@ async function sweepConnections(
       result = await sweeper(host, c.id, {
         fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
         of: { tenantId: c.tenantId },
+        ...(inactive.size > 0 ? { inactiveScopes: inactive } : {}),
       });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.

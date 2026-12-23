@@ -101,7 +101,7 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
       });
     },
     /** As the control plane sweeps: each checkout row one `reconcile` call over the connection the pass opened. */
-    sweep: (id: ConnectionId) => {
+    sweep: (id: ConnectionId, inactiveScopes?: ReadonlySet<string>) => {
       const pass = stripeSweepPass(options);
       // Carried, as the control plane sweeps with `stripe` in CONNECTOR_STATE_IN_CALL; answered, with it in
       // CONNECTOR_LANDING_IN_ANSWER too.
@@ -123,7 +123,7 @@ function doors(host: SqliteScopeHost, fetch: FetchLike, options: StripeConnector
             }
           : {}),
       });
-      return sweepStripe(door, pass);
+      return sweepStripe(door, pass, inactiveScopes);
     },
     probe: (row: Row) => inspection.probe(host, { ...row, ownerScopeId: null }),
     /** As the control plane's route: a connection id that is not one is refused before anything is read. */
@@ -248,7 +248,7 @@ export async function world(
     order,
     bind: (options?: Record<string, unknown>) => via.bind(connection, s, options),
     checkout: (over: Record<string, unknown> = {}) => via.checkout(connection, s, order(over)),
-    sweep: () => via.sweep(connId),
+    sweep: (inactiveScopes?: ReadonlySet<string>) => via.sweep(connId, inactiveScopes),
     /** The connection's door, as the control plane opens a card setup or a portal through it (D-88). */
     door: () => via.door(connection),
     probe: () => via.probe(connection),

@@ -92,8 +92,8 @@ export function reconcileOn(
   return reconcileScriveDispatch(returnDoorOf(door(host, id, fetch), rest), instanceId);
 }
 
-export function sweepOn(host: ScopeHost, id: string, options: { fetch: FetchLike; baseUrl: string }) {
-  return sweepScriveReconciliations(returnDoorOf(door(host, id, options.fetch), { baseUrl: options.baseUrl }));
+export function sweepOn(host: ScopeHost, id: string, options: { fetch: FetchLike; baseUrl: string; inactiveScopes?: ReadonlySet<string> }) {
+  return sweepScriveReconciliations(returnDoorOf(door(host, id, options.fetch), { baseUrl: options.baseUrl }), options.inactiveScopes);
 }
 
 /** The callback as the control plane's route runs it: a malformed connection id is rejected before any read. */

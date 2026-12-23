@@ -1681,6 +1681,7 @@ export {
   registryImportCandidates,
   crossVerticalHealth,
   NO_BINDING,
+  CONNECTOR_SWEEP_SCOPES_INACTIVE,
 } from './platform-sweep.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {

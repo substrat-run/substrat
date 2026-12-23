@@ -749,7 +749,12 @@ export interface StripeSweepResult {
  * the webhook and lets settled rows go. A pass handed `accountMemo` ({@link stripeSweepPass}) asks
  * Stripe for an unpinned key's account at most once, across the webhook check and every call.
  */
-export async function sweepStripe(door: StripeSweepDoor, options: StripeCallOptions): Promise<StripeSweepResult> {
+export async function sweepStripe(
+  door: StripeSweepDoor,
+  options: StripeCallOptions,
+  /** Scopes nothing can land in (#4141): their checkouts are left unread, and asked about once active. */
+  inactiveScopes?: ReadonlySet<string>,
+): Promise<StripeSweepResult> {
   const { state } = door;
   const bindings = await listStripeBindings(state);
   const rows = (await state.list(CHECKOUT_PREFIX))
@@ -775,7 +780,7 @@ export async function sweepStripe(door: StripeSweepDoor, options: StripeCallOpti
   const order = (r: StripeCheckoutRow) => `${r.createdAt}|${r.checkoutId}`;
   // A checkout Stripe has said it no longer has is not asked about again.
   const unsettled = rows.filter((r) => !isFinal(r.landed));
-  const outstanding = unsettled.filter((r) => r.missingAt === undefined).sort((a, b) => order(a).localeCompare(order(b)));
+  const outstanding = unsettled.filter((r) => r.missingAt === undefined && !inactiveScopes?.has(r.scopeId)).sort((a, b) => order(a).localeCompare(order(b)));
   result.missing = unsettled.length - outstanding.length;
   const cursor = await state.get(SWEEP_CURSOR_KEY);
   const from = typeof cursor === 'string' ? Math.max(0, outstanding.findIndex((r) => order(r) > cursor)) : 0;
