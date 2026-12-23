@@ -354,6 +354,23 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       expect(await listed.json()).toMatchObject({ entries: [{ hostname: 'shop.acme.example' }] });
     });
 
+    it.each(['read-only', 'write'] as const)('a staff %s session on the owner is refused add and remove (403) before the plane is asked', async (mode) => {
+      expect((await add(subs.owner)).status).toBe(201);
+      planeCalls = [];
+      const opened = vi.spyOn(host, 'getScope').mockImplementation(async (principal, t, s) => {
+        const session = await host.admin.beginImpersonation(staff, { tenantId: t, scopeId: s, principal, reason: 'looking into a support case', mode });
+        return host.getImpersonatedScope(session.id, t, s);
+      });
+      try {
+        expect((await add(subs.owner)).status).toBe(403);
+        expect((await remove(subs.owner)).status).toBe(403);
+        expect(planeCalls).toEqual([]);
+      } finally {
+        opened.mockRestore();
+      }
+      expect(await domainsOf(tenant)).toEqual(['shop.acme.example']);
+    });
+
     it.each(['owner', 'admin', 'member'] as const)('the twin: %s adds and removes a domain', async (role) => {
       expect((await add(subs[role])).status).toBe(201);
       expect((await remove(subs[role])).status).toBe(200);
