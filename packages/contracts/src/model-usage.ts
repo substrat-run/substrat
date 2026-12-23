@@ -154,13 +154,16 @@ export const unitRateIsTheLines = (line: z.infer<typeof modelUsageLineFields>): 
 
 export const UNIT_RATE_MESSAGE = 'listUsdPer1TUnits stands on a priced unit line only, and must price its quantity at its listUsd';
 
+/** Only once every field parsed: the check does arithmetic, which throws on a string that is no decimal. */
+const UNIT_RATE_CHECK = { message: UNIT_RATE_MESSAGE, when: (p: { issues: readonly unknown[] }) => p.issues.length === 0 };
+
 /** The line's own fields, unrefined — for schemas that extend it (a refined schema cannot). */
 export { modelUsageLineFields };
 
 export const modelUsageLine = modelUsageLineFields
   .refine(unreportedIsEmpty, { message: UNREPORTED_MESSAGE })
   .refine(unitIsWhole, { message: UNIT_MESSAGE })
-  .refine(unitRateIsTheLines, { message: UNIT_RATE_MESSAGE });
+  .refine(unitRateIsTheLines, UNIT_RATE_CHECK);
 export type ModelUsageLine = z.infer<typeof modelUsageLine>;
 
 /**
@@ -185,7 +188,7 @@ export const modelUsageEntry = modelUsageLineFields
   // a row written before the check existed cannot be read as a priced one.
   .refine(unreportedIsEmpty, { message: UNREPORTED_MESSAGE })
   .refine(unitIsWhole, { message: UNIT_MESSAGE })
-  .refine(unitRateIsTheLines, { message: UNIT_RATE_MESSAGE });
+  .refine(unitRateIsTheLines, UNIT_RATE_CHECK);
 export type ModelUsageEntry = z.infer<typeof modelUsageEntry>;
 
 /**
