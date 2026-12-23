@@ -96,6 +96,20 @@ describe('a serve of a version whose credential is bound to no host (D-81)', () 
     expect(await prodOf(v.verticalSlug)).toBeNull();
   });
 
+  it('refuses a version whose stored connectors cannot be read, rather than passing it unjudged', async () => {
+    const v = await pushed({ hosts: ['box.example'] }, false);
+    const db = (host as unknown as { directory: { prepare(q: string): { get(...a: unknown[]): unknown; run(...a: unknown[]): unknown } } }).directory;
+    const { manifest_json } = db.prepare('SELECT manifest_json FROM vertical_versions WHERE id = ?').get(v.id) as { manifest_json: string };
+    db.prepare('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(manifest_json), connectors: 'unreadable' }), v.id);
+    deployVertical.mockClear();
+    const refused = await promote(v);
+    // Refused before anything moves, naming the field; an earlier read of the manifest may be the one that says so.
+    expect([400, 409]).toContain(refused.status);
+    expect(JSON.stringify(await refused.json())).toContain('connectors');
+    expect(deployVertical).not.toHaveBeenCalled();
+    expect(await prodOf(v.verticalSlug)).toBeNull();
+  });
+
   it('serves a version whose secret field is bound to no host on purpose (`hosts: []`, sent nowhere)', async () => {
     const v = await pushed({ hosts: [] }, false);
     deployVertical.mockClear();

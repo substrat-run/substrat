@@ -657,7 +657,7 @@ import {
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
-import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
+import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
@@ -2075,6 +2075,9 @@ function storeBackfillAnswer(
 // re-run"). Minting server-side would be friendlier and would silently turn a
 // retry into a second tenant. This surface is a transport; it does not invent
 // semantics on top of HostAdmin.
+
+/** D-81: the connectors a stored manifest declares, read alone, as a promote's pre-check judges them. */
+const storedConnectorsOf = z.object({ connectors: storedDeployManifest.shape.connectors });
 
 const provisionScopeBody = z.object({
   tenantId: tenantIdSchema,
@@ -16621,9 +16624,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // D-81: a version whose connector binds a credential to no host is refused before anything moves;
     // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback. A version
     // of another app is the host's to refuse, below.
+    // Only the stored connectors are read: the rest of the manifest is the upload's to judge, and a
+    // manifest that declares none has nothing to bind. Connectors that cannot be read are refused,
+    // never passed unjudged.
     if (incoming) {
       const json = await c.var.admin.versionManifest(c.get('actor'), slug, versionId);
-      const unbound = json ? unboundCredentialRefusal(versionId, storedDeployManifest.parse(JSON.parse(json))) : null;
+      const stored = json ? storedConnectorsOf.safeParse(JSON.parse(json)) : null;
+      if (stored && !stored.success) {
+        throw substratError(
+          'conflict',
+          `version ${versionId}'s stored connectors cannot be read, so whether each secret is bound to a host cannot be judged; push the release again`,
+          { reason: CREDENTIAL_UNBOUND_REASON },
+        );
+      }
+      const unbound = stored ? unboundCredentialRefusal(versionId, stored.data) : null;
       if (unbound) throw unbound;
     }
     // #2351: a version whose bundle was never read is read now, before anything moves.
