@@ -70,6 +70,8 @@ writeFileSync(
         { name: 'TYPED_OBJECT_SCOPE', class_name: 'TypedObjectScopeDO' },
         // #4361 row 9: a supervised scope with signals for reads on.
         { name: 'SIGNALS_SCOPE', class_name: 'SignalsScopeDO' },
+        // `supervisor.test.ts`'s scopes: their alarm fires only when a test runs it.
+        { name: 'HELD_SCOPE', class_name: 'HeldScopeDO' },
       ],
     },
     migrations: [
@@ -86,6 +88,7 @@ writeFileSync(
       { tag: 'v11', new_sqlite_classes: ['TwoClassBrokerDO'] },
       { tag: 'v12', new_sqlite_classes: ['SignalsScopeDO'] },
       { tag: 'v13', new_sqlite_classes: ['ObjectScopePagedDO'] },
+      { tag: 'v14', new_sqlite_classes: ['HeldScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

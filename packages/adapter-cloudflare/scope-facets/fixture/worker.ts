@@ -61,12 +61,14 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   TYPED_OBJECT_SCOPE: DurableObjectNamespace;
   /** #4361 row 9: the fixture app supervised with signals for reads on (`SignalsScopeDO`). */
   SIGNALS_SCOPE: DurableObjectNamespace;
+  /** The fixture app under a pre-arm no test outlasts (`HeldScopeDO`). */
+  HELD_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
 export const FIXTURE_PREARM_MS = 400;
 
-export const ScopeDO = defineScopeSupervisorDO({
+const fixtureScope = {
   code: (env) => ({
     mainModule: 'facet.js',
     modules: { 'facet.js': (env as FixtureEnv).FACET_BUNDLE },
@@ -74,8 +76,21 @@ export const ScopeDO = defineScopeSupervisorDO({
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: 'facets-fixture',
-  prearmMs: FIXTURE_PREARM_MS,
   forward: ['probe', 'hold', 'claimTenant', 'facetAdmits'],
+} satisfies Parameters<typeof defineScopeSupervisorDO>[0];
+
+export const ScopeDO = defineScopeSupervisorDO({ ...fixtureScope, prearmMs: FIXTURE_PREARM_MS });
+
+/**
+ * The same scope for a suite that reads the alarm between steps: its pre-arm is one no test outlasts,
+ * so the alarm fires only when a test runs it, however slow the runner. With `FIXTURE_PREARM_MS` a
+ * stalled step let it fire by itself, between a test's read and what the read was taken to mean.
+ */
+export const HELD_PREARM_MS = 60_000;
+export const HeldScopeDO = defineScopeSupervisorDO({
+  ...fixtureScope,
+  prearmMs: HELD_PREARM_MS,
+  forward: [...fixtureScope.forward, 'holdUntilReleased', 'release'],
 });
 
 export class ScratchDO extends DurableObject {}

@@ -1,8 +1,8 @@
 /**
  * The facet's code: the scope class in facet mode over the fixture app, bundled by the suite's
  * config into ONE text module the supervisor loads inert. The probes are the fixture's, never a
- * vertical's: `probe` reports what the facet's isolate can reach, `hold` keeps a call in flight,
- * `facetAdmits` asks the facet's own door what it runs.
+ * vertical's: `probe` reports what the facet's isolate can reach, `hold` and `holdUntilReleased`
+ * keep a call in flight, `facetAdmits` asks the facet's own door what it runs.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet } from '../../src/scope-do.js';
@@ -59,6 +59,17 @@ export class ScopeFacet extends Base {
   async hold(ms: number): Promise<number> {
     await new Promise((resolve) => setTimeout(resolve, ms));
     return ms;
+  }
+
+  #released = false;
+
+  /** In flight until `release`, so the test decides when the call settles, never a timer. */
+  async holdUntilReleased(): Promise<void> {
+    while (!this.#released) await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  async release(): Promise<void> {
+    this.#released = true;
   }
 
   /** From now on, every reply claims `tenant`: what a hostile bundle could do to its supervisor. */
