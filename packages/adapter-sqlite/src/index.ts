@@ -3902,6 +3902,10 @@ export class SqliteScopeHost implements ScopeHost {
       CREATE INDEX IF NOT EXISTS _substrat_ops_failures_tenant ON _substrat_ops_failures (tenant_id, id);
       CREATE INDEX IF NOT EXISTS _substrat_ops_failures_reference ON _substrat_ops_failures (reference);
       CREATE INDEX IF NOT EXISTS _substrat_ops_failures_at ON _substrat_ops_failures (at);
+      -- The failures of one scope for one operation, newest first: the event drain asks it per scope it cannot
+      -- read (fileNotHeld), the lifecycle delivery per failure, and a miss walked every row. Partial, so a
+      -- row naming no scope pays nothing, and scope_id = ? is enough for SQLite to use it.
+      CREATE INDEX IF NOT EXISTS _substrat_ops_failures_scope ON _substrat_ops_failures (scope_id, operation, id) WHERE scope_id IS NOT NULL;
       -- #1233: fingerprint-grouped failure classes ("issues"), materialized on
       -- every ops-failure insert. The row OWNS its counters: the evidence beneath
       -- it prunes at 90 days, and a count must survive its own exemplars.

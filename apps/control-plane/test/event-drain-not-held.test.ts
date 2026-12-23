@@ -2,15 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import type { OpsFailureEntry, PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ScopeNotHeld, scopeNotHeldRefusal, type OpsFailureInput } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-api';
-import { NOT_HELD_REFILE_MS, fileNotHeld, undrainedOrNotHeld } from '../src/event-drain-not-held.js';
+import { NOT_HELD_FORK_HOUR, NOT_HELD_REFILE_MS, fileNotHeld, undrainedOrNotHeld } from '../src/event-drain-not-held.js';
 
 const T = 'tenant-a' as TenantId;
 const ACTOR = 'actor' as PlatformActorId;
 const gone = (id: string) => ({ tenantId: T, scopeId: id as ScopeId });
+const fork = (id: string) => ({ ...gone(id), expiringFork: true as const });
 const S = 'scope-1' as ScopeId;
 
 /** A ledger that remembers what was filed, and when, as the directory does across isolates. */
-function ledger(opts: { failWrites?: number; clock?: () => Date; scopes?: Record<string, Partial<Scope> | 'fails'> } = {}) {
+function ledger(opts: { failWrites?: number; clock?: () => Date } = {}) {
   const rows: (OpsFailureInput & { at: string })[] = [];
   let failWrites = opts.failWrites ?? 0;
   const clock = opts.clock ?? (() => new Date());
@@ -20,11 +21,6 @@ function ledger(opts: { failWrites?: number; clock?: () => Date; scopes?: Record
     recordOpsFailure: vi.fn(async (r: OpsFailureInput) => {
       if (failWrites-- > 0) throw new Error('ledger down');
       rows.push({ ...r, at: clock().toISOString() });
-    }),
-    getScopeRecord: vi.fn(async (_a: PlatformActorId, _t: TenantId, id: ScopeId) => {
-      const rec = opts.scopes?.[id];
-      if (rec === 'fails') throw new Error('directory down');
-      return rec as Scope | undefined;
     }),
   };
   return { admin, rows };
@@ -79,15 +75,29 @@ describe('fileNotHeld (#2544)', () => {
     }));
   });
 
-  it('files an expiring snapshot fork once in its life; a primary, and a fork it cannot read, weekly', async () => {
-    let now = new Date('2026-11-30T21:17:00.000Z');
-    const fork = { forkedFrom: 'source' as ScopeId, expiresAt: '2026-12-30T21:08:00.000Z' as Scope['expiresAt'] };
-    const { admin, rows } = ledger({ clock: () => now, scopes: { fork, primary: { forkedFrom: null, expiresAt: null }, unread: 'fails' } });
-    const scopes = [gone('fork'), gone('primary'), gone('unread')];
-    await fileNotHeld({ admin, actor: ACTOR, recorded: new Set(), notHeld: scopes, now: () => now });
+  it('files an expiring fork once in its life, and a primary weekly', async () => {
+    let now = new Date('2026-11-30T00:17:00.000Z');
+    const { admin, rows } = ledger({ clock: () => now });
+    const file = () => fileNotHeld({ admin, actor: ACTOR, recorded: new Set(), notHeld: [fork('fork'), gone('primary')], now: () => now });
+    await file();
     now = new Date(now.getTime() + NOT_HELD_REFILE_MS + 60_000);
-    await fileNotHeld({ admin, actor: ACTOR, recorded: new Set(), notHeld: scopes, now: () => now });
-    expect(rows.map((r) => r.scopeId)).toEqual(['fork', 'primary', 'unread', 'primary', 'unread']);
+    await file();
+    expect(rows.map((r) => r.scopeId)).toEqual(['fork', 'primary', 'primary']);
+  });
+
+  it('asks the ledger for an expiring fork in one hour of the day, and for a primary on every pass', async () => {
+    const { admin } = ledger();
+    const day = Date.parse('2026-12-23T00:02:00.000Z');
+    const askedAt: Record<string, number[]> = { fork: [], primary: [] };
+    // Every pass of one day, each in a fresh isolate.
+    for (let pass = 0; pass < 96; pass += 1) {
+      const now = new Date(day + pass * 15 * 60_000);
+      admin.listOpsFailures.mockClear();
+      await fileNotHeld({ admin, actor: ACTOR, recorded: new Set(), notHeld: [fork('fork'), gone('primary')], now: () => now });
+      for (const [, f] of admin.listOpsFailures.mock.calls) askedAt[f!.scopeId!]!.push(now.getUTCHours());
+    }
+    expect(askedAt['fork']).toEqual(Array(4).fill(NOT_HELD_FORK_HOUR));
+    expect(askedAt['primary']).toHaveLength(96);
   });
 });
 

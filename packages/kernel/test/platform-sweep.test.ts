@@ -2389,11 +2389,11 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     ...over,
   });
 
-  function eventHost(scope: ReturnType<typeof sid>, read: () => Read) {
+  function eventHost(scope: ReturnType<typeof sid>, read: () => Read, record: object = {}) {
     const shipped: unknown[][] = [];
     const marked: string[][] = [];
     const admin = {
-      listScopes: async () => [{ id: scope, tenantId: T, status: 'active' }],
+      listScopes: async () => [{ id: scope, tenantId: T, status: 'active', ...record }],
       listConnections: async () => [],
       readUndrainedEvents: async () => read(),
       markEventsDrained: async (_a: unknown, _t: unknown, _s: unknown, ids: string[]) => {
@@ -2700,6 +2700,18 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     }
     expect(h.shipped).toEqual([]);
     expect(h.marked).toEqual([]);
+  });
+
+  it('marks a not-held fork that carries an expiry, and neither a kept fork nor an expiring preview (#4136)', async () => {
+    const scope = sid();
+    const expiresAt = '2027-01-01T00:00:00.000Z';
+    const marked = async (record: object) => {
+      const h = eventHost(scope, () => { throw new ScopeNotHeld('the scope is not held here'); }, record);
+      return (await sweep(h)).eventDrain!.notHeld;
+    };
+    expect(await marked({ forkedFrom: sid(), expiresAt })).toEqual([{ tenantId: T, scopeId: scope, expiringFork: true }]);
+    expect(await marked({ forkedFrom: sid(), expiresAt: null })).toEqual([{ tenantId: T, scopeId: scope }]);
+    expect(await marked({ forkedFrom: null, expiresAt })).toEqual([{ tenantId: T, scopeId: scope }]);
   });
 
   it('a held scope that fails for another reason is still an error (#2544)', async () => {

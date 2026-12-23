@@ -1514,8 +1514,9 @@ export interface EventDrainReport {
    * Active scopes whose deployment answered that it does not hold them (#2544): nothing to read, and
    * nothing a retry changes. ABSENT when none did. A standing condition, so not an `errors` entry
    * (the digest would mail it on every tick); said in the log line on every pass it lasts.
+   * `expiringFork` marks a fork that carries an expiry, as the pass listed it: its condition ends there.
    */
-  notHeld?: { tenantId: TenantId; scopeId: ScopeId }[];
+  notHeld?: { tenantId: TenantId; scopeId: ScopeId; expiringFork?: true }[];
   /** Outbox rows the pass pruned once retention ran out (#1334). ABSENT when none were. */
   pruned?: number;
   /**
@@ -2663,7 +2664,8 @@ async function runPlatformSweepPass(
         }
       } catch (err) {
         if (isNotHeld(err)) {
-          (report.eventDrain!.notHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
+          const expiringFork = s.forkedFrom != null && s.expiresAt != null;
+          (report.eventDrain!.notHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id, ...(expiringFork ? { expiringFork } : {}) });
           return;
         }
         // One scope's failure never sinks the sweep, and never stamps: a throw
