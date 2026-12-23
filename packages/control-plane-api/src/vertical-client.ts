@@ -1202,7 +1202,12 @@ export class VerticalClient {
    * (unreachable, a refusal, an unreadable or wrong-shaped 200) is a failure that may have landed,
    * so it says to read the directory before retrying. A revoke is idempotent, so a retry is safe.
    */
-  async revokeCapability(input: CapabilityRevokeRequest): Promise<CapabilityRecord | null> {
+  async revokeCapability(
+    input: CapabilityRevokeRequest,
+    /** The tenant the scope is revoked for, which the deployment holds the scope to. It rides the query:
+     *  the body is strict, and a deployment built before this ignores the query and revokes as before. */
+    tenantId?: TenantId,
+  ): Promise<CapabilityRecord | null> {
     const verb = 'capability-revoke';
     const lost = `the capability ${input.capabilityId} may or may not be revoked. Read the scope's capabilities before retrying.`;
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
@@ -1219,7 +1224,7 @@ export class VerticalClient {
     // Audited intent-then-outcome like a switch call (#2089), so held to the deadline the settle waits out.
     const answer = await withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
       this.parsedAnswer(verb, rule, capabilityRevokeAnswer, () =>
-        this.options.fetch(`${base}/internal/capabilities/revoke`, {
+        this.options.fetch(`${base}/internal/capabilities/revoke${tenantId === undefined ? '' : `?${new URLSearchParams({ tenantId })}`}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
           body,

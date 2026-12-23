@@ -5409,10 +5409,12 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * The far end of staff's revoke of a per-entity grant (#4586), in the deployment that serves the
    * scope: `ctx.revoke`'s tombstone in this deployment's ScopeDO, named for the platform actor. The
-   * control plane made the K-3 check and writes the admin rows. Whether a live grant was taken.
+   * control plane made the K-3 check and writes the admin rows; the scope is held to the request's
+   * tenant here too (`refuseRevokeOutsideTenant`). Whether a live grant was taken.
    */
   async revokeEntityGrantLocal(raw: EntityGrantRevokeRequest): Promise<{ changed: boolean }> {
     const r = entityGrantRevokeRequest.parse(raw);
+    await this.refuseRevokeOutsideTenant(r.tenantId, r.scopeId, 'revokeEntityGrantLocal');
     const changed = await this.scopeStub(r.scopeId).revokeTuple(
       `principal:${r.principalId}`, `granted:${r.permission}`, entityObjectRef(r.entity, 'revokeEntityGrant'),
       new Date().toISOString(), { ...this.roleWriter('revokeEntityGrant', r.actor), tenantId: r.tenantId },
@@ -5424,8 +5426,39 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     capabilityId: CapabilityId,
     actor: PlatformActorId,
+    /** The tenant the platform revokes for: the scope is held to it. Absent from a control plane built
+     *  before it rode the call, which is then answered as before, on its own K-3 check alone. */
+    tenantId?: TenantId,
   ): Promise<CapabilityRecord | null> {
+    if (tenantId !== undefined) await this.refuseRevokeOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal');
     return this.scopeStub(scopeId).revokeCapabilityAsPlatform(capabilityId, actor);
+  }
+
+  /**
+   * The deployment side's K-3 pair check for the platform's revokes (`revokeEntityGrantLocal`,
+   * `revokeCapabilityLocal`): a deployed app serves every tenant that installed it from one scope
+   * namespace, so it holds the scope to the tenant the call was made for rather than trusting the
+   * control plane's check alone. The pair only: a revoke only narrows, so a held scope still takes
+   * one, and no lifecycle gate runs. CP-less, the scope's own receipt decides (`admission`, read
+   * without migrating), and a scope with no tenant record is refused like a foreign one, as
+   * `validateScopeAccess` does; with a directory, the directory's record.
+   *
+   * Refused `conflict` (409), never the K-3 `not_found` other doors answer: on these routes a 404 is
+   * how an app built before them says so, and the control plane reads it as "push the app again".
+   * A 409 proves nothing changed, so the control plane audits the attempt `refused` and staff see it.
+   */
+  private async refuseRevokeOutsideTenant(tenantId: TenantId, scopeId: ScopeId, door: string): Promise<void> {
+    if (this.cpLess) {
+      const { verdict } = await this.scopeStub(scopeId).admission(tenantId);
+      if (verdict === 'recorded' || verdict === 'inferred') return;
+      if (verdict === 'unknown') console.warn(JSON.stringify(tenantUnrecordedRefusedLine(tenantId, scopeId, door)));
+    } else if (await this.cp.getScopeRecord(tenantId, scopeId)) {
+      return;
+    }
+    throw substratError(
+      'conflict',
+      `${unknownScopeRefusal(tenantId, scopeId)}: this deployment does not hold the scope for that tenant, so nothing was revoked`,
+    );
   }
 
   /**

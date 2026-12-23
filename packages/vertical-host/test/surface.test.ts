@@ -1385,9 +1385,18 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
       const { res } = revoke({ scopeId: SCOPE, capabilityId: CAPABILITY, actor: OPERATOR }, undefined, host);
       const answer = await res;
       expect(answer.status).toBe(200);
-      expect(args).toEqual([[SCOPE, CAPABILITY, OPERATOR]]);
+      // A control plane from before the tenant rode the call names none, and the host is told none.
+      expect(args).toEqual([[SCOPE, CAPABILITY, OPERATOR, undefined]]);
       // The answer is parsed on the way out: the record, and nothing a record does not declare.
       expect(await answer.json()).toEqual({ before: { ...LIVE_LINK, revokedBy: null } });
+      // The tenant the platform revokes for rides the query, for the host to hold the scope to.
+      const withTenant = await appWith(host).request(
+        `/internal/capabilities/revoke?tenantId=${TENANT}`,
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ scopeId: SCOPE, capabilityId: CAPABILITY, actor: OPERATOR }) },
+        ENV,
+      );
+      expect(withTenant.status).toBe(200);
+      expect(args[1]).toEqual([SCOPE, CAPABILITY, OPERATOR, TENANT]);
     });
 
     it('a capability the scope does not hold is `{ before: null }` with a 200, never a 404', async () => {
