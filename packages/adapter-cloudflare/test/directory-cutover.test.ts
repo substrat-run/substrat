@@ -2662,6 +2662,48 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
     expect(await directory.reply('defineEnvironmentAndAudit', [{ tenantId: t, vertical: 'meridian', name: 'claimed' }, 'staff:test', entry(world.t, 'defineEnvironment') as never]))
       .toMatchObject({ failure: { code: 'conflict' } });
   });
+
+  it("a tenant cut over for its scopes and not yet its environments names a preview in the reap claim's own step, never between its read and its write (D-83)", async () => {
+    const { directory, world } = await verified();
+    const t = world.t as never;
+    await flip(directory, world.t, 'on');
+    // A tenant flipped by a release from before the environments family: its scopes are first-written in
+    // its object, and its environments here.
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const was = String(sql.exec('SELECT tables FROM directory_mirror_cutover WHERE tenant_id = ?', world.t).one()['tables']);
+      const kept = was.split('|').filter((n) => !/^(app_environment|environment_)/.test(n)).join('|');
+      sql.exec('UPDATE directory_mirror_cutover SET tables = ? WHERE tenant_id = ?', kept, world.t);
+    });
+    const preview = ulid();
+    await directory.provisionScope(world.t, preview, { ...scopeRecord('meridian--late'), kind: 'preview' }, NOW);
+    await directory.transitionScopeOrRefusal(world.t, preview, ['provisioning'], 'active', 'activate');
+    const input = { tenantId: t, vertical: 'meridian', name: 'late' };
+    // The name is asked for exactly while the claim, its name already read, awaits its write in the object:
+    // it used to run here at once, on a row that did not yet hold the claim.
+    const named = await runInDurableObject(directory, async (instance) => {
+      const cut = (instance as unknown as { directoryCutover: { scopeWrite: (...a: unknown[]) => Promise<unknown> } }).directoryCutover;
+      const write = cut.scopeWrite.bind(cut);
+      let naming: Promise<unknown> | null = null;
+      cut.scopeWrite = (...args: unknown[]) => {
+        const op = (args[1] as { op?: { kind?: string } }).op;
+        if (naming === null && op?.kind === 'claimReap') {
+          naming = Promise.resolve()
+            .then(() => instance.defineEnvironmentAndAudit(input, 'staff:test', entry(world.t, 'defineEnvironment') as never))
+            .then((v) => ({ value: v }), (e: unknown) => ({ code: (e as { code?: string }).code }));
+        }
+        return write(...args);
+      };
+      try {
+        expect(await instance.beginScopeScriptReap(world.t, preview, undefined, true)).toBe('claimed');
+      } finally {
+        cut.scopeWrite = write;
+      }
+      return naming;
+    });
+    expect(named).toEqual({ code: 'conflict' });
+    expect(await directory.listEnvironments(world.t, 'meridian')).not.toContainEqual(expect.objectContaining({ name: 'late' }));
+  });
 });
 
 // -- the sixteenth family: failures, runs, usage, markup and findings ----------------------------

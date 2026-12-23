@@ -6516,8 +6516,14 @@ export class ControlPlaneDO extends DurableObject {
         return environment.answer as EnvironmentAnswers[K];
       });
     }
-    return this.ctx.storage.transactionSync(() =>
+    const here = (): EnvironmentAnswers[K] => this.ctx.storage.transactionSync(() =>
       runEnvironmentOp({ sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) }, op()) as EnvironmentAnswers[K]);
+    // D-83: a tenant whose scopes are cut over and whose environments are not yet (they are separate
+    // families) writes a scope's reap claim and expiry first in its object, in a scope step, and this copy
+    // learns them only once the step's owed write drains. The environment write runs in that same step, so
+    // it never lands between a claim's read of the name and its write, and reads the claim once drained.
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, async () => here());
+    return here();
   }
 
   /**

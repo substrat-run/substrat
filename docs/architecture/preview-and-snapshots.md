@@ -328,12 +328,14 @@ runs. Its reap claim (`beginScopeScriptReap` with `unlessEnvironment`) is refuse
 the scope is a named environment's preview, and naming a preview refuses one a push has claimed
 (`defineEnvironmentIn`), so of the two the one that writes first wins and the push is answered `409`
 with nothing reaped. The expiry a push renews is refused in its own write too (`setScopeExpiresAt`, an
-environment stays pinned), and the push carries on with the pin it found. On SQLite and on a Cloudflare
-tenant not cut over, or cut over for its scopes and its environments both, each judgement is in the same
-transaction or tenant-object unit as the write. One interleaving is left, on Cloudflare only: a tenant
-whose scopes are cut over and whose environments are not yet (K-68) is judged on the directory's copy
-before the write in its object, and a name landing between the two is not seen; closing it needs the two
-families in one object, which the cut-over of the environments gives.
+environment stays pinned), and the push carries on with the pin it found. On SQLite each judgement is in
+the same directory transaction as the write. On Cloudflare it is in the control-plane object's write for a
+tenant not cut over, and in the tenant object's unit for one whose scopes and environments are both cut over
+(K-68). A tenant whose scopes are cut over and whose environments are not yet (separate families, so a
+staged cut-over passes through it) writes a claim and an expiry first in its object, in a scope step, and the
+directory learns them only once that step's owed write drains. So its environment writes run in the same
+scope step (`environmentWrite`), which drains first: a name never lands between a claim's read and its
+write, and reads the claim once it is there.
 
 A named environment that has never served from a script of its own is served by its preview's carry:
 each `preview create --tag test` copies the preview's data onto the pushed version's script and binds
