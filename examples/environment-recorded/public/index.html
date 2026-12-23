@@ -1,0 +1,102 @@
+<!doctype html>
+<!--
+  The fixture's one page, served as its static asset at `/`. Three buttons, pressed in order, and a plain
+  text result under each: no JSON is typed and none is shown. The numbers the page asks about (order 10
+  and order 11) are the fixture's invented data. Inline HTML/CSS/JS, no external resources.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>environment-recorded fixture</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 32px auto; padding: 0 16px; line-height: 1.45; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .card { border: 1px solid #8883; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+  .card h2 { font-size: 14px; margin: 0 0 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  button { background: #3b6cf6; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  pre { background: #8881; padding: 8px; border-radius: 6px; font-size: 13px; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; min-height: 1.2em; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+  <h1>environment-recorded fixture</h1>
+  <div class="mono">A test fixture for D-93's recorded connections. <span id="who">…</span> <a id="auth" href="/api/auth/login"></a></div>
+  <p>The store is invented (<code>shop.invalid</code>), so nothing here can reach one. What answers a call is the
+     environment's recording, or nothing.</p>
+
+  <div class="card">
+    <h2>1. Store this environment's connection to the store</h2>
+    <div class="row"><button data-call="connect">Store connection</button></div>
+    <pre id="out-connect"></pre>
+  </div>
+
+  <div class="card">
+    <h2>2. Ask the store to complete an order</h2>
+    <div class="row">
+      <button data-call="complete-10">Complete order 10</button>
+      <button data-call="complete-11">Complete order 11</button>
+    </div>
+    <pre id="out-complete"></pre>
+  </div>
+
+  <div class="card">
+    <h2>3. What became of the requests</h2>
+    <div class="row"><button data-call="requests">Read the requests</button></div>
+    <pre id="out-requests"></pre>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  async function call(method, url, body) {
+    const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const text = await r.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: r.status, json, text };
+  }
+  /** The platform's own words for a refusal, wherever the answer carries them. */
+  const said = (a) => (a.json && (a.json.detail || a.json.message || a.json.error || (a.json.body && (a.json.body.detail || a.json.body.error || a.json.body.message)))) || a.text;
+  const calls = {
+    connect: async () => {
+      const a = await call('POST', '/api/fixture/connect');
+      return ['out-connect', a.status === 200 ? 'Stored and bound. The connection holds an invented key for shop.invalid.' : 'Not stored (' + a.status + '): ' + said(a)];
+    },
+    'complete-10': () => complete('10'),
+    'complete-11': () => complete('11'),
+    requests: async () => {
+      const a = await call('GET', '/api/requests');
+      if (a.status !== 200 || !a.json) return ['out-requests', 'Not read (' + a.status + '): ' + said(a)];
+      const lines = a.json.requests.map((r) =>
+        'order ' + r.orderId + ': ' + (r.status === 'done' ? 'ANSWERED from the recording' : r.status === 'failed' ? 'REFUSED: ' + r.lastError : r.status + (r.lastError ? ' (' + r.lastError + ')' : '')));
+      const landed = a.json.orders.map((o) => 'order ' + o.id + ' landed here, the store said "' + o.provider_status + '"');
+      return ['out-requests', (lines.concat(landed).join('\n')) || 'No request yet.'];
+    },
+  };
+  async function complete(orderId) {
+    const a = await call('POST', '/api/orders/complete', { orderId });
+    return ['out-complete', a.status === 200 ? 'Asked for order ' + orderId + '. Read the requests in a moment.' : 'Not asked (' + a.status + '): ' + said(a)];
+  }
+  for (const b of document.querySelectorAll('button[data-call]')) {
+    b.addEventListener('click', async () => {
+      const [out, text] = await calls[b.dataset.call]().catch((e) => ['out-' + (b.dataset.call.startsWith('complete') ? 'complete' : b.dataset.call), String(e)]);
+      $(out).textContent = new Date().toISOString() + '\n' + text;
+    });
+  }
+  (async () => {
+    const r = await fetch('/api/me');
+    const body = await r.json().catch(() => ({}));
+    const a = $('auth');
+    if (r.ok && body.principal) {
+      $('who').textContent = 'signed in as ' + (body.display || '') + ' (' + body.principal + ')';
+      a.textContent = 'Sign out'; a.href = '/api/auth/logout?federated';
+    } else {
+      $('who').textContent = 'not signed in';
+      a.textContent = 'Sign in';
+    }
+  })();
+</script>
+</body>
+</html>

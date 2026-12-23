@@ -459,6 +459,12 @@ export const READS = [
     paths: /^demos\/todo\/(model\.json|PERMISSIONS\.md)$/,
     suite: 'packages/console-data/test/local.test.ts',
   },
+  // The recording the environment-recorded fixture ships, answered and refused by the real dispatch (D-93 Q4).
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^examples\/environment-recorded\/recordings\//,
+    suite: 'packages/control-plane-api/test/environment-recorded-fixture.test.ts',
+  },
   // The platform's worker script names, held to every deployed wrangler config.
   {
     reader: '@substrat-run/contracts',
