@@ -180,7 +180,10 @@ export interface PromoteResult {
     dryRun?: true;
     wouldBind?: { tenantId: string; scopeId: string; master: string; targetScopeId: string }[];
     choiceNeeded: { tenantId: string; scopeId: string; master: string; reason: string }[];
-    failed?: { tenantId: string; scopeId: string; master: string; reason: string }[];
+    /** Installs whose binding could not be read or written; `master` is absent where the walk threw before reading it. */
+    failed?: { tenantId: string; scopeId: string; master?: string; reason: string }[];
+    /** Installs after a throw that stopped the walk: nothing was read or written for them. Promote again to retry. */
+    notTried?: { tenantId: string; scopeId: string }[];
     otherTenants?: number;
     error?: string;
   };

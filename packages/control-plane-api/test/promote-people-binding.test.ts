@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -142,5 +142,41 @@ describe('a promote onto a release that takes its people from a master (K-63)', 
       wouldBind: [{ tenantId: t, scopeId: dependent, master: 'todo', targetScopeId: master }],
       choiceNeeded: [],
     });
+  });
+
+  it('keeps what it wrote when a read throws midway, and names what failed and what it did not try', async () => {
+    const { t, slug, dependent, v2 } = await setup('midway');
+    const master = await installTodo(t);
+    // Two more installs of the same app in the tenant, so the loop has a first, a middle and a last.
+    for (let i = 0; i < 2; i++) {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.bindScopeVersion(staff, t, s, (await host.admin.getScopeRecord(staff, t, dependent))!.verticalVersionId!);
+    }
+    // The order the step walks them in is the directory's.
+    const order = (await host.admin.listScopes(staff, { vertical: slug, status: ['active'] })).map((s) => s.id);
+    expect(order).toHaveLength(3);
+    const [first, middle, last] = order as [ScopeId, ScopeId, ScopeId];
+    const real = host.admin.peerBindings.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'peerBindings').mockImplementation(async (actor, tenant, scope) => {
+      if (scope === middle) throw new Error('the directory did not answer');
+      return real(actor, tenant, scope);
+    });
+    try {
+      const promoted = await promote(slug, v2.id);
+      expect(promoted.status).toBe(200);
+      expect(await real(staff, t, first)).toEqual([expect.objectContaining({ targetScopeId: master, people: true })]);
+      expect(await real(staff, t, last)).toEqual([]);
+      expect(promoted.body.peopleBindings).toEqual({
+        bound: [{ tenantId: t, scopeId: first, master: 'todo', targetScopeId: master }],
+        choiceNeeded: [],
+        failed: [{ tenantId: t, scopeId: middle, reason: expect.stringContaining('reference') }],
+        notTried: [{ tenantId: t, scopeId: last }],
+        error: expect.stringContaining('reference'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
