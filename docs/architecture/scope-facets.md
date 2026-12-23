@@ -66,6 +66,16 @@ only its rate limit and its log line by the claim, marking the line claimed, and
 call goes on. The claim is forgeable until the script's isolate runs no app code (broker RFC §6.4):
 app code there can call the gate's binding naming any tenant of its own app. So nothing judged or
 billed reads it. A script with the switch on that exports no exit leaves the facet with no network.
+The exit is the platform's code, not the app's: for a release carrying a scope facet the uploader adds
+it beside the platform entry as its own module (`substrat-platform-facet-egress.js`, built from
+`facet-egress.ts` by `tools/platform-entry-emit.mts`), and the entry exports it under contracts'
+`PLATFORM_FACET_EGRESS_ENTRYPOINT`, standing over any export of that name in the app's own entry. A
+release with no scope facet carries none. No upload sets `SUBSTRAT_FACET_EGRESS`, so nothing reaches
+the exit from a facet yet. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
+with the gate as the platform packages it: with the switch on, a facet's call reaches the gate and
+never the script's own network, the gate's line names the pinned tenant as claimed where the facet
+wrote another, and an undeclared host and an address are refused at the gate with nothing sent; with
+the switch unset the facet has no network and the gate hears nothing.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
