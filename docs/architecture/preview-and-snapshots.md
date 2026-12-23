@@ -447,8 +447,10 @@ broker replaces, still pulls exported events between installs alone. The queued 
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
 on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the
-target as no install), keyed by the intent's id; an environment with no pair, or a preview no
-environment names, is refused (`ENVIRONMENT_PEER_UNPAIRED`). The router's `unavailable` or a 5xx stays
+target as no install), keyed by the intent's id; an environment with no pair but a recording of the target app is placed
+the same way, and the router answers it from the recording behind its own switch (above) or refuses it
+as not found; an environment with no pair and no recording, or a preview no environment names, is
+refused (`ENVIRONMENT_PEER_UNPAIRED`). The router's `unavailable` or a 5xx stays
 pending, any other refusal fails, and only its status and code are journaled. Off, it is settled inert. An environment's answer
 is read from the directory on every call and is never published to the routing read model (K-72),
 whose per-app serving entry holds production's policy.
