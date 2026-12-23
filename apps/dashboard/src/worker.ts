@@ -44,7 +44,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -170,9 +170,11 @@ const teamCookieOpts = (origin: string) => ({
 // customer's app is its own deployment reached through the control plane; the
 // verticals an app can run are never bundled here (#978, D-33).
 // K-82, #1343 step 3: the dashboard scope's roles are its own while `DASHBOARD_SCOPE_MEMBERSHIP` is on.
+// #1343 2b: and it reads their definitions from `ROLES` while `DASHBOARD_SCOPE_ROLE_DEFINITIONS` is on.
 export const ScopeDO: ReturnType<typeof defineScopeDO> = defineScopeDO(MODULES, {}, {
   permissions,
-  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string }) => scopeMembershipOn(env),
+  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string; DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string }) => scopeMembershipOn(env),
+  declaredRoles: DECLARED_ROLES,
 });
 /**
  * The dashboard's own directory. K-68: it sees its read model's namespace (`ROUTES`) only while
@@ -271,6 +273,8 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    * `POST /api/internal/scope-membership-convert` has seated every team's roles in its scope.
    */
   DASHBOARD_SCOPE_MEMBERSHIP?: string;
+  /** #1343 2b: `'on'` makes the dashboard scope read its role definitions from `ROLES` (`DECLARED_ROLES`). Off by default. */
+  DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string;
   /**
    * #1343 phase 2c: `on` makes the team's dashboard scope hold its GitHub connections. Each read
    * first copies into the scope what the dashboard's own directory holds and the scope lacks, and

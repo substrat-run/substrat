@@ -1,9 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { MEMBERSHIP_ROLES_CHANGED, scopeId, tenantId } from '@substrat-run/contracts';
+import { MEMBERSHIP_ROLES_CHANGED, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   SCOPE_MEMBERSHIP_DDL,
   createUlid,
+  declaredRoleSource,
+  declaredRolesRefusal,
   fencedOut,
   raiseScopeMembershipFence,
   recordScopeAdmin,
@@ -137,5 +139,35 @@ describe('a scope that effects membership itself (K-82)', () => {
         on_behalf_of: JSON.stringify({ principal: '01JZ00000000000000000000P0', tenantId: stamp.tenantId }), position: take,
       },
     ]);
+  });
+});
+
+/** #1343 2b: a declared role set never passes a role door, so it is judged once, as `defineRole` would judge it. */
+describe('declared role definitions (#1343 2b)', () => {
+  const reserved = new Set(['assistant:run']);
+  const role = (key: string, permissions: string[], holder?: 'system') => ({
+    key,
+    permissions: permissions.map((p) => permissionKey.parse(p)),
+    source: 'vertical' as const,
+    ...(holder ? { holder } : {}),
+  });
+
+  it.each([
+    ['a person\'s role holding a reserved key', [role('admin', ['perm:use', 'assistant:run'])], /role admin → assistant:run/],
+    ['a system-held role holding a person\'s key', [role('runner', ['assistant:run', 'perm:use'], 'system')], /system-held role runner → perm:use/],
+    ['a key declared twice', [role('admin', ['perm:use']), role('admin', ['perm:read'])], /'admin' is declared twice/],
+  ])('refuses %s', (_, roles, message) => {
+    expect(declaredRolesRefusal(roles, reserved)).toMatch(message);
+    expect(() => declaredRoleSource(roles, reserved, () => true)).toThrow(message);
+  });
+
+  it('reads a declared role by key while active, and reads the switch on every call', () => {
+    let on = true;
+    const source = declaredRoleSource([role('admin', ['perm:use']), role('runner', ['assistant:run'], 'system')], reserved, () => on);
+    expect(source.role('admin')?.permissions).toEqual(['perm:use']);
+    expect(source.role('missing')).toBeUndefined();
+    expect(source.active()).toBe(true);
+    on = false;
+    expect(source.active()).toBe(false);
   });
 });

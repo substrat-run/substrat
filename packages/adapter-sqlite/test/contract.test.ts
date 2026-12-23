@@ -18,6 +18,8 @@ import {
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
   scopeMembershipContractSuite,
+  declaredRolesContractSuite,
+  DECLARED_ROLES_FIXTURE,
   findingsContractSuite,
   supportGrantContractSuite,
   supportGrantExpirySuite,
@@ -420,6 +422,23 @@ scopeMembershipContractSuite('adapter-sqlite', async ({ ownRoles }) => {
   const host = new SqliteScopeHost({ dir, ownRoles });
   return {
     host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #1343 2b: a scope whose roles are its own reading its role definitions from the host's code, behind a switch.
+declaredRolesContractSuite('adapter-sqlite', async ({ declared }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-declared-roles-'));
+  let on = declared;
+  const host = new SqliteScopeHost({ dir, ownRoles: true, declaredRoles: { roles: DECLARED_ROLES_FIXTURE, when: () => on } });
+  return {
+    host,
+    setDeclared: (value) => {
+      on = value;
+    },
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

@@ -1294,7 +1294,7 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
-import { releaseScopeHostnames } from '@substrat-run/kernel';
+import { declaredRoleSource, declaredRolesRefusal, releaseScopeHostnames, type DeclaredRoleSource } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
@@ -1735,6 +1735,15 @@ export interface SqliteScopeHostOptions {
    * nothing is recorded, exactly as before.
    */
   ownRoles?: boolean;
+  /**
+   * K-82, #1343 phase 2b: this host's role definitions as its code declares them. While `when()`
+   * answers true (read on every check; omitted, always), a check inside a scope resolves a role
+   * against `roles` and never against the stored definition; a check at the tenant node, and every
+   * directory unit, still reads the stored one. Which person holds which role is read where it was,
+   * so a removal takes effect as before. `roles` is judged at construction with the reserved-key rule
+   * `defineRole` applies, against `permissions.modules`. Default: stored definitions, as before.
+   */
+  declaredRoles?: { roles: readonly RoleDefinition[]; when?: () => boolean };
   /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
@@ -3038,6 +3047,10 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly declaredKeys = new Set<string>();
   /** #2430: the declared permission surface `registerModule` holds each module to, when given. */
   private readonly permissions: DeclaredPermissions | undefined;
+  /** #1343 2b: the declared role definitions, held so a later registration is judged against them. */
+  private readonly declaredRoles: readonly RoleDefinition[] | undefined;
+  /** #1343 2b: what a check, and a role door's bound, inside a scope reads a role from while its switch is on. */
+  private declaredRoleSource: DeclaredRoleSource | undefined;
   /** #2993: which modules a scope of each declared type runs; `declared: false` runs every module. */
   private readonly scopeTypePlan: ScopeTypePlan;
   /** #2993: a provisioned scope's type, read once from its directory row. A type never changes. */
@@ -3235,6 +3248,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.brokerTelemetry = options.brokerTelemetry ?? null;
     this.migrationsDigest = options.migrationsDigest;
     this.permissions = options.permissions;
+    this.declaredRoles = options.declaredRoles?.roles;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
     for (const m of options.permissions?.modules ?? []) {
@@ -3275,6 +3289,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWatch = { connection, raw: directory };
         this.directory = connection.db;
       }
+      if (options.declaredRoles) {
+        this.declaredRoleSource = declaredRoleSource(options.declaredRoles.roles, this.reservedKeys, options.declaredRoles.when ?? (() => true));
+      }
       // #2263: whichever checker evaluates, a peer holds only what the running declaration names.
       this.checker = boundToPeerDeclarations(
         customChecker ??
@@ -3284,6 +3301,7 @@ export class SqliteScopeHost implements ScopeHost {
           getRole: (tenantId, key) => this.roles.get(`${tenantId}/${key}`),
           // K-82: at a scope whose roles are its own, a tenant-node role confers nothing.
           ownRoles: () => this.ownRoles,
+          ...(this.declaredRoleSource ? { declaredRoles: this.declaredRoleSource } : {}),
           // #956: the evaluator judges `expires_at` against the host's clock, so a
           // scripted one can actually expire a grant. A caller-supplied `checker`
           // keeps its own time source — this only binds the built-in one.
@@ -4508,6 +4526,9 @@ export class SqliteScopeHost implements ScopeHost {
     this.declaredJobs = jobs;
     noteReservedKeys(this.reservedKeys, manifest);
     noteDeclaredKeys(this.declaredKeys, manifest);
+    // #1343 2b: a module registered after construction may reserve a key a declared role holds.
+    const declaredRefusal = this.declaredRoles && declaredRolesRefusal(this.declaredRoles, this.reservedKeys);
+    if (declaredRefusal) throw new Error(`${manifest.id}: ${declaredRefusal}`);
     if (erasure) this.erasurePlans.push(erasure);
     for (const rel of manifest.entityRelations ?? []) {
       const parents = this.relations.get(rel.entityType) ?? new Set<string>();
@@ -7977,7 +7998,9 @@ export class SqliteScopeHost implements ScopeHost {
     /** #3161: a delegated call's ceiling — a role carrying a key above it is not covered. */
     ceiling?: ReadonlySet<string>,
   ): Promise<Coverage> {
-    const role = this.roles.get(`${tenantId}/${roleKey}`);
+    // #1343 2b: inside a scope, the role the check there reads, so a door's bound and the check agree.
+    const role =
+      scopeId !== null && this.declaredRoleSource?.active() ? this.declaredRoleSource.role(roleKey) : this.roles.get(`${tenantId}/${roleKey}`);
     if (!role) {
       throw unknownRoleError(roleKey);
     }

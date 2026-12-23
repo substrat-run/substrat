@@ -1063,6 +1063,9 @@ export {
   scopeRoleTupleOf,
   isTenantRoleTuple,
   withoutTenantRoles,
+  declaredRoleSource,
+  declaredRolesRefusal,
+  type DeclaredRoleSource,
 } from './scope-membership.js';
 export type {
   ScopeAdminRow,

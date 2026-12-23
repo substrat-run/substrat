@@ -47,6 +47,7 @@ import {
   membershipExecutorContractSuite,
   membershipFixtureMod,
   scopeMembershipContractSuite,
+  declaredRolesContractSuite,
   findingsContractSuite,
   supportGrantContractSuite,
   scopeStoreContractSuite,
@@ -1060,6 +1061,21 @@ membershipExecutorContractSuite('adapter-cloudflare', async () => {
 scopeMembershipContractSuite('adapter-cloudflare', async ({ ownRoles }) => {
   const host = new CloudflareScopeHost({ scope: ownRoles ? env.OWN_ROLES_SCOPE : env.SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles });
   return { host, cleanup: async () => host.close() };
+});
+
+// #1343 2b: the own-roles scope reading its role definitions from code; its class reads the switch from env,
+// which answers from a flag in this isolate so one scope can be switched off and on again.
+declaredRolesContractSuite('adapter-cloudflare', async ({ declared }) => {
+  const flag = ((globalThis as { __declaredRolesSwitch?: { on: boolean } }).__declaredRolesSwitch ??= { on: true });
+  flag.on = declared;
+  const host = new CloudflareScopeHost({ scope: env.DECLARED_ROLES_SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles: true });
+  return {
+    host,
+    setDeclared: (on) => {
+      flag.on = on;
+    },
+    cleanup: async () => host.close(),
+  };
 });
 
 // K-82, #1343 step 3: the switch rolling out. The worker already says the scope's roles are its own, the

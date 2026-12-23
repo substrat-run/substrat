@@ -24,6 +24,7 @@ export {
   installEntitlements,
   MODULES,
   ROLES,
+  DECLARED_ROLES,
   VERTICAL,
   type DashboardNode,
 } from './provision.js';

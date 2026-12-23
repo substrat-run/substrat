@@ -5,7 +5,8 @@ import {
   membershipRolesChangedPayload,
   principalId,
 } from '@substrat-run/contracts';
-import type { Coverage, PermissionKey, PrincipalId } from '@substrat-run/contracts';
+import type { Coverage, PermissionKey, PrincipalId, RoleDefinition } from '@substrat-run/contracts';
+import { reservedKeyOffences } from '@substrat-run/contracts';
 import type { OutcomeEventStamp } from './email-intent.js';
 import { applyScopeRoleChange, revokeScopeRoles, scopeRoleHolders, type Atomically, type RoleBound } from './scope-role-admin.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
@@ -388,6 +389,48 @@ export function scopeMembershipTakenIn(sql: SwitchSql, principal: PrincipalId): 
  */
 export function withoutTenantRoles<T extends readonly { subject: string; relation: string; object: string }[]>(rows: T): T {
   return rows.filter((t) => !isTenantRoleTuple(t)) as unknown as T;
+}
+
+/**
+ * K-82, #1343 phase 2b: a host's role definitions, declared in its code, read in place of the stored
+ * ones by a check inside a scope while `active()` answers true. A check at the tenant node, and every
+ * directory unit, keeps reading the stored definitions. Only definitions move: which person holds a
+ * role is still read where it was (the scope's own tuples at a scope whose roles are its own), so a
+ * removal takes effect exactly as before, and no stored definition, however it was written or
+ * changed, widens or narrows a role at such a scope.
+ */
+export interface DeclaredRoleSource {
+  /** Read on every check, as `ownRoles` is: a switch can turn it off without a redeploy of the scope. */
+  active(): boolean;
+  role(key: string): RoleDefinition | undefined;
+}
+
+/**
+ * Why a declared role set breaks the rule `defineRole` applies (#2430), or null: a person's role holds
+ * no key `reserved` names, a system-held role holds only such keys, and no key is declared twice. These
+ * definitions never pass a role door, so a host judges them against every module it reserves keys for.
+ */
+export function declaredRolesRefusal(roles: readonly RoleDefinition[], reserved: { has(key: string): boolean }): string | null {
+  const offences = reservedKeyOffences({ roles, grants: [] }, reserved);
+  if (offences.length > 0) return `declared roles: ${offences.map((o) => `${o.where} → ${o.key}`).join('; ')} (reserved keys, #2430)`;
+  const keys = new Set<string>();
+  for (const r of roles) {
+    if (keys.has(r.key)) return `declared roles: '${r.key}' is declared twice`;
+    keys.add(r.key);
+  }
+  return null;
+}
+
+/** A declared role set as a check reads it, refused at construction when `declaredRolesRefusal` says so. */
+export function declaredRoleSource(
+  roles: readonly RoleDefinition[],
+  reserved: { has(key: string): boolean },
+  active: () => boolean,
+): DeclaredRoleSource {
+  const refusal = declaredRolesRefusal(roles, reserved);
+  if (refusal) throw new Error(refusal);
+  const byKey = new Map(roles.map((r) => [r.key, r]));
+  return { active, role: (key) => byKey.get(key) };
 }
 
 /** K-82: a person's role held at the tenant node, the tuple `withoutTenantRoles` leaves out. */

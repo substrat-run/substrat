@@ -145,3 +145,35 @@ it('reads no scope without a store: a definition is judged with no seats there, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #1343 2b: declared role definitions never pass a role door, so the host judges them against every
+// module it reserves keys for — the ones listed at construction and one registered after it.
+it('refuses declared role definitions that hold a key a listed or a later-registered module reserves', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'declared-roles-reserved-'));
+  const reserving: ModuleRegistration = {
+    manifest: moduleManifest.parse({
+      id: 'rsv',
+      version: '1.0.0',
+      kernelContract: '^0.0.1',
+      permissions: [{ key: 'rsv:run', description: 'run', holder: 'system' }],
+      events: { emits: [], consumes: [] },
+      migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+      attachmentTargets: [],
+      entitlementKey: 'rsv',
+    }),
+    migrations: [],
+    ...testOperations({}),
+  };
+  const declaredRoles = { roles: [{ key: 'admin', permissions: [permissionKey.parse('rsv:run')], source: 'vertical' as const }] };
+  try {
+    expect(() => new SqliteScopeHost({ dir, declaredRoles, permissions: { modules: [reserving] } })).toThrow(/role admin → rsv:run/);
+    const host = new SqliteScopeHost({ dir, declaredRoles });
+    try {
+      expect(() => host.registerModule(reserving)).toThrow(/rsv: declared roles: role admin → rsv:run/);
+    } finally {
+      await host.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
