@@ -520,12 +520,12 @@ function catalogCountByDay(inputs: PlatformUsageInputs): Map<string, number> {
 /**
  * The script counts per day: Cloudflare's, which the fee is on, and the catalog's beside it, the pair the
  * daily reconciliation compares. A day Cloudflare's count is missing for has no fee (null), never the
- * catalog's. Days with neither are left out.
+ * catalog's. A read day with neither is listed too, both null, so a missing count shows.
  */
 function scriptCountsOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['scripts']> {
   const catalog = catalogCountByDay(inputs);
   const cloudflare = cloudflareCountByDay(inputs, reads);
-  const days = [...new Set([...catalog.keys(), ...cloudflare.keys()])].sort();
+  const days = [...new Set([...reads, ...catalog.keys(), ...cloudflare.keys()])].sort();
   return {
     included: WFP_SCRIPTS_INCLUDED,
     days: days.map((day) => {

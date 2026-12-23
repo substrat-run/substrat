@@ -234,6 +234,11 @@ describe("the script fee, on Cloudflare's count", () => {
     }
   });
 
+  it('lists a read day that has neither count, so the missing one shows', () => {
+    expect(foldStaffPlatformCosts(inputs([])).scripts?.days).toEqual([{ day, catalog: null, cloudflare: null, feeUsd: null }]);
+    expect(foldStaffPlatformCosts(inputs([], false)).scripts?.days).toEqual([]);
+  });
+
   it("shares a fee of a few micro-dollars with no holder's share below zero", () => {
     // One script over the plan on a 31-day month: each share rounded on its own would leave the last below zero.
     const out = foldStaffPlatformCosts(inputs([row('dispatch_scripts', 1_001), row('wfp_script_days', 996, A), ...Array.from({ length: 5 }, () => row('wfp_script_days', 1, tenantId.parse(ulid())))]));

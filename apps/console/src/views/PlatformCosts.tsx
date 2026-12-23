@@ -4,7 +4,7 @@ import { Badge, Card, Segmented, Stat, Table } from '../components';
 import type { TableColumn } from '../components';
 import type { Api } from '../lib/api';
 import { ApiError } from '../lib/api';
-import { notBilledOf } from '../lib/cost-series';
+import { notBilledOf, tenantDaysOf } from '../lib/cost-series';
 
 /**
  * Platform cost (#3316), staff only: what each tenant's usage costs the platform at Cloudflare's
@@ -121,9 +121,10 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
       ),
     },
   ];
-  const dayColumns: TableColumn<Tenantly['days'][number]>[] = [
-    ...priced<Tenantly['days'][number]>(),
+  const dayColumns: TableColumn<ReturnType<typeof tenantDaysOf>[number]>[] = [
+    ...priced<ReturnType<typeof tenantDaysOf>[number]>(),
     { header: 'Not billed', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(notBilledOf(r))}</span> },
+    { header: 'Scripts (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.scriptsUsd)}</span> },
   ];
   const residualColumns: TableColumn<StaffPlatformCosts['residual']['days'][number]>[] = [
     { header: 'Day', key: 'day', mono: true },
@@ -224,7 +225,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
             expanded={open}
             onRowClick={(r) => setOpen(open === r.tenantId ? undefined : r.tenantId)}
             detail={(r) => (
-              <Table label={`Per day for ${nameOf(r.tenantId)}`} columns={[{ header: 'Day', key: 'day', mono: true }, ...dayColumns]} rows={[...r.days].reverse()} paged />
+              <Table label={`Per day for ${nameOf(r.tenantId)}`} columns={[{ header: 'Day', key: 'day', mono: true }, ...dayColumns]} rows={tenantDaysOf(reading, r).reverse()} paged />
             )}
             emptyText="No tenant has attributed usage on the read days."
           />

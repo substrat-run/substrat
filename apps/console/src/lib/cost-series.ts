@@ -48,6 +48,25 @@ export const PLATFORM = 'platform';
 export const notBilledOf = (r: { costUsd: string; markupUsd: string | null; priceUsd: string | null }): string =>
   r.priceUsd === null || r.markupUsd === null ? r.costUsd : addDecimal(addDecimal(r.costUsd, `-${r.priceUsd}`), r.markupUsd);
 
+/**
+ * A tenant's days with its share of the script fee beside each, which no figure of the day carries (null: the
+ * plane sent no per-day fee). A day with a fee and no usage gets a row too, so the days add up to the tenant's.
+ */
+export function tenantDaysOf(
+  reading: StaffPlatformCosts,
+  tenant: StaffPlatformCosts['tenants'][number],
+): (StaffPlatformCosts['tenants'][number]['days'][number] & { scriptsUsd: string | null })[] {
+  const fee = new Map<string, string>();
+  for (const u of reading.series?.unbilled ?? []) {
+    if (u.tenantId === tenant.tenantId) fee.set(u.day, addDecimal(fee.get(u.day) ?? '0', u.costUsd));
+  }
+  const used = new Set(tenant.days.map((d) => d.day));
+  const feeOnly = [...fee.keys()].filter((day) => !used.has(day)).map((day) => ({ day, costUsd: '0', markupUsd: '0', priceUsd: '0', previewCostUsd: '0' }));
+  return [...tenant.days, ...feeOnly]
+    .sort((a, b) => (a.day < b.day ? -1 : 1))
+    .map((d) => ({ ...d, scriptsUsd: reading.series ? (fee.get(d.day) ?? '0') : null }));
+}
+
 /** What a reader calls each dimension. */
 export const DIMENSION_LABEL: Record<string, string> = {
   'rows-written': 'DO rows written',
