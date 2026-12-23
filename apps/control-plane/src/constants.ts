@@ -61,3 +61,6 @@ export const GAUGE_HANDOFF_FRESH_MS = 15 * 60_000;
  * own ask was answered costs the check one directory read.
  */
 export const RECONCILE_WARMUP_CHECK_MS = 10 * 60_000;
+
+/** How many scope ids a drain row names before it counts the rest (#4140). */
+export const DRAIN_ROW_SCOPE_IDS = 200;

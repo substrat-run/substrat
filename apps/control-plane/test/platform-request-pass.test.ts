@@ -33,7 +33,6 @@ import worker, {
   oncePerScope,
   pendingWrites,
   platformRequestSweepRun,
-  DRAIN_ROW_SCOPE_IDS,
   failedDrainsByReason,
   recordPlatformRequestPass,
   requestRollupFor,
@@ -42,6 +41,7 @@ import worker, {
   storeStorageReaderFor,
   timedDrain,
 } from '../src/worker.js';
+import { DRAIN_ROW_SCOPE_IDS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**

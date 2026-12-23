@@ -552,6 +552,7 @@ import {
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
+  DRAIN_ROW_SCOPE_IDS,
 } from './constants.js';
 
 /**
@@ -5856,8 +5857,6 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
   };
 }
 
-/** How many scope ids a drain row names before it counts the rest (#4140). */
-export const DRAIN_ROW_SCOPE_IDS = 200;
 /** How much of one failure's text a drain row carries. */
 const DRAIN_ROW_REASON_CHARS = 160;
 
