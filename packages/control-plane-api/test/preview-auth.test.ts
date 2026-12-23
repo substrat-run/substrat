@@ -1743,25 +1743,32 @@ describe('a seeded preview (#3108)', () => {
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('active');
   });
 
-  // A named environment's data is the point of it: its preview is suspended, never expired, and every
-  // later push is refused rather than reading it as stale and reaping it.
-  it("a named environment's preview is suspended and kept, and its next push is refused with the way back", async () => {
+  // A named environment's data is the point of it, and may hold a person's work: a world build that did
+  // not finish in it, or any other failed seating, never suspends or expires it. It keeps serving, and
+  // the push says so. Only an operator's suspension holds its pushes off, and nothing reaps it.
+  it("a named environment is never suspended for its sample world, and keeps serving its data", async () => {
     app = api({ personaIssuer });
     const first = await created({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
     const defined = await app.request(`/verticals/${encodeURIComponent(APP)}/environments`, {
       method: 'POST', headers: asStaff, body: JSON.stringify({ name: 'staging' }),
     });
     expect(defined.status, await defined.text()).toBeLessThan(300);
-    deployments.seedFails.push(unfinished());
-    const res = await create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
-    const text = await res.text();
-    expect(res.status, text).toBe(409);
-    expect(text).toContain('substrat environment rm staging --delete-data');
-    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'suspended', expiresAt: null });
+    const push = () => create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    for (const fail of [unfinished(), new ControlPlaneError(503, 'app refused seed-world (503): the isolate was reset')]) {
+      deployments.seedFails.push(fail);
+      const res = await push();
+      const text = await res.text();
+      expect(res.status, text).toBe(fail.status);
+      if (fail.status === 409) expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
+      expect(text).not.toContain('--delete-data');
+      expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+    }
+    expect((await push()).status).toBeLessThan(300); // the next push serves it as it is
 
-    const again = await create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
-    expect(again.status).toBe(409);
-    expect(await again.text()).toContain('is suspended');
+    await host.admin.suspendScope(staff, tenant, first.scopeId); // an operator's
+    const held = await push();
+    expect(held.status).toBe(409);
+    expect(await held.text()).toContain('suspended by an operator');
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
   });
 
