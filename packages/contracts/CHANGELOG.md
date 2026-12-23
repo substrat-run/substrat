@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.274.2
+
+### Patch Changes
+
+- b7d662f: The data-loss check before a push no longer stops at the first migration it cannot run on made-up rows. A JSON list column moved into rows with `json_each` is now checked; any other such migration is skipped and named, the ones after it are still checked, and the result stays INCOMPLETE.
+
 ## 0.274.1
 
 ### Patch Changes

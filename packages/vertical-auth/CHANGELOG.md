@@ -1,5 +1,11 @@
 # @substrat-run/vertical-auth
 
+## 0.52.0
+
+### Minor Changes
+
+- bdae967: An app that mounts its own sign-in can take back-channel logout: `receiveBackchannelLogout`, `sessionHasEnded` and the `EndedSessionsDO` store. A logout that could not be recorded is answered 503. The dashboard uses them, so a session ended at its issuer ends there too.
+
 ## 0.51.4
 
 ### Patch Changes

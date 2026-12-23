@@ -1,5 +1,11 @@
 # @substrat-run/engine-protocol
 
+## 0.16.2
+
+### Patch Changes
+
+- 8e9e7cb: Reading a protocol no longer scans every answer and signature in the scope. Two indexes, on the instance, are added by a new migration.
+
 ## 0.16.1
 
 ### Patch Changes

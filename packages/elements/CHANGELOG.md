@@ -1,5 +1,11 @@
 # @substrat-run/elements
 
+## 0.11.38
+
+### Patch Changes
+
+- 6e8969b: Routine dependency updates (`@babel/parser`, `@awesome.me/webawesome` 3.16, `ai` 7.1.15).
+
 ## 0.11.37
 
 ### Patch Changes

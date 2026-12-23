@@ -1,5 +1,11 @@
 # @substrat-run/model-providers
 
+## 0.6.60
+
+### Patch Changes
+
+- 6e8969b: Routine dependency updates (`@babel/parser`, `@awesome.me/webawesome` 3.16, `ai` 7.1.15).
+
 ## 0.6.59
 
 ### Patch Changes

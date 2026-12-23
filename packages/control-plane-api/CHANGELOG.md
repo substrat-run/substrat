@@ -1,5 +1,12 @@
 # @substrat-run/control-plane-api
 
+## 0.283.1
+
+### Patch Changes
+
+- 67b6d53: A team that manages other tenants can no longer be deleted or reaped while any of them is not deleted; the refusal names them. No tenant can be created or un-deleted under a deleted manager.
+- 4c0fa16: The sentences naming an app that keeps no nonces no longer say an auth server never does: it now registers a store of its own
+
 ## 0.283.0
 
 ### Minor Changes

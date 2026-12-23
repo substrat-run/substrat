@@ -1,5 +1,11 @@
 # @substrat-run/billing
 
+## 0.0.26
+
+### Patch Changes
+
+- 443afe8: A scope no longer keeps its own sweep reports for good. A report that has landed on the platform is deleted from the scope after seven days, a bounded batch at a time. Every other platform request is kept as before.
+
 ## 0.0.25
 
 ### Patch Changes
