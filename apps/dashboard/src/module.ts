@@ -1952,8 +1952,9 @@ const githubConnectionsIn = (ctx: OperationContext, ids: readonly string[]): { c
       account: r.account,
       label: r.label,
       scopes: z.array(z.string()).parse(JSON.parse(r.scopes)),
-      keyId: r.key_id,
-      ciphertext: r.ciphertext,
+      // A revoked row's sealed pair is blanked when it is revoked; never answered even so.
+      keyId: r.revoked_at === null ? r.key_id : '',
+      ciphertext: r.revoked_at === null ? r.ciphertext : '',
       createdBy: r.created_by,
       createdAt: r.created_at,
       revokedAt: r.revoked_at,
@@ -1975,7 +1976,14 @@ const githubConnectionsOp: OperationHandler<z.input<typeof githubConnectionsInpu
 };
 
 const adoptGithubConnectionsInput = z.object({
-  rows: z.array(githubConnectionRow).min(1).max(50),
+  rows: z
+    .array(
+      githubConnectionRow.refine((r) => r.revokedAt !== null || (r.keyId !== '' && r.ciphertext !== ''), {
+        message: 'a live connection carries its sealed pair',
+      }),
+    )
+    .min(1)
+    .max(50),
 });
 
 /**
@@ -1983,6 +1991,8 @@ const adoptGithubConnectionsInput = z.object({
  * as given, and a row the scope holds live is revoked when the given row is revoked. Nothing else
  * changes: a revoked row is never made live again and a held row's sealed pair is never replaced,
  * so a retried copy, or one read before a later revoke, writes nothing the scope has moved past.
+ * A revoked row keeps no sealed pair, as the directory keeps none: it is blanked whether the row
+ * arrives revoked or is revoked here, so a withdrawn installation is not held to be read back.
  * Asked by any member, since a repository read copies what the directory already holds; what is
  * connected is decided by `begin-connection`'s check before the directory's row is written.
  */
@@ -1994,9 +2004,13 @@ const adoptGithubConnectionsOp: OperationHandler<z.infer<typeof adoptGithubConne
       `INSERT INTO dashboard_github_connections
          (id, account, label, scopes, key_id, ciphertext, created_by, created_at, revoked_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET revoked_at = excluded.revoked_at
+       ON CONFLICT (id) DO UPDATE SET revoked_at = excluded.revoked_at, key_id = '', ciphertext = ''
        WHERE dashboard_github_connections.revoked_at IS NULL AND excluded.revoked_at IS NOT NULL`,
-      [r.id, r.account, r.label, JSON.stringify(r.scopes), r.keyId, r.ciphertext, r.createdBy, r.createdAt, r.revokedAt],
+      [
+        r.id, r.account, r.label, JSON.stringify(r.scopes),
+        r.revokedAt === null ? r.keyId : '', r.revokedAt === null ? r.ciphertext : '',
+        r.createdBy, r.createdAt, r.revokedAt,
+      ],
     );
   }
   return githubConnectionsIn(ctx, input.rows.map((r) => r.id));

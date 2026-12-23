@@ -59,13 +59,22 @@ describe('the dashboard scope’s GitHub connections', () => {
     // The same copy again, and one carrying another sealed pair for the same id: nothing moves.
     expect(await scope.invoke('dashboard/adopt-github-connections', { rows: [live, { ...live, ciphertext: 'sealed-2' }] })).toEqual({ connections: [live] });
 
-    const revoked = { ...live, revokedAt: '2026-12-21T10:00:00.000Z' };
-    expect(await scope.invoke('dashboard/adopt-github-connections', { rows: [revoked] })).toEqual({ connections: [revoked] });
+    // Revoked, the row keeps no sealed pair: the directory keeps none for a revoked connection either.
+    const revoked = { ...live, keyId: '', ciphertext: '', revokedAt: '2026-12-21T10:00:00.000Z' };
+    expect(await scope.invoke('dashboard/adopt-github-connections', { rows: [{ ...live, revokedAt: revoked.revokedAt }] })).toEqual({ connections: [revoked] });
     // A copy read before the revoke arrives late: the row stays revoked, at its first revoke.
     await scope.invoke('dashboard/adopt-github-connections', { rows: [live, { ...revoked, revokedAt: '2026-12-22T10:00:00.000Z' }] });
     expect(await scope.invoke('dashboard/github-connections', { ids: [live.id] })).toEqual({ connections: [revoked] });
     // Unasked, a revoked row is history and is not answered.
     expect(await scope.invoke('dashboard/github-connections', {})).toEqual({ connections: [] });
+  });
+
+  it('a row that arrives revoked is stored without its sealed pair, and a live row without one is refused', async () => {
+    const scope = await as();
+    const gone = row({ revokedAt: '2026-12-21T10:00:00.000Z' });
+    await scope.invoke('dashboard/adopt-github-connections', { rows: [gone] });
+    expect(await scope.invoke('dashboard/github-connections', { ids: [gone.id] })).toEqual({ connections: [{ ...gone, keyId: '', ciphertext: '' }] });
+    await expect(scope.invoke('dashboard/adopt-github-connections', { rows: [row({ keyId: '', ciphertext: '' })] })).rejects.toThrow(/sealed pair/);
   });
 
   it('a person removed from the team can neither read nor copy the connections', async () => {

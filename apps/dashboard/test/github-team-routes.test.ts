@@ -104,6 +104,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     return dash;
   };
   let dashA: ReturnType<typeof scopeId.parse>;
+  let dashB: ReturnType<typeof scopeId.parse>;
   const connectGithub = (team: TenantId, installationId: string) =>
     host.admin.createConnection(staff, {
       id: connectionId.parse(ulid()),
@@ -125,7 +126,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
     // One person, owner of two teams, each with its own GitHub installation.
     dashA = await seat(teamA, 'team-a');
-    await seat(teamB, 'team-b');
+    dashB = await seat(teamB, 'team-b');
     await host.admin.createTenant(staff, { id: stranger, slug: 'stranger', name: 'Stranger' });
     await connectGithub(teamA, 'inst-a');
     await connectGithub(teamB, 'inst-b');
@@ -557,16 +558,43 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(installations).toEqual(['inst-a']);
     const [held] = await scopeHolds();
     expect(held).toMatchObject({ account: 'acct-inst-a', revokedAt: null });
-    // Sealed under the dashboard's key, which opens it to the same installation.
+    // Sealed under the dashboard's key, which opens it to the same installation, bound to its team and connection.
     const box = webCryptoSecretBox('sb1', new Uint8Array(32).fill(2));
-    expect(JSON.parse(await box.open(held!))).toEqual({ installationId: 'inst-a' });
+    expect(JSON.parse(await box.open(held!))).toEqual({ tenantId: teamA, connectionId: held!.id, secret: { installationId: 'inst-a' } });
 
     // Revoked in the directory (the rollback copy): the next read carries it into the scope.
     await host.admin.revokeConnection(staff, connectionId.parse(held!.id), { tenantId: teamA });
     expect(await (await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos`)).json()).toMatchObject({ connected: false });
-    expect(await scopeHolds([held!.id])).toEqual([expect.objectContaining({ id: held!.id, revokedAt: expect.any(String) })]);
+    // Revoked, its sealed pair is gone from the scope, and a member who names the id reads none.
+    expect(await scopeHolds([held!.id])).toEqual([expect.objectContaining({ id: held!.id, revokedAt: expect.any(String), keyId: '', ciphertext: '' })]);
     // A copy read before that revoke, arriving late, does not bring it back.
     await (await host.getScope(owners.get(teamA)!, teamA, dashA)).invoke('dashboard/adopt-github-connections', { rows: [{ ...held!, scopes: [], label: 'GitHub', createdBy: 'x', createdAt: '2026-12-20T10:00:00.000Z', revokedAt: null }] });
+    expect(await scopeHolds()).toEqual([]);
+  });
+
+  it('with the scope holding GitHub, one team’s sealed copy adopted into another team opens nothing there (#1343 2c)', async () => {
+    inScope();
+    await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos`);
+    const [fromA] = await scopeHolds();
+    await (await host.getScope(owners.get(teamB)!, teamB, dashB)).invoke('dashboard/adopt-github-connections', { rows: [{ ...fromA!, scopes: [], label: 'GitHub', createdBy: 'x' }] });
+    installations = [];
+    const res = await fromTab(teamB, 'GET', `/api/teams/${teamB}/github/repos?account=acct-inst-a`);
+    expect(await res.json()).toMatchObject({ connected: false });
+    expect(installations).toEqual([]);
+  });
+
+  it('with the scope holding GitHub, more than one page of connections is copied and revoked whole, and a request reads them once (#1343 2c)', async () => {
+    inScope();
+    const extra = await Promise.all(Array.from({ length: 51 }, (_, i) => connectGithub(teamA, `inst-x${i}`).then(() => `acct-inst-x${i}`)));
+    const listed = vi.spyOn(host.admin, 'listConnections');
+    expect(await (await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos`)).json()).toMatchObject({ connected: true, account: 'acct-inst-a' });
+    expect(listed).toHaveBeenCalledTimes(1);
+    listed.mockRestore();
+    expect((await scopeHolds()).length).toBe(52);
+    for (const c of await host.admin.listConnections(staff, { tenantId: teamA, vertical: 'dashboard', provider: 'github' })) {
+      await host.admin.revokeConnection(staff, c.id, { tenantId: teamA });
+    }
+    expect(await (await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos?account=${extra[50]}`)).json()).toMatchObject({ connected: false });
     expect(await scopeHolds()).toEqual([]);
   });
 

@@ -7507,13 +7507,38 @@ type GithubConnectionRef = { id: string; externalAccountRef: string | null; crea
  * before. On (#1343 phase 2c): the dashboard scope, which first takes in what the directory holds
  * and it does not: a connection it lacks, opened from the directory and sealed again under the same
  * dashboard key, and a revoke it has not seen. The directory stays the rollback copy (every write
- * reaches it first, `connectGithubCallback`), and the scope only moves forward
+ * reaches it first, the install callback), and the scope only moves forward
  * (`dashboard/adopt-github-connections`), so a copy read before a revoke never brings one back.
+ * Read once per request: the selection and the open share it.
  */
-async function githubConnectionsHeld(ctx: TeamContext): Promise<{
+function githubConnectionsHeld(ctx: TeamContext): Promise<GithubConnectionsHeld> {
+  const memo = githubHeldByRequest.get(ctx.c);
+  if (memo && memo.tenantId === ctx.node.tenantId) return memo.held;
+  const held = readGithubConnectionsHeld(ctx);
+  githubHeldByRequest.set(ctx.c, { tenantId: ctx.node.tenantId, held });
+  return held;
+}
+
+type GithubConnectionsHeld = {
   conns: GithubConnectionRef[];
   installation(conn: GithubConnectionRef): Promise<string | null>;
-}> {
+};
+
+const githubHeldByRequest = new WeakMap<object, { tenantId: string; held: Promise<GithubConnectionsHeld> }>();
+
+/** What the scope's copy seals: the installation, bound to the team and the connection it belongs to. */
+const githubSealedCopy = z.object({ tenantId: z.string(), connectionId: z.string(), secret: connectionSecret });
+
+/** The operations' row limit (`dashboard/github-connections`' ids, `dashboard/adopt-github-connections`' rows). */
+const GITHUB_ROWS_PER_CALL = 50;
+
+function chunks<T>(xs: readonly T[], size = GITHUB_ROWS_PER_CALL): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
+  return out;
+}
+
+async function readGithubConnectionsHeld(ctx: TeamContext): Promise<GithubConnectionsHeld> {
   const { c, host, node } = ctx;
   const filter = { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' } as const;
   if (!githubInScopeOn(c.env)) {
@@ -7526,15 +7551,20 @@ async function githubConnectionsHeld(ctx: TeamContext): Promise<{
   const box = secretBoxFor(c.env);
   if (!box) throw new SecretBoxUnconfiguredError('the dashboard scope holds GitHub connections (DASHBOARD_GITHUB_IN_SCOPE), and SECRET_BOX_KEY is not set');
   const local = await host.admin.listConnections(STAFF, { ...filter, includeRevoked: true });
+  const revokedLocally = new Set<string>(local.filter((l) => l.revokedAt !== null).map((l) => l.id));
   const dash = await teamScope(ctx);
-  const ids = local.filter((l) => l.revokedAt === null).map((l) => l.id).slice(0, 50);
-  const read = (await dash.invoke('dashboard/github-connections', { ids })) as { connections: GithubConnectionRow[] };
-  const held = new Map(read.connections.map((r) => [r.id, r]));
+  type Answer = { connections: GithubConnectionRow[] };
+  // Every live row, and each of the directory's live ids whatever the scope holds it as, a page at a time.
+  const held = new Map<string, GithubConnectionRow>();
+  const liveIds = local.filter((l) => l.revokedAt === null).map((l) => l.id);
+  for (const ids of liveIds.length === 0 ? [[]] : chunks(liveIds)) {
+    for (const r of ((await dash.invoke('dashboard/github-connections', { ids })) as Answer).connections) held.set(r.id, r);
+  }
   const adopt: GithubConnectionRow[] = [];
   for (const l of local) {
     const h = held.get(l.id);
     if (l.revokedAt !== null) {
-      if (h && h.revokedAt === null) adopt.push({ ...h, revokedAt: l.revokedAt });
+      if (h && h.revokedAt === null) adopt.push({ ...h, keyId: '', ciphertext: '', revokedAt: l.revokedAt });
       continue;
     }
     if (h) continue;
@@ -7545,7 +7575,7 @@ async function githubConnectionsHeld(ctx: TeamContext): Promise<{
       console.warn(JSON.stringify({ event: 'dashboard.github-connection.copy-skipped', tenantId: node.tenantId, connectionId: l.id }));
       continue;
     }
-    const sealed = await box.seal(JSON.stringify(open.secret));
+    const sealed = await box.seal(JSON.stringify(githubSealedCopy.parse({ tenantId: node.tenantId, connectionId: l.id, secret: open.secret })));
     adopt.push({
       id: l.id,
       account: l.externalAccountRef,
@@ -7558,17 +7588,24 @@ async function githubConnectionsHeld(ctx: TeamContext): Promise<{
       revokedAt: null,
     });
   }
-  const now = adopt.length === 0
-    ? read.connections
-    : ((await dash.invoke('dashboard/adopt-github-connections', { rows: adopt.slice(0, 50) })) as { connections: GithubConnectionRow[] }).connections;
-  const live = now.filter((r) => r.revokedAt === null);
+  for (const rows of chunks(adopt)) {
+    for (const r of ((await dash.invoke('dashboard/adopt-github-connections', { rows })) as Answer).connections) held.set(r.id, r);
+  }
+  // Live in the scope and not revoked in the directory: a revoke the copy has not carried yet
+  // (one that failed above) still withdraws the connection from this read.
+  const live = [...held.values()].filter((r) => r.revokedAt === null && !revokedLocally.has(r.id));
   return {
     conns: live.map((r) => ({ id: r.id, externalAccountRef: r.account, createdAt: r.createdAt })),
     installation: async (conn) => {
       const row = live.find((r) => r.id === conn.id);
       if (!row) return null;
-      const secret = connectionSecret.parse(JSON.parse(await box.open({ keyId: row.keyId, ciphertext: row.ciphertext })));
-      return secret.installationId ?? null;
+      const copy = githubSealedCopy.safeParse(JSON.parse(await box.open({ keyId: row.keyId, ciphertext: row.ciphertext })));
+      if (!copy.success || copy.data.tenantId !== node.tenantId || copy.data.connectionId !== row.id) {
+        // Sealed for another team or connection: a copied row is opened only where it was sealed for.
+        console.warn(JSON.stringify({ event: 'dashboard.github-connection.foreign-seal', tenantId: node.tenantId, connectionId: row.id }));
+        return null;
+      }
+      return copy.data.secret.installationId ?? null;
     },
   };
 }
