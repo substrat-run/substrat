@@ -1063,6 +1063,8 @@ const PROVISIONED_FOR_KEY = 'provisioned_for';
  * start, an ISO instant, written before the world's people are seated and removed once the build has
  * completed. No key is no build open, which is how a scope seeded before the key reads. It is data,
  * not this store's bookkeeping, so a dump carries it and a reused preview's next script reads it.
+ * Module code may read it through `ctx.sql`, as it may any spine table, and never write it: `ctx.sql`
+ * refuses a write to `_substrat_*`, so only the three methods below change it.
  */
 const WORLD_BUILD_META_KEY = 'world_build';
 

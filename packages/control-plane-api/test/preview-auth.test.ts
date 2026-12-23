@@ -1801,6 +1801,21 @@ describe('a seeded preview (#3108)', () => {
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
   });
 
+  // CodeRabbit on #5065: a refresh reaps the preview before anything is seated, so keepWorld beside it would
+  // keep nothing. Refused at validation, before any reap: the preview, its data and its sign-in stay.
+  it('keepWorld together with refresh is refused before anything is reaped', async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    const seeded = deployments.seeds.length;
+    const res = await create({ tag: 'studio', versionId: versions[2], empty: true, seed: true, keepWorld: true, refresh: true });
+    const text = await res.text();
+    expect(res.status, text).toBe(400);
+    expect(text).toContain('pass one, not both');
+    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', verticalVersionId: versions[1] });
+    expect(deployments.seeds).toHaveLength(seeded);
+    expect(deployments.auth(versions[1]!, first.scopeId)).toBeDefined();
+  });
+
   it('a version with no sample world is "unseeded", with no login delivered; seed needs a clean room and an issuer', async () => {
     app = api({ personaIssuer });
     deployments.world = null;

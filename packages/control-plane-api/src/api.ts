@@ -20433,6 +20433,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (body.keepWorld && !body.seed) {
       return refuse(c, 'validation_failed', 'keepWorld needs seed: it keeps a seeded preview\'s sample world as it stands');
     }
+    // A refresh reaps the preview before anything is seated, so the world keepWorld asks to keep would be
+    // gone by then: the two are refused together here, before any reap.
+    if (body.keepWorld && body.refresh) {
+      return refuse(c, 'validation_failed', 'keepWorld keeps the preview\'s world as it stands, and refresh replaces the preview: pass one, not both');
+    }
     // #3232: a sample and a cap shape a FORK's copy; a clean room copies nothing.
     if (body.empty && (body.sample !== undefined || body.maxRows !== undefined || body.sampleOverCap !== undefined)) {
       return refuse(c, 'validation_failed', 'sample, maxRows and sampleOverCap shape a fork\'s copy; a clean-room preview copies nothing');

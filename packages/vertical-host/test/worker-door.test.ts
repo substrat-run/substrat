@@ -637,6 +637,28 @@ describe('workerDoor — a seeded preview (#3108)', () => {
       expect(d.build).toHaveBeenCalledTimes(1);
     });
 
+    // CodeRabbit on #5065: a racing push opens its build and seats its people between this seating's read
+    // of the marker and its read of the roles. The seats then read as a completed build unless the marker
+    // is asked again after them. Both ways in: a build asked over them, and the ordinary reuse.
+    it.each([
+      ['a build asked over the seats', true],
+      ['the ordinary reuse of a later push', false],
+    ] as const)('refuses as running a seating that finds seats a racing build has just made: %s', async (_case, build) => {
+      const d = marked();
+      const roleRead = d.host.hasScopeRoleLocal.getMockImplementation()!;
+      let racing!: Promise<unknown>;
+      d.host.hasScopeRoleLocal.mockImplementationOnce(async (t: string, s: string, principal: string) => {
+        racing = d.seat(true); // push B: opens, seats, and is still building
+        await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+        return roleRead(t, s, principal);
+      });
+      await expect(d.seat(build)).rejects.toMatchObject(running);
+      expect(d.build).toHaveBeenCalledTimes(1);
+      d.finish();
+      await racing;
+      expect(d.opened()).toBeNull();
+    });
+
     it('a push whose open comes after a racing push built and closed only seats its people', async () => {
       const d = marked();
       d.host.openWorldBuildLocal.mockImplementationOnce(async (s: string, at: string) => {

@@ -1133,9 +1133,13 @@ its own instant, builds nothing and seats the people again (a build still within
 running even so). The close is tried three times by the same instant (`WORLD_BUILD_CLOSE_DELAYS_MS`), so a
 completed build rarely leaves the key open; past the last try the seating answers `unavailable`. After the
 open, the door reads the roles again: a push whose open came after a racing push had opened, built and closed
-finds that push's people seated, closes what it opened, and only seats them. The key is the scope's data,
+finds that push's people seated, closes what it opened, and only seats them. And people found seated are read as
+built only once the marker is read again after them and found closed: a push that opened a build and
+seated its people between this seating's first read and its read of the roles is still building, so this
+seating is refused as running. The key is the scope's data,
 not its store's bookkeeping: it advances the write revision and a carry takes it to the next script, where
-the next push's door reads it.
+the next push's door reads it. Module code may read it through `ctx.sql`, as it may any spine table, and never
+write it: `ctx.sql` refuses a write to `_substrat_*`, so only the door's three verbs change it.
 
 - *Asked to build where people are seated and no build is open*: on a host with the verbs the door only
   seats them, since a build completed there and building again would duplicate it. This is the safe side:

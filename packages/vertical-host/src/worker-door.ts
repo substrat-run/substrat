@@ -1413,6 +1413,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         ).some(Boolean);
       if (holders.length > 0 && host.hasScopeRoleLocal) {
         const held = await anyHeld();
+        // Seated people read as a completed build only while no build is open: a seating racing this one
+        // may have opened one and seated its people since the read above, and its build may still run.
+        // Asked again now, after the roles, for a build asked over them and the ordinary reuse alike.
+        if (held && marker) {
+          const openNow = await marker.read.call(host, b.scopeId);
+          if (openNow !== null) throw openRefusal(openNow);
+        }
         if (build && held && marker) {
           build = false; // seated with no build open: a build completed here, so only the people are seated again
         } else if (build && held) {
