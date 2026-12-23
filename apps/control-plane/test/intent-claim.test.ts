@@ -254,6 +254,64 @@ describe('one mail, two drains at once', () => {
     expect(asked).toEqual({ first: true, second: false, kicks: [['intents', 'broker']] });
   });
 
+  /** The pair `DELIVERY_DRAIN_RETIRED` names. */
+  const retire = (w: Awaited<ReturnType<typeof world>>) => Object.assign(w.switches, { DELIVERY_DRAIN_RETIRED: `${w.t}:${w.vertical}` });
+  /** A drain object that records what a retired pass hands it; taken away, the real one claims again. */
+  const recordHandOffs = (w: Awaited<ReturnType<typeof world>>) => {
+    const handed: string[][] = [];
+    w.switches.PLATFORM_DRAIN_KICK = {
+      idFromName: (n: string) => n,
+      get: () => ({
+        claimScheduledPass: async () => 'claimed', releaseScheduledPass: async () => {}, scopeWokeAt: async () => null,
+        keepIntents: async (...ids: string[]) => { handed.push(ids); return true; },
+      }),
+    };
+    return { handed, done: () => delete w.switches.PLATFORM_DRAIN_KICK };
+  };
+
+  it('K-74 hand-over: an app joins DELIVERY_DRAIN_RETIRED while the pass is sending its mail, and the broker’s kick sends none', async () => {
+    const w = await world();
+    let sent!: () => void;
+    let release!: () => void;
+    const sending = new Promise<void>((r) => (sent = r));
+    const gate = new Promise<void>((r) => (release = r));
+    w.holdSend(async () => { sent(); await gate; });
+    const pass = w.pass(); // read before the switch: the drain is still the app's
+    await sending;
+    retire(w);
+    await w.kicked(['intents', 'broker']);
+    expect([w.sends.length, w.journal.settles]).toEqual([1, []]);
+    release();
+    await pass;
+    await w.pass();
+    await w.kicked(['intents', 'broker']);
+    expect(w.sends).toHaveLength(1);
+    expect(w.journal.settles).toEqual([expect.objectContaining({ status: 'done' })]);
+  });
+
+  it('K-74 hand-over: the pair is taken out of DELIVERY_DRAIN_RETIRED with an intent the broker could not deliver, and the pass sends it once', async () => {
+    const w = await world();
+    retire(w);
+    const object = recordHandOffs(w);
+    let up = false;
+    w.holdSend(async () => { if (!up) throw new Error('the mail service is down'); });
+    // Retired: the pass leaves it to the scope's object, and the broker's own try fails.
+    await w.pass();
+    expect([w.sends.length, object.handed]).toEqual([0, [[w.t, w.s]]]);
+    object.done();
+    await w.kicked(['intents', 'broker']);
+    expect([w.sends.length, w.journal.settles.map((s) => s.status)]).toEqual([1, ['pending']]);
+    // The way back: the drain's backstop returns at the next pass, and runs it.
+    delete w.switches.DELIVERY_DRAIN_RETIRED;
+    up = true;
+    await w.pass();
+    expect(w.journal.settles.map((s) => s.status)).toEqual(['pending', 'done']);
+    // The broker's return finds it settled.
+    await w.returns();
+    expect(w.sends).toHaveLength(2);
+    expect(w.journal.settles.map((s) => s.status)).toEqual(['pending', 'done']);
+  });
+
   it('K-74: a drain no broker asked for leaves its pending intents to the pass', async () => {
     const w = await world();
     w.holdSend(async () => { throw new Error('the mail service is down'); });

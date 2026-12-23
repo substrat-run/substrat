@@ -1,5 +1,15 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.285.0
+
+### Patch Changes
+
+- 4069e14: A forced re-projection of a tenant's installs that arrives while the tenant's object is already sending them is no longer lost: it stays due, and the next pass sends every app it asked for.
+- Updated dependencies [a67af49]
+- Updated dependencies [27e0ee9]
+  - @substrat-run/contracts@0.276.0
+  - @substrat-run/kernel@0.285.0
+
 ## 0.284.0
 
 ### Patch Changes

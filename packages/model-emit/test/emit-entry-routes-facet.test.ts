@@ -4,7 +4,8 @@
  * scaffold moves. What is asserted is what keeps the app's code out of the script: the entry imports no
  * routes module, asks the facet before its own routes, builds its door over the pinned node, and runs
  * the door module's hooks in the facet. With every scope in its facet too (`supervised`), the entry holds
- * the modules as their declarations and imports no provision module either. That the rendered entry runs
+ * the modules as their declarations and imports no provision module either, and its operations and
+ * document as data, importing none of the app's spec. That the rendered entry runs
  * is Todo's workerd suite's.
  */
 import { describe, expect, it } from 'vitest';
@@ -22,7 +23,15 @@ const BASE: EntryConfig = {
 
 /** What `appDeclarationsOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
 const DECLARATIONS = { format: 1, modules: [{ format: 1, manifest: { id: 'todo' } }], roles: [{ key: 'admin', permissions: ['todo:read'], source: 'vertical' }] };
-const FACETS: EntryConfig = { ...BASE, supervisor: { app: 'todo', routesFacet: true }, declarations: DECLARATIONS };
+/** What `operationSurfaceOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
+const SURFACE = { kind: 'substrat.operation-surface', version: 1, base: '/api', operations: {}, tools: [], answers: {}, document: { openapi: '3.1.0' } };
+const FACETS: EntryConfig = {
+  ...BASE,
+  operations: [],
+  supervisor: { app: 'todo', routesFacet: true },
+  declarations: DECLARATIONS,
+  operationSurface: SURFACE,
+};
 
 describe('renderEntry with the routes facet (25d A)', () => {
   it('changes nothing unless asked', () => {
@@ -53,7 +62,7 @@ describe('renderEntry with the routes facet (25d A)', () => {
       // Behind the door, as the in-script routes are: the door's paths are never the routes'.
       'door.mount(app);',
       "app.use('*', (c, next) => (routesFacetHooksFrom() === undefined ? dispatchRoutes(c, next) : next()));",
-      'mountOperations(app, todoOperations, stub,',
+      'mountOperations(app, OPERATIONS, stub,',
     ].map((s) => out.indexOf(s));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -87,9 +96,33 @@ describe('renderEntry with the routes facet (25d A)', () => {
     expect(both).not.toMatch(/declaredApp|DECLARED_APP/);
   });
 
+  it('holds the operations and the document as data, importing none of the app\'s spec, when it holds the modules so', () => {
+    const out = renderEntry(FACETS);
+    expect(out).not.toContain('../spec/model.js');
+    expect(out).not.toMatch(/API_DOCUMENT|todoOperations/);
+    expect(out).toContain('  readOperationSurface,\n');
+    expect(out).toContain(`const OPERATIONS = readOperationSurface(${JSON.stringify(SURFACE, null, 2)});\n`);
+    // The document rides inside the surface, so the mount names none beside it.
+    expect(out).toContain('mountOperations(app, OPERATIONS, stub, { docs: { modules: permissions.modules }, reads: true });');
+    expect(out.indexOf('const OPERATIONS')).toBeLessThan(out.indexOf('mountOperations(app, OPERATIONS'));
+    // An app with existing scopes imports its operations and document, as before.
+    const both = renderEntry({ ...BASE, document: './api.js', supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } });
+    expect(both).toContain("import { todoOperations } from '../spec/model.js';");
+    expect(both).toContain("import { API_DOCUMENT } from './api.js';");
+    expect(both).not.toMatch(/OPERATIONS|readOperationSurface/);
+  });
+
   it.each([
     ['no routes', { routes: undefined }, /routesFacet runs the app's routes in their facet, and it declares no routes/],
-    ['an operations bag named RoutesDoorHandle', { operations: [{ from: './a.js', names: ['RoutesDoorHandle'] }] }, /"RoutesDoorHandle" is a name/],
+    [
+      'an operations bag named RoutesDoorHandle',
+      { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true }, declarations: undefined, operationSurface: undefined, operations: [{ from: './a.js', names: ['RoutesDoorHandle'] }] },
+      /"RoutesDoorHandle" is a name/,
+    ],
+    ['no operation surface', { operationSurface: undefined }, /operationSurface: every scope and the routes run in their facets/],
+    ['an operations module beside the surface', { operations: BASE.operations }, /operations: an entry that holds its operations as data/],
+    ['a document module beside the surface', { document: './api.js' }, /document: an entry that holds its operations as data carries the document/],
+    ['a surface without the declarations', { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true }, declarations: undefined, operations: BASE.operations }, /operationSurface: only an entry that holds its modules as data/],
     ['no declarations', { declarations: undefined }, /declarations: every scope and the routes run in their facets/],
     ['declarations beside a scope class in the script', { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } }, /declarations: only an entry whose scopes all run as facets/],
     ['declarations with the routes in the script', { supervisor: { app: 'todo' } }, /declarations: only an entry whose scopes all run as facets/],

@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
-import { moduleManifest, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
+import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
 import {
+  BUNDLE_NOT_ADMITTED_REASON,
   ControlPlaneError,
   DeployUploadError,
   DEV_ACTOR_HEADER,
@@ -4739,6 +4740,8 @@ describe('control-plane API — vertical registry', () => {
   const get = (path: string) => app.request(path, { headers: auth });
 
   // Two versions of one vertical: v2 changes the permission surface, v1 does not.
+  /** The digest a push stores; only a version carrying one can be admitted (D-84). */
+  const PUSHED_BYTES = 'b'.repeat(64);
   const v1 = ulid();
   const v2 = ulid();
   const v3 = ulid();
@@ -4792,10 +4795,15 @@ describe('control-plane API — vertical registry', () => {
     ]);
   });
 
-  it('publishes a version pending — a push is not a deploy', async () => {
-    const res = await json('/verticals/fsm/versions', 'POST', await held(v1));
+  it('publishes a version pending — a push is not a deploy; a JSON publish carries no bytes, so nobody admits it (D-84)', async () => {
+    const v0 = ulid();
+    const res = await json('/verticals/fsm/versions', 'POST', await held(v0));
     expect(res.status).toBe(201);
-    expect(await res.json()).toMatchObject({ id: v1, admission: 'pending', deploymentRef: null });
+    expect(await res.json()).toMatchObject({ id: v0, admission: 'pending', deploymentRef: null });
+    expect(await (await json(`/verticals/fsm/versions/${v0}/admit`, 'POST')).json()).toMatchObject({ code: 'conflict', reason: BUNDLE_NOT_ADMITTED_REASON });
+    // v1 stands in for a push: the same row, with the digest the control plane takes of the bytes it receives.
+    await host.admin.publishVersion(staff, { ...(await held(v1)), bundleDigest: PUSHED_BYTES });
+    expect(await host.admin.getVersion(staff, v1, 'fsm')).toMatchObject({ id: v1, admission: 'pending' });
   });
 
   it('refuses a version whose body slug contradicts the path', async () => {
@@ -4822,7 +4830,7 @@ describe('control-plane API — vertical registry', () => {
   });
 
   it('refuses a non-admitted version at both bind and promote', async () => {
-    await json('/verticals/fsm/versions', 'POST', await held(v2, { permissionDigest: 'perm-2' }));
+    await host.admin.publishVersion(staff, { ...(await held(v2, { permissionDigest: 'perm-2' })), bundleDigest: PUSHED_BYTES });
     // v2 is still pending.
     const promote = await json('/verticals/fsm/channels/prod/promote', 'POST', { versionId: v2 });
     expect(promote.status).toBe(409);
@@ -5472,11 +5480,11 @@ describe('control-plane API — deploy', () => {
   const push = (slug: string, fd: FormData) =>
     app.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
 
-  it('uploads a bundle, registers the vertical, and records a pending version', async () => {
+  it('uploads a bundle, registers the vertical, and records a version admitted as the platform build it is (D-84)', async () => {
     const res = await push('fsm', form(manifest()));
     expect(res.status).toBe(201);
     const version = await res.json();
-    expect(version).toMatchObject({ verticalSlug: 'fsm', version: '0.1.0', admission: 'pending' });
+    expect(version).toMatchObject({ verticalSlug: 'fsm', version: '0.1.0', admission: 'admitted', admissionNote: PLATFORM_BUILD_ADMISSION_NOTE });
     // deploymentRef is the dispatch script name: slug-<lowercased versionId>, CF-valid.
     expect(version.deploymentRef).toBe(`fsm-${version.id.toLowerCase()}`);
     expect(deployed.at(-1)!.ref).toBe(version.deploymentRef);
@@ -5911,10 +5919,10 @@ describe('control-plane API — deploy', () => {
       expect(bare?.ownerTenant).toBeNull();
     });
 
-    it('an unpinned staff push keeps the platform-owned behavior, pending admission', async () => {
+    it('an unpinned staff push keeps the platform-owned behavior; the platform built it, so it is admitted as a build (D-84)', async () => {
       const res = await push('plain', form(manifest()));
       expect(res.status).toBe(201);
-      expect(await res.json()).toMatchObject({ verticalSlug: 'plain', admission: 'pending' });
+      expect(await res.json()).toMatchObject({ verticalSlug: 'plain', admission: 'admitted', admissionNote: PLATFORM_BUILD_ADMISSION_NOTE });
     });
 
     it("refuses a slug that would deploy under a platform worker's script name, before any upload (#1923)", async () => {
@@ -6571,18 +6579,22 @@ describe('control-plane API — builder authz', () => {
     ]);
   });
 
+  const v0 = ulid();
   const v1 = ulid();
   it('lets the owner publish a version, and reads it back', async () => {
-    expect((await acmeReq('/verticals/helpdesk/versions', 'POST', version(v1, 'helpdesk'))).status).toBe(201);
+    expect((await acmeReq('/verticals/helpdesk/versions', 'POST', version(v0, 'helpdesk'))).status).toBe(201);
+    // v1 stands in for the owner's push: the same row, with the digest of the bytes the control plane received (D-84).
+    await host.admin.publishVersion(staff, { ...version(v1, `${acmeSlug}/helpdesk`), bundleDigest: 'b'.repeat(64) });
     const versions = (await (await acmeReq('/verticals/helpdesk/versions')).json()).entries;
-    expect(versions.map((v: { id: string }) => v.id)).toEqual([v1]);
+    expect(versions.map((v: { id: string }) => v.id).sort()).toEqual([v0, v1].sort());
   });
 
   it('keeps admission staff-only — a builder cannot admit its own version', async () => {
     // admit is not on the builder allowlist → 403 (the confinement, not an ownership check).
     expect((await acmeReq(`/verticals/helpdesk/versions/${v1}/admit`, 'POST')).status).toBe(403);
-    // Staff admit it (model B: the human gate).
+    // Staff admit it (model B: the human gate), on the bytes stored at its push; a JSON publish has none (D-84).
     expect((await staffReq(`/verticals/helpdesk/versions/${v1}/admit`, 'POST')).status).toBe(200);
+    expect((await staffReq(`/verticals/helpdesk/versions/${v0}/admit`, 'POST')).status).toBe(409);
   });
 
   it('keeps publish staff-only — a builder cannot list its own vertical; staff can (marketplace-publish.md §5)', async () => {
@@ -6707,7 +6719,7 @@ describe('control-plane API — builder authz', () => {
     // The deploy response returns the full registry id (`verticalSlug`); follow-up
     // calls (the CLI's same-run --promote) send it back. That must not double-prefix.
     const versions = (await (await acmeReq(`/verticals/${encodeURIComponent(`${acmeSlug}/helpdesk`)}/versions`)).json()).entries;
-    expect(versions.map((v: { id: string }) => v.id)).toEqual([v1]);
+    expect(versions.map((v: { id: string }) => v.id).sort()).toEqual([v0, v1].sort());
   });
 
   it("a PRIVATE vertical is the owner's end to end: push lands admitted, prod self-serves, history reads back", async () => {
@@ -7749,6 +7761,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
   // under. ref → (scopeId → dump tables). Rerouting a scope to a different script that
   // was never written its bytes resolves EMPTY — the whole hazard #321 is about.
   let scripts: Map<string, Map<string, ScopeDumpTable[]>>;
+  let archived: Map<string, VerticalBundle['modules']>;
   let failServeRef: string | null; // when set, an upload to THIS ref throws (a flaky serve)
   // Every upload this suite performs, so a test can assert what a PROMOTE re-sent (#340).
   const uploads: {
@@ -7788,6 +7801,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-adopt-'));
     scripts = new Map();
+    archived = new Map();
     failServeRef = null;
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({
@@ -7804,10 +7818,12 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
           assets: bundle.assets as never,
           supplySweeper: bundle.supplySweeper,
         });
+        if (!archived.has(ref)) archived.set(ref, bundle.modules); // the archive script keeps the bytes it was pushed with
         ensure(ref); // registering a script creates its (empty) storage namespace
       },
-      fetchVerticalModules: async () => [
-        { name: 'worker.js', content: new Uint8Array([1]), contentType: 'application/javascript+module' },
+      // An upload reads back the bytes its archive script holds, which a promote judges against its push (D-84).
+      fetchVerticalModules: async (ref) => archived.get(ref) ?? [
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
       fetchVerticalAsset: async (ref, asset) => {
         assetFetches.push({ ref, path: asset.path });
@@ -8829,7 +8845,8 @@ describe('control-plane API — staff tenant-pin resolution (#417)', () => {
     expect((await staffReq('/tenants', 'POST', { id: mqk, slug: mqkSlug, name: 'Acme' })).status).toBe(201);
     await staffReq('/verticals', 'POST', { slug: full, name: 'Console', source: 'cli', ownerTenant: mqk });
     const enc = encodeURIComponent(full);
-    expect((await staffReq(`/verticals/${enc}/versions`, 'POST', version(v1, full))).status).toBe(201);
+    // Stands in for a push: the row with the digest of the bytes it carried, which an admission is of (D-84).
+    await host.admin.publishVersion(staff, { ...version(v1, full), bundleDigest: 'b'.repeat(64) });
     expect((await staffReq(`/verticals/${enc}/versions/${v1}/admit`, 'POST')).status).toBe(200);
 
     // A bare slug the same workspace owns (a staff hand-registration predating prefixes).

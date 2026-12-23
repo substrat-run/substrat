@@ -1,5 +1,21 @@
 # @substrat-run/control-plane
 
+## 0.22.24
+
+### Patch Changes
+
+- a67af49: A plugin built in the studio for one place is published only if the app still lets its builder build there: the app is asked again just before the publish. If it says no, or does not answer in five tries, nothing is published.
+- 9aa277d: An answer from Fortnox that is not an invoice at all fails the pass and is read again, instead of setting the supplier invoice aside as unreadable.
+- 27e0ee9: `platformHostnameDomain` requires `PLATFORM_HOSTNAME_DOMAIN` and throws instead of using the first base domain; a retried install names the app under it too.
+- Updated dependencies [a67af49]
+- Updated dependencies [27e0ee9]
+- Updated dependencies [4069e14]
+  - @substrat-run/contracts@0.276.0
+  - @substrat-run/control-plane-api@0.285.0
+  - @substrat-run/adapter-cloudflare@0.285.0
+  - @substrat-run/kernel@0.285.0
+  - @substrat-run/vertical-host@0.285.0
+
 ## 0.22.23
 
 ### Patch Changes

@@ -587,6 +587,71 @@ export function permissionContractSuite(
     });
 
     /**
+     * #4586: the platform's door to take back one per-entity grant — `ctx.revoke`'s write,
+     * made by staff from outside the scope. A K-21 tombstone, so a later grant revives it and
+     * a declared shape's top-up never hands the key back.
+     */
+    describe('staff take back one per-entity grant (#4586)', () => {
+      const s5 = scopeId.parse(ulid());
+      const node = { tenantId: t1, scopeId: s5 };
+      const crate = (id: string): EntityRef => ({ entityType: 'crate', entityId: id });
+      const can = async (who: PrincipalId, permission: PermissionKey, id: string) =>
+        (await probe(who, s5, permission, crate(id))).allowed;
+      const grantOn = (who: PrincipalId, id: string) =>
+        host.admin.grant(staff, { principalId: who, permission: PERM_READ, node, entity: crate(id), grantedBy: alice });
+      const revokeOn = (who: PrincipalId, id: string, at: { tenantId: typeof t1; scopeId: typeof s5 } = node) =>
+        host.admin.revokeEntityGrant(staff, { principalId: who, permission: PERM_READ, node: at, entity: crate(id) });
+
+      beforeAll(async () => {
+        await host.provisionScope(staff, { tenantId: t1, scopeId: s5, vertical: 'perm-vertical' });
+        await host.admin.activateScope(staff, t1, s5);
+      });
+
+      it('takes the grant on that entity only, is audited, and a later grant gives it back', async () => {
+        const who = principalId.parse(ulid());
+        await grantOn(who, 'c1');
+        await grantOn(who, 'c2');
+        expect(await revokeOn(who, 'c1')).toEqual({ changed: true });
+        expect(await can(who, PERM_READ, 'c1')).toBe(false);
+        expect(await can(who, PERM_READ, 'c2')).toBe(true);
+        const rows = (await host.admin.auditLog(staff, { tenantId: t1, scopeId: s5, action: 'revokeEntityGrant' }))
+          .filter((r) => (r.before as { principalId?: string } | null)?.principalId === who);
+        expect(rows.map((r) => (r.after as { phase: string }).phase)).toEqual(['intent', 'applied']);
+        expect(rows[1]!.before).toEqual({ principalId: who, permission: PERM_READ, node, entity: crate('c1') });
+        await grantOn(who, 'c1');
+        expect(await can(who, PERM_READ, 'c1')).toBe(true);
+      });
+
+      it('a second revoke, and a revoke on an entity nobody was granted, change nothing and say so', async () => {
+        const who = principalId.parse(ulid());
+        await grantOn(who, 'c3');
+        expect(await revokeOn(who, 'c3')).toEqual({ changed: true });
+        expect(await revokeOn(who, 'c3')).toEqual({ changed: false });
+        expect(await revokeOn(who, `unknown-${ulid().toLowerCase()}`)).toEqual({ changed: false });
+        const phases = (await host.admin.auditLog(staff, { tenantId: t1, scopeId: s5, action: 'revokeEntityGrant' }))
+          .filter((r) => (r.before as { principalId?: string } | null)?.principalId === who)
+          .map((r) => (r.after as { phase: string }).phase);
+        expect(phases).toEqual(['intent', 'applied', 'intent', 'refused', 'intent', 'refused']);
+      });
+
+      it('a scope named under another tenant is unknown, and nothing is revoked', async () => {
+        const who = principalId.parse(ulid());
+        await grantOn(who, 'c4');
+        await expectRefusal(revokeOn(who, 'c4', { tenantId: tenantId.parse(ulid()), scopeId: s5 }), 'not_found', /unknown scope/);
+        expect(await can(who, PERM_READ, 'c4')).toBe(true);
+      });
+
+      it('a key revoked from a shape holder stays revoked through the next reconcile', async () => {
+        const who = principalId.parse(ulid());
+        await host.admin.grantEntityShape(staff, { principalId: who, node, entity: crate('c5'), permissions: [PERM_READ, PERM_USE], grantedBy: alice });
+        expect(await revokeOn(who, 'c5')).toEqual({ changed: true });
+        await host.admin.reconcileEntityGrantShapes(staff, node, [{ entityType: 'crate', permissions: [PERM_READ, PERM_USE], bootstrap: true }]);
+        expect(await can(who, PERM_READ, 'c5')).toBe(false);
+        expect(await can(who, PERM_USE, 'c5')).toBe(true);
+      });
+    });
+
+    /**
      * #2071: a vertical's declared entity-grant SHAPE reaches the people who already held it
      * when it grows. The kernel's own edges are in `kernel/test/entity-grant-shape.test.ts`;
      * this is the same reconcile end to end on each adapter, through the admin verbs a

@@ -185,14 +185,6 @@
 		// stops the hop comparison there (`PROBE_CONNECTOR_HOP`). Drop it once that has been read. A version whose
 		// connector binds a secret to no host is refused at every serve, with no setting (#3633).
 		"CREDENTIAL_BINDING_OBSERVE": "bolagsverket",
-		// D-84 (#3612, owner decision 2026-12-21): a version is admitted only on the bytes the control plane took a
-		// digest of at its push, and no upload goes out whose bytes read back differ. A release the platform built from
-		// a revision is admitted on publish; any other upload waits for staff to approve its exact bytes. A version with
-		// no digest (a JSON publish, or one pushed before the digest) cannot be approved by staff: it is pushed again.
-		// For a LISTED app that also holds at promote, upload and listing; an already-admitted private version without
-		// a digest still passes those. The decision makes it permanent: the switch is removed once production has had
-		// it on. Off again: remove the line.
-		"BUNDLE_ADMISSION": "enforce",
 		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
 		// that reads this API as the person asking. "on" sends the records a question reads to the model
 		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
@@ -229,6 +221,10 @@
 		// /tenants/:tenantId/billing/serving-hold/clear) or the month turns. Checked when a team's usage
 		// is written, at most once per 15 minutes per team. The same grant rule as BILLING_GATE applies
 		// before setting it: a platform-owned team without the entitlement would stop serving.
+		// Off until set (D-66): WAITED_DEPLOYS=refuse retires the waited-for deploy. A POST
+		// /verticals/:slug/deploy without `Prefer: respond-async` is answered 426 and builds nothing (a client
+		// that asked and could not be accepted is still built for). Turn it on only once the `deploy-build`
+		// lines show no `waited` client and STUDIO_ASYNC_BUILD is on. Only the value `refuse` does anything.
 		// Off until set (D-88, 2026-12-21): BILLING_ALLOWANCE_PAUSE=on pauses the background work of every
 		// tenant a payer with no `payment-method` entitlement pays for once the payer's month reaches its free
 		// allowance (5 USD): connector sweeps, this plane's scheduled runs and inbound mail delivery wait,
@@ -597,6 +593,13 @@
 				// past retention where the lake holds them. No lake stream is bound here, so every such prune is refused
 				// (`not-capturing`) and deletes nothing; the pass's prune is the net. Production leaves it unset (off).
 				"STORAGE_PRUNE_ON_WAKE": "on", // differs
+				// D-93, TEST only: the control plane offers a named environment the `recorded-connections` choice
+				// (its connections answer from a recording or are refused, never sent). Production leaves it unset.
+				"ENVIRONMENT_RECORDED_CONNECTIONS": "on", // differs
+				// K-63, TEST only: staff may write the people-binding backfill (`POST /people-bindings/backfill`;
+				// dry runs read without it). Production leaves it unset (off). `PEOPLE_MASTER_BINDING=enforce` is
+				// deliberately not set here: it follows in its own change, once the backfill has been written and read back.
+				"PEOPLE_BINDING_BACKFILL": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -703,14 +706,7 @@
 				// script is deployed there, or its probes answer 503. Production sets neither, by D-73. Off again:
 				// remove BOTH lines (the hop probe alone still calls the script).
 				"REMOTE_CONNECTORS": "bolagsverket", // differs
-				"PROBE_CONNECTOR_HOP": "bolagsverket", // differs
-				// D-84 (#3612), TEST only: a listed app's release is admitted, promoted, uploaded and listed only on
-				// the bytes the control plane took a digest of at its push, and no upload goes out whose bytes read
-				// back differ. A listed release pushed before the digest has to be pushed again. With it, a release the
-				// platform built from a revision is admitted on publish, listed or not, and any other waits for staff to
-				// approve its exact bytes (owner decision 2026-12-21, which makes it permanent once production has it).
-				// Production leaves it unset until TEST has proven it and the owner says yes. Off again: remove the line.
-				"BUNDLE_ADMISSION": "enforce" // differs
+				"PROBE_CONNECTOR_HOP": "bolagsverket" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
