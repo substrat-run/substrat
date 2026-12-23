@@ -1,7 +1,7 @@
 ---
 status: building
 layer: plan
-description: Where a directory object's export goes, one set of destinations per jurisdiction, and the runbook for giving a jurisdiction its own.
+description: Where a directory object's export goes, one set of destinations per jurisdiction, the runbook for giving a jurisdiction its own, and the runbook for restoring one tenant's object from its export.
 ---
 
 # A directory object's export, and a destination per jurisdiction
@@ -82,8 +82,71 @@ changes a deployment, so it is never run by an agent. Each step can be undone by
    `DIRECTORY_BACKUPS`. The object's state row (`_substrat_directory_export`) has `outside = 1` and no
    `last_error`; a `last_error` naming the jurisdiction means step 2 or 3 is not in place.
 5. **Restore drill.** A restore of one tenant in the jurisdiction from its export, in the test
-   environment, as for a `global` tenant (D-78).
+   environment, by the runbook below.
 
 To withdraw a jurisdiction's destinations, remove its binding and secrets. Its objects stop exporting and
 deleting at their next alarm; the exports already written stay in the bucket, and are deleted by hand
 when no longer wanted.
+
+## Runbook: restoring one tenant's object from its export
+
+A person's step, for when a rewind (point-in-time restore, the first tool) cannot help: the object is gone
+or empty, or the point is further back than the 30 days a rewind reaches. Every call is staff only and is
+audited in the directory's admin log before it acts (`directory-object-restore.ts`).
+
+1. **Flip the tenant's cut-over off and let it drain.** `POST /api/directory-split/cutover/:tenantId` with
+   `{"to": "off"}`. A restore is refused, with or without `force`, until `GET /api/directory-split/cutover`
+   shows the tenant `off`: while it is `on` or `draining`, the object numbers writes the directory has not
+   applied yet, and a restore would lose them.
+2. **Pick the export.** `GET /api/directory-split/objects/:tenantId/exports` lists the tenant's exports,
+   newest first. An export is what the object held when it was taken, at most a day old at the export's
+   cadence.
+3. **Restore it.** `POST /api/directory-split/objects/:tenantId/restore` with `{"key": "<the export's
+   key>"}`, and `"force": true` if the object still holds rows (it is emptied first, in the same
+   transaction). The answer names the rows loaded, the new epoch, and `undo`: the bookmark of the storage
+   just before, which a forced rewind to it undoes.
+4. **The answer is not the end.** The object now holds what the export held and nothing written since. The
+   restore asks the backfill to fill the tenant again from the directory, on the directory's alarm, a second
+   or so later. The restore is complete when both hold:
+   - `GET /api/directory-split/backfill` shows the run back at `done`, with the tenant (`tenant:<id>` in
+     `backfill.owners`) filled in the current run and no failure;
+   - the next comparison, `GET /api/directory-split/verify`, shows the tenant verified. The restore forgets
+     the tenant's last comparison, so this is a fresh one.
+5. **What the comparison may still show.** A row the directory deleted after the export stays in the object,
+   which no backfill can see, and is reported as extra. Remove it by hand, or restore an export taken after
+   the delete.
+
+**If the directory stopped between the restore and the refill.** The restore loads the export in the
+tenant's object and only then asks the directory's backfill for the refill. The two are separate objects,
+so a crash or a redeploy between them leaves the object restored and the backfill unaware: the backfill
+stays `done`, nothing is sent, and the tenant stays short of everything written since the export. Only the
+comparison shows it, as the tenant differing. The way out is to restore again: the same export, with
+`force`, which asks for the refill again. Then continue at step 4.
+
+**After the cut-over, an export restore loses what was written since the export.** Steps 1 and 4 work
+only because the one directory still holds every tenant's rows and can send them again. Once a tenant's
+object is its record and the directory no longer holds a copy (K-68 step 3f), there is nothing to refill
+from: an export restore brings the tenant back to the export, and every write after it is gone. That is the
+limit D-78 accepts by making a rewind the first tool and the export the one for what a rewind cannot reach.
+
+### A forced rewind of a tenant that is cut over
+
+A rewind (`POST /api/directory-split/objects/:tenantId/rewind`) refuses a tenant whose cut-over is not
+`off` unless it is forced. Flip it off first, as in step 1, whenever there is time to: a rewind of a tenant
+that is `off` loses nothing the refill cannot send again. Forced while the tenant is `on`, the rewind takes
+the object's whole storage back to the point, the split's bookkeeping included, and then asks for the same
+refill a restore does:
+
+- **Refilled:** every row the directory holds for the tenant, sent again by the backfill. That covers the
+  object's own first writes that the directory had already applied before the rewind, since the directory
+  holds its copy of them.
+- **Not refilled, and lost:** the writes the object had made first and the directory had not yet applied
+  (its owed ledger). The rewind takes them out of the object, and the directory never had them.
+- **Not refilled:** a row the directory deleted since the point. It comes back in the object and is
+  reported as extra, as after a restore.
+- **And the ledger's number goes back with it.** The object numbers its next writes from where its ledger
+  stood at the point, while the directory drops every owed write numbered at or below the last one it
+  applied. Writes the object makes after the rewind can therefore be dropped by the directory as already
+  applied, until the object's numbers pass that point. A restore from an export does not have this,
+  since it sets the number above what the directory applied; a rewind does not. Flip the tenant off before
+  any rewind you can plan.
