@@ -91,8 +91,23 @@ export const ACCEPTED_SCOPE_EXPIRY_MS = BUILD_WAIT_MS;
  * studio holds a team's standing, so a card added in Billing starts the build within about that.
  */
 export const ACCEPTED_HOLD_RECHECK_MS = STANDING_TTL_MS;
+/** Storage key of the place a waited-for build keeps after its answer (`arrive`), by build. */
+export const KEPT_PLACE_PREFIX = 'kept-place:';
+/**
+ * How long such a place is kept when nobody says the build is over: longer than the control plane may
+ * ask the app before a publish (five asks of up to a minute, 30 s apart), and the publish after it.
+ */
+export const PLACE_KEPT_MS = 10 * 60_000;
 /** Hand-overs of a kept release, the first included, before the build ends without being published. */
 export const ACCEPTED_DELIVERIES = 5;
+
+/** The place in its vertical's order of a waited-for build that has built and is not over. */
+interface KeptPlace {
+	slug: string;
+	/** When the build arrived (epoch ms). */
+	at: number;
+	until: number;
+}
 
 export interface AcceptedBuild {
 	buildId: string;
@@ -312,8 +327,11 @@ export class AcceptedBuilds {
 	 * accepted or arrived before it, and an accepted build that comes later is not started before it has
 	 * left. `inFront` answers when the build ahead of it came, or undefined once it is first; it leaves
 	 * as it joins the build queue, which keeps the order from there, or when it gives up.
+	 *
+	 * One whose control plane says when it is over (#4443) does not leave as it joins: it calls `keep`
+	 * once built, and its place is then stored, so a reset does not lose it, until `over`.
 	 */
-	arrive(slug: string): { inFront(): Promise<number | undefined>; leave(): void } {
+	arrive(slug: string): { inFront(): Promise<number | undefined>; leave(): void; keep(buildId: string): Promise<void> } {
 		const place = { at: this.#now() };
 		const places = this.#waiting.get(slug) ?? [];
 		this.#waiting.set(slug, [...places, place]);
@@ -321,8 +339,9 @@ export class AcceptedBuilds {
 			inFront: async () => {
 				const accepted = [...(await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values()].find((b) => b.slug === slug && b.acceptedAt <= place.at);
 				const first = this.#waiting.get(slug)?.[0];
-				return accepted?.acceptedAt ?? (first === place ? undefined : first?.at);
+				return accepted?.acceptedAt ?? (first === place ? undefined : first?.at) ?? await this.#keptPlace(slug, place.at);
 			},
+			keep: (buildId) => this.storage.put(`${KEPT_PLACE_PREFIX}${buildId}`, { slug, at: place.at, until: this.#now() + PLACE_KEPT_MS } satisfies KeptPlace),
 			leave: () => {
 				const now = this.#waiting.get(slug) ?? [];
 				if (!now.includes(place)) return;
@@ -333,6 +352,22 @@ export class AcceptedBuilds {
 				void this.#ring().catch((error) => console.error('source.build.accepted.ring_failed', { slug }, error));
 			},
 		};
+	}
+
+	/** Ends the place a waited-for build kept: its release is published, or never will be. */
+	async over(buildId: string): Promise<void> {
+		await this.storage.delete(`${KEPT_PLACE_PREFIX}${buildId}`);
+		await this.#ring();
+	}
+
+	/** When the build of `slug` that keeps a place up to `at` arrived, if any does. Places past their time go. */
+	async #keptPlace(slug: string, at: number): Promise<number | undefined> {
+		let found: number | undefined;
+		for (const [key, place] of await this.storage.list<KeptPlace>({ prefix: KEPT_PLACE_PREFIX })) {
+			if (place.until <= this.#now()) await this.storage.delete(key);
+			else if (place.slug === slug && place.at <= at) found ??= place.at;
+		}
+		return found;
 	}
 
 	/** The alarm: start what is stored and not running here, then come back while anything is left. */
@@ -374,7 +409,8 @@ export class AcceptedBuilds {
 			}
 			const behind = inFront.has(slug);
 			const heldInFront = inFront.get(slug);
-			const behindWaiting = this.#waiting.get(slug)?.some((place) => place.at < build.acceptedAt) ?? false;
+			const behindWaiting = this.#waiting.get(slug)?.some((place) => place.at < build.acceptedAt)
+				|| await this.#keptPlace(slug, build.acceptedAt) !== undefined;
 			if (behindWaiting || (behind && !heldInFront) || (build.retryAt ?? 0) > this.#now()) {
 				if (!behind) inFront.set(slug, undefined);
 				left++;

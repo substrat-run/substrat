@@ -17599,6 +17599,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let built: BuiltSource | undefined;
     let requestedVersion: string | undefined;
     let form: FormData;
+    /** Tells the builder a scope's build is over, which a newer one of the same app waits for (#4443). */
+    let over = async (): Promise<void> => {};
     if (options.sourceBuilds) {
       if (!c.req.header('content-type')?.startsWith('application/json')) {
         return refuseStatus(c, 415, 'submit source JSON; client-built module uploads are no longer accepted');
@@ -17723,6 +17725,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           : sourceBuilds.build(buildTenant, sourceSlug, input, received, builtForScope);
         received = undefined;
         built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
+        const builtId = built.usage?.buildId;
+        if (builtForScope && builtId) {
+          over = async () => {
+            try {
+              await sourceBuilds.over?.(buildTenant, builtId, builtForScope);
+            } catch (e) {
+              // The builder ends the place itself in a while.
+              console.error('source-build.over-unsaid', { buildId: builtId }, e);
+            }
+          };
+        }
         // A metering failure never fails the deploy: the release is built and the caller wants it.
         if (built.usage && sourceTenant) {
           try {
@@ -17746,7 +17759,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuseStatus(c, 501, 'platform source builds are not configured');
     }
     // `built` here is the answer of the builder this control plane called itself.
-    return publishRelease(c, form, { bare: c.req.param('slug'), built, requestedVersion, fromPlatformBuild: built !== undefined });
+    try {
+      return await publishRelease(c, form, { bare: c.req.param('slug'), built, requestedVersion, fromPlatformBuild: built !== undefined });
+    } finally {
+      await over();
+    }
   });
 
   // -- where this platform runs (ops ergonomics) -----------------------------

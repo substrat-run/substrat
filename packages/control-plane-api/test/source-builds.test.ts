@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, PLATFORM_BUILD_ADMISSION_NOTE, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
+import { BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PLATFORM_BUILD_ADMISSION_NOTE, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { PAYMENT_REQUIRED_REASON } from '../src/billing-allowance.js';
 import { submittedSourceBytes } from '../src/source-builds.js';
@@ -158,9 +158,11 @@ describe('platform source releases', () => {
 
   it('names the scope a build is for to the build service, and none for any other build (D-94)', async () => {
     const sent: Array<string | null> = [];
+    const keeping: string[] = [];
     const service = sourceBuildService({
       async fetch(request) {
         sent.push(request.headers.get(BUILT_FOR_SCOPE_HEADER));
+        if (request.headers.has(KEEPS_PLACE_HEADER)) keeping.push(new URL(request.url).pathname);
         return new Response(null, { status: 404 });
       },
     }, 'token');
@@ -171,7 +173,12 @@ describe('platform source releases', () => {
     await service.build(tenant, 'acme/demo', { ...scalars, revision }, undefined, scope).catch(() => undefined);
     await service.buildStream!(tenant, 'acme/demo', scalars, body(), scope).catch(() => undefined);
     await service.record(tenant, 'b1');
-    expect(sent).toEqual([scope, scope, scope, null]);
+    await service.build(tenant, 'acme/demo', { ...scalars, revision }).catch(() => undefined);
+    // A builder from before it answers 404, which is no failure: it kept no place.
+    await service.over!(tenant, 'b1', scope);
+    expect(sent).toEqual([scope, scope, scope, null, null, scope]);
+    // Only a scope's build is asked about before its publish, so only it keeps its place (#4443).
+    expect(keeping).toEqual(['/internal/build', '/internal/build']);
   });
 
   it('asks about and removes the workspace of the scope it is given, and fails on a builder that cannot yet (D-94)', async () => {

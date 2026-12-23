@@ -52,7 +52,7 @@ import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs
 import { dropSource, dropUnfinished, keepSource, SourceNotKept, stagedDirectory, stageKeptSource } from './kept-source.js';
 import { streamedScalarsDiffer } from './streamed-scalars.js';
 import { readStreamedSource, StreamedSourceRefused } from './streamed-source.js';
-import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
+import { acceptInterrupted, BUILD_ID_HEADER, BuildLog, buildIdFrom, errorDetail, failureDetail, interruptedRecord, interruptionOf, isBuildId, invalidFields, orBuildFailure, RECORD_INDEX, RECORD_PREFIX, retained, ulid, type BuildRecord } from './build-log.js';
 import { editToolFor, resolveAutoSpec, samplingFor } from './model-pairs.js';
 import {
 	orUnhandled,
@@ -95,7 +95,7 @@ import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
-import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -233,11 +233,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			this.#tenant ||= build.tenant;
 			await this.#queueCheckRuns(build);
 			try {
+				// A start lost while it kept its release leaves part of one, a scope builder's login in it (#4443).
+				// Before this start and not after it: a build that has ended may not throw, or it is built again.
+				if (build.attempts > 1) await dropRelease(this.ctx.storage, build.buildId);
 				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
-					// A start lost while it kept its release leaves one, a scope builder's login in it (#4443).
-					await dropRelease(this.ctx.storage, build.buildId);
 					void this.#flushCheckRuns();
 					return 'finished';
 				}
@@ -633,7 +634,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void, keepsPlace = false): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -691,7 +692,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				waitMs = Math.max(0, until - Date.now());
 				// Nothing is awaited from here until the queue has taken the build.
-				place.leave();
+				if (!keepsPlace) place.leave();
 			}
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
@@ -804,6 +805,8 @@ export class BuilderAgent extends DurableObject<Env> {
 					// Its outcome is the control plane's answer, so the record stays `building` until then.
 					await log.begin('hand the release to the control plane');
 				} else {
+					// The control plane may ask the app about it for minutes before it publishes it (#4443).
+					if (keepsPlace) await place?.keep(buildId);
 					await log.finish('built');
 				}
 				return new Response(form);
@@ -1447,7 +1450,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const build = await this.#requestedBuild(req);
 					if (build instanceof Response) return build;
-					return await this.#build(build.slug, build.request, buildId, undefined, staged);
+					return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
 				} finally {
 					staged();
 				}
@@ -1502,6 +1505,13 @@ export class BuilderAgent extends DurableObject<Env> {
 				return acceptInterrupted(500, buildId, error);
 			}
 			return json(202, { buildId });
+		}
+		// The control plane published a build that keeps its place, or ended it (#4443).
+		if (url.pathname === '/internal/build-over' && req.method === 'POST') {
+			const { buildId } = await req.json() as { buildId?: unknown };
+			if (typeof buildId !== 'string' || !isBuildId(buildId)) return refuse(400, 'invalid build id');
+			await this.#accepted.over(buildId);
+			return new Response(null, { status: 204 });
 		}
 		// The worker's own call, on a new stub, after the one running the build threw: no route
 		// outside this object reaches it.

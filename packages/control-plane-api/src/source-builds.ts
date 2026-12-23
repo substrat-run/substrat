@@ -1,4 +1,4 @@
-import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
+import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -111,6 +111,8 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       },
     }));
   };
+  /** A build for a scope keeps its place until `over` (#4443). */
+  const keepsPlace = (builtForScope: string | undefined): Record<string, string> => (builtForScope ? { [KEEPS_PLACE_HEADER]: '1' } : {});
   /** A scope's studio workspace (D-94): asked whether anything runs in it, or deleted. */
   const workspace = async (method: 'GET' | 'DELETE', tenantId: string, scopeId: string): Promise<void> => {
     // Nothing was ever built through a service this control plane was not given.
@@ -183,7 +185,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const body = received === undefined
         ? JSON.stringify({ slug, request: input })
         : new Blob([`{"slug":${JSON.stringify(slug)},"request":`, received, '}']);
-      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body }, builtForScope);
+      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json', ...keepsPlace(builtForScope) }, body }, builtForScope);
       return release(tenantId, sent, input.revision);
     },
     // The request streams through inside the envelope, the scalars this control plane judged the
@@ -201,11 +203,18 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         },
       }));
       const sent = request(tenantId, 'build', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: enveloped,
+        method: 'POST', headers: { 'content-type': 'application/json', ...keepsPlace(builtForScope) }, body: enveloped,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
       } as RequestInit, builtForScope);
       return release(tenantId, sent, undefined);
+    },
+    async over(tenantId, buildId, builtForScope) {
+      const response = await request(tenantId, 'build-over', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ buildId }), signal: AbortSignal.timeout(5000),
+      }, builtForScope);
+      // A 404 is a builder from before it, which kept no place.
+      if (!response.ok && response.status !== 404) throw new ControlPlaneError(502, 'the build service did not take that the build is over');
     },
     accept(tenantId, slug, input, push) {
       return acceptedBy(tenantId, request(tenantId, acceptPath(push), {

@@ -453,6 +453,14 @@ export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
 
 /**
+ * Sent with a build its caller waits for, by a control plane that says when it is over
+ * (`SourceBuildService.over`): the builder starts no newer build of the same vertical until then, so
+ * one whose publish waits on the app's answer (#4443) is not overtaken. Absent, a build's place ends
+ * with its answer.
+ */
+export const KEEPS_PLACE_HEADER = 'x-substrat-keeps-place';
+
+/**
  * The audited actor whose push an accepted build is: sent by the control plane that verified it, kept
  * with the build, and named back at the hand-over, so the release is recorded as published by them
  * and not by the builder. The control plane takes it from the platform's own service actor alone.
@@ -536,6 +544,11 @@ export interface SourceBuildService {
    * whole (`build`).
    */
   buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>, builtForScope?: string): Promise<BuiltSource>;
+  /**
+   * Says a build made for a scope with `build` or `buildStream` is published, or ended without it
+   * (`KEEPS_PLACE_HEADER`). Optional: a service without it keeps no place past a build's answer.
+   */
+  over?(tenantId: string, buildId: string, builtForScope: string): Promise<void>;
   projects(tenantId: string, request: Request): Promise<Response>;
   /** Null when the tenant's builder, or the named scope's workspace, holds no record of that build. */
   record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;

@@ -69,6 +69,9 @@ describe('a scope builder’s push (D-94)', () => {
   /** The app's answer to whether the person may build, asked before the publish (#4443). */
   const ask = vi.fn<NonNullable<ControlPlaneApiOptions['askStudioBuilder']>>();
 
+  /** Said once a build is published or ended, which a newer one of the same app waits for (#4443). */
+  const over = vi.fn<NonNullable<SourceBuildService['over']>>();
+
   const build = vi.fn<SourceBuildService['build']>(async (_tenant, _slug, input) => {
     await built();
     const form = new FormData();
@@ -82,7 +85,7 @@ describe('a scope builder’s push (D-94)', () => {
       build: { id: 'build-1', projectId: 'project-1', revision: 'a'.repeat(40), toolchain: 'pinned-toolchain' },
     }));
     form.set('worker.js', new Blob(['export default {fetch(){return new Response("built")}}'], { type: 'application/javascript+module' }), 'worker.js');
-    return { form, projectId: 'project-1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } };
+    return { form, projectId: 'project-1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 }, usage: { buildId: 'build-1', ms: 1 } };
   });
 
   const token = (scope = store, at = now) =>
@@ -103,6 +106,7 @@ describe('a scope builder’s push (D-94)', () => {
     imports = [];
     built = async () => {};
     build.mockClear(); deploy.mockClear(); record.mockClear();
+    over.mockReset(); over.mockResolvedValue(undefined);
     ask.mockReset(); ask.mockResolvedValue({ allowed: true });
     await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
     await host.admin.registerVertical(staff, { slug: 'acme/shop', name: 'Shop', source: 'cli', ownerTenant: tenant });
@@ -124,7 +128,7 @@ describe('a scope builder’s push (D-94)', () => {
       stillMayBuildRetryMs: 1,
       authenticate: UNSAFE_devPlatformActorAuth(),
       authenticateBuilder: scopeBuilderTokenAuth(secret, staff, () => now),
-      sourceBuilds: { build, projects: vi.fn(), record, changes: vi.fn() },
+      sourceBuilds: { build, over, projects: vi.fn(), record, changes: vi.fn() },
       deployVertical: deploy,
     });
   });
@@ -219,6 +223,23 @@ describe('a scope builder’s push (D-94)', () => {
     const text = JSON.stringify([said, await unanswered.text(), await host.admin.listOpsFailures(staff, {})]);
     expect(text).toContain('could not say whether you may still build here');
     for (const named of Object.values(LOGIN)) expect(text).not.toContain(named);
+  });
+
+  it('says a waited-for build is over once it is published or ended, and not while the app is asked (#4443)', async () => {
+    const order: string[] = [];
+    over.mockImplementation(async (...build) => { order.push(`over ${build.join(' ')}`); throw new Error('the builder is down'); });
+    deploy.mockImplementation(async () => { order.push('publish'); });
+    ask.mockImplementation(async () => {
+      order.push('ask');
+      if (order.length === 1) throw new Error('down');
+      return { allowed: order.length < 4 };
+    });
+    const said = `over ${tenant} build-1 ${store}`;
+    // The builder not taking it changes no answer.
+    expect((await push('board', '1.0.0')).status).toBe(201);
+    expect((await push('board', '1.0.1')).status).toBe(403);
+    expect(order).toEqual(['ask', 'ask', 'publish', said, 'ask', said]);
+    deploy.mockReset(); deploy.mockResolvedValue(undefined);
   });
 
   it('starts no build for an app that is not theirs, since a build saves its source', async () => {
