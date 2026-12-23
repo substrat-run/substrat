@@ -311,6 +311,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   per unit (a connection swept, skipped or failed, a schedule run, a freshness verdict).
   Staff read fleet-wide; a builder's tenant is forced from the principal, the
   `/ops-failures` posture exactly.
+- **Failing syncs** — `/failing-syncs`: the connections and schedules with no success for 24
+  hours while attempted, derived from the sweep record at read time. A tenant credential names its
+  tenant.
 - **Service refs** — `/service-refs`: what a Cloudflare service ref *means* — each owned
   app's serving script and per-version archive scripts, mapped to the signals stamp
   `{vertical, version}` plus the label beside it. A directory read, deliberately outside the

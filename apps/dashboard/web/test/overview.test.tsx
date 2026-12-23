@@ -137,6 +137,15 @@ describe('attentionRows (#1815)', () => {
     expect(r.find((x) => x.what === 'Fortnox')!.text).toBe('HTTP 503, on Fortnox’s side.');
   });
 
+  it('raises a connection whose sync keeps failing, though its record reads active', () => {
+    const stuck = provider('Scrive', 'active');
+    stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    const [row] = attentionRows({ apps: [], integrations: [stuck] });
+    expect(row).toMatchObject({ badge: 'sync failing', status: 'danger' });
+    expect(row!.text).toBe('No successful sync on record: 7 failed attempts, the oldest kept from just now. Last: the sweep did not complete');
+    expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Sync failing', tone: 'danger' });
+  });
+
   it('is empty when nothing needs anyone', () => {
     expect(attentionRows({ apps: rows([app('a'), app('n', 'provisioning')], [health('a', 'ok')]), integrations: [provider('Scrive', 'active')] })).toEqual([]);
   });

@@ -285,7 +285,9 @@ its own URL (`settings/environment` …) so deep links survive:
 - **Integrations** — third-party **[connections](/connectors/)** the app uses, begun with
   `dashboard/begin-connection` and its signed handshake, and the connectors the app itself
   declares. Where an app takes payments, *Use for checkouts* chooses which connected account its
-  checkouts go through. The app's [mail-in address](/connectors/mail-in) is here too, with its
+  checkouts go through. A connection whose sync has had no success for 24 hours while it was
+  attempted is marked **Sync failing**, with since when, the number of attempts and the last reason,
+  here and on the team's Integrations page and Overview. The app's [mail-in address](/connectors/mail-in) is here too, with its
   counts: an owner or admin can get one, replace it, turn it off and set who may send.
 - **Members** — who works in this installed app: invite, move between its roles, and remove. Every
   change is bounded in the app by what the signed-in person holds there, so a teammate who holds

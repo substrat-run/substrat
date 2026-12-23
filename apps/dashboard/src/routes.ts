@@ -129,6 +129,10 @@ const integrationConnection = z.object({
   lastError: z.string().nullable(),
   lastErrorAt: z.string().nullable(),
   createdAt: z.string(),
+  /** Its sweep has had no success for a day while attempted; null or absent when it has. */
+  failing: z.object({
+    since: z.string(), attempts: z.number(), lastSuccessAt: z.string().nullable(), reason: z.string().nullable(),
+  }).nullable().optional(),
 });
 /** A consent-round connect link as the panel shows it; the signed URL only ever rides the mint answer. */
 const appConnectLink = z.object({
@@ -1898,7 +1902,7 @@ export const dashboardRoutes = defineRoutes({
       // #3221: for a payment provider, the connection this app's checkouts go through; null when none
       // is, or several are and a choice is owed. Absent when the plane could not say.
       paysThrough: z.object({ chosen: z.string().nullable(), bound: z.array(z.string()) }).optional(),
-    })) }),
+    })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/integrations' },
   },
   'dashboard/choose-app-connection': {
@@ -1933,7 +1937,7 @@ export const dashboardRoutes = defineRoutes({
         sweepRuns: z.array(integrationSweepRun),
       })),
       connectTargets: z.array(z.object({ scopeId: z.string(), name: z.string(), vertical: z.string(), connected: z.boolean() })),
-    })) }),
+    })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/integrations' },
   },
   'dashboard/disconnect-team-connection': {

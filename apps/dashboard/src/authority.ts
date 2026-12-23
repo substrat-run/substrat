@@ -61,6 +61,8 @@ import type {
   EdgeHealthReport,
   FindingEntry,
   FindingKind,
+  FailingSync,
+  FailingSyncReport,
   FindingRuleEntry,
   SupportGrantEntry,
   FindingRuleInput,
@@ -2321,6 +2323,20 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   crossVerticalEdges(focus?: ScopeId): Promise<EdgeHealthReport> {
     const q = focus ? `?scopeId=${focus}` : '';
     return this.call(`/tenants/${this.tenantId}/cross-vertical/edges${q}`);
+  }
+
+  /**
+   * This tenant's connections and schedules with no success for a day while attempted. A plane
+   * older than the route has none to report; any other failed read is null, so a screen can say the
+   * check did not happen instead of showing everything as well.
+   */
+  async failingSyncs(): Promise<FailingSync[] | null> {
+    try {
+      const q = new URLSearchParams({ tenantId: this.tenantId });
+      return (await this.call<FailingSyncReport>(`/failing-syncs?${q}`)).entries;
+    } catch (e) {
+      return e instanceof ControlPlaneError && e.status === 404 ? [] : null;
+    }
   }
 
   /**
