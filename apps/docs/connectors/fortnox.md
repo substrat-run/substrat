@@ -194,11 +194,16 @@ twice. A pass with no changes makes no call to the operation.
   minutes past that, never more. A larger change set (a first pass over a busy company) lands
   over several passes, oldest number first, until it is through.
 - **A read that fails.** Invoices read before it still land, and the cursor moves past them. An
-  invoice deleted between the list and its read (`404`) is stepped over. Any other failure (a
-  `429` past its retries, a server error, an invoice the connector cannot read) fails the
-  scope's row naming the invoice number, and the next pass starts from that invoice. One that
-  can never be read fails every pass by its number rather than being skipped, because a skipped
-  invoice would not reach the operation until someone edited it in Fortnox.
+  invoice deleted between the list and its read (`404`) is stepped over. When Fortnox does not
+  answer with the invoice (a network error, a `429` past its retries, a server error, a refused
+  sign-in), the scope's row fails naming the invoice number, and the next pass starts from it.
+- **An invoice with a value the connector cannot read** is set aside, and the rest land. Each pass
+  tries it again after the changed invoices, at most ten per pass, the longest-waiting first, and it
+  lands the first time it can be read, whether or not anyone edited it in Fortnox. One deleted in
+  Fortnox is dropped. Until none is left, the scope's row is **failed** even though the rest landed,
+  naming each invoice and the field, and the connection's activity lists them. At most 100 are set
+  aside per binding: past that, the pass waits at the next one instead, since so many alike means
+  the connector reads Fortnox wrongly.
 - **Read-only unless declared.** A binding with no `writeback` writes nothing to Fortnox.
 
 #### The invoice's file
@@ -290,7 +295,7 @@ Each due pass writes one row per connection, shown in Health › Connections: **
 polled binding, ledger or invoice, landed or was unchanged, **skipped** when the connection has
 no binding, and **failed**, naming the scope, when a scope could not be landed in or a declared
 landing could not be granted or bound. An operation that refuses the invoice page fails its
-scope this way, naming the scope.
+scope this way, naming the scope, and so does an invoice that is set aside because it cannot be read.
 
 #### Writing back
 
