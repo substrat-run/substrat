@@ -17734,7 +17734,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const buildTenant = sourceTenant ?? 'platform';
         logDeployBuild('waited', sourceSlug, sourceTenant);
         if (options.waitedDeploys === 'refuse' && !asked) {
-          return refuseStatus(c, 426, `this push waits on the platform's build, which is no longer served: upgrade the CLI to ${WAITED_DEPLOY_RETIRED_CLI} or later (npm i -g @substrat-run/cli@latest), which has the platform accept the build and follows it`);
+          return refuseStatus(c, 426, `this push waits on the platform's build, which is no longer served: upgrade the CLI to ${WAITED_DEPLOY_RETIRED_CLI} or later (npm i -g @substrat-run/cli@latest), which has the platform accept the build and follows it, and unset SUBSTRAT_ASYNC_BUILD=0 if it is set, since that makes the CLI wait`);
         }
         const building = streamed
           ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))

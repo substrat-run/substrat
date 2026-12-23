@@ -463,7 +463,9 @@ describe('platform source releases', () => {
     build.mockClear();
     const refused = await push({ version: '1.0.1', revision });
     expect(refused.status).toBe(426);
-    expect(((await refused.json()) as { detail?: string }).detail).toContain('0.89.0');
+    const detail = ((await refused.json()) as { detail?: string }).detail;
+    expect(detail).toContain('0.89.0');
+    expect(detail).toContain('unset SUBSTRAT_ASYNC_BUILD=0');
     expect(build).not.toHaveBeenCalled();
     // A client that asks is accepted as before, and one that asks but cannot be accepted (no builder
     // able to keep the source) is still built for rather than refused for what it did right.

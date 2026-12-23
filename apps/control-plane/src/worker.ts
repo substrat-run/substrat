@@ -8561,7 +8561,7 @@ export default {
         authenticate: authFor(env),
         // The console's assistant: absent while its switch is off, and its routes say so.
         assistant: assistantFor(env),
-        // D-66: off until set. `on` refuses a deploy whose client does not ask to have the build accepted.
+        // D-66: off until set. `WAITED_DEPLOYS=refuse` refuses a deploy whose client does not ask to have the build accepted.
         ...(env.WAITED_DEPLOYS === 'refuse' ? { waitedDeploys: 'refuse' as const } : {}),
         // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
         // edge reads `unavailable`.
