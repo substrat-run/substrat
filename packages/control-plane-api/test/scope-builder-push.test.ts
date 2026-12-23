@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   BUILDER_LOGIN_FIELD,
@@ -220,7 +221,8 @@ describe('a scope builder’s push (D-94)', () => {
     expect(unanswered.status).toBe(503);
     expect(ask).toHaveBeenCalledTimes(STILL_MAY_BUILD_TRIES);
     expect(deploy).not.toHaveBeenCalled();
-    const text = JSON.stringify([said, await unanswered.text(), await host.admin.listOpsFailures(staff, {})]);
+    // Formatted as a console does: JSON leaves out an Error's message and stack.
+    const text = inspect([said, await unanswered.text(), await host.admin.listOpsFailures(staff, {})], { depth: null, maxStringLength: null, maxArrayLength: null });
     expect(text).toContain('could not say whether you may still build here');
     for (const named of Object.values(LOGIN)) expect(text).not.toContain(named);
   });
