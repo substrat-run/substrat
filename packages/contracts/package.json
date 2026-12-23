@@ -101,7 +101,7 @@
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "devDependencies": {
-    "@babel/parser": "^7.29.18",
+    "@babel/parser": "^7.29.21",
     "@types/node": "catalog:",
     "esbuild": "^0.28.2",
     "typescript": "catalog:",
