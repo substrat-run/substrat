@@ -146,7 +146,7 @@ Some customers run the server themselves, such as their own file storage, so you
 
 A call for that connection may then reach that one host, beside the hosts your version declares. No other
 connection and no other request your app makes gets it. A local run with `devConnectorPlatform` does
-the same.
+the same. On the hosted platform this is on in production and off in the platform's test environment.
 
 - **One field, required and not secret.** A push refuses anything else.
 - **The address is `https://`, on port 443, with a public name.** An IP address, a private name and the
