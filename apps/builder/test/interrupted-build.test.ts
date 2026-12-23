@@ -38,8 +38,9 @@ const id = (n: number) => `01J000000000000000000000B${n}`;
 const staging = (command: string) => command.startsWith('mkdir -p /build');
 const lost = () => new Error('Network connection lost.');
 
-function world() {
+function world(project?: object) {
 	const kept = new Map<string, unknown>();
+	if (project) kept.set('source-registry', { currentId: null, projects: [project] });
 	let alarm: number | null = null;
 	const storage = {
 		get: async (key: string) => structuredClone(kept.get(key)),
@@ -59,6 +60,7 @@ function world() {
 		ARTIFACTS: { create: async () => repository, get: async () => ({ info: async () => repository, createToken: async () => ({ plaintext: 'token' }), [Symbol.dispose]: () => undefined }) },
 		CONTROL_PLANE_SVC: { fetch: async (url: string) => {
 			const release = /\/builds\/([^/]+)\/release$/.exec(url);
+			if (url.endsWith('/api/source/github-access')) return Response.json({ remote: 'https://github.com/acme/todo.git', token: 'token' });
 			if (!release) return new Response(null, { status: 404 });
 			published.push(release[1]!);
 			return Response.json({ id: `version-of-${release[1]}`, admission: 'admitted' });
@@ -122,6 +124,24 @@ describe('an accepted build whose container fails under it', () => {
 		expect(w.record(1).steps.map((s) => s.step)).toContain(`start again after the build stopped (attempt 2 of ${ACCEPTED_ATTEMPTS})`);
 		expect(w.published).toEqual([id(1)]);
 		expect(w.stored()).toBe(0);
+	});
+
+	it('is started again after its source was saved, for a project on GitHub too', async () => {
+		let installs = 0;
+		const saved = new Set<string>();
+		containers.exec = async (_name, command) => {
+			if (command.includes('pnpm install') && ++installs === 1) throw lost();
+			const push = /'(\+?)HEAD:(refs\/heads\/builds\/\w+)'/.exec(command);
+			// As Git does: the next start's commit is not a descendant of the one the lost start pushed.
+			if (push && !push[1] && saved.has(push[2]!)) return { stdout: '', stderr: 'non-fast-forward', exitCode: 1 };
+			if (push) saved.add(push[2]!);
+			return undefined;
+		};
+		const w = world({ id: 'project-1', name: 'Todo', slug: 'todo', directory: '.', dir: '', repository: { kind: 'github', owner: 'acme', repo: 'todo', branch: 'main', directory: '.' } });
+		await w.accept(1);
+		await w.pass(ALL_WAITS);
+		expect(w.record(1)).toMatchObject({ outcome: 'built' });
+		expect([installs, [...saved], w.published]).toEqual([2, [`refs/heads/builds/${id(1)}`], [id(1)]]);
 	});
 
 	it('is given up after its last start, minutes after the first, with what stopped it kept for staff', async () => {
