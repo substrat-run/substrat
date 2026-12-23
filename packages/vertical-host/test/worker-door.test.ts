@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -627,14 +627,66 @@ describe('workerDoor — a seeded preview (#3108)', () => {
       d.age();
       await expect(d.seat(false)).rejects.toMatchObject(failed);
       await expect(d.seat(true)).rejects.toMatchObject(failed);
-      d.roles.clear(); // the strongest case: nobody holds a role, which would otherwise build,
-      d.links.clear(); // and a new script's directory is empty
+      d.links.clear(); // a new script's directory is empty: its people are seated again, by the same principals
       await d.seat(false, true);
       expect(d.opened()).toBeNull();
-      expect(d.roles.size).toBe(1); // Anna, seated again
+      expect(d.roles.size).toBe(1); // Anna
+      expect(d.links.size).toBeGreaterThan(0);
       expect(d.build).toHaveBeenCalledTimes(1);
       await d.seat(false); // and the next ordinary push reads it as built
       expect(d.build).toHaveBeenCalledTimes(1);
+    });
+
+    // The reviewer of #5065: keepWorld keeps what a build left, and nothing else. A seating seats everyone
+    // before it builds, so a build left open with nobody seated never reached the world's records: there is
+    // no world to keep, and people are never seated over an unbuilt one. It is built, under a key of its own.
+    it('keepWorld over a build left open with nobody seated builds the world under a key of its own', async () => {
+      const d = marked();
+      await d.openBuild(node.scopeId, '2026-01-01T00:00:00.000Z'); // the seating that opened it died before seating anyone
+      const kept = d.seat(false, true);
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      expect(d.opened()).not.toBe('2026-01-01T00:00:00.000Z'); // closed, and a key of its own opened
+      expect(d.opened()).not.toBeNull();
+      d.finish();
+      await kept;
+      expect(d.opened()).toBeNull();
+      expect(d.roles.size).toBe(1);
+    });
+
+    // keepWorld keeps what a build left, and nothing else. A new scope is built as any: the platform never
+    // sends it there, and a caller that does is not refused for it.
+    it('keepWorld on a new scope is ignored: its world is built', async () => {
+      const d = marked();
+      const seated = d.seat(true, true);
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      d.finish();
+      await seated;
+      expect(d.opened()).toBeNull();
+      expect(d.roles.size).toBe(1);
+    });
+
+    // The reviewer of #5070: on a scope that is not new with no build open there is nothing to keep, so a
+    // scope that was never seeded (a named environment holding a person's work) is not seeded by it, and
+    // one that was is not touched either. Refused before anything is seated, built or opened.
+    it.each([
+      ['a scope never seeded', false],
+      ['a seeded scope whose build completed', true],
+    ] as const)('keepWorld with no build open on %s seats, builds and changes nothing, and says so', async (_case, seeded) => {
+      const d = marked();
+      if (seeded) {
+        const first = d.seat(true);
+        await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+        d.finish();
+        await first;
+      }
+      const before = { roles: d.roles.size, links: d.links.size, built: d.build.mock.calls.length };
+      d.host.assignScopeRole.mockClear();
+      d.host.openWorldBuildLocal.mockClear();
+      await expect(d.seat(false, true)).rejects.toMatchObject({ code: 'conflict', extensions: { reason: WORLD_BUILD_NONE } });
+      expect({ roles: d.roles.size, links: d.links.size, built: d.build.mock.calls.length }).toEqual(before);
+      expect(d.host.assignScopeRole).not.toHaveBeenCalled();
+      expect(d.host.openWorldBuildLocal).not.toHaveBeenCalled();
+      expect(d.opened()).toBeNull();
     });
 
     // CodeRabbit on #5065: a racing push opens its build and seats its people between this seating's read

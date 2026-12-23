@@ -1052,6 +1052,14 @@ and a `--review` token. Answer it with `--version-id <id>`, the version the refu
 bound without pushing again, plus the `--ack-permissions` / `--ack-migrations` it needs and
 `--review <token>`. The acknowledgement counts for that push in that environment alone. A tag that
 names no environment takes no acknowledgement.
+`--keep-world` is for a seeded preview (its sample world seated, as the builder studio pushes it) whose
+world build never recorded its end, which a named environment refuses pushes over rather than discard its
+data. It closes that build and keeps every record as it stands, with the people seated again. It builds
+nothing, so add what is missing through the app. With no build left open there is nothing to keep: the push
+is refused (`409`) and nothing in the preview's world is seated, built or changed, so a preview that was never
+seeded is not seeded by it. A new preview is built as any is. A build left open that seated nobody never wrote
+a record, so the world is built. It implies `--empty`, and takes neither
+`--refresh` nor `--source-scope`. The app must run `@substrat-run/vertical-host` 0.286.0 or later.
 Full workflow — sticky-per-PR + per-build URLs,
 a long-lived test environment, the release candidate — in
 [Environments & previews](/guide/environments-and-previews).

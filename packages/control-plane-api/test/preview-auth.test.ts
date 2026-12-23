@@ -23,6 +23,7 @@ import {
   type ScopeId,
   type TenantId,
   WORLD_BUILD_FAILED,
+  WORLD_BUILD_NONE,
   WORLD_BUILD_RUNNING,
 } from '@substrat-run/contracts';
 import {
@@ -1781,7 +1782,7 @@ describe('a seeded preview (#3108)', () => {
       expect(res.status, text).toBe(fail.status);
       if (fail.status === 409) {
         expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
-        expect(text).toContain('push again with keepWorld');
+        expect(text).toContain('push again with --keep-world (substrat preview create --tag staging --keep-world)');
       }
       expect(text).not.toContain('--delete-data');
       expect(text).not.toContain('preview delete');
@@ -1799,6 +1800,64 @@ describe('a seeded preview (#3108)', () => {
     expect(held.status).toBe(409);
     expect(await held.text()).toContain('suspended by an operator');
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
+  });
+
+  // keepWorld keeps what a build left in the scope: a fresh preview holds nothing, so it is never sent, and
+  // its world is built as any fresh preview's is.
+  it('keepWorld on a fresh preview is not sent: its world is built', async () => {
+    app = api({ personaIssuer });
+    const out = await created({ tag: 'fresh', versionId: versions[1], empty: true, seed: true, keepWorld: true });
+    expect(out.auth.status).toBe('personas');
+    expect(deployments.seeds.at(-1)).toEqual({ version: versions[1], scopeId: out.scopeId, build: true });
+  });
+
+  // A deployment from before keepWorld parses the seating strictly and refuses the field before it seats
+  // anyone: said as that, with the release that takes it, never as a blip to push through.
+  it('keepWorld sent to a deployment from before it says which release takes it, and keeps the preview', async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'older', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    // What its strict parse answers: zod's unrecognized_keys issue, naming the field.
+    const issues = JSON.stringify([{ code: 'unrecognized_keys', keys: ['keepWorld'], path: [], message: 'Unrecognized key: "keepWorld"' }]);
+    deployments.seedFails.push(new ControlPlaneError(400, `app refused seed-world (400): ${issues}`, undefined, { body: issues }));
+    const res = await create({ tag: 'older', versionId: versions[1], empty: true, seed: true, keepWorld: true, ttlHours: null });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('does not take --keep-world');
+    expect(text).toContain('@substrat-run/vertical-host 0.286.0 or later');
+    expect(text).not.toContain('Push again once the app answers');
+    expect(deployments.seeds.at(-1)).toMatchObject({ scopeId: first.scopeId, keepWorld: true });
+    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
+  });
+
+  // Only that answer is read as a deployment from before keepWorld: any other 400 is its own refusal.
+  it('another 400 from the seating is relayed as it is, never read as a deployment from before keepWorld', async () => {
+    app = api({ personaIssuer });
+    await created({ tag: 'other-400', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    deployments.seedFails.push(new ControlPlaneError(400, 'app refused seed-world (400): scope is not a clean-room preview'));
+    const res = await create({ tag: 'other-400', versionId: versions[1], empty: true, seed: true, keepWorld: true, ttlHours: null });
+    const text = await res.text();
+    expect(res.status, text).toBe(400);
+    expect(text).toContain('scope is not a clean-room preview');
+    expect(text).not.toContain('does not take --keep-world');
+  });
+
+  // The reviewer of #5070: a scope with no build left open has nothing to keep, so the deployment seats,
+  // builds and changes nothing, and the push says so, delivering no sign-in either.
+  it('keepWorld where no build is left open seats, builds and changes nothing, and says so', async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'unseeded', versionId: versions[1], empty: true, ttlHours: null }); // never seeded
+    const delivered = deployments.deliveries.length;
+    deployments.seedFails.push(new ControlPlaneError(409, 'seed world: keepWorld keeps a world build left open, and none is open there', undefined, {
+      body: JSON.stringify({ code: 'conflict', reason: WORLD_BUILD_NONE, detail: 'none is open there' }),
+    }));
+    const res = await create({ tag: 'unseeded', versionId: versions[1], empty: true, seed: true, keepWorld: true, ttlHours: null });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain("--keep-world found no world build left open in preview 'unseeded', so there is nothing to keep");
+    expect(text).toContain('Push without --keep-world');
+    expect(deployments.seeds.at(-1)).toMatchObject({ scopeId: first.scopeId, build: false, keepWorld: true });
+    expect(deployments.deliveries).toHaveLength(delivered);
+    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
   });
 
   // A push never reaps or empties a named environment that may hold a person's data: that takes a
