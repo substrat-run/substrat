@@ -700,6 +700,14 @@ describe('previews', () => {
     expect(effects).toEqual([]);
   });
 
+  it.each(['x.substrat.run', 'X.Global.Substrat.run', 'x.platform.example', 'x.substrat.run.'])('a preview domain refuses %s (409), as an app does, and nothing is bound', async (domain) => {
+    const { a } = await teams();
+    env.PLATFORM_BASE_DOMAINS = 'platform.example';
+    const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/previews/pr-1/domain`), { body: { domain } });
+    expect(res.status).toBe(409);
+    expect(effects).toEqual([]);
+  });
+
   it('a preview domain needs the preview to exist under the team’s own vertical', async () => {
     const { a, b } = await teams();
     const res = await req('POST', inTeam(a, `${slugPath(b.vertical)}/previews/pr-1/domain`), { body: { domain: 'x.example.com' } });

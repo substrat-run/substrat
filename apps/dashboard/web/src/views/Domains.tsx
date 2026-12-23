@@ -44,7 +44,8 @@ const STATUS = new Map<string, { kind: PillKind; label: string; pulse?: boolean 
 
 /**
  * Domains — account level (screens 1o, 1p). Custom hostnames across the team's apps.
- * `canManage` only decides whether add and remove are drawn; the route is what refuses.
+ * `canManage` only decides which controls are drawn (add, remove, and re-polling a domain rather
+ * than reading the list again); the route is what refuses.
  */
 export function Domains({ teamId, canManage }: { teamId: string; canManage: boolean }) {
   // Non-null ⇒ older domains exist beyond the loaded page window ("Load more").
@@ -52,6 +53,7 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
   const [loadingMore, setLoadingMore] = useState(false);
   const [add, setAdd] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
 
   // The list and the picker's apps are two reads (#3244): neither waits for the other, and
   // a failed one is its own error — a rejected list read used to leave "Loading…" forever.
@@ -93,14 +95,17 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
     async (hostname: string) => {
       if (DEV_MOCK) return;
       setBusy(hostname);
+      setFailed(null);
       try {
-        await teamApi(teamId).verifyDomain({ hostname });
+        if (canManage) await teamApi(teamId).verifyDomain({ hostname });
         await load();
+      } catch (e) {
+        setFailed(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(null);
       }
     },
-    [load, teamId],
+    [load, teamId, canManage],
   );
 
   const onRemove = useCallback(
@@ -110,9 +115,12 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
         return;
       }
       setBusy(hostname);
+      setFailed(null);
       try {
         await teamApi(teamId).removeDomain({ hostname });
         await load();
+      } catch (e) {
+        setFailed(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(null);
       }
@@ -146,6 +154,12 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
           </Button>
         )}
       </div>
+
+      {failed && (
+        <div role="alert" style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '10px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
+          {failed}
+        </div>
+      )}
 
       <div style={{ ...card, overflow: 'hidden' }}>
         <div className="m-hide"
@@ -256,13 +270,14 @@ function DomainRowView({
             {s.label}
           </Pill>
           {d.status === 'active' && d.primary && <MonoTag color="var(--text-tertiary)">primary</MonoTag>}
-          {/* Any status but active may still change, a new one included: re-polling only asks the plane again. */}
+          {/* Any status but active may still change, a new one included. "Check again" re-polls issuance, which only
+              someone who may manage apps may do; "Refresh" reads the list again. */}
           {d.status !== 'active' && (
             <span
               onClick={busy ? undefined : onVerify}
               style={{ fontSize: 12, color: 'var(--text-brand)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1 }}
             >
-              {busy ? 'Checking…' : 'Check again'}
+              {busy ? 'Checking…' : canManage ? 'Check again' : 'Refresh'}
             </span>
           )}
         </span>
