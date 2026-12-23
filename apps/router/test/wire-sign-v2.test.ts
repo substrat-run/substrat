@@ -75,14 +75,14 @@ function captured() {
 }
 
 /** A deployment in `signed-only` behind the entry's verifier, for audience `aud`, recording what it was handed. */
-function deployment(aud: string) {
+function deployment(aud: string, own?: { router: string; platform: string; state: 'dual' | 'signed-only' }) {
   const env = {
-    ROUTER_SECRET: SECRET,
-    CALL_SECRET,
+    ROUTER_SECRET: own?.router ?? SECRET,
+    CALL_SECRET: own?.platform ?? CALL_SECRET,
     [WIRE_ROUTER_KEYS_VAR]: active.publicKey,
     [WIRE_PLATFORM_KEYS_VAR]: platformPair.publicKey,
     [WIRE_AUDIENCE_VAR]: aud,
-    [WIRE_STATE_VAR]: 'signed-only',
+    [WIRE_STATE_VAR]: own?.state ?? 'signed-only',
   };
   const lines: WireVerificationLine[] = [];
   const handed: Request[] = [];
@@ -260,5 +260,59 @@ describe('on, a call that cannot go as version 2: refused, never sent another wa
     // signed-only refuses it, as it refuses every unsigned route: the route's fallback, unchanged.
     expect(res.status).toBe(401);
     expect(log.errors).toEqual([{ router: 'wire-sign-failed', kind: 'route', aud: REF, reason: 'unset' }]);
+  });
+});
+
+describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): an app it names is sent neither shared value', () => {
+  /** A script given values of its own by the withdrawal (W6), in `dual`: the shared ones are no use to it. */
+  const OWN = { router: 'own-router-value', platform: 'own-platform-value', state: 'dual' } as const;
+  const shared = (r: Request) => [r.headers.get('x-substrat-router'), r.headers.get('x-substrat-platform')];
+
+  it('fleet: a route, a peer invocation, a broker relay and a connector call each go on the envelope alone, and the entry hands the app its own values', async () => {
+    const toRoute = deployment(REF, OWN);
+    const toPeer = deployment(PEER_REF, OWN);
+    const toConnector = deployment(REF, OWN);
+    captured();
+    const withheld = { ...V2(), WIRE_LEGACY_WITHHOLD: 'fleet' };
+    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toRoute, withheld));
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { node: unknown }).node).toMatchObject({ tenantId: T, scopeId: S });
+    expect(await peer(envOf(toPeer, withheld))).toMatchObject({ ok: true });
+    expect(await relay(envOf(toPeer, withheld))).toMatchObject({ ok: true });
+    expect((await sweep(envOf(toConnector, withheld))).status).toBe(200);
+    const sent = [...toRoute.sent, ...toPeer.sent, ...toConnector.sent];
+    expect(sent).toHaveLength(4);
+    for (const r of sent) {
+      expect(shared(r)).toEqual([null, null]);
+      expect(r.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
+    }
+    for (const d of [toRoute, toPeer, toConnector]) for (const line of d.lines) expect(line).toMatchObject({ outcome: 'signed-accepted' });
+    expect(JSON.stringify(sent.map((r) => [...r.headers]))).not.toContain(SECRET);
+  });
+
+  it('canary: only the app it names; any other app, or a refused value, still gets the legacy headers', async () => {
+    captured();
+    const named = deployment(REF, OWN);
+    const other = deployment(PEER_REF);
+    const canary = { ...V2(), WIRE_LEGACY_WITHHOLD: 'canary:fsm' };
+    await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(named, canary));
+    await peer(envOf(other, canary));
+    expect(shared(named.sent[0]!)).toEqual([null, null]);
+    expect(shared(other.sent[0]!)).toEqual([null, CALL_SECRET]);
+    const typo = deployment(REF);
+    await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(typo, { ...V2(), WIRE_LEGACY_WITHHOLD: 'canary:fsm,crm' }));
+    expect(shared(typo.sent[0]!)).toEqual([SECRET, null]);
+  });
+
+  it('with signing off, a withheld app is sent nothing at all: never a request with neither credential', async () => {
+    const toRoute = deployment(REF, OWN);
+    const toPeer = deployment(PEER_REF, OWN);
+    const log = captured();
+    const off = { ...V2(), WIRE_SIGN: 'off', WIRE_LEGACY_WITHHOLD: 'fleet' };
+    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toRoute, off));
+    expect(res.status).toBe(503);
+    expect(await peer(envOf(toPeer, off))).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
+    expect([toRoute.sent, toPeer.sent]).toEqual([[], []]);
+    expect(log.errors).toContainEqual({ router: 'wire-sign-refused', kind: 'call', aud: PEER_REF, v: 2, reason: 'unsigned' });
   });
 });
