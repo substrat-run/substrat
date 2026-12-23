@@ -415,7 +415,7 @@ import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type Prev
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
-import { WORLD_BUILD_FAILED, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
+import { WORLD_BUILD_FAILED, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -19576,6 +19576,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // which reads its people's roles, so retrying a blip here never builds the world twice.
         personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
       } catch (e) {
+        // Another seating, a push racing this one, is building the world right now: nothing is wrong
+        // with the preview, so nothing is discarded, a fresh one included, and this push is made again.
+        if (e instanceof ControlPlaneError && problemReasonOf(e.body) === WORLD_BUILD_RUNNING) {
+          throw new ControlPlaneError(
+            409,
+            `the sample world of preview '${opts.tag}' is being built by another push right now (${e.message}): ` +
+              'push again once that push has finished',
+            undefined,
+            { cause: e },
+          );
+        }
         if (!(e instanceof ControlPlaneError) || e.status !== 501) {
           // A fresh preview holds nothing but what this seeding put there, and one whose build did
           // not finish holds part of a world that a later seating would read as built. Neither is

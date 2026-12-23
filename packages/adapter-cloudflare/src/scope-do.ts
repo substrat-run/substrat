@@ -1058,6 +1058,13 @@ const REAPED_MARKER = '_substrat_reaped';
  * projection, never re-pointed, and what every door's pair check holds a request to (#2016).
  */
 const PROVISIONED_FOR_KEY = 'provisioned_for';
+/**
+ * The `_substrat_meta` key of a sample world's build that is open in a seeded preview (25d A): its
+ * start, an ISO instant, written before the world's people are seated and removed once the build has
+ * completed. No key is no build open, which is how a scope seeded before the key reads. It is data,
+ * not this store's bookkeeping, so a dump carries it and a reused preview's next script reads it.
+ */
+const WORLD_BUILD_META_KEY = 'world_build';
 
 /** #3316, #3466: at most this many of a facet's counts wait for a call to carry them. */
 const SCOPE_WORK_PENDING_CAP = 64;
@@ -11239,6 +11246,42 @@ function scopeClass(
     /** Whether this scope is a clean-room copy (#3108, `CLEAN_ROOM_COPY_SQL`): what a seeded preview's persona link is behind. */
     isCleanRoomCopy(): boolean {
       return this.hasTable('_substrat_copy_origin') && this.sql.exec(CLEAN_ROOM_COPY_SQL).toArray().length > 0;
+    }
+
+    /**
+     * When the sample world's build that is open in this scope began (25d A, `WORLD_BUILD_META_KEY`),
+     * or null when none is: never opened (a scope seeded before the marker reads so), or closed by
+     * the build completing. An open one is a build still running or one that never finished.
+     */
+    worldBuildOpenedAt(): string | null {
+      return this.hasTable('_substrat_meta') ? this.metaValue(WORLD_BUILD_META_KEY) : null;
+    }
+
+    /**
+     * Open a world build at `at`, before its people are seated: true when this call opened it,
+     * false when one is open already, which a concurrent seating holds. Checked and written in one
+     * transaction, so two seatings never both build. An ordinary write, not bookkeeping: the marker
+     * belongs to the world's records, so it advances the write revision and a carry takes it along.
+     */
+    openWorldBuild(at: string): boolean {
+      let opened = false;
+      this.revision.transactionSync(() => {
+        if (this.metaValue(WORLD_BUILD_META_KEY) !== null) return;
+        this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, WORLD_BUILD_META_KEY, at);
+        opened = true;
+      });
+      return opened;
+    }
+
+    /** Close the build opened at `at`, once it has completed: true when it was the one open. */
+    closeWorldBuild(at: string): boolean {
+      let closed = false;
+      this.revision.transactionSync(() => {
+        if (this.metaValue(WORLD_BUILD_META_KEY) !== at) return;
+        this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, WORLD_BUILD_META_KEY);
+        closed = true;
+      });
+      return closed;
     }
 
     /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */

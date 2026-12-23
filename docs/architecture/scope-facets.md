@@ -1111,23 +1111,29 @@ its effect there would need a marker the scope stores, and it is not needed, bec
 is the one being discarded. Shown in vertical-host (`test/worker-door.test.ts`, `test/surface.test.ts`) and
 control-plane-api (`test/preview-auth.test.ts`).
 
-**Two cases still read an unfinished world as built.** Both start from a seating the platform sends with
-`build: false`, where the door decides to build itself because none of the world's people holds a role yet:
+**A world build the scope remembers** ([CHECKPOINT]). Two cases used to read an unfinished world as built,
+both from a seating the platform sends with `build: false` where the door builds itself: a retry on a reused
+preview after a lost answer (an isolate reset under a heavy build, a dropped connection), which found the
+people seated and skipped the build; and two pushes to one tag at once, the second finding the first one's
+people seated while its build still ran. The seated roles were the door's only signal, and they are written
+before the build. So the scope now keeps one more value: the `_substrat_meta` key `world_build`, holding the
+instant a build began. The door opens it before anyone is seated (`openWorldBuildLocal`, a check and a write
+in one transaction, so two seatings never both build) and closes it once the build has completed
+(`closeWorldBuildLocal`, only the build that opened it). Every seating reads it first: an open build younger
+than `WORLD_BUILD_RUNNING_MS` (five minutes, past the routes facet's one-minute bound, with room for a build
+in the script) is refused as `WORLD_BUILD_RUNNING`, which the control plane answers by failing the push with
+nothing discarded; an older one is a build that never finished, refused as `WORLD_BUILD_FAILED`, and the
+preview is discarded. People seated with no build open were built, so a seating asked to build there only
+seats them. The key is the scope's data, not its store's bookkeeping: it advances the write revision and a
+carry takes it to the next script, where the next push's door reads it.
 
-- *A retry on a reused preview.* The first attempt seats the people and starts the build, and its answer is
-  lost (an isolate reset under a heavy build, a dropped connection). The control plane retries a lost answer,
-  and the retry finds the people seated and skips the build, so the push reports a half-built preview good.
-  If the retries run out instead, nothing is discarded, since the failure names no unfinished build, and the
-  next push reads the preview as built.
-- *Two pushes to one tag at once.* A fresh preview is active before it is seeded, so a second push reuses it,
-  finds the first push's people seated while its build is still running, and reports the preview good. If
-  that build then fails, the first push discards the preview the second one reported good.
-
-The seated roles are the only signal the door reads, and they are written before the build. A lost answer
-leaves no step that could undo them, so neither case can be told apart without a value the scope stores
-before the build and clears when it completes. That marker is proposed separately, for the owner to decide
-([CHECKPOINT]). Discarding a reused preview on any failed seating would close the first case, but it would
-also throw away a good preview on a short network fault, so it is not done.
+- *Without the key*, as every scope seeded before it is, a scope reads as no build open: the roles decide,
+  as before, and a seating asked to build over people already seated is refused, the most they can say.
+- *A host without the verbs* (an older adapter) seats as before; an older door ignores the key.
+- *The way back*: nothing to migrate, since the key needs no table. Reverting the code leaves at most one key
+  in a seeded preview, which nothing else reads, and a reap takes it with the preview.
+- *Costs*: a build that completed but whose close failed leaves the key open, and the next seating past the
+  bound discards a good preview; a push racing a build fails and is made again.
 
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;

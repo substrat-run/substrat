@@ -24,6 +24,14 @@ export const SEED_WORLD_PATH = '/internal/seed-world';
  */
 export const WORLD_BUILD_FAILED = 'world_build_failed';
 /**
+ * The `reason` of the 409 `conflict` a deployment answers `/internal/seed-world` with when a world
+ * build is open in the scope and began less than its bound ago: another seating, a push racing this
+ * one, is still building it. Nothing is wrong with the preview, so the platform discards nothing and
+ * the push is made again once that build has finished. Past the bound, an open build reads as one that
+ * never finished (`WORLD_BUILD_FAILED`).
+ */
+export const WORLD_BUILD_RUNNING = 'world_build_running';
+/**
  * Where the control plane's persona issuer lives: one issuer per preview, at
  * `<control plane origin>/persona/<preview scope id>`, so a token minted for one preview names an
  * issuer no other preview trusts.

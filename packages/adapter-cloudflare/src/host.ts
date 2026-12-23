@@ -1944,6 +1944,12 @@ interface ScopeStubRpc {
   isCopy(): Promise<boolean>;
   /** Whether the scope is a clean-room copy (#3108): a copy loaded from no other scope. */
   isCleanRoomCopy(): Promise<boolean>;
+  /** 25d A: when the world build open in the scope began, or null for none open. */
+  worldBuildOpenedAt(): Promise<string | null>;
+  /** 25d A: open a world build at `at`; false when one is open already. */
+  openWorldBuild(at: string): Promise<boolean>;
+  /** 25d A: close the world build opened at `at`; false when it was not the one open. */
+  closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
   /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
@@ -5875,6 +5881,25 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async isCleanRoomCopyLocal(scopeId: ScopeId): Promise<boolean> {
     return await this.scopeStub(scopeId).isCleanRoomCopy();
+  }
+
+  /**
+   * 25d A: the world build open in one scope of THIS deployment, read from the scope's own storage:
+   * when it began, or null when none is. The seeded preview's door reads it before it seats a world,
+   * so a build still running, or one that never finished, is never read as built.
+   */
+  async worldBuildOpenedAtLocal(scopeId: ScopeId): Promise<string | null> {
+    return await this.scopeStub(scopeId).worldBuildOpenedAt();
+  }
+
+  /** 25d A: open a world build in one scope at `at`, before its people are seated; false when one is open. */
+  async openWorldBuildLocal(scopeId: ScopeId, at: string): Promise<boolean> {
+    return await this.scopeStub(scopeId).openWorldBuild(at);
+  }
+
+  /** 25d A: close the world build opened at `at` once it has completed; false when it was not the one open. */
+  async closeWorldBuildLocal(scopeId: ScopeId, at: string): Promise<boolean> {
+    return await this.scopeStub(scopeId).closeWorldBuild(at);
   }
 
   /** Whether one scope in THIS deployment is classified a copy, read from its own storage (#4322). */

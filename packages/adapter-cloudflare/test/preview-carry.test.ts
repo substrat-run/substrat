@@ -1550,6 +1550,21 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await tombstoneIn('v2', p.scopeId)).not.toBeNull();
     });
 
+    // 25d A: the world-build marker is the scope's data, not its store's bookkeeping, so a push carries
+    // an open one to the next script, where the door reads it before seating; one seating opens it.
+    it('an open world build is carried by a push, opened once, and closed only by the build that opened it', async () => {
+      const p = await fresh('world-build', 'seeded data');
+      const at = '2026-12-23T20:00:00.000Z';
+      expect(await hostFor('v1').worldBuildOpenedAtLocal(p.scopeId)).toBeNull();
+      expect(await hostFor('v1').openWorldBuildLocal(p.scopeId, at)).toBe(true);
+      expect(await hostFor('v1').openWorldBuildLocal(p.scopeId, '2026-12-23T20:00:01.000Z')).toBe(false);
+      expect((await push('world-build', 'v2')).status).toBe(200);
+      expect(await hostFor('v2').worldBuildOpenedAtLocal(p.scopeId)).toBe(at);
+      expect(await hostFor('v2').closeWorldBuildLocal(p.scopeId, '2026-12-23T20:00:01.000Z')).toBe(false);
+      expect(await hostFor('v2').closeWorldBuildLocal(p.scopeId, at)).toBe(true);
+      expect(await hostFor('v2').worldBuildOpenedAtLocal(p.scopeId)).toBeNull();
+    });
+
     // Codex #2008 r10: the directory's classification, not only the store's own marker, decides
     // that a carry's source is a copy — so one made before the marker leaves the carry marked,
     // whether the wipe tombstones it or keeps it. And marking is bookkeeping, not a data write: a

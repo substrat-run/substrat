@@ -23,6 +23,7 @@ import {
   type ScopeId,
   type TenantId,
   WORLD_BUILD_FAILED,
+  WORLD_BUILD_RUNNING,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -1726,6 +1727,23 @@ describe('a seeded preview (#3108)', () => {
     const next = await created({ tag: 'studio', versionId: versions[3], empty: true, seed: true });
     expect(next.reused).toBe(false);
     expect(deployments.seeds.at(-1)).toEqual({ version: versions[3], scopeId: next.scopeId, build: true });
+  });
+
+  // 25d A: a push racing another's world build is told to push again, and nothing is discarded, a
+  // fresh preview included: the build it raced may well finish.
+  it('a seating refused as WORLD_BUILD_RUNNING discards nothing, and the push is made again', async () => {
+    app = api({ personaIssuer });
+    deployments.seedFails.push(new ControlPlaneError(409, 'seed world: a build is still running', undefined, {
+      body: JSON.stringify({ code: 'conflict', reason: WORLD_BUILD_RUNNING, detail: 'still running' }),
+    }));
+    const res = await create({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('push again once that push has finished');
+    const [raced] = deployments.seeds;
+    expect((await host.admin.getScopeRecord(staff, tenant, scopeId.parse(raced!.scopeId)))?.status).toBe('active');
+    const again = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    expect(again).toMatchObject({ scopeId: raced!.scopeId, reused: true });
   });
 
   it('a suspension that fails is said as such, never as a preview that serves nobody', async () => {
