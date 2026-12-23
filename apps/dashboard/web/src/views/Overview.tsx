@@ -132,7 +132,7 @@ export function Overview({
   if (!loading && apps.length === 0) return <Onboarding onCreate={onCreate} />;
 
   const ready = !loading && !walking && health !== null && integrations !== null;
-  const sentence = ready ? statusSentence({ apps: rows, healthRead: health === 'failed' ? 'failed' : 'ok', integrations: integrations === 'failed' ? 'failed' : integrations!, partial }) : null;
+  const sentence = ready ? statusSentence({ apps: rows, healthRead: health === 'failed' ? 'failed' : 'ok', integrations: integrations === 'failed' ? 'failed' : integrations!, partial, syncUnchecked }) : null;
   const attention = ready ? attentionRows({ apps: rows, integrations }) : null;
   const shown = filterApps(rows, q, filter);
 

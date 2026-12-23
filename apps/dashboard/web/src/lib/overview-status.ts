@@ -79,12 +79,14 @@ const APP_PHRASE: Partial<Record<FleetVerdict, string>> = {
   unknown: 'could not be judged',
 };
 
-/** "Fortnox is erroring on its side", or a count when more than one supplier is in trouble. */
+/** "Fortnox is erroring on its side", "needs reconnecting" or "’s sync is failing", or a count when more than one supplier is in trouble. */
 function supplierClause(bad: OverviewConnection[]): string | null {
   const names = [...new Set(bad.map((c) => c.providerName))];
   if (names.length === 0) return null;
   if (names.length > 1) return `${names.length} integrations need attention`;
-  return bad.some((c) => c.connection.status === 'error') ? `${names[0]} is erroring on its side` : `${names[0]} needs reconnecting`;
+  if (bad.some((c) => c.connection.status === 'error')) return `${names[0]} is erroring on its side`;
+  // Reconnecting fixes an expired credential, not a sweep that dies or a refused landing.
+  return bad.some((c) => c.connection.status === 'expired') ? `${names[0]} needs reconnecting` : `${names[0]}’s sync is failing`;
 }
 
 function sentence(s: string): string {
@@ -111,6 +113,8 @@ export function statusSentence(input: {
   healthRead: 'ok' | 'failed';
   integrations: AccountIntegration[] | 'failed';
   partial?: boolean;
+  /** The failing-sync read did not happen, so no connection is known to be syncing. */
+  syncUnchecked?: boolean;
 }): { headline: string; detail: string } {
   const { apps } = input;
   const running = apps.filter((a) => a.verdict !== 'installing').length;
@@ -120,7 +124,7 @@ export function statusSentence(input: {
   const badConns = conns.filter(troubled);
   const supplier = supplierClause(badConns);
   // Appended to a headline whose own clause has no read failure in it.
-  const unreadTail = integrationsUnread ? '; integrations could not be read' : '';
+  const unreadTail = integrationsUnread ? '; integrations could not be read' : input.syncUnchecked ? '; syncs could not be checked' : '';
 
   if (apps.length === 0) return { headline: `No apps yet${unreadTail}.`, detail: '' };
 
@@ -130,7 +134,7 @@ export function statusSentence(input: {
     return {
       headline: integrationsUnread
         ? 'App health and integrations could not be read.'
-        : `App health could not be read${supplier ? `, and ${supplier}` : ''}.`,
+        : `App health could not be read${supplier ? `, and ${supplier}` : ''}${unreadTail}.`,
       detail: ['No app is reported as working until its health can be read.', known ? `${known} more below.` : null].filter(Boolean).join(' '),
     };
   }
@@ -142,7 +146,7 @@ export function statusSentence(input: {
     return {
       headline: `All ${n} working${unreadTail}.`,
       detail: [
-        'Nothing is failing, overdue or unchecked.',
+        input.syncUnchecked ? 'No app is failing or overdue.' : 'Nothing is failing, overdue or unchecked.',
         connected ? `${connected === 1 ? 'The one integration is' : `All ${connected} integrations are`} connected.` : null,
       ]
         .filter(Boolean)
@@ -152,8 +156,8 @@ export function statusSentence(input: {
 
   const appPart = problems.length === 1 ? `${problems[0]!.name} ${APP_PHRASE[problems[0]!.verdict]}` : problems.length > 1 ? `${problems.length} apps need attention` : null;
   const headline = !appPart
-    ? `Your apps are working, but ${supplier}.`
-    : `${ok.length > 0 ? 'Mostly working. ' : ''}${ok.length > 0 ? appPart : appPart.charAt(0).toUpperCase() + appPart.slice(1)}${supplier ? `, and ${supplier}` : unreadTail}.`;
+    ? `Your apps are working, but ${supplier}${unreadTail}.`
+    : `${ok.length > 0 ? 'Mostly working. ' : ''}${ok.length > 0 ? appPart : appPart.charAt(0).toUpperCase() + appPart.slice(1)}${supplier ? `, and ${supplier}` : ''}${unreadTail}.`;
 
   // In the Needs attention list's order, so the items named here are its first rows.
   const items = [

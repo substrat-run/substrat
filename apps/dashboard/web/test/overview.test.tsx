@@ -146,6 +146,16 @@ describe('attentionRows (#1815)', () => {
     expect(integrationRows([stuck])[0]).toMatchObject({ state: 'Sync failing', tone: 'danger' });
   });
 
+  it('says a failing sync in the headline, and that syncs went unchecked, without calling either fine', () => {
+    const stuck = provider('Scrive', 'active');
+    stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    const all = rows([app('a')], [health('a', 'ok')]);
+    expect(statusSentence({ apps: all, healthRead: 'ok', integrations: [stuck] }).headline).toBe('Your apps are working, but Scrive’s sync is failing.');
+    const unchecked = statusSentence({ apps: all, healthRead: 'ok', integrations: [provider('Scrive', 'active')], syncUnchecked: true });
+    expect(unchecked.headline).toBe('All 1 app is working; syncs could not be checked.');
+    expect(unchecked.detail).not.toMatch(/unchecked/);
+  });
+
   it('keeps telling an expired credential to reconnect while its sync fails too', () => {
     const stuck = provider('Scrive', 'expired');
     stuck.connections[0]!.failing = { since: new Date().toISOString(), attempts: 7, lastSuccessAt: null, reason: 'the sweep did not complete' };
