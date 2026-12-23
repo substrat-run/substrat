@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -495,6 +495,25 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     expect(d.links.get('dev|anna')).toBe(anna);
     expect([...d.links.keys()]).toEqual(['dev|anna']);
     expect(d.host.assignScopeRole).toHaveBeenCalledWith(node.scopeId, anna, 'admin', 'person');
+    expect(world.build).toHaveBeenCalledTimes(1);
+  });
+
+  // A build is not idempotent and the people are seated before it, so a build that did not finish
+  // leaves a scope a later seating reads as built. Both ways in answer one refusal the platform
+  // discards the preview on, never a retry over the records or a skip.
+  it('refuses a build over seated people, and a build that throws, with WORLD_BUILD_FAILED', async () => {
+    const d = deployment();
+    const hook = d.built.platform.seedWorld!;
+    const refusal = { code: 'conflict', extensions: { reason: WORLD_BUILD_FAILED } };
+    world.build.mockClear();
+    world.build.mockRejectedValueOnce(new Error('the build ran out of time'));
+    await expect(hook.seat({}, { ...node, build: true })).rejects.toMatchObject({
+      ...refusal,
+      message: expect.stringContaining('the build ran out of time'),
+    });
+    expect(d.links.get('dev|anna')).toBeDefined(); // seated before the build threw
+    // The retry a lost answer brings: the people hold their roles, so nothing is built again.
+    await expect(hook.seat({}, { ...node, build: true })).rejects.toMatchObject(refusal);
     expect(world.build).toHaveBeenCalledTimes(1);
   });
 });

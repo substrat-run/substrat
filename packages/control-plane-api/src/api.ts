@@ -415,7 +415,8 @@ import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type Prev
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
-import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
+import { WORLD_BUILD_FAILED, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
+import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { scopeMigrationStatus } from './scope-migration-status.js';
@@ -19401,6 +19402,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `the environment '${opts.tag}' serves from a script of its own, where its data lives, so it is not forked afresh: ` +
           `delete it with its data (substrat environment rm ${opts.tag} --delete-data) and create it again`);
       }
+      if (existing?.status === 'suspended') {
+        throw new ControlPlaneError(409,
+          `the preview of the environment '${opts.tag}' is suspended (a sample world built in it did not finish, or an operator ` +
+          `suspended it): delete it with its data (substrat environment rm ${opts.tag} --delete-data) and add it again`);
+      }
       if (!existing || existing.status !== 'active') {
         throw new ControlPlaneError(409, `the preview of the environment '${opts.tag}' is ${existing?.status ?? 'missing'}, not active: wait for its create to finish, then serve it again`);
       }
@@ -19564,9 +19570,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!seedInto) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to seed');
       let personas: SeededPersona[];
       try {
+        // A retry over a build that did not finish is refused by the deployment (`WORLD_BUILD_FAILED`),
+        // which reads its people's roles, so retrying a blip here never builds the world twice.
         personas = await retryTransient(() => seedInto.seedWorld({ tenantId, scopeId: previewId, build: fresh }));
       } catch (e) {
-        if (!(e instanceof ControlPlaneError) || e.status !== 501) throw e;
+        if (!(e instanceof ControlPlaneError) || e.status !== 501) {
+          // A fresh preview holds nothing but what this seeding put there, and one whose build did
+          // not finish holds part of a world that a later seating would read as built. Neither is
+          // left serving: it is discarded, and the push says so.
+          const unfinished = e instanceof ControlPlaneError && problemReasonOf(e.body) === WORLD_BUILD_FAILED;
+          if (fresh || unfinished) await discardSeeded(previewId, e, unfinished);
+          throw e;
+        }
         return {
           status: 'unseeded',
           callbackUrl,
@@ -19591,6 +19606,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `Sign-in: pick one of the sample world's ${offered.length} people (${offered.map((p) => p.name).join(', ')}). ` +
           'Anyone on the team can, once signed in to Substrat.',
       };
+    };
+    /**
+     * Take a seeded preview whose world may be half-built out of service, and fail the push saying so.
+     * Suspended, so nothing serves it and the next create reaps it (a row that is not active is
+     * stale) and starts again from an empty scope; expired too, so the GC sweep reaps it if no push
+     * comes. A named environment's preview is pinned, so it is only suspended. Best-effort: the
+     * refusal below is what the push reads either way.
+     */
+    const discardSeeded = async (previewId: ScopeId, e: unknown, unfinished: boolean): Promise<never> => {
+      await c.var.admin.suspendScope(actor, tenantId, previewId).catch(() => undefined);
+      if (!environment) {
+        await c.var.admin.setScopeExpiresAt(actor, tenantId, previewId, new Date().toISOString()).catch(() => undefined);
+      }
+      const cause = e instanceof Error ? e.message : String(e);
+      const next = environmentRef !== null
+        ? `delete it with its data (substrat environment rm ${opts.tag} --delete-data) and add it again`
+        : 'the next push replaces it with an empty one';
+      throw new ControlPlaneError(
+        unfinished ? 409 : e instanceof ControlPlaneError && e.status !== 0 ? e.status : 502,
+        `seeding the sample world of preview '${opts.tag}' failed (${cause}), so it may hold part of the world. ` +
+          `The preview is suspended and serves nobody: ${next}.`,
+        undefined,
+        { cause: e },
+      );
     };
     /** #3232: what this create decided to copy, said where the person pushing reads it. */
     let copyNote: string | null = null;

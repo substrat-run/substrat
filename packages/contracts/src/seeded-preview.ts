@@ -8,13 +8,21 @@ import { scopeId, tenantId } from './ids.js';
  *
  *   - `POST /internal/seed-world` — seat the world's personas in one scope: a principal each, its
  *     role, and the link its `sub` signs in by; and, when `build` is set, the records they start
- *     with. Safe to repeat. Refused for any scope that is not a clean-room preview: a persona link
+ *     with. Safe to repeat without `build`. Refused for any scope that is not a clean-room preview: a persona link
  *     on a production scope, or on a fork of one, would be a way in that nobody was invited by.
  *   - `POST /internal/personas` — the personas that scope offers, for the picker. Read-only.
  *
  * A deployment that declares no world answers both 501.
  */
 export const SEED_WORLD_PATH = '/internal/seed-world';
+/**
+ * The `reason` of the 409 `conflict` a deployment answers `/internal/seed-world` with when a build
+ * it was asked for, or decided on, did not finish: it threw, it ran past its bound, or an earlier
+ * seating of the same scope got as far as seating the world's people, so whatever that one built
+ * is unknown. The scope may hold part of the world, and a build is not idempotent, so it is never
+ * built again over it: the platform discards the preview, and the next push starts from an empty one.
+ */
+export const WORLD_BUILD_FAILED = 'world_build_failed';
 /**
  * Where the control plane's persona issuer lives: one issuer per preview, at
  * `<control plane origin>/persona/<preview scope id>`, so a token minted for one preview names an
@@ -47,7 +55,8 @@ export const seedWorldBody = z
     /**
      * The platform's word that the scope is new, so the world's records are built too. A deployment
      * also builds a reused scope whose data holds none of the world's people yet; a build is not
-     * idempotent, so it never builds where they are already seated.
+     * idempotent, so it never builds where they are already seated. Asked to build where they are,
+     * it refuses with `WORLD_BUILD_FAILED` rather than build twice or skip a half-built world.
      */
     build: z.boolean(),
   })

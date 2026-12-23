@@ -22,6 +22,7 @@ import {
   type ScopeDumpTable,
   type ScopeId,
   type TenantId,
+  WORLD_BUILD_FAILED,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -245,6 +246,8 @@ class AppDeployments {
   /** #3108: the sample world each version declares; null, none. */
   world: SeededPersona[] | null = [{ sub: 'dev|anna', name: 'Anna', email: 'anna@example.test', role: 'admin' }];
   readonly seeds: Array<{ version: string; scopeId: string; build: boolean }> = [];
+  /** Thrown from the next seeding, as a deployment whose world build did not finish answers. */
+  seedFails: ControlPlaneError[] = [];
   /** #4322: the service accounts every version's record holds; null, a version from before the question. */
   accounts: Record<string, string> | null = {};
   /** #4322: every source answers its accounts with a 500, as a broken production version does. */
@@ -273,6 +276,8 @@ class AppDeployments {
       },
       seedWorld: async (input: { scopeId: string; build: boolean }) => {
         this.seeds.push({ version, scopeId: input.scopeId, build: input.build });
+        const fail = this.seedFails.shift();
+        if (fail) throw fail;
         if (!this.world) throw new ControlPlaneError(501, 'this deployment declares no sample world');
         return this.world;
       },
@@ -1681,6 +1686,46 @@ describe('a seeded preview (#3108)', () => {
       });
     }
     expect(issuers.calls).toEqual([]);
+  });
+
+  // A world build that did not finish leaves a scope a later seating reads as built (its people are
+  // seated before the build), so the preview is taken out of service and the next push starts empty.
+  const unfinished = () =>
+    new ControlPlaneError(409, 'seed world: building the sample world did not finish', undefined, {
+      body: JSON.stringify({ code: 'conflict', reason: WORLD_BUILD_FAILED, detail: 'did not finish' }),
+    });
+
+  it('a fresh preview whose seeding fails is suspended and expired, and the next push builds an empty one', async () => {
+    app = api({ personaIssuer });
+    deployments.seedFails.push(new ControlPlaneError(503, "seed world: the routes facet's build did not settle within 60000 ms"));
+    const res = await create({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    const text = await res.text();
+    expect(res.status, text).toBe(503);
+    expect(text).toContain('the next push replaces it with an empty one');
+    const [failed] = deployments.seeds;
+    const row = await host.admin.getScopeRecord(staff, tenant, scopeId.parse(failed!.scopeId));
+    expect(row).toMatchObject({ status: 'suspended', expiresAt: expect.any(String) });
+    expect(deployments.auth(versions[1]!, failed!.scopeId)).toBeUndefined();
+
+    const next = await created({ tag: 'studio', versionId: versions[2], empty: true, seed: true });
+    expect(next.scopeId).not.toBe(failed!.scopeId);
+    expect(deployments.seeds.slice(1)).toEqual([{ version: versions[2], scopeId: next.scopeId, build: true }]);
+  });
+
+  it("a reused preview whose deployment answers WORLD_BUILD_FAILED is refused as itself, and replaced on the next push", async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    deployments.seedFails.push(unfinished());
+    const res = await create({ tag: 'studio', versionId: versions[2], empty: true, seed: true });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('may hold part of the world');
+    expect(deployments.seeds.filter((s) => s.version === versions[2])).toHaveLength(1); // not retried
+    expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
+
+    const next = await created({ tag: 'studio', versionId: versions[3], empty: true, seed: true });
+    expect(next.reused).toBe(false);
+    expect(deployments.seeds.at(-1)).toEqual({ version: versions[3], scopeId: next.scopeId, build: true });
   });
 
   it('a version with no sample world is "unseeded", with no login delivered; seed needs a clean room and an issuer', async () => {

@@ -94,6 +94,7 @@ import {
   principalId,
   scopeId,
   substratError,
+  WORLD_BUILD_FAILED,
   type BecomeLinkState,
   type BoundedBecomeMint,
   type BoundedBecomeRevoke,
@@ -1310,31 +1311,59 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       // Built once per scope's data. The platform says when the scope is new; a scope it reuses
       // is built too while none of the world's role holders holds a role in it yet, as a preview
       // created before it was first seeded has none. Read before seating, which gives them one.
+      //
+      // A build is not idempotent, and the people are seated before it runs, so a scope where they
+      // already hold a role may hold part of a build that did not finish (an attempt whose answer was
+      // lost, retried). Asked to build there, it is refused, never built over or skipped as done: the
+      // platform discards the preview. That is read from the roles, so it needs no stored marker.
       let build = b.build;
       const holders = world.personas.filter((p) => p.role && !p.elsewhere && !p.invited);
-      if (!build && holders.length > 0 && host.hasScopeRoleLocal) {
-        const held = await Promise.all(
-          holders.map(async (p) => host.hasScopeRoleLocal!(b.tenantId, b.scopeId, await personaPrincipal(b.scopeId, p.sub))),
-        );
-        build = !held.some(Boolean);
+      if (holders.length > 0 && host.hasScopeRoleLocal) {
+        const held = (
+          await Promise.all(
+            holders.map(async (p) => host.hasScopeRoleLocal!(b.tenantId, b.scopeId, await personaPrincipal(b.scopeId, p.sub))),
+          )
+        ).some(Boolean);
+        if (build && held) {
+          throw substratError(
+            'conflict',
+            `seed world: scope ${b.scopeId} was asked to build its sample world, and its people are already seated, so an ` +
+              'earlier seating got that far and what it built is unknown. It is not built again over it',
+            { reason: WORLD_BUILD_FAILED },
+          );
+        }
+        if (!build) build = !held;
       }
-      await seatWorldWith(
-        {
-          resolve: async (sub) => {
-            const bound = await directory.boundPrincipal(b.scopeId, sub);
-            return bound ? principalId.parse(bound) : null;
+      try {
+        await seatWorldWith(
+          {
+            resolve: async (sub) => {
+              const bound = await directory.boundPrincipal(b.scopeId, sub);
+              return bound ? principalId.parse(bound) : null;
+            },
+            principalFor: (sub) => personaPrincipal(b.scopeId, sub),
+            seat: async (persona, principal) => {
+              if (persona.role) await assignScopeRole.call(host, b.scopeId, principal, persona.role, 'person');
+              await directory.bindPersona(b.scopeId, persona.sub, principal);
+            },
+            grantShape: ({ principal, entity, permissions }) => grantEntityShapeLocal.call(host, b.scopeId, principal, entity, permissions),
+            invoke: async (persona, principal, operation, input) =>
+              (await host.getScope(principal, b.tenantId, b.scopeId, { verifiedEmail: persona.email })).invoke(operation, input),
           },
-          principalFor: (sub) => personaPrincipal(b.scopeId, sub),
-          seat: async (persona, principal) => {
-            if (persona.role) await assignScopeRole.call(host, b.scopeId, principal, persona.role, 'person');
-            await directory.bindPersona(b.scopeId, persona.sub, principal);
-          },
-          grantShape: ({ principal, entity, permissions }) => grantEntityShapeLocal.call(host, b.scopeId, principal, entity, permissions),
-          invoke: async (persona, principal, operation, input) =>
-            (await host.getScope(principal, b.tenantId, b.scopeId, { verifiedEmail: persona.email })).invoke(operation, input),
-        },
-        { world: deps.worldBuild ? { personas: world.personas, build: deps.worldBuild({ tenantId: b.tenantId, scopeId: b.scopeId }) } : world, build },
-      );
+          { world: deps.worldBuild ? { personas: world.personas, build: deps.worldBuild({ tenantId: b.tenantId, scopeId: b.scopeId }) } : world, build },
+        );
+      } catch (e) {
+        if (!build) throw e;
+        // Thrown, or past the routes facet's bound: the scope may hold part of the world, and its
+        // people are seated, so a later seating would read it as built. Said as itself, so the
+        // platform does not retry it as a blip and discards the preview instead.
+        throw substratError(
+          'conflict',
+          `seed world: building the sample world in scope ${b.scopeId} did not finish (${e instanceof Error ? e.message : String(e)}), ` +
+            'so the scope may hold part of it',
+          { reason: WORLD_BUILD_FAILED },
+        );
+      }
     },
   });
 

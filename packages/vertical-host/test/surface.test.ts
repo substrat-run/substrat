@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
 import { ORPHAN_SWEEP_UNLICENSED, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
@@ -4155,6 +4155,19 @@ describe('mountPlatformSurface — a seeded preview (#3108)', () => {
     expect(await res.json()).toEqual({ personas: [ANNA] });
     expect(seated).toEqual([{ tenantId: TENANT, scopeId: SCOPE, build: true }]);
     expect(await (await call(host, { seedWorld: world }, '/internal/personas')).json()).toEqual({ personas: [ANNA] });
+  });
+
+  // The control plane tells a build that did not finish from a blip by the problem's `reason`.
+  it("answers a world build that did not finish as a 409 carrying WORLD_BUILD_FAILED", async () => {
+    const world = {
+      personas: [ANNA],
+      seat: async () => {
+        throw substratError('conflict', 'seed world: building the sample world did not finish', { reason: WORLD_BUILD_FAILED });
+      },
+    };
+    const res = await call(fakeHost({ isCleanRoomCopyLocal: async () => true }), { seedWorld: world }, '/internal/seed-world', { build: true });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'conflict', reason: WORLD_BUILD_FAILED });
   });
 
   it('answers 501 for a deployment with no world, or a host that cannot read the clean room', async () => {

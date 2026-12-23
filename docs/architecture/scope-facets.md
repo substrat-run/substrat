@@ -1093,6 +1093,22 @@ Todo's modules, and a world seated through it leaves each persona joined, as its
 (`demos/todo/test/workerd/supervised.test.ts`). Manyfold's entry rendered the same way imports none of its
 modules either (`demos/manyfold/vitest.supervised.config.ts`).
 
+A build that does not finish is not left reading as done, on either path (in the script or in the routes
+facet). The people are seated before the build, so a scope where a build threw or ran past its time holds
+part of the world while a later seating, which reads the people's roles, would take it as built; and a build
+is not idempotent. So the door answers such a seating with a 409 `conflict` whose reason is contracts'
+`WORLD_BUILD_FAILED`, and asked to build where the world's people already hold a role (an earlier attempt
+whose answer was lost, retried), it refuses with the same reason rather than build again. The control plane
+does not retry that refusal: it suspends the preview, so nothing serves it, expires it, so the sweep reaps it
+if no push comes, and fails the push saying the next one replaces it with an empty preview, which the next
+create does, a preview that is not active being stale. A fresh preview whose seeding fails for any other
+reason is discarded the same way, since it holds nothing but what that seating put there. A named
+environment's preview is pinned, so it is only suspended, and its next push names how to start it again. A
+call through the world target already in flight when the build ends may still commit in the scope: refusing
+its effect there would need a marker the scope stores, and it is not needed, because the scope it lands in
+is the one being discarded. Shown in vertical-host (`test/worker-door.test.ts`, `test/surface.test.ts`) and
+control-plane-api (`test/preview-auth.test.ts`).
+
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;
 the gate trusting the claim once it does; then TEST.
