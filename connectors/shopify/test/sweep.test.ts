@@ -159,6 +159,21 @@ describe('shopify sweep', () => {
     expect((await w.binding()).lastSync?.skipped).toEqual([expect.objectContaining({ resource: 'products', id: 12, error: expect.stringMatching(/'abc' is not a decimal/) })]);
   });
 
+  it('holds the walk while the scope is not active, skipping nothing, and lands it all once it is back', async () => {
+    const { w } = await start();
+    await w.suspend();
+    // As many passes as would get one failing record skipped.
+    for (let pass = 0; pass < SHOPIFY_ROW_ATTEMPTS; pass += 1) {
+      expect((await w.sweep()).failed).toHaveLength(1);
+    }
+    expect((await w.binding()).lastSync?.skipped ?? []).toEqual([]);
+    expect((await w.binding()).lastSync?.stalled ?? []).toEqual([]);
+    await w.unsuspend();
+    expect((await w.sweep()).failed).toEqual([]);
+    expect(ids(w.landed, 'product')).toEqual(['11', '12', '13']);
+    expect(ids(w.landed, 'order')).toEqual(['501', '502']);
+  });
+
   it('leaves a scope unbound while a pass ran unbound, rather than writing the pass back over the tombstone', async () => {
     const mock = new ShopifyMock({ products: PRODUCTS(), orders: ORDERS(), now: () => NOW });
     let ref: World | undefined;
