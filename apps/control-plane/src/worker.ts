@@ -8261,15 +8261,24 @@ export default {
 
     // #3473 (K-74, H): the fleet census H's precondition reads: every active production scope of an app,
     // judged by the verdict the pass retires its drain by (`delivery-broker-census.ts`). Staff only, never
-    // the service token: the answer names the apps still owed a push. The tail line carries counts only.
+    // the service token: the answer names the apps still owed a push, and one row per tenant and app says
+    // where it stands, what holds it and the next step (`pairs`). The tail line carries counts only.
     // Read-only: the directory's scope list and one stored manifest per app, reference and bound version.
     app.get('/api/delivery-broker/retirement-census', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
       const host = hostFor(c.env);
-      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope));
-      const { owedApps: _named, ...counts } = census;
+      // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
+      const switches = deliveryBrokerSwitchesOf(c.env);
+      const caps = intentCapsBrokerApps(c.env.VERTICAL_INTENT_CAPS_BROKER);
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope), {
+        drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
+        lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
+        capsSelected: (app) => caps.state === 'selected' && (caps.apps === 'all' || caps.apps.has(app)),
+        shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),
+      });
+      const { owedApps: _named, pairs: _pairs, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
     });
