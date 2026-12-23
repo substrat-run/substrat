@@ -2057,6 +2057,8 @@ async function addDomainIn(
   { c, host, node }: TeamContext,
   body: { hostname: string; appScopeId: string; surface: string },
 ) {
+  // The permission the app's own hostname routes ask for, before anything is read or bound.
+  await assertMayManageApps(host, node);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   if (!(await appByScopeId(dash, body.appScopeId))) {
@@ -2073,7 +2075,8 @@ async function addDomainIn(
 }
 
 /** Remove a custom domain — releases the CF custom hostname and drops the binding. */
-async function removeDomainIn({ c, node }: TeamContext, hostname: string): Promise<{ deleted: string }> {
+async function removeDomainIn({ c, host, node }: TeamContext, hostname: string): Promise<{ deleted: string }> {
+  await assertMayManageApps(host, node);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const name = hostname.toLowerCase();
   const own = await cp.listTenantHostnames().catch(() => []);

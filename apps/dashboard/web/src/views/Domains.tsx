@@ -42,8 +42,11 @@ const STATUS = new Map<string, { kind: PillKind; label: string; pulse?: boolean 
   ['failed', { kind: 'danger', label: 'Verification failed' }],
 ]);
 
-/** Domains — account level (screens 1o, 1p). Custom hostnames across the team's apps. */
-export function Domains({ teamId }: { teamId: string }) {
+/**
+ * Domains — account level (screens 1o, 1p). Custom hostnames across the team's apps.
+ * `canManage` only decides whether add and remove are drawn; the route is what refuses.
+ */
+export function Domains({ teamId, canManage }: { teamId: string; canManage: boolean }) {
   // Non-null ⇒ older domains exist beyond the loaded page window ("Load more").
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -130,16 +133,18 @@ export function Domains({ teamId }: { teamId: string }) {
           }
         />
         <div style={{ flex: 1 }} />
-        <Button
-          icon={<Ic name="plus" />}
-          onClick={() => {
-            setAdd(true);
-            // A picker whose apps read failed earlier reads them again when it is opened.
-            if (appsReq.state.state === 'error') void appsReq.reload();
-          }}
-        >
-          Add domain
-        </Button>
+        {canManage && (
+          <Button
+            icon={<Ic name="plus" />}
+            onClick={() => {
+              setAdd(true);
+              // A picker whose apps read failed earlier reads them again when it is opened.
+              if (appsReq.state.state === 'error') void appsReq.reload();
+            }}
+          >
+            Add domain
+          </Button>
+        )}
       </div>
 
       <div style={{ ...card, overflow: 'hidden' }}>
@@ -163,7 +168,7 @@ export function Domains({ teamId }: { teamId: string }) {
           skeleton={<DomainsSkeleton />}
           empty={
             <div style={{ padding: '18px 16px', fontSize: 13, color: 'var(--text-tertiary)' }}>
-              No custom domains yet. Add one to serve an app on your own hostname.
+              No custom domains yet.{canManage && ' Add one to serve an app on your own hostname.'}
             </div>
           }
         >
@@ -174,6 +179,7 @@ export function Domains({ teamId }: { teamId: string }) {
                 d={d}
                 last={i === rows.length - 1}
                 busy={busy === d.hostname}
+                canManage={canManage}
                 onVerify={() => onVerify(d.hostname)}
                 onRemove={() => onRemove(d.hostname)}
               />
@@ -216,11 +222,12 @@ function DomainsSkeleton() {
 }
 
 function DomainRowView({
-  d, last, busy, onVerify, onRemove,
+  d, last, busy, canManage, onVerify, onRemove,
 }: {
   d: DomainRow;
   last: boolean;
   busy: boolean;
+  canManage: boolean;
   onVerify: () => void;
   onRemove: () => void;
 }) {
@@ -266,9 +273,11 @@ function DomainRowView({
               <Ic name="chevronDown" size={16} />
             </IconButton>
           )}
-          <IconButton label="Remove domain" size="sm" disabled={busy} onClick={onRemove} style={ROW_ICON}>
-            <Ic name="trash" size={15} />
-          </IconButton>
+          {canManage && (
+            <IconButton label="Remove domain" size="sm" disabled={busy} onClick={onRemove} style={ROW_ICON}>
+              <Ic name="trash" size={15} />
+            </IconButton>
+          )}
         </div>
       </div>
 

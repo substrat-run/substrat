@@ -121,7 +121,7 @@ describe('Domains: its own read, through the same states (#3244)', () => {
   it('skeleton while in flight, then the empty state for an empty answer', async () => {
     let answer!: (v: { entries: never[]; nextCursor: null }) => void;
     domainsRead.listDomains.mockReturnValue(new Promise((r) => (answer = r)));
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     expect(container.querySelector(BUSY)).not.toBeNull();
     expect(container.textContent).not.toContain(EMPTY);
     await act(async () => answer({ entries: [], nextCursor: null }));
@@ -131,7 +131,7 @@ describe('Domains: its own read, through the same states (#3244)', () => {
 
   it('a rejected read is an error with a retry — not "Loading…" forever, not empty', async () => {
     domainsRead.listDomains.mockRejectedValueOnce(new Error('plane unavailable')).mockReturnValueOnce(new Promise(() => {}));
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await settle();
     expect(error()?.textContent).toContain('plane unavailable');
     expect(container.textContent).not.toContain(EMPTY);
@@ -147,7 +147,7 @@ describe('Domains: its own read, through the same states (#3244)', () => {
       .mockRejectedValueOnce(new Error('apps down'))
       .mockRejectedValueOnce(new Error('apps still down'))
       .mockResolvedValueOnce({ entries: [{ app_scope_id: 'S1', name: 'Shop' }], nextCursor: null });
-    await act(async () => root.render(<Domains teamId="T" />));
+    await act(async () => root.render(<Domains teamId="T" canManage />));
     await settle();
     await act(async () => button('Add domain', container)!.click());
     await settle();
