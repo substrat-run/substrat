@@ -478,6 +478,21 @@ describe('preview create retries a transient platform fault (#1918)', () => {
     expect(bodies).toHaveLength(2);
   });
 
+  it('a RETRIED create refused as in progress on a named environment never suggests --refresh (D-83)', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error =
+      "a create for preview 'staging' is in progress (started 2026-09-29T10:00:00.000Z). " +
+      'Retry once it finishes; if it died, the tag can be reclaimed in 12 min by a push';
+    script([
+      () => new Response('', { status: 503 }),
+      () => new Response(JSON.stringify({ error }), { status: 409 }),
+    ]);
+    const refused = run(createPreview(args));
+    await expect(refused).rejects.toThrow(/most likely died .*named environment, so push again once the time above has passed/s);
+    await expect(refused).rejects.not.toThrow(/--refresh/);
+  });
+
   it('a retried create refused for any other reason adds nothing', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

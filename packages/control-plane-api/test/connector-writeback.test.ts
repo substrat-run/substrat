@@ -167,11 +167,12 @@ describe('VerticalClient ↔ mountPlatformSurface — connector write-back round
     expect(new TextDecoder().decode(upload.body)).toBe('the sealed pdf bytes');
   });
 
-  it('connectorGrant: the tuple delivery arrives parsed, expiry included', async () => {
+  it('connectorGrant: the tuple delivery arrives parsed, expiry and tenant included', async () => {
     const { client, calls } = world();
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
-    await client.connectorGrant({ connectionId: conn, scopeId: s, permission: USE, expiresAt });
-    expect(calls.grant).toEqual([[conn, s, USE, expiresAt]]);
+    // The tenant the control plane grants for reaches the host, which holds the scope to it.
+    await client.connectorGrant({ connectionId: conn, scopeId: s, permission: USE, expiresAt, tenantId: t });
+    expect(calls.grant).toEqual([[conn, s, USE, expiresAt, t]]);
   });
 
   it('a wrong platform secret refuses the verb before any host method runs', async () => {

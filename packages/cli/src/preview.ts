@@ -191,6 +191,13 @@ function shouldRetry(retry: Retry | undefined, status: number, body: string): bo
  */
 function retriedInFlight(retry: Retry | undefined, attempt: number, status: number, body: string): string {
   if (retry !== 'after-handler-ended' || attempt === 1 || status !== 409 || !/\bis in progress\b/.test(body)) return '';
+  // D-83: a named environment is never refreshed, and the server says so by naming a push as what reclaims it.
+  if (/\breclaimed in \d+ min by a push\b/.test(body)) {
+    return (
+      '\n  The earlier attempt of this create most likely died after its preview row landed; ' +
+      'the tag is a named environment, so push again once the time above has passed.'
+    );
+  }
   return (
     '\n  The earlier attempt of this create most likely died after its preview row landed; ' +
     '--refresh reclaims the tag now.'

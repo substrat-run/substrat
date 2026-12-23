@@ -192,6 +192,8 @@ import {
   homeScopeIn,
   secondHomeRefusal,
   environmentBindRefusalIn,
+  environmentPinnedNameIn,
+  environmentPreviewOfScopeIn,
   environmentCheckpointRefusal,
   environmentServedVersionIn,
   checkpointSideIn,
@@ -6514,8 +6516,14 @@ export class ControlPlaneDO extends DurableObject {
         return environment.answer as EnvironmentAnswers[K];
       });
     }
-    return this.ctx.storage.transactionSync(() =>
+    const here = (): EnvironmentAnswers[K] => this.ctx.storage.transactionSync(() =>
       runEnvironmentOp({ sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) }, op()) as EnvironmentAnswers[K]);
+    // D-83: a tenant whose scopes are cut over and whose environments are not yet (they are separate
+    // families) writes a scope's reap claim and expiry first in its object, in a scope step, and this copy
+    // learns them only once the step's owed write drains. The environment write runs in that same step, so
+    // it never lands between a claim's read of the name and its write, and reads the claim once drained.
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, async () => here());
+    return here();
   }
 
   /**
@@ -7474,17 +7482,25 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Move a fork's GC deadline forward, or pin it (`null`) — preview-and-snapshots.md §9. False
    *  when a reap has claimed the row (#3314): its deadline no longer decides anything. */
-  setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntryInput): boolean | Promise<boolean> {
-    const armed = (written: boolean): boolean => {
-      if (written) this.armSnapshotReap(scopeId, expiresAt);
+  setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntryInput): boolean | string | Promise<boolean | string> {
+    // D-83: an expiry on a named environment's active preview is refused in the write that would set it,
+    // answered as `environment:<name>` (the host builds the refusal), so an environment stays pinned.
+    const armed = (written: boolean | string): boolean | string => {
+      if (written === true) this.armSnapshotReap(scopeId, expiresAt);
       return written;
     };
     const cut = this.scopeCutOverTenant(scopeId, 'setScopeExpiresAt', audit.tenantId);
     if (cut !== null) {
-      return this.scopeStep(cut, () =>
-        this.scopeFirst<boolean>(cut, { kind: 'expiresAt', scopeId, expiresAt, audit: audit as unknown as ScopeAdminEntry }),
-      ).then(armed);
+      return this.scopeStep(cut, () => {
+        // K-68: once the tenant's environments live in its object too, the unit there judges them beside the row.
+        const judgeEnvironment = this.environmentsCutOver(cut);
+        const pinned = judgeEnvironment ? null : environmentPinnedNameIn(this.kernelSql, cut, scopeId, expiresAt);
+        if (pinned !== null) return Promise.resolve<boolean | string>(`environment:${pinned}`);
+        return this.scopeFirst<boolean | string>(cut, { kind: 'expiresAt', scopeId, expiresAt, audit: audit as unknown as ScopeAdminEntry, judgeEnvironment });
+      }).then(armed);
     }
+    const pinned = audit.tenantId ? environmentPinnedNameIn(this.kernelSql, audit.tenantId, scopeId, expiresAt) : null;
+    if (pinned !== null) return `environment:${pinned}`;
     return armed(this.writeAndAudit(() => setScopeExpiresAtIn(this.scopeStore(), scopeId, expiresAt, null), audit));
   }
 
@@ -8279,18 +8295,32 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #3314: `expiredBy` claims only while the expiry is set and due, in the claim's own write. */
-  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string): ReapClaim | Promise<ReapClaim> {
+  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string, unlessEnvironment?: boolean): ReapClaim | Promise<ReapClaim> {
+    // D-83: a push's claim (`unlessEnvironment`) is refused for a named environment's preview, judged in
+    // the claim's own unit and answered as `environment:<name>`; `defineEnvironmentIn` refuses a claimed
+    // preview in its own, so a tag named while a push runs is never reaped by it.
     if (this.scopesCutOver(tenantId)) {
       // K-68 step 3e: the copy ledger is read here, in the same exclusive step as the object's claim.
       return this.scopeStep(tenantId, async () => {
+        const judgeInObject = !!unlessEnvironment && this.environmentsCutOver(tenantId);
+        if (unlessEnvironment && !judgeInObject) {
+          const env = environmentPreviewOfScopeIn(this.kernelSql, tenantId, scopeId);
+          if (env) return `environment:${env.name}` as const;
+        }
         // K-68 step 3f: in the tenant's object where its copy ledger is.
         const copiesPending = this.copiesCutOver(tenantId)
           ? (await this.copyRead<ScopeScriptCopyRow[]>(tenantId, { kind: 'copies', filter: { tenantId, scopeId, state: 'pending', limit: 1 } })).length > 0
           : this.sql.exec(
             `SELECT 1 FROM scope_script_copies WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' LIMIT 1`, tenantId, scopeId,
           ).toArray().length > 0;
-        return this.scopeFirst<ReapClaim>(tenantId, { kind: 'claimReap', scopeId, expiredBy: expiredBy ?? null, copiesPending });
+        return this.scopeFirst<ReapClaim>(tenantId, { kind: 'claimReap', scopeId, expiredBy: expiredBy ?? null, copiesPending, unlessEnvironment: judgeInObject });
       });
+    }
+    if (unlessEnvironment) {
+      const claimed = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
+        .toArray()[0] as { reap_claimed_at: string | null } | undefined;
+      const env = claimed?.reap_claimed_at ? null : environmentPreviewOfScopeIn(this.kernelSql, tenantId, scopeId);
+      if (env) return `environment:${env.name}`;
     }
     const written = this.sql.exec(
       `UPDATE scopes SET reap_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')

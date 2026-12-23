@@ -1038,7 +1038,9 @@ that sample instead of refusing. All three shape a fresh fork only: a push to an
 carries the preview's own data. See
 [copying less than all of prod](/guide/environments-and-previews#copying-less-than-all-of-prod).
 `--refresh` starts from a clean fork, and stops a copy still running, though not a newer push's:
-a refresh of an older version is refused as superseded, as any create of one is. `--ttl` defaults to `72h`; `--ttl none`
+a refresh of an older version is refused as superseded, as any create of one is. On a named
+environment it is refused: a push never replaces one or its data, which go only with
+`substrat environment rm <name> --delete-data`. `--ttl` defaults to `72h`; `--ttl none`
 **pins** the preview until you delete it. Default preview pushes use a semver *prerelease* label, so
 they never advance the release version your repo owns. Because `create` is a push, it takes push's
 own overrides: `--skip-lint`, `--allow-unserved-ui` and `--allow-unswept-schedules` mean the same thing here as they do there.

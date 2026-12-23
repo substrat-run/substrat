@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
@@ -20,6 +20,20 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
 
   /** An instant the sweep has passed: what an expired fork's `expiresAt` reads (#3314). */
   const lapsed = () => new Date(Date.now() - 60_000).toISOString();
+
+  /**
+   * Make a scope's expiry read as passed WITHOUT the write that arms its tenant's alarm. Provisioning
+   * a fork with a passed `expiresAt` hands a due `snapshot` row to the tenant's due-work object, whose
+   * alarm then runs the real reap on its own, racing the reap under test and still mid-RPC when the
+   * file ends (an unhandled `EnvironmentTeardownError`, run 51440825541). The suite calls the reap
+   * itself, so the expiry is set in the directory's row and nothing else is armed.
+   */
+  const lapseExpiry = async (t: string, scope: string) => {
+    const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(stub, async (_o, state) => {
+      state.storage.sql.exec('UPDATE scopes SET expires_at = ? WHERE tenant_id = ? AND scope_id = ?', lapsed(), t, scope);
+    });
+  };
 
   /** A routed, expired fork of a source bound to a version that declares one store. */
   const routedFork = async (host: CloudflareScopeHost) => {
@@ -49,8 +63,8 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     const fork = scopeId.parse(ulid());
     await host.provisionScope(staff, {
       tenantId: t, scopeId: fork, vertical: slug, forkedFrom: source, forkedAt: new Date().toISOString(),
-      expiresAt: lapsed(),
     });
+    await lapseExpiry(t, fork);
     await host.admin.activateScope(staff, t, fork);
     await host.admin.bindScopeVersion(staff, t, fork, version);
     const hostname = `fork-${fork.slice(-8).toLowerCase()}.example`;
@@ -291,8 +305,9 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     const pr = scopeId.parse(ulid());
     await host.provisionScope(staff, {
       tenantId: t, scopeId: pr, vertical: record.vertical!, kind: 'preview', slug: `${record.vertical}--pr-3`,
-      forkedFrom: source, forkedAt: new Date().toISOString(), expiresAt: lapsed(),
+      forkedFrom: source, forkedAt: new Date().toISOString(),
     });
+    await lapseExpiry(t, pr);
     await host.admin.activateScope(staff, t, pr);
     const hostname = `pr-${pr.slice(-8).toLowerCase()}.example`;
     await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: pr, surface: 'app', region: null, canonical: true });

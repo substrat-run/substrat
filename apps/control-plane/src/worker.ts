@@ -3659,6 +3659,8 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
         scopeId: a.scopeId,
         permission: a.permission,
         expiresAt: a.expiresAt,
+        // The deployment holds the scope to it before it writes.
+        tenantId: a.tenantId,
       }),
     revoke: async (a) => connectorRevokeThrough(await clientFor(a.tenantId, a.scopeId), a),
   };
@@ -3674,7 +3676,7 @@ export async function connectorRevokeThrough(
   a: Parameters<NonNullable<ConnectorDelegation['revoke']>>[0],
 ): Promise<boolean> {
   try {
-    return await client.connectorRevoke({ connectionId: a.connectionId, scopeId: a.scopeId, permission: a.permission });
+    return await client.connectorRevoke({ connectionId: a.connectionId, scopeId: a.scopeId, permission: a.permission, tenantId: a.tenantId });
   } catch (e) {
     if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) throw new ConnectorRevokeUnsupported(a.vertical);
     throw e;
@@ -3703,7 +3705,7 @@ function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined
             `cannot switch its schedules ${a.to}`,
         );
       }
-      return client.systemSwitch({ scopeId: a.scopeId, moduleId: a.moduleId, to: a.to, tenantHeld: a.tenantHeld, fence: a.fence });
+      return client.systemSwitch({ scopeId: a.scopeId, moduleId: a.moduleId, to: a.to, tenantHeld: a.tenantHeld, fence: a.fence, tenantId: a.tenantId });
     },
     status: async (a) => {
       const directory = directoryHostFor(env);

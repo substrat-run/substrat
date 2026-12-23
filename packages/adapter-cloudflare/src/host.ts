@@ -390,6 +390,8 @@ import {
   type ContainerPassLauncher,
   type DetachedPassTicket,
   type SystemAttachments,
+  environmentPinRefusal,
+  environmentReapRefusal,
 } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
@@ -1380,7 +1382,7 @@ export interface ControlPlaneStub {
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
   claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string; scopeId?: string }): Promise<ScopeScriptCopyRow[]>;
-  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string): Promise<'claimed' | 'pending' | 'missing' | 'not-due'>;
+  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string, unlessEnvironment?: boolean): Promise<'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}`>;
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
     deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
@@ -1417,7 +1419,7 @@ export interface ControlPlaneStub {
   wireWalkPasses(limit: number): Promise<WireWalkPassRecord[]>;
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
-  setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
+  setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean | string>;
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
   recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string, versionId?: string): Promise<boolean>;
   /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
@@ -5379,7 +5381,9 @@ export class CloudflareScopeHost implements ScopeHost {
    * through its platform-gated `/internal/capabilities`; the K-3 check and the K-24 entry are
    * the control plane's, made before it calls. Records only — the DO's query selects no hash.
    */
-  async listCapabilitiesLocal(scopeId: ScopeId, filter?: CapabilityFilter): Promise<CapabilityPage> {
+  async listCapabilitiesLocal(scopeId: ScopeId, filter?: CapabilityFilter, tenantId?: TenantId): Promise<CapabilityPage> {
+    // The tenant the platform reads for, when it names one: the scope is held to it (`refuseOutsideTenant`).
+    if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'listCapabilitiesLocal', 'read');
     return this.scopeStub(scopeId).listCapabilities(filter);
   }
 
@@ -5416,11 +5420,11 @@ export class CloudflareScopeHost implements ScopeHost {
    * The far end of staff's revoke of a per-entity grant (#4586), in the deployment that serves the
    * scope: `ctx.revoke`'s tombstone in this deployment's ScopeDO, named for the platform actor. The
    * control plane made the K-3 check and writes the admin rows; the scope is held to the request's
-   * tenant here too (`refuseRevokeOutsideTenant`). Whether a live grant was taken.
+   * tenant here too (`refuseOutsideTenant`). Whether a live grant was taken.
    */
   async revokeEntityGrantLocal(raw: EntityGrantRevokeRequest): Promise<{ changed: boolean }> {
     const r = entityGrantRevokeRequest.parse(raw);
-    await this.refuseRevokeOutsideTenant(r.tenantId, r.scopeId, 'revokeEntityGrantLocal');
+    await this.refuseOutsideTenant(r.tenantId, r.scopeId, 'revokeEntityGrantLocal', 'revoked');
     const changed = await this.scopeStub(r.scopeId).revokeTuple(
       `principal:${r.principalId}`, `granted:${r.permission}`, entityObjectRef(r.entity, 'revokeEntityGrant'),
       new Date().toISOString(), { ...this.roleWriter('revokeEntityGrant', r.actor), tenantId: r.tenantId },
@@ -5436,24 +5440,29 @@ export class CloudflareScopeHost implements ScopeHost {
      *  before it rode the call, which is then answered as before, on its own K-3 check alone. */
     tenantId?: TenantId,
   ): Promise<CapabilityRecord | null> {
-    if (tenantId !== undefined) await this.refuseRevokeOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal');
+    if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal', 'revoked');
     return this.scopeStub(scopeId).revokeCapabilityAsPlatform(capabilityId, actor);
   }
 
   /**
-   * The deployment side's K-3 pair check for the platform's revokes (`revokeEntityGrantLocal`,
-   * `revokeCapabilityLocal`): a deployed app serves every tenant that installed it from one scope
-   * namespace, so it holds the scope to the tenant the call was made for rather than trusting the
-   * control plane's check alone. The pair only: a revoke only narrows, so a held scope still takes
-   * one, and no lifecycle gate runs. CP-less, the scope's own receipt decides (`admission`, read
-   * without migrating), and a scope with no tenant record is refused like a foreign one, as
-   * `validateScopeAccess` does; with a directory, the directory's record.
+   * The deployment side's K-3 pair check for the platform's scope doors: the revokes
+   * (`revokeEntityGrantLocal`, `revokeCapabilityLocal`), a connection's grant and revoke
+   * (`connectorGrantLocal`, `connectorRevokeLocal`), the schedule switch (`systemSwitchLocal`) and the
+   * capability read (`listCapabilitiesLocal`). A deployed app serves every tenant that installed it from
+   * one scope namespace, so it holds the scope to the tenant the call was made for rather than trusting
+   * the control plane's check alone. Asked before anything is read or written. The pair only, no
+   * lifecycle gate: a revoke only narrows, and a grant or a switch to a held scope is the platform's
+   * own act, which these doors always admitted. CP-less, the scope's own receipt decides (`admission`,
+   * read without migrating, so a refused scope's object stays as empty as it was), and a scope with no
+   * tenant record is refused like a foreign one, as `validateScopeAccess` does; with a directory, the
+   * directory's record.
    *
    * Refused `conflict` (409), never the K-3 `not_found` other doors answer: on these routes a 404 is
-   * how an app built before them says so, and the control plane reads it as "push the app again".
-   * A 409 proves nothing changed, so the control plane audits the attempt `refused` and staff see it.
+   * how an app built before them says so, and the control plane reads it as "push the app again" (or,
+   * for a connection's revoke, "cannot unbind here yet"). A 409 proves nothing changed, and the caller
+   * is answered the refusal, never a success.
    */
-  private async refuseRevokeOutsideTenant(tenantId: TenantId, scopeId: ScopeId, door: string): Promise<void> {
+  private async refuseOutsideTenant(tenantId: TenantId, scopeId: ScopeId, door: string, nothing: string): Promise<void> {
     if (this.cpLess) {
       const { verdict } = await this.scopeStub(scopeId).admission(tenantId);
       if (verdict === 'recorded' || verdict === 'inferred') return;
@@ -5463,7 +5472,7 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     throw substratError(
       'conflict',
-      `${unknownScopeRefusal(tenantId, scopeId)}: this deployment does not hold the scope for that tenant, so nothing was revoked`,
+      `${unknownScopeRefusal(tenantId, scopeId)}: this deployment does not hold the scope for that tenant, so nothing was ${nothing}`,
     );
   }
 
@@ -11744,7 +11753,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       scopeStoresFencedAt: async (_actor, tenantId, scopeId) => this.cp.scopeStoresFencedAt(tenantId, scopeId),
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
-        const result = await this.cp.beginScopeScriptReap(tenantId, scopeId, opts?.expiredBy);
+        const result = await this.cp.beginScopeScriptReap(tenantId, scopeId, opts?.expiredBy, opts?.unlessEnvironment);
+        if (result.startsWith('environment:')) throw environmentReapRefusal(result.slice('environment:'.length));
         if (result === 'missing') throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         if (result === 'not-due') throw substratError('precondition_failed', `scope ${scopeId} is no longer due to expire (pinned or renewed since it was listed); not reaped`);
         if (result === 'pending') throw substratError('precondition_failed', `scope ${scopeId} has a copy move in flight; retry reap after it settles`);
@@ -12011,6 +12021,7 @@ export class CloudflareScopeHost implements ScopeHost {
         const set = await this.cp.setScopeExpiresAt(scopeId, expiresAt,
           this.adminEntry(actor, 'setScopeExpiresAt', { tenantId, scopeId },
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
+        if (typeof set === 'string') throw environmentPinRefusal(set.slice('environment:'.length));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
       },
       recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold, versionId) => {
@@ -17118,7 +17129,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     permission: PermissionKey,
     expiresAt?: string,
+    /** The tenant the platform grants for, which the scope is held to before anything is written
+     *  (`refuseOutsideTenant`). Absent from a control plane built before it, which is answered as before. */
+    tenantId?: TenantId,
   ): Promise<void> {
+    if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'connectorGrantLocal', 'granted');
     // #2430: against the reservations of the scope served here, as `grantToConnection` asks.
     await this.refuseReservedGrant([permission], scopeId);
     await this.writeScopeTuple(
@@ -17135,7 +17150,14 @@ export class CloudflareScopeHost implements ScopeHost {
    * {@link connectorGrantLocal}: tombstone the scope's `connection:<id>` grant tuple (K-21).
    * `true` when one was live, so a repeat is a no-op the caller does not audit.
    */
-  async connectorRevokeLocal(connectionId: ConnectionId, scopeId: ScopeId, permission: PermissionKey): Promise<boolean> {
+  async connectorRevokeLocal(
+    connectionId: ConnectionId,
+    scopeId: ScopeId,
+    permission: PermissionKey,
+    /** As {@link connectorGrantLocal}'s: the scope is held to it, and absent it is answered as before. */
+    tenantId?: TenantId,
+  ): Promise<boolean> {
+    if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'connectorRevokeLocal', 'revoked');
     return this.scopeStub(scopeId).revokeTuple(
       subjectRef({ kind: 'connection', id: connectionId }),
       `granted:${permission}`,
@@ -17159,8 +17181,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     moduleId: ModuleId,
     to: 'on' | 'off',
-    opts?: { tenantHeld?: boolean; fence?: string },
+    /** `tenantId`: the tenant the platform switches for, which the scope is held to before anything
+     *  moves (`refuseOutsideTenant`). Absent from a control plane built before it: answered as before. */
+    opts?: { tenantHeld?: boolean; fence?: string; tenantId?: TenantId },
   ): Promise<SystemSwitchOutcome> {
+    if (opts?.tenantId !== undefined) await this.refuseOutsideTenant(opts.tenantId, scopeId, 'systemSwitchLocal', 'switched');
     // Parsed on the way out: this is the wire answer the platform reads, and the DO's
     // plain strings become the published shape here rather than on trust.
     // #1819: `switchInScope` releases a rewind's hold on the module once the switch lands.

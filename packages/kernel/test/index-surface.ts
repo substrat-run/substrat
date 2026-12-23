@@ -948,8 +948,15 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerPairIn',
   'environmentPeerRecordingIn',
   'environmentPeerResolutionIn',
+  // D-83: an expiry on an environment's preview, refused in the expiry's own write on both adapters.
+  'environmentPinRefusal',
+  'environmentPinRefusalIn',
+  'environmentPinnedNameIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  // D-83: a push's reap claim on an environment's preview, refused in the claim's own write on both adapters.
+  'environmentReapRefusal',
+  'environmentReapRefusalIn',
   // D-93 Q3 and Q4: whether a scope's environment answers a provider from its recording, read by every open.
   'environmentRecordedConnectorIn',
   'environmentSecretsIn',

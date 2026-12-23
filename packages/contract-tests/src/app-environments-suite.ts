@@ -85,6 +85,27 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await host.deleteSnapshot(staff, t, expiring);
     });
 
+    it("refuses a push's reap and an expiry on a named environment's preview in the write itself, and a name over a claimed preview", async () => {
+      const named = await preview('held');
+      await host.admin.defineEnvironment(staff, { tenantId: t, vertical: app, name: 'held' });
+      const later = new Date(Date.now() + 3_600_000).toISOString();
+      await expect(host.admin.setScopeExpiresAt(staff, t, named, later)).rejects.toMatchObject({ code: 'conflict' });
+      await host.admin.setScopeExpiresAt(staff, t, named, null); // a pin is still a pin
+      await expect(host.admin.beginScopeScriptReap(staff, t, named, { unlessEnvironment: true })).rejects.toMatchObject({ code: 'conflict' });
+      const kept = await host.admin.getScopeRecord(staff, t, named);
+      expect([kept?.status, kept?.expiresAt ?? null]).toEqual(['active', null]);
+      expect(await names()).toEqual([['prod', true, [install]], ['held', false, [named]]]);
+
+      // The other order: a preview a push has claimed takes no name.
+      const claimed = await preview('claimed');
+      await host.admin.beginScopeScriptReap(staff, t, claimed, { unlessEnvironment: true });
+      await expect(host.admin.defineEnvironment(staff, { tenantId: t, vertical: app, name: 'claimed' })).rejects.toMatchObject({ code: 'conflict' });
+      expect(await names()).toEqual([['prod', true, [install]], ['held', false, [named]]]);
+
+      await host.admin.removeEnvironment(staff, { tenantId: t, vertical: app, name: 'held' });
+      for (const s of [named, claimed]) await host.deleteSnapshot(staff, t, s);
+    });
+
     it('names a pinned preview, once, audits the scope and never the name, and follows the tag across a refresh', async () => {
       const since = new Date(Date.now() - 1_000).toISOString();
       const first = await preview('qa');

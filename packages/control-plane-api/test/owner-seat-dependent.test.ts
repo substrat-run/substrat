@@ -11,7 +11,8 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, t
  * An app that takes its people from another (K-63) has no owner seat of its own: its directory can
  * still read `unclaimed`, and its door refuses a claim link with a 409. The seat the control plane
  * relays says where its people come from, off the running version's `people` declaration, so the
- * dashboard shows that instead of a claim link that can only be refused.
+ * dashboard shows that instead of a claim link that can only be refused, and whether the tenant
+ * still owes a choice of master (`peopleChoice`).
  */
 let dir: string;
 let host: SqliteScopeHost;
@@ -58,6 +59,12 @@ it("names the app a dependent's people come from on its seat, and nothing on the
     return res.json();
   };
 
-  expect(await seatOf(notes)).toEqual({ ...unclaimed, peopleFrom: 'todo' });
+  // K-63: no binding records Notes' master yet, which an enforcing directory refuses its calls for.
+  // With one Todo the platform may bind it without asking; with two, the tenant chooses.
+  expect(await seatOf(notes)).toEqual({ ...unclaimed, peopleFrom: 'todo', peopleChoice: 'unbound' });
   expect(await seatOf(todo)).toEqual(unclaimed);
+  await install('todo', { calls: ['notes'] });
+  expect(await seatOf(notes)).toEqual({ ...unclaimed, peopleFrom: 'todo', peopleChoice: 'ambiguous' });
+  await host.admin.setPeerBinding(staff, t, notes, 'todo', todo, undefined, { people: true });
+  expect(await seatOf(notes)).toEqual({ ...unclaimed, peopleFrom: 'todo' });
 });

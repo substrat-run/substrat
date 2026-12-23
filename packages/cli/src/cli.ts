@@ -473,7 +473,9 @@ Usage:
                                               environment, before any prod scope exists).
                                               Re-running the same --tag rebinds the new push
                                               onto the same scope and renews its TTL; --refresh
-                                              re-forks from prod. --ttl is the GC backstop
+                                              re-forks from prod (refused on a named environment,
+                                              whose data goes only with environment rm
+                                              --delete-data). --ttl is the GC backstop
                                               (default 72h; 'none' pins the preview until deleted).
                     [--sample <n>] [--max-rows <n>] [--sample-over-cap <n>]
                                               --sample copies the newest n rows of each table
@@ -1349,6 +1351,39 @@ async function cmdPromote(): Promise<void> {
     );
   }
   reportStoreBackfill(ch);
+  reportPeopleBindings(ch);
+}
+
+/**
+ * K-63: what a promote did for installs that now take their people from a master. Silent unless the
+ * version names one and something was bound or is owed. The master is the tenant's to choose, so an
+ * install the platform may not bind is a warning naming where the tenant chooses, never a retry.
+ */
+function reportPeopleBindings(result: PromoteResult, log: (line: string) => void = console.log): void {
+  const people = result.peopleBindings;
+  if (!people) return;
+  for (const b of people.bound ?? []) log(`  + install ${b.scopeId} (tenant ${b.tenantId}) takes its people from ${b.master} install ${b.targetScopeId}`);
+  if (people.dryRun && people.wouldBind?.length) {
+    log('  people masters: NOTHING was bound; binding is switched off on this platform. It would bind:');
+    for (const b of people.wouldBind) log(`    install ${b.scopeId} (tenant ${b.tenantId}) to ${b.master} install ${b.targetScopeId}`);
+  }
+  if (people.choiceNeeded.length > 0) {
+    console.error(
+      `\n⚠ these installs now take their people from another app, and no install of it is bound for them:\n` +
+        people.choiceNeeded.map((e) => `  - install ${e.scopeId} (tenant ${e.tenantId}): ${e.master}, ${e.reason}`).join('\n') +
+        `\n  Each tenant chooses the master on the app's Peers panel; until then its calls to it may be refused.`,
+    );
+  }
+  if (people.failed?.length || people.notTried?.length || people.error) {
+    console.error(
+      `\n⚠ the people-master step did not finish:` +
+        (people.failed ?? []).map((e) => `\n  - install ${e.scopeId} (tenant ${e.tenantId}) failed${e.master ? ` (${e.master})` : ''}: ${e.reason}`).join('') +
+        (people.notTried ?? []).map((e) => `\n  - install ${e.scopeId} (tenant ${e.tenantId}) not tried`).join('') +
+        (people.error ? `\n  ${people.error}` : '') +
+        `\n  What is listed above as bound stands. Promote again to retry the rest.`,
+    );
+  }
+  if (people.otherTenants) log(`  + people masters ${people.dryRun ? 'read (nothing bound)' : 'settled'} for ${people.otherTenants} other installed tenant(s)`);
 }
 
 /**

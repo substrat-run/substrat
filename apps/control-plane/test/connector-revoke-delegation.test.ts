@@ -27,4 +27,18 @@ describe('connectorRevokeThrough (#2732)', () => {
     await expect(connectorRevokeThrough(clientAnswering(200, { revoked: true, scopeId: a.scopeId }), a)).resolves.toBe(true);
     await expect(connectorRevokeThrough(clientAnswering(404, { error: 'not found' }), a)).rejects.toBeInstanceOf(ConnectorRevokeUnsupported);
   });
+
+  it("names the scope's tenant to the deployment, and its refusal of another tenant's scope stays a refusal", async () => {
+    const bodies: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ error: 'this deployment does not hold the scope for that tenant' }), { status: 409 });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    // A 409 proves nothing changed, so it is the refusal it is, never "redeploy to unbind".
+    await expect(connectorRevokeThrough(client, a)).rejects.toMatchObject({ status: 409 });
+    expect(bodies).toEqual([{ connectionId: a.connectionId, scopeId: a.scopeId, permission: a.permission, tenantId: a.tenantId }]);
+  });
 });
