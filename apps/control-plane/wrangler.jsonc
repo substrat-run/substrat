@@ -600,6 +600,15 @@
 				// past retention where the lake holds them. No lake stream is bound here, so every such prune is refused
 				// (`not-capturing`) and deletes nothing; the pass's prune is the net. Production leaves it unset (off).
 				"STORAGE_PRUNE_ON_WAKE": "on", // differs
+				// D-93, TEST only: the control plane offers a named environment the `recorded-connections` choice
+				// (its connections answer from a recording or are refused, never sent). Production leaves it unset.
+				"ENVIRONMENT_RECORDED_CONNECTIONS": "on", // differs
+				// K-63, TEST only: staff may write the people-binding backfill (`POST /people-bindings/backfill`;
+				// dry runs read without it), and a call to a declared people master is answered only through the
+				// install the tenant bound (`master-unbound` otherwise). Production leaves both unset (off) until
+				// the backfill has run there. Off again: remove both lines (the recorded bindings stay, and are inert).
+				"PEOPLE_BINDING_BACKFILL": "on", // differs
+				"PEOPLE_MASTER_BINDING": "enforce", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
