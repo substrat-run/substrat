@@ -4798,6 +4798,7 @@ async function sweepConnections(
     }
     // #3324: a sweep the pass died in left its attempt and no outcome. Waited out, exponentially and
     // capped, rather than run again on the next pass: run on every pass, it was every pass that died.
+    let openAttempt = false;
     if (options.recordSweepAttempt) {
       let crashed: CrashedAttempts | null;
       try {
@@ -4809,6 +4810,7 @@ async function sweepConnections(
         return;
       }
       if (crashed) {
+        openAttempt = true;
         const retryAt = Date.parse(backoffAt(crashed.streak, crashBackoff, new Date(crashed.lastAt)));
         const said = `the last ${counted(crashed.streak, 'sweep')} of connection ${c.id} did not finish: the pass running ${crashed.streak === 1 ? 'it' : 'them'} ended first`;
         if (clock() < retryAt) {
@@ -4899,9 +4901,10 @@ async function sweepConnections(
             fail(landingSaid, landingFailures);
           } else {
             // Said once: a standing condition is one row, not one a pass. Any other outcome since
-            // (a restored scope, then archived again) says it afresh.
+            // (a restored scope, then archived again) says it afresh. So does an attempt left with no
+            // outcome: this row closes it, and it would be filed as retried on every pass otherwise.
             const [latest] = await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 });
-            if (latest?.outcome !== 'skipped' || latest.error !== CONNECTOR_SWEEP_SCOPES_INACTIVE) {
+            if (openAttempt || latest?.outcome !== 'skipped' || latest.error !== CONNECTOR_SWEEP_SCOPES_INACTIVE) {
               record('skipped', { error: CONNECTOR_SWEEP_SCOPES_INACTIVE });
             }
           }

@@ -780,8 +780,9 @@ export async function sweepStripe(
   const order = (r: StripeCheckoutRow) => `${r.createdAt}|${r.checkoutId}`;
   // A checkout Stripe has said it no longer has is not asked about again.
   const unsettled = rows.filter((r) => !isFinal(r.landed));
-  const outstanding = unsettled.filter((r) => r.missingAt === undefined && !inactiveScopes?.has(r.scopeId)).sort((a, b) => order(a).localeCompare(order(b)));
-  result.missing = unsettled.length - outstanding.length;
+  const held = unsettled.filter((r) => r.missingAt === undefined);
+  const outstanding = held.filter((r) => !inactiveScopes?.has(r.scopeId)).sort((a, b) => order(a).localeCompare(order(b)));
+  result.missing = unsettled.length - held.length;
   const cursor = await state.get(SWEEP_CURSOR_KEY);
   const from = typeof cursor === 'string' ? Math.max(0, outstanding.findIndex((r) => order(r) > cursor)) : 0;
   const batch = [...outstanding.slice(from), ...outstanding.slice(0, from)].slice(0, cap);

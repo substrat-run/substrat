@@ -244,10 +244,12 @@ export async function unbindOutside(host: ScopeHost, connection: Pick<Connection
  * one that declares no sweep polls nothing.
  */
 export function outsideConnectorSweeper(deps: OutsideConnectorRunDeps, connection: Connection): ConnectorSweeper {
-  return async (_host, connectionId) => {
+  return async (_host, connectionId, opts) => {
     if (connectionId !== connection.id) throw new Error(`this sweeper was built for connection ${connection.id}, not ${connectionId}`);
     const of = { tenantId: connection.tenantId };
-    const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, of)).filter((r) => r.value !== null);
+    const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, of)).filter(
+      (r) => r.value !== null && !opts.inactiveScopes?.has(r.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length)),
+    );
     if (rows.length === 0 || !(await declares(deps, connection, 'sweep'))) return { found: 0, failed: [], landed: 0 };
     const failed: { scopeId: string; error: string }[] = [];
     let found = 0;

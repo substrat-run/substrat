@@ -82,7 +82,8 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     w = await world(new StripeMock());
     await w.bind();
     await w.checkout({ reference: 'order-1' });
-    expect(await w.sweep(new Set([w.scopeId]))).toMatchObject({ checked: 0, failed: [] });
+    // Left unread, not gone: `missing` is what Stripe no longer has.
+    expect(await w.sweep(new Set([w.scopeId]))).toMatchObject({ checked: 0, missing: 0, failed: [] });
     expect(w.served).toEqual([]);
   });
 

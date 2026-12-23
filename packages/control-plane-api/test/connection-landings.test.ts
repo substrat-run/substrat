@@ -252,7 +252,7 @@ describe('declared connection landings (#2316)', () => {
       },
     },
   };
-  const pass = (sweepEveryMinutes?: Record<string, number>, recordFailure?: PlatformSweepOptions['recordFailure']) =>
+  const pass = (sweepEveryMinutes?: Record<string, number>, recordFailure?: PlatformSweepOptions['recordFailure'], extra?: Partial<PlatformSweepOptions>) =>
     runPlatformSweep(host, {
       actor: staff,
       fetch,
@@ -262,6 +262,7 @@ describe('declared connection landings (#2316)', () => {
       recordSweepRun: (e) => void runs.push(e),
       ...(recordFailure ? { recordFailure } : {}),
       connectionLandings: { read: (slug, versionId) => host.versionConnectionLandings(slug, versionId), binders },
+      ...extra,
     });
   /** The last sweep row each connection got, by id. */
   const lastRun = (id: ConnectionId) => runs.filter((r) => r.connectionId === id).at(-1);
@@ -306,10 +307,10 @@ describe('declared connection landings (#2316)', () => {
   });
 
   /** A pass whose sweep rows reach the real ledger, as the control plane writes them, with staff's failures. */
-  const recordedPass = async () => {
+  const recordedPass = async (extra?: Partial<PlatformSweepOptions>) => {
     const before = runs.length;
     const filed: Parameters<NonNullable<PlatformSweepOptions['recordFailure']>>[0][] = [];
-    await pass(undefined, (e) => void filed.push(e));
+    await pass(undefined, (e) => void filed.push(e), extra);
     const rows = runs.slice(before);
     for (const row of rows) await host.admin.recordSweepRun(row);
     return { rows, filed };
@@ -333,6 +334,20 @@ describe('declared connection landings (#2316)', () => {
     const resumed = await recordedPass();
     expect(resumed.rows).toEqual([expect.objectContaining({ connectionId: id, outcome: 'ok' })]);
     expect(requests).not.toEqual([]);
+  });
+
+  it('closes a sweep the pass died in between two archivings, so it is not reported for ever (#4141)', async () => {
+    await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
+    const id = await connect('planima');
+    await recordedPass();
+    await host.admin.archiveScope(staff, t, s);
+    await recordedPass();
+    // Restored, swept, the pass died in it (an attempt with no outcome), and archived again.
+    await host.admin.recordSweepRun({ kind: 'connector-attempt', unit: id, outcome: 'started', tenantId: null, connectionId: id });
+
+    const later = { recordSweepAttempt: async () => {}, clock: () => Date.now() + 86_400_000 };
+    expect((await recordedPass(later)).rows).toEqual([expect.objectContaining({ outcome: 'skipped', error: CONNECTOR_SWEEP_SCOPES_INACTIVE })]);
+    expect(await recordedPass(later)).toEqual({ rows: [], filed: [] });
   });
 
   it('polls the active landing scope of a connection and leaves its archived one out (#4141)', async () => {
