@@ -169,22 +169,63 @@ const nullableString = () =>
     .optional()
     .transform((v) => v ?? null);
 
-const nullableNumber = () =>
+// ---------------------------------------------------------------------------
+// Numbers. Planima documents these as JSON numbers and sends some as strings
+// (`co2_equivalent`, against its own `["number", "null"]`), so every numeric field
+// reads either spelling. Anything else is refused by name, never read as 0 or null.
+// ---------------------------------------------------------------------------
+
+/** A decimal as a string: digits with an optional point. No comma, exponent, sign `+` or padding. */
+const DECIMAL_STRING = /^-?\d+(\.\d+)?$/;
+/** The same, for a field that is whole: `"12"`, or `"12.0"` from a decimal column. */
+const INTEGER_STRING = /^-?\d+(\.0+)?$/;
+
+/** What arrived, for a refusal message: quoted, and cut so a stray text field stays short. */
+const shown = (value: unknown): string => String(JSON.stringify(value)).slice(0, 40);
+
+/** A required whole number (an id, a year, a count). */
+const integer = () =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && INTEGER_STRING.test(v) ? Number(v) : v),
+    z.number({ error: (issue) => `expected a whole number, received ${shown(issue.input)}` }).int(),
+  );
+
+/**
+ * An optional number. Absent, `null` and `""` are all "not set": an empty string states
+ * no quantity, so `null` invents none. A decimal string stays a STRING, so `plan.ts`
+ * turns it into the fact's decimal without it ever being a float.
+ */
+const nullableDecimal = () =>
   z
-    .union([z.number(), z.null()])
+    .unknown()
     .optional()
-    .transform((v) => v ?? null);
+    .transform((v, ctx): number | string | null => {
+      if (v === undefined || v === null || v === '') return null;
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (typeof v === 'string' && DECIMAL_STRING.test(v)) return v;
+      ctx.addIssue({ code: 'custom', message: `expected a number or a decimal string with a point, received ${shown(v)}` });
+      return z.NEVER;
+    });
+
+/** {@link nullableDecimal} for a field that is whole: either spelling must be whole, and lands as a number. */
+const nullableInteger = () =>
+  nullableDecimal().transform((v, ctx): number | null => {
+    if (v === null) return null;
+    if ((typeof v === 'number' || INTEGER_STRING.test(v)) && Number.isSafeInteger(Number(v))) return Number(v);
+    ctx.addIssue({ code: 'custom', message: `expected a whole number, received ${shown(v)}` });
+    return z.NEVER;
+  });
 
 /** A list's pagination block — the cursor the walk below is driven by. */
 export const planimaPagination = z.object({
-  total_count: z.number().int().nonnegative(),
-  offset: z.number().int().nonnegative(),
-  limit: z.number().int().positive(),
+  total_count: integer().pipe(z.number().nonnegative()),
+  offset: integer().pipe(z.number().nonnegative()),
+  limit: integer().pipe(z.number().positive()),
 });
 export type PlanimaPagination = z.infer<typeof planimaPagination>;
 
 export const planimaOrganization = z.object({
-  id: z.number().int(),
+  id: integer(),
   name: z.string(),
   updated_at: nullableString(),
   created_at: nullableString(),
@@ -192,17 +233,17 @@ export const planimaOrganization = z.object({
 export type PlanimaOrganization = z.infer<typeof planimaOrganization>;
 
 export const planimaFacility = z.object({
-  id: z.number().int(),
+  id: integer(),
   name: z.string(),
   address: nullableString(),
   zip_code: nullableString(),
   region: nullableString(),
   tags: z.array(z.string()).default([]),
   /** Residential area (sv. BOA) in m². */
-  residential_area: nullableNumber(),
+  residential_area: nullableDecimal(),
   /** Non-residential area (sv. LOA) in m². */
-  non_residential_area: nullableNumber(),
-  year_of_construction: nullableNumber(),
+  non_residential_area: nullableDecimal(),
+  year_of_construction: nullableInteger(),
   description: nullableString(),
   /**
    * The owning organization, nested by Planima on a facility read.
@@ -224,30 +265,30 @@ export const planimaFacility = z.object({
 export type PlanimaFacility = z.infer<typeof planimaFacility>;
 
 export const planimaBuilding = z.object({
-  id: z.number().int(),
+  id: integer(),
   name: z.string(),
   address: nullableString(),
   zip_code: nullableString(),
   region: nullableString(),
-  year_of_construction: nullableNumber(),
-  facility_id: z.number().int(),
+  year_of_construction: nullableInteger(),
+  facility_id: integer(),
   updated_at: nullableString(),
   created_at: nullableString(),
 });
 export type PlanimaBuilding = z.infer<typeof planimaBuilding>;
 
 export const planimaComponent = z.object({
-  id: z.number().int(),
+  id: integer(),
   name: z.string(),
-  amount: nullableNumber(),
-  building_id: nullableNumber(),
+  amount: nullableDecimal(),
+  building_id: nullableInteger(),
   /** The component DEFINITION's name — what kind of thing this is. */
   component: nullableString(),
   unit: nullableString(),
   category: nullableString(),
   /** `null` when the component has no specific type set. */
   type: nullableString(),
-  facility_id: z.number().int(),
+  facility_id: integer(),
   updated_at: nullableString(),
   created_at: nullableString(),
 });
@@ -256,36 +297,37 @@ export type PlanimaComponent = z.infer<typeof planimaComponent>;
 /**
  * One planned maintenance action — the row a maintenance plan is actually made of.
  *
- * Every price arrives as a JSON **number**. It does not stay one: see `plan.ts`, where
- * it becomes a decimal string before it can reach a scope.
+ * A price arrives as a JSON **number**, or as a decimal string. It leaves as neither
+ * spelling in particular: see `plan.ts`, where both become one decimal string before
+ * they can reach a scope.
  */
 export const planimaAction = z.object({
-  id: z.number().int(),
+  id: integer(),
   name: z.string(),
-  amount: nullableNumber(),
+  amount: nullableDecimal(),
   unit: nullableString(),
-  unit_price: nullableNumber(),
-  total_price: nullableNumber(),
-  total_price_incl_vat: nullableNumber(),
-  year: z.number().int(),
+  unit_price: nullableDecimal(),
+  total_price: nullableDecimal(),
+  total_price_incl_vat: nullableDecimal(),
+  year: integer(),
   status: z.string(),
   description: nullableString(),
   /** Fraction of the cost treated as investment, as a decimal fraction. */
-  investment_rate: nullableNumber(),
+  investment_rate: nullableDecimal(),
   /** VAT rate as a decimal fraction (0.25 = 25 %). */
-  vat_rate: nullableNumber(),
+  vat_rate: nullableDecimal(),
   category: nullableString(),
   location: nullableString(),
   building: nullableString(),
-  building_id: nullableNumber(),
-  component_id: nullableNumber(),
+  building_id: nullableInteger(),
+  component_id: nullableInteger(),
   is_energy_saving: z.boolean().optional().default(false),
-  co2_equivalent: nullableNumber(),
-  final_cost: nullableNumber(),
+  co2_equivalent: nullableDecimal(),
+  final_cost: nullableDecimal(),
   tags: z.array(z.string()).default([]),
-  facility: z.object({ id: z.number().int(), name: z.string() }).optional(),
+  facility: z.object({ id: integer(), name: z.string() }).optional(),
   /** Requires the Project feature; absent or null on accounts without it. */
-  project_id: nullableNumber(),
+  project_id: nullableInteger(),
   updated_at: nullableString(),
   created_at: nullableString(),
 });
