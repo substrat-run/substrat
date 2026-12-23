@@ -930,9 +930,9 @@ const PLANIMA: ConnectorRegistration = {
   provider: 'planima',
   grants: PLANIMA_CONNECTION_GRANTS,
   credentialHosts: (env) => credentialBindingsOf(planimaCredentialHosts(env.PLANIMA_API_BASE ? { apiBase: env.PLANIMA_API_BASE } : {})),
-  // 250 facilities need at least 751 reads. Twelve polls/day spend 9,012 of Planima's
-  // 10,000 daily calls; a 105-minute interval would spend more than the allowance.
-  // Two hours also leaves room for pagination and connect-time probes.
+  // A pass stops after eight minutes (`PLANIMA_PASS_MS`), some 480 reads. Twelve a day spend at most
+  // some 5,800 of Planima's 10,000 daily calls, whatever the plan's size, which leaves room for the
+  // token's other users and connect-time probes.
   sweepEveryMinutes: 120,
   inspector: (env) => ({
     ...placedProbes(env, planimaSpec(env)),
