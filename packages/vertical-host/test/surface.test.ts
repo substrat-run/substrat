@@ -1596,6 +1596,33 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect(seen).toEqual([undefined, PARENT]);
   });
 
+  it("reconcile tells the hook which child it runs for, as the child's provision did (#4137)", async () => {
+    const PARENT = '01JZ0000000000000000PARNT1';
+    // What the scope holds: fixed by the first provision, answered again to a call that names neither.
+    const held: { scopeType?: string; parentScopeId?: string } = {};
+    const hooked: Record<string, unknown>[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => {
+        held.scopeType ??= input.scopeType;
+        held.parentScopeId ??= input.parentScopeId;
+        return held;
+      },
+    });
+    const post = (path: string, body: Record<string, unknown>) =>
+      appWith(host, {
+        resolveOwner: async () => OWNER as never,
+        onProvision: async (_env, { scopeType, parentScopeId, childOf }) => void hooked.push({ scopeType, parentScopeId, childOf }),
+      }).request(
+        path,
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      );
+    const child = { scopeType: 'record', parentScopeId: PARENT, childOf: PARENT };
+    expect((await post('/internal/provision', { owner: OWNER, ...child })).status).toBe(201);
+    expect((await post('/internal/reconcile', {})).status).toBe(200);
+    expect(hooked).toEqual([child, child]);
+  });
+
   /**
    * The repair has to include the vertical's OWN half, or it repairs nothing a vertical
    * created for itself. An install that predates a new service principal has no other

@@ -15879,9 +15879,9 @@ export class CloudflareScopeHost implements ScopeHost {
      *  platform predating step 5b never unbinds anything. */
     contractBindings?: readonly ContractBindingTo[];
   }): Promise<{
-    /** #2993 part 3: the type the scope holds, when the call named one. */
+    /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137). */
     scopeType?: string;
-    /** #2995: the parent the scope holds, when the call named one. */
+    /** #2995: the parent the scope holds, whether or not the call named it (#4137). Absent: it has none. */
     parentScopeId?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: when `entityGrants` were reconciled, how many shapes' retirements this reconcile
@@ -15907,7 +15907,9 @@ export class CloudflareScopeHost implements ScopeHost {
     const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
-    const parentScopeId = input.parentScopeId === undefined
+    // #4137: a scope of another type than `home` is asked for the one it holds, so a reconcile, which
+    // names none, can say which child it ran for. Asking fixes nothing: only a named parent is written.
+    const parentScopeId = input.parentScopeId === undefined && scopeType === HOME_SCOPE_TYPE
       ? undefined
       : unwrapReply(await this.scopeStub(input.scopeId).fixScopeParentReply(input.parentScopeId, input.scopeId));
     // #2430: refused before anything is written, rather than at the top-up after the projection.
@@ -16008,7 +16010,7 @@ export class CloudflareScopeHost implements ScopeHost {
       }));
     }
     return {
-      ...(input.scopeType !== undefined ? { scopeType } : {}),
+      ...(input.scopeType !== undefined || scopeType !== HOME_SCOPE_TYPE ? { scopeType } : {}),
       ...(typeof parentScopeId === 'string' ? { parentScopeId } : {}),
       ...(carry ? { switchedOff } : {}),
       ...(shapes ? { retirementsLeftOpen: shapes.retirementsLeftOpen ?? 0 } : {}),
