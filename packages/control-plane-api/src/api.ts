@@ -2077,6 +2077,14 @@ function storeBackfillAnswer(
 interface PeopleAfterPromote {
   readonly dryRun: boolean;
   readonly settled: readonly PeopleBackfillEntry[];
+  /**
+   * A read or write that threw stopped the walk: the install it threw on, and the installs after it,
+   * which were not tried. What `settled` holds was done (or, dry, judged) before it, and stands.
+   */
+  readonly stopped?: {
+    readonly at: { readonly tenantId: TenantId; readonly scopeId: ScopeId } | null;
+    readonly notTried: readonly { readonly tenantId: TenantId; readonly scopeId: ScopeId }[];
+  };
   readonly error?: string;
 }
 
@@ -2089,14 +2097,19 @@ function peopleBindingsAnswer(people: PeopleAfterPromote, pin: string | null): {
   const written = people.settled.filter((e) => ['bound', 'marked', 'would-bind', 'would-mark'].includes(e.outcome));
   const owed = people.settled.filter((e) => e.outcome === 'undecided');
   const failed = people.settled.filter((e) => e.outcome === 'failed');
-  if (!written.length && !owed.length && !failed.length && !people.error) return {};
+  if (!written.length && !owed.length && !failed.length && !people.error && !people.stopped) return {};
+  // The install the walk threw on is a failure too, said in the answer's error, and those after it were not tried.
+  const threw = people.stopped?.at ? [{ ...people.stopped.at, reason: people.error ?? 'the walk stopped here', outcome: 'failed' }] : [];
+  const notTried = (people.stopped?.notTried ?? []).map((e) => ({ ...e, outcome: 'not-tried' }));
   const strip = <T extends { outcome: string }>(rows: readonly T[]) => narrowToCaller(rows as (T & { tenantId: string })[], pin).visible.map(({ outcome: _o, ...e }) => e);
-  const otherTenants = new Set([...written, ...owed, ...failed].filter((e) => pin !== null && e.tenantId !== pin).map((e) => e.tenantId)).size;
+  const otherTenants = new Set([...written, ...owed, ...failed, ...threw, ...notTried].filter((e) => pin !== null && e.tenantId !== pin).map((e) => e.tenantId)).size;
+  const failures = [...strip(failed), ...strip(threw)];
   return {
     peopleBindings: {
       ...(people.dryRun ? { dryRun: true, wouldBind: strip(written) } : { bound: strip(written) }),
       choiceNeeded: strip(owed),
-      ...(failed.length ? { failed: strip(failed) } : {}),
+      ...(failures.length ? { failed: failures } : {}),
+      ...(notTried.length ? { notTried: strip(notTried) } : {}),
       ...(otherTenants ? { otherTenants } : {}),
       ...(people.error ? { error: people.error } : {}),
     },
@@ -16371,10 +16384,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const peopleBindingsAfterPromote = async (c: Context<{ Variables: Vars }>, slug: string, versionId: string): Promise<PeopleAfterPromote> => {
     const actor = c.get('actor');
     const dryRun = options.peopleBindingBackfill !== 'on';
+    const settled: PeopleBackfillEntry[] = [];
+    let scopes: Scope[] = [];
+    let i = -1;
     try {
       if (!peopleOfManifestJson(await c.var.admin.versionManifest(actor, slug, versionId))?.master) return { dryRun, settled: [] };
-      const settled: PeopleBackfillEntry[] = [];
-      for (const scope of await c.var.admin.listScopes(actor, { vertical: slug, status: ['active'] })) {
+      scopes = await c.var.admin.listScopes(actor, { vertical: slug, status: ['active'] });
+      for (i = 0; i < scopes.length; i++) {
+        const scope = scopes[i]!;
         // Only the installs the promote moved: one left on another version or major is not changed by it.
         if ((await runningVersionOf(c.var.admin, actor, scope)).versionId !== versionId) continue;
         const entry = await settlePeopleBinding(c, scope, dryRun);
@@ -16384,9 +16401,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch (e) {
       // The step reaches every install of the app, whoever's, so what failed is withheld from a confined caller.
       const withheld = withheldFailure(c, { operation: 'promote.people-bindings', vertical: slug, version: versionId, message: messageOfThrow(e) }, e);
+      // What was settled before the throw was written (or, dry, judged) and stands, so it is answered.
+      // A child, a preview or a fork is no install, so it is never listed as one not tried.
+      const node = (s: Scope) => ({ tenantId: s.tenantId, scopeId: s.id });
+      const at = i >= 0 && i < scopes.length ? scopes[i]! : null;
+      const notTried = scopes.slice(i + 1).filter((s) => s.parentScopeId == null && isPrimaryScope(s)).map(node);
       return {
         dryRun,
-        settled: [],
+        settled,
+        stopped: { at: at ? node(at) : null, notTried },
         error: `${withheld.detail ?? 'the installs this release takes its people for could not all be read'} (reference ${withheld.reference})`,
       };
     }

@@ -1354,12 +1354,20 @@ function reportPeopleBindings(result: PromoteResult, log: (line: string) => void
     log('  people masters: NOTHING was bound; binding is switched off on this platform. It would bind:');
     for (const b of people.wouldBind) log(`    install ${b.scopeId} (tenant ${b.tenantId}) to ${b.master} install ${b.targetScopeId}`);
   }
-  if (people.choiceNeeded.length > 0 || people.failed?.length || people.error) {
+  if (people.choiceNeeded.length > 0) {
     console.error(
       `\n⚠ these installs now take their people from another app, and no install of it is bound for them:\n` +
-        [...people.choiceNeeded, ...(people.failed ?? [])].map((e) => `  - install ${e.scopeId} (tenant ${e.tenantId}): ${e.master}, ${e.reason}`).join('\n') +
-        (people.error ? `\n  ${people.error}` : '') +
+        people.choiceNeeded.map((e) => `  - install ${e.scopeId} (tenant ${e.tenantId}): ${e.master}, ${e.reason}`).join('\n') +
         `\n  Each tenant chooses the master on the app's Peers panel; until then its calls to it may be refused.`,
+    );
+  }
+  if (people.failed?.length || people.notTried?.length || people.error) {
+    console.error(
+      `\n⚠ the people-master step did not finish:` +
+        (people.failed ?? []).map((e) => `\n  - install ${e.scopeId} (tenant ${e.tenantId}) failed${e.master ? ` (${e.master})` : ''}: ${e.reason}`).join('') +
+        (people.notTried ?? []).map((e) => `\n  - install ${e.scopeId} (tenant ${e.tenantId}) not tried`).join('') +
+        (people.error ? `\n  ${people.error}` : '') +
+        `\n  What is listed above as bound stands. Promote again to retry the rest.`,
     );
   }
   if (people.otherTenants) log(`  + people masters ${people.dryRun ? 'read (nothing bound)' : 'settled'} for ${people.otherTenants} other installed tenant(s)`);
