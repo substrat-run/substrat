@@ -71,6 +71,10 @@ a filter recipe over Fleet.
   tenant sees their own connection, staff see the whole fleet's units on one page, so "the
   Tuesday cron never ran anywhere" reads at a glance rather than as a per-tenant tour. Rows
   are kept for 14 days.
+- **Failing syncs** — a connector sweep or a schedule with no success for 24 hours while it was
+  attempted is announced at the top of every page, and listed on Sweeps with since when, how many
+  attempts and the last reason. It goes away by itself on the next success. A paused or revoked
+  connection, a switched-off schedule and an archived app are not listed.
 - **Builder turns** — every builder studio turn across every team, newest first, read over
   `/builder-turns`. It is staff-only: a turn names a team and a project and carries what someone typed into the
   studio, so the route refuses everyone else and answers `501` where no builder is configured. Each row is the

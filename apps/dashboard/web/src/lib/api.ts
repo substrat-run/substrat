@@ -445,6 +445,8 @@ export interface ConnectionView {
   lastError: string | null;
   lastErrorAt: string | null;
   createdAt: string;
+  /** Its sweep has had no success for a day while attempted; null or absent when it has. */
+  failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null;
 }
 
 /** One provider on the per-app Integrations tab: the form, whether the app's vertical
@@ -486,6 +488,8 @@ export interface AppIntegration {
 
 export interface AppIntegrationsView {
   providers: AppIntegration[];
+  /** The read for syncs that keep failing did not happen, so an unmarked connection says nothing. */
+  syncCheckFailed?: boolean;
 }
 
 /** One provider on the account-level Integrations page: every connection under it (a
@@ -534,6 +538,8 @@ export interface ConnectLinkView {
 /** `GET /api/teams/:teamId/integrations` */
 export interface AccountIntegrationsView {
   providers: AccountIntegration[];
+  /** The read for syncs that keep failing did not happen, so an unmarked connection says nothing. */
+  syncCheckFailed?: boolean;
 }
 
 /** One provider-named fact — a probe's account detail, or a line of an activity row. */

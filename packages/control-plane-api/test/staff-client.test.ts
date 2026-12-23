@@ -136,6 +136,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   adminLog: [(c) => c.adminLog({ action: ['tenant.create', 'scope.reap'] as never, actor: 'x' }), 'GET', '/admin-log?action=tenant.create&action=scope.reap&actor=x'],
   listOpsFailures: [(c) => c.listOpsFailures({ reference: 'r1' }), 'GET', '/ops-failures?reference=r1'],
   listSweepRuns: [(c) => c.listSweepRuns({ kind: 'connection' as never, outcome: 'failed' }), 'GET', '/sweep-runs?kind=connection&outcome=failed'],
+  listFailingSyncs: [(c) => c.listFailingSyncs({ tenantId: T as never }), 'GET', `/failing-syncs?tenantId=${T}`],
   listBuilderTurns: [(c) => c.listBuilderTurns({ troubled: true, redGate: 'model-emit' }), 'GET', '/builder-turns?troubled=true&redGate=model-emit'],
   getBuilderTurn: [(c) => c.getBuilderTurn('a/b'), 'GET', '/builder-turns/a%2Fb'],
   getBuilderBuild: [(c) => c.getBuilderBuild('a/b', 'c/d'), 'GET', '/builder-builds/a%2Fb/c%2Fd'],

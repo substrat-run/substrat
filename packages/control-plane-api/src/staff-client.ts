@@ -65,6 +65,7 @@ import type {
   StaffPlatformCosts,
   CostAnomalies,
   StaleScopeFindingKind,
+  FailingSyncReport,
   StaleScopesReading,
   ReconcileProgressReading,
   ReconcileParityQuery,
@@ -775,6 +776,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>
     this.call(`/sweep-runs${query({ ...q })}`);
+  // Syncs with no success for a day while attempted, oldest first. Derived from the sweep record.
+  listFailingSyncs = (q: { tenantId?: TenantId } = {}): Promise<FailingSyncReport> =>
+    this.call(`/failing-syncs${query({ ...q })}`);
   // The builder studio's turns, every team, newest first — how a turn ended, the gates
   // its last run left red, and (one turn opened) every event it recorded.
   listBuilderTurns = (q: BuilderTurnsListQuery = {}): Promise<BuilderTurnsPage> =>
