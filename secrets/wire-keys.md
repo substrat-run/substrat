@@ -403,7 +403,8 @@ app named by its registry slug; a router setting) sends an app it names every ro
 the envelope alone: no shared router value on a route, no shared platform value on a peer invocation,
 a broker relay, a connector call or a store-proof ask. The entry of a script that verifies hands the
 app its own value in their place. Unset or `off`, the router sends what it sent before. A value it
-cannot read withholds nothing. A route or call the router cannot sign (`WIRE_SIGN` off, no key) to an
+cannot read withholds nothing, and each isolate writes one `wire-legacy-withhold-refused` warning per
+reason (the reason, never the value). A route or call the router cannot sign (`WIRE_SIGN` off, no key) to an
 app it names is refused (503, `wire-sign-refused` on a call) and nothing is sent: never a request with
 neither credential. A binding outside the dispatch namespace has no entry and keeps its legacy headers.
 The control plane's `WIRE_LEGACY_WITHHOLD` (same values, a control plane setting) does the same for every

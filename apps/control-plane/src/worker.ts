@@ -29,7 +29,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
@@ -99,7 +99,6 @@ import {
   errorCodeOf,
   type ErrorCode,
   wireLegacyWithheldFor,
-  wireRolloutOf,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
@@ -3252,12 +3251,12 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
   const fetcher = dispatch.get(ref);
   // K-58 step 7: to a script of an app `WIRE_LEGACY_WITHHOLD` names, and only one whose record holds a
   // platform value of its own, a call goes on the envelope alone, without the shared platform credential.
-  const withhold = wireRolloutOf(env.WIRE_LEGACY_WITHHOLD);
+  const withhold = legacyWithholdOf(env.WIRE_LEGACY_WITHHOLD);
   const fetch = platformSignedFetch(
     {
       sign: env.WIRE_SIGN,
       key: env.WIRE_PLATFORM_KEY,
-      ...('kind' in withhold && withhold.kind !== 'off'
+      ...(withhold
         ? {
             withhold: async () => {
               const holder = await ownValuesHolderAt(deploymentValuesFor(env), ref);

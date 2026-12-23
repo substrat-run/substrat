@@ -17,6 +17,7 @@ import {
 import { readRoutedNode } from '@substrat-run/vertical-host';
 import worker, { handleBrokerRelay, handleConnectorCall, handlePeerCall, type Env } from '../src/worker.js';
 import { handleSupervisorRelay } from '../src/supervisor-relay.js';
+import { legacyWithheldFor } from '../src/wire-version.js';
 
 /**
  * What the calls the router signs name (K-66, #3372). A peer invocation and a broker relay name the
@@ -302,6 +303,19 @@ describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): an app it names is sent neither sh
     const typo = deployment(REF);
     await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(typo, { ...V2(), WIRE_LEGACY_WITHHOLD: 'canary:fsm,crm' }));
     expect(shared(typo.sent[0]!)).toEqual([SECRET, null]);
+  });
+
+  it('a refused value withholds nothing and warns once per reason, naming the reason and never the value', () => {
+    const warned: string[] = [];
+    const warn = (line: string) => warned.push(line);
+    expect(legacyWithheldFor('everyone', 'fsm', warn)).toBe(false);
+    expect(legacyWithheldFor('everyone', 'acme/crm', warn)).toBe(false);
+    expect(legacyWithheldFor('canary:fsm,crm', 'fsm', warn)).toBe(false);
+    expect(warned.map((l) => JSON.parse(l) as unknown)).toEqual([
+      { router: 'wire-legacy-withhold-refused', reason: expect.stringContaining('`off`, `canary:<vertical>` or `fleet`') },
+      { router: 'wire-legacy-withhold-refused', reason: 'a canary names one app' },
+    ]);
+    expect(warned.join('')).not.toContain('everyone');
   });
 
   it('with signing off, a withheld app is sent nothing at all: never a request with neither credential', async () => {

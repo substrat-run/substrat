@@ -8,7 +8,7 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { ownValuesHolderAt, platformCallRefusalFor, type DeploymentValues } from '../src/relay-caller.js';
+import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, type DeploymentValues } from '../src/relay-caller.js';
 import { upCallLineOf } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -630,5 +630,19 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
     expect(reads.scope).toBe(1);
     await upCallLineOf(at('https://cp.test/internal/drain-scope'), { admitted: 'credential' }, named, values, t0 + 60_001);
     expect(reads.scope).toBe(2);
+  });
+});
+
+describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): the control plane’s reading', () => {
+  it('unset or off withholds from nothing; a refused value neither, and it warns once per reason, never naming the value', () => {
+    const warned: string[] = [];
+    const warn = (line: string) => warned.push(line);
+    expect([legacyWithholdOf(undefined, warn), legacyWithholdOf('off', warn)]).toEqual([null, null]);
+    expect(legacyWithholdOf('canary:acme/crm', warn)).toEqual({ kind: 'canary', vertical: 'acme/crm' });
+    expect(legacyWithholdOf('everyone', warn)).toBeNull();
+    expect(legacyWithholdOf('everyone', warn)).toBeNull();
+    expect(legacyWithholdOf('canary:a,b', warn)).toBeNull();
+    expect(warned.map((l) => (JSON.parse(l) as { reason: string }).reason)).toEqual([expect.stringContaining('`fleet`'), 'a canary names one app']);
+    expect(warned.join('')).not.toContain('everyone');
   });
 });

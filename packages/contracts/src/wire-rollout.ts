@@ -38,8 +38,10 @@ export function wireRolloutOf(value: unknown): WireRollout | { readonly refused:
  *
  * A request the signer cannot sign is then refused and never sent, so withholding never turns into an
  * unsigned request. A refused value withholds nothing and says why, so a typo keeps every deployment
- * on the legacy headers rather than cutting off one it did not name. Naming an app is a person's step,
- * once the wire readiness report shows every script of it verifies with values of its own.
+ * on the legacy headers rather than cutting off one it did not name; the caller warns that it did. A
+ * call site passes the app's registry slug (`acme/crm`), never a script or deployment name, since that
+ * is what the setting names. Naming an app is a person's step, once the wire readiness report shows
+ * every script of it verifies with values of its own.
  */
 export function wireLegacyWithheldFor(value: unknown, vertical: string | null | undefined): { readonly withhold: boolean; readonly refused?: string } {
   const setting = wireRolloutOf(value);
