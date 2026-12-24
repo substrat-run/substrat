@@ -59,7 +59,8 @@ export async function fetchClient(opts: {
   if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
   let res: Response;
   try {
-    res = await (opts.fetch ?? globalThis.fetch)(url, { headers, redirect: 'error' });
+    const init = { headers, redirect: 'error' } as const;
+    res = await (opts.fetch !== undefined ? opts.fetch(url, init) : globalThis.fetch(url, init));
   } catch (e) {
     throw new CannotRun(`could not read ${url}: ${e instanceof Error ? e.message : String(e)}`);
   }
