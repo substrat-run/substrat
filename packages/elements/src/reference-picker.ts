@@ -159,6 +159,12 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
   #composition: CompositionState = { composing: false, endedAt: null };
   #defaultValue = '';
   #defaultRead = false;
+  #formDisabled = false;
+
+  /** Disabled by its own attribute or by a disabled fieldset around it. */
+  get #off(): boolean {
+    return this.disabled || this.#formDisabled;
+  }
 
   constructor() {
     super();
@@ -193,8 +199,10 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
   formResetCallback(): void {
     this.#setValue(this.#defaultValue, false);
   }
+  /** A disabled `<fieldset>` disables it without writing the `disabled` attribute, so enabling the fieldset again can undo it. */
   formDisabledCallback(disabled: boolean): void {
-    this.disabled = disabled;
+    this.#formDisabled = disabled;
+    this.requestUpdate();
   }
   formStateRestoreCallback(state: string | File | FormData | null): void {
     if (typeof state === 'string') this.#setValue(state, false);
@@ -287,7 +295,7 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
   // ----- the list -----
 
   #openList(): void {
-    if (this.#open || this.disabled) return;
+    if (this.#open || this.#off) return;
     this.#open = true;
     void this.#model?.search(this.#typed ?? '');
     this.requestUpdate();
@@ -482,10 +490,10 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
     const words = this.#words;
     const lang = this.#lang;
     const state = this.#model?.state;
-    const open = this.#open && !this.disabled;
+    const open = this.#open && !this.#off;
     const listId = `${this.#id}-list`;
     const text = this.#typed ?? this.#shown;
-    const showClear = this.clearable && !this.required && !this.disabled && this.value !== '';
+    const showClear = this.clearable && !this.required && !this.#off && this.value !== '';
     const activeAt = open && state?.active ? state.rows.findIndex((r) => this.#key(r) === state.active) : -1;
     const activeId = activeAt >= 0 ? `${this.#id}-o-${activeAt}` : undefined;
     return html`
@@ -508,7 +516,7 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
               aria-busy=${this.value !== '' && this.#chosen === undefined ? 'true' : nothing}
               aria-required=${this.required ? 'true' : nothing}
               placeholder=${this.placeholder ?? words.placeholder}
-              ?disabled=${this.disabled}
+              ?disabled=${this.#off}
               .value=${text}
               @input=${this.#onInput}
               @keydown=${this.#onKeydown}

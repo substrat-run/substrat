@@ -310,7 +310,13 @@ describe('<sub-reference-picker> as a form control', () => {
     expect(p.value).toBe('beta');
     p.formDisabledCallback(true);
     await flush(p);
-    expect(p.disabled).toBe(true);
+    expect(input(p).disabled).toBe(true);
+    expect(p.hasAttribute('disabled')).toBe(false); // the fieldset's doing is not written onto the element
+    p.formDisabledCallback(false);
+    await flush(p);
+    expect(input(p).disabled).toBe(false);
+    p.disabled = true; // its own attribute still disables it
+    await flush(p);
     expect(input(p).disabled).toBe(true);
   });
 });
