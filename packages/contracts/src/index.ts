@@ -212,3 +212,5 @@ export * from './studio-builder.js';
 export * from './app-install.js';
 export * from './dependencies.js';
 export * from './provision-reconcile.js';
+// 25d A (scope-facets.md §9): the data the platform's own host serves an app version from.
+export * from './platform-host-data.js';

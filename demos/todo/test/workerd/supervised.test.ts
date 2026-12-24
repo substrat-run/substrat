@@ -687,3 +687,75 @@ describe('Todo\'s routes in their facet (25d A)', () => {
     expect((await SELF.fetch('https://routes.test/api/no-such-route', { headers: routed(at.t, at.s, 'forged') })).status).toBe(400);
   });
 });
+
+/**
+ * RFC §6.4 (scope-facets.md §9): the platform's own host, `@substrat-run/platform-host`, over the data
+ * model-emit's `platformHostDataOf` makes from the same declaration the routes entry above is rendered from,
+ * at `https://host.test`. No code of Todo's is in it but the facets' bundles: it must answer as the rendered
+ * entry does, so that the platform can build the script itself.
+ */
+describe("the platform's own host, over Todo's declaration as data (RFC §6.4)", () => {
+  const ROUTER_SECRET = 'test-router-secret';
+  const routed = (t: TenantId, s: ScopeId, secret = ROUTER_SECRET) => ({ 'x-substrat-tenant': t, 'x-substrat-scope': s, 'x-substrat-router': secret });
+  const answer = async (app: string, path: string, init?: RequestInit) => {
+    const res = await SELF.fetch(`https://${app}${path}`, init);
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      body = parsed !== null && typeof parsed === 'object' && 'requestId' in parsed ? { ...parsed, requestId: '(each request its own)' } : parsed;
+    } catch {
+      // Not JSON: compared as text.
+    }
+    return { status: res.status, type: res.headers.get('content-type'), body };
+  };
+
+  it('answers every route, the reference, the tools, a route of Todo\'s own and each refusal as the rendered entry does', async () => {
+    const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+    // Provisioned through the host's own platform surface.
+    await provisionAt('host.test', at);
+    const json = { ...routed(at.t, at.s), 'content-type': 'application/json' };
+    const asked: [string, RequestInit][] = [
+      ['/api/lists', { headers: routed(at.t, at.s) }],
+      ['/api/lists', { method: 'POST', headers: json, body: JSON.stringify({ name: 'Groceries' }) }],
+      [`/api/lists/${ulid()}`, { method: 'PATCH', headers: json, body: JSON.stringify({ name: 'Errands' }) }],
+      [`/api/items/${ulid()}`, { headers: routed(at.t, at.s) }],
+      ['/api/openapi.json', { headers: routed(at.t, at.s) }],
+      ['/api/asyncapi.json', { headers: routed(at.t, at.s) }],
+      ['/api/reads', { method: 'POST', headers: json, body: JSON.stringify({ v: 1, reads: [{ id: 'a', operation: 'todo/my-lists' }] }) }],
+      ['/api/mcp', { method: 'POST', headers: json, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }],
+      ['/api/me', { headers: routed(at.t, at.s) }],
+      // Todo's own route, which only the routes facet serves: through the host's own door handle.
+      [`/api/lists/${ulid()}/export.md`, { headers: routed(at.t, at.s) }],
+      // No route matched, unrouted, a forged assertion, and a platform verb nobody implements.
+      ['/api/no-such-route', { headers: routed(at.t, at.s) }],
+      ['/api/no-such-route', {}],
+      ['/api/no-such-route', { headers: routed(at.t, at.s, 'forged') }],
+      ['/internal/no-such-verb', { method: 'POST', headers: { 'x-substrat-platform': e.PLATFORM_SECRET } }],
+    ];
+    for (const [path, init] of asked) {
+      expect(await answer('host.test', path, init), `${init.method ?? 'GET'} ${path}`).toEqual(await answer('routes.test', path, init));
+    }
+    const lists = await answer('host.test', '/api/lists', { headers: routed(at.t, at.s) });
+    expect((lists.body as { detail?: string }).detail).toBe(SIGN_IN_UNAVAILABLE_DETAIL);
+  });
+
+  it("seats Todo's world from the data, building its records in the routes facet through the host's own handles", async () => {
+    const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+    await provisionAt('host.test', at);
+    const platform = (path: string, body: object) =>
+      SELF.fetch(`https://host.test${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
+        body: JSON.stringify(body),
+      });
+    expect((await platform('/internal/mark-copy', { scopeId: at.s, lineage: { kind: 'preview', forkedFrom: null } })).status).toBe(200);
+    const seeded = await platform('/internal/seed-world', { tenantId: at.t, scopeId: at.s, build: true });
+    expect(seeded.status).toBe(200);
+    const home = PERSONAS.filter((p) => !p.elsewhere);
+    const ada = home.find((p) => p.role === 'admin')!;
+    const scope = await host.getScope(await personaPrincipal(at.s, ada.sub), at.t, at.s, { verifiedEmail: ada.email });
+    const members = await scope.invoke<Page<{ id: string; display_name: string }>>('todo/list-members', {});
+    expect(members.entries.map((m) => m.display_name).sort()).toEqual(home.map((p) => p.name).sort());
+  });
+});
