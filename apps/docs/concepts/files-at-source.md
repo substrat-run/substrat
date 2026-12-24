@@ -108,7 +108,7 @@ the person.
 - **Honour the response headers a link sets.** A link binds the type and the disposition the platform
   chose, so a file cannot run as a page on the customer's domain. Before any browser link is issued, the
   platform checks this once against the server: when a folder is bound, when the connection is tested
-  (shown as **Files open in a browser**), and again after the address changes or after seven days. A
+  (shown as **Files open in a browser**), and again after the address, the bucket or the link style changes, or after seven days. Each bucket's server is checked apart. A
   server that ignores the headers gets no browser link. The server path does not need this check.
 - **CORS only for script reads.** Opening or showing a file through a link needs no CORS rule. A page
   script that reads the bytes with `fetch` needs the customer's server to allow the app's origin.
