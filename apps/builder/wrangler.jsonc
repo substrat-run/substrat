@@ -38,6 +38,7 @@
 		"bindings": [
 			{ "name": "BUILDER_AGENT", "class_name": "BuilderAgent" },
 			{ "name": "Sandbox", "class_name": "Sandbox" },
+			{ "name": "BuildSandbox", "class_name": "BuildSandbox" },
 			// The studio's own kernel scope (#646): one CP-less ScopeDO bundling
 			// only the metering engine — token usage per turn lands here.
 			{ "name": "SCOPE", "class_name": "ScopeDO" }
@@ -46,7 +47,9 @@
 	"migrations": [
 		{ "tag": "v1", "new_sqlite_classes": ["BuilderAgent"] },
 		{ "tag": "v2", "new_sqlite_classes": ["Sandbox"] },
-		{ "tag": "v3", "new_sqlite_classes": ["ScopeDO"] }
+		{ "tag": "v3", "new_sqlite_classes": ["ScopeDO"] },
+		// #2954: source builds' own container class. Append-only: v1–v3 are shipped.
+		{ "tag": "v4", "new_sqlite_classes": ["BuildSandbox"] }
 	],
 
 	// The execution container (#626): the monorepo baked warm — see
@@ -69,6 +72,18 @@
 			"image": "../../builder.Dockerfile",
 			"instance_type": "standard-3",
 			"max_instances": 50,
+			"rollout_active_grace_period": 3600
+		},
+		// #2954: source builds, apart from the studio's sessions above. The same image, so `.toolchain-id`
+		// means the same in both, and the same size until #2946's durations say otherwise. At most
+		// BUILD_CONTAINER_MAX (src/build-capacity.ts, held equal by test/build-capacity.test.ts) builds run in the whole
+		// builder; a build past it waits and says so on its record. The grace period is the studio's: a
+		// build in flight at a release keeps its container through it (#3259).
+		{
+			"class_name": "BuildSandbox",
+			"image": "../../builder.Dockerfile",
+			"instance_type": "standard-3",
+			"max_instances": 10,
 			"rollout_active_grace_period": 3600
 		}
 	],
@@ -106,9 +121,13 @@
 			"durable_objects": { "bindings": [
 				{ "name": "BUILDER_AGENT", "class_name": "BuilderAgent" },
 				{ "name": "Sandbox", "class_name": "Sandbox" },
+				{ "name": "BuildSandbox", "class_name": "BuildSandbox" },
 				{ "name": "SCOPE", "class_name": "ScopeDO" }
 			] },
-			"containers": [{ "class_name": "Sandbox", "image": "../../builder.Dockerfile", "instance_type": "standard-3", "max_instances": 50, "rollout_active_grace_period": 3600 }],
+			"containers": [
+				{ "class_name": "Sandbox", "image": "../../builder.Dockerfile", "instance_type": "standard-3", "max_instances": 50, "rollout_active_grace_period": 3600 },
+				{ "class_name": "BuildSandbox", "image": "../../builder.Dockerfile", "instance_type": "standard-3", "max_instances": 10, "rollout_active_grace_period": 3600 }
+			],
 			"artifacts": [{ "binding": "ARTIFACTS", "namespace": "substrat-projects-test" }],
 			"d1_databases": [{ "binding": "AUTH_DB", "database_name": "substrat-control-plane-auth-test", "database_id": "${CF_D1_AUTH_DB_ID_TEST}" }]
 		}

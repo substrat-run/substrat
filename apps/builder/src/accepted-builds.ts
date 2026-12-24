@@ -36,6 +36,11 @@
  *   window closes, when it ends saying it waited out the pause. Accepting the build does not make the
  *   window longer, for the reason the window above gives. A standing that cannot be read starts the
  *   build, as the plane's gate lets a change through on a usage read that failed.
+ * - At most `TENANT_BUILD_LIMIT` builds of the team run at once (#2954, build-capacity.ts). The rest stay
+ *   stored, as a held build does: no start is spent, the alarm asks again, and the build's record says
+ *   once that it waits for a slot. A start refused because every build container is taken
+ *   (`NoBuildCapacity`) is the same wait, `CAPACITY_RETRY_MS` long. A hand-over is no container, and
+ *   is not counted.
  * - A build that built keeps its release (kept-release.ts) and moves to its second stage: the
  *   release is handed to the control plane, which publishes it as the deploy route does and meters
  *   its minutes. A hand-over the control plane did not answer is tried again by the next alarm
@@ -59,6 +64,7 @@ import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
 import { BUILD_WAIT_MS } from './build-queue.js';
 import { STANDING_TTL_MS } from './billing-standing.js';
+import { CAPACITY_QUEUE_REASON, CAPACITY_RETRY_MS, NoBuildCapacity, TENANT_BUILD_LIMIT, tenantQueueReason } from './build-capacity.js';
 
 /** Storage key of one accepted build. Listed by prefix: entries never hold a snapshot, which is kept apart. */
 export const ACCEPTED_PREFIX = 'accepted-build:';
@@ -150,6 +156,11 @@ export interface AcceptedBuild {
 	 * sentence saying why, for the record of a build that waits out its window. Cleared when it starts.
 	 */
 	held?: string;
+	/**
+	 * Set while the build waits for a container (#2954): the sentence its record says, so it is said
+	 * once. Cleared when it starts.
+	 */
+	queued?: string;
 }
 
 /** A build as it is sent to be accepted. */
@@ -219,6 +230,13 @@ export interface AcceptedBuildsOptions {
 	 * start it. Asked before each start of a build, never before a hand-over. A throw starts the build.
 	 */
 	paused?(build: AcceptedBuild): Promise<string | null>;
+	/**
+	 * Says on the build's record why it waits for a container (#2954), called when the reason changes.
+	 * A throw is logged: a record that could not be written never keeps a build from starting.
+	 */
+	queued?(build: AcceptedBuild, reason: string): Promise<void>;
+	/** Builds that may run at once. Defaults to `TENANT_BUILD_LIMIT`. */
+	tenantLimit?: number;
 	attempts?: number;
 	deliveries?: number;
 	heartbeatMs?: number;
@@ -230,6 +248,8 @@ export interface AcceptedBuildsOptions {
 export class AcceptedBuilds {
 	/** The builds this isolate is running. A reset empties it, which is how the alarm tells. */
 	readonly #running = new Set<string>();
+	/** Of those, the ones building: a hand-over holds no container. */
+	readonly #building = new Set<string>();
 	/** The waited-for builds not yet in the build queue, by vertical, in the order they arrived. A reset ends them. */
 	readonly #waiting = new Map<string, Array<{ at: number }>>();
 	/** The accept of each id under way, which the next one of the same id waits for. */
@@ -240,6 +260,7 @@ export class AcceptedBuilds {
 	readonly #holdRecheckMs: number;
 	readonly #expiryMs: number;
 	readonly #now: () => number;
+	readonly #tenantLimit: number;
 
 	constructor(private readonly storage: AcceptedStorage, private readonly opts: AcceptedBuildsOptions) {
 		this.#attempts = opts.attempts ?? ACCEPTED_ATTEMPTS;
@@ -248,6 +269,7 @@ export class AcceptedBuilds {
 		this.#holdRecheckMs = opts.holdRecheckMs ?? ACCEPTED_HOLD_RECHECK_MS;
 		this.#expiryMs = opts.expiryMs ?? ACCEPTED_EXPIRY_MS;
 		this.#now = opts.now ?? Date.now;
+		this.#tenantLimit = opts.tenantLimit ?? TENANT_BUILD_LIMIT;
 	}
 
 	/**
@@ -416,6 +438,13 @@ export class AcceptedBuilds {
 				left++;
 				continue;
 			}
+			if (this.#building.size >= this.#tenantLimit) {
+				// Held as a pause is, and cheaper to know: no call to the control plane, no start spent.
+				inFront.set(slug, undefined);
+				await this.#queue(build, tenantQueueReason(this.#building.size, this.#tenantLimit));
+				left++;
+				continue;
+			}
 			const paused = heldInFront ?? await this.#paused(build);
 			inFront.set(slug, paused ?? undefined);
 			if (paused) {
@@ -427,7 +456,7 @@ export class AcceptedBuilds {
 				holding++;
 				continue;
 			}
-			const { held: _held, retryAt: _retryAt, ...waiting } = build;
+			const { held: _held, retryAt: _retryAt, queued: _queued, ...waiting } = build;
 			const started = { ...waiting, attempts: build.attempts + 1 };
 			// Stored before the run starts, so a reset during it is counted.
 			await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, started);
@@ -436,6 +465,18 @@ export class AcceptedBuilds {
 		}
 		const back = [...(left > 0 ? [this.#heartbeatMs] : []), ...(holding > 0 ? [this.#holdRecheckMs] : [])];
 		if (back.length) await this.storage.setAlarm(this.#now() + Math.min(...back));
+	}
+
+	/** Keeps and says why a build waits for a container, once per reason. */
+	async #queue(build: AcceptedBuild, reason: string): Promise<void> {
+		if (build.queued === reason) return;
+		console.warn('source.build.accepted.queued', { buildId: build.buildId, reason });
+		await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, { ...build, queued: reason });
+		try {
+			await this.opts.queued?.(build, reason);
+		} catch (error) {
+			console.error('source.build.accepted.queued_unrecorded', { buildId: build.buildId }, error);
+		}
 	}
 
 	/** The pause the build's team is under, or null: a standing that cannot be read starts the build. */
@@ -450,6 +491,7 @@ export class AcceptedBuilds {
 
 	#start(build: AcceptedBuild): void {
 		this.#running.add(build.buildId);
+		if (build.stage !== 'deliver') this.#building.add(build.buildId);
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		void (async () => {
 			let current = build;
@@ -464,6 +506,8 @@ export class AcceptedBuilds {
 					if (outcome === 'requeue') return void (await this.storage.put(key, { ...current, attempts: current.attempts - 1 }));
 					// Built, and its release kept: from here a retry hands it over again, never builds again.
 					current = { ...current, stage: 'deliver', deliveries: 1 };
+					// Its container is gone with the build: a hand-over holds none (#2954).
+					this.#building.delete(build.buildId);
 					await this.storage.put(key, current);
 					if (current.submitted) await this.opts.source?.drop(current.buildId);
 				}
@@ -471,6 +515,18 @@ export class AcceptedBuilds {
 				if (delivered === 'finished') await this.#over(current);
 				else await this.storage.put(key, { ...current, lastDelivery: delivered.retry });
 			} catch (error) {
+				if (error instanceof NoBuildCapacity && !answered && current.stage !== 'deliver') {
+					// Every build container is taken: a wait, not a lost start. The start is given back.
+					console.warn('source.build.accepted.no_capacity', { buildId: build.buildId });
+					try {
+						const waiting = { ...current, attempts: current.attempts - 1, retryAt: this.#now() + CAPACITY_RETRY_MS };
+						await this.storage.put(key, waiting);
+						await this.#queue(waiting, CAPACITY_QUEUE_REASON);
+					} catch (unstored) {
+						console.error('source.build.accepted.wait_unstored', { buildId: build.buildId }, unstored);
+					}
+					return;
+				}
 				// The run records its own failures, so a throw that gets out is the platform's, not the
 				// build's. The build stays stored, and a later alarm starts it again: as an attempt
 				// while it builds, after a wait, and as a hand-over once its release is kept.
@@ -487,6 +543,7 @@ export class AcceptedBuilds {
 				}
 			} finally {
 				this.#running.delete(build.buildId);
+				this.#building.delete(build.buildId);
 			}
 		})();
 	}
@@ -554,6 +611,13 @@ export function abandonedRecord(kept: BuildRecord | undefined, build: AcceptedBu
 			detail: build.attempts > 0
 				? `the build stopped before it finished, and was not started again because more than ${limit} had passed since the push; push again (build ${build.buildId})`
 				: `the build could not start within ${limit} of the push, because something else was being done on the same app; push again (build ${build.buildId})`,
+		};
+	}
+	if (build.queued) {
+		return {
+			...(kept ?? { buildId: build.buildId, slug: build.slug, steps: [] }),
+			outcome: 'failed',
+			detail: `the build was not started in the ${expiryMs / 60_000} minutes after it was accepted, because it was ${build.queued.replace(/, and this one starts when .*$/, '')}; push again (build ${build.buildId})`,
 		};
 	}
 	return {

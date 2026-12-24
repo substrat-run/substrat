@@ -46,6 +46,7 @@ import {
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_COMMAND_TIMEOUT_MS, BUILD_LIFETIME_MS, BUILD_POLL_MS, BUILD_WAIT_MS, BuildLifetimeExpired, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, CommandTimedOut, type Occupant } from './build-queue.js';
 import { paymentPause } from './billing-standing.js';
+import { isNoCapacity, NoBuildCapacity } from './build-capacity.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
@@ -116,6 +117,8 @@ const CHECK_RUN_SEND_TIMEOUT_MS = 20_000;
 
 interface Env extends ProviderSecrets, StudioAccessEnv {
 	Sandbox: DurableObjectNamespace<Sandbox>;
+	/** Source builds' containers, a class of their own with its own cap (#2954, build-capacity.ts). */
+	BuildSandbox: DurableObjectNamespace<Sandbox>;
 	ARTIFACTS: Artifacts;
 	CONTROL_PLANE_SVC: Fetcher;
 	CP_SERVICE_TOKEN?: string;
@@ -246,6 +249,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				return 'built';
 			} catch (error) {
 				if (error instanceof BuildWaitExpired) return 'requeue';
+				// Every container for builds is taken: the build waits for one rather than being lost (#2954).
+				if (isNoCapacity(error)) throw new NoBuildCapacity(error);
 				throw error;
 			}
 		},
@@ -260,6 +265,13 @@ export class BuilderAgent extends DurableObject<Env> {
 			headers.set('x-service-token', this.env.CP_SERVICE_TOKEN ?? '');
 			return this.env.CONTROL_PLANE_SVC.fetch(`https://control-plane/api${path}`, { ...init, headers });
 		}, build.tenant),
+		// A build waiting for a container says so on its record, once for each time it waits (#2954).
+		queued: async (build, reason) => {
+			const key = `${RECORD_PREFIX}${build.buildId}`;
+			const record = await this.ctx.storage.get<BuildRecord>(key);
+			if (!record || record.outcome !== 'building' || record.steps.at(-1)?.step === reason) return;
+			await this.ctx.storage.put(key, { ...record, steps: [...record.steps, { step: reason, startedAt: new Date().toISOString(), commands: [] }] });
+		},
 		abandon: async (build, reason) => {
 			try {
 				await this.#abandonAccepted(build, reason);
@@ -656,7 +668,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		let submittedDirectory = request.snapshot?.directory ?? accepted?.submitted?.directory;
 		// The build's whole life fits inside the container's rollout grace period (#3259).
 		const deadline = Date.now() + BUILD_LIFETIME_MS;
-		const raw = getSandbox(this.env.Sandbox, `build:${buildId}`, { labels: containerLabels(this.#tenant, slug) });
+		const raw = getSandbox(this.env.BuildSandbox, `build:${buildId}`, { labels: containerLabels(this.#tenant, slug) });
 		// An accepted build keeps the steps its earlier starts reached (accepted-builds.ts).
 		const prior = accepted ? await this.ctx.storage.get<BuildRecord>(`${RECORD_PREFIX}${buildId}`) : undefined;
 		const log = new BuildLog(buildId, slug, (record) => this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record), undefined, prior);
@@ -672,6 +684,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				// with half a build in it: this start begins in a new one, under the same name.
 				await log.begin(`start again after the build stopped (attempt ${accepted.attempt} of ${ACCEPTED_ATTEMPTS})`);
 				await raw.destroy().catch(() => undefined);
+				// A build begun before builds had a class of their own ran as `Sandbox`, under this name.
+				await getSandbox(this.env.Sandbox, `build:${buildId}`).destroy().catch(() => undefined);
 			}
 			if (request.snapshot) {
 				await log.begin('stage submitted source');
@@ -1548,11 +1562,15 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (url.pathname === '/internal/sandbox-objects' && req.method === 'GET') {
 			const reg = await this.#registry();
 			const builds = (await this.ctx.storage.get<string[]>(RECORD_INDEX)) ?? [];
-			const objectOf = (name: string) => this.env.Sandbox.idFromName(name).toString();
+			const objectOf = (name: string, namespace = this.env.Sandbox) => namespace.idFromName(name).toString();
 			return json(200, {
 				objects: [
 					...reg.projects.map((p) => ({ objectId: objectOf(`source-project:${p.id}`), app: p.slug })),
-					...builds.map((b) => ({ objectId: objectOf(`build:${b}`), app: null })),
+					// A build ran as `Sandbox` before it had a class of its own (#2954): both objects are named.
+					...builds.flatMap((b) => [
+						{ objectId: objectOf(`build:${b}`, this.env.BuildSandbox), app: null },
+						{ objectId: objectOf(`build:${b}`), app: null },
+					]),
 				],
 			});
 		}
