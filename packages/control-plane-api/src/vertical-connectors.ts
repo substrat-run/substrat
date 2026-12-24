@@ -927,6 +927,17 @@ export function verticalConnectorInspector(
 }
 
 /**
+ * #4854: the connection a routed event names, as the first-party keyed connectors' requests name
+ * theirs: a `connectionId` string at the top of its payload. Absent, or not a string, names none, and
+ * the event goes through the one connection its scope has bound, as before.
+ */
+function namedConnection(payload: unknown): string | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const named = (payload as { connectionId?: unknown }).connectionId;
+  return typeof named === 'string' ? named : undefined;
+}
+
+/**
  * The `connector:<namespace>.<name>` handler: one routed event, dispatched into the drained scope's
  * own deployment with that scope's binding (or none) and state. Expressed as
  * `connectorDispatchHandler` expresses its outcomes: a refusal settles `failed`, anything retryable
@@ -944,33 +955,64 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
           `which is not the drained scope (${ctx.tenantId}, ${ctx.scopeId})`,
       };
     }
-    // #2732: the connection is chosen by the EVENT'S scope: its own when that connection is bound
-    // on the scope, else the tenant's, so an own connection not (or no longer) bound never shadows
-    // the tenant's. Another scope's own is never in the list.
+    // #2732, #4854: the connection is chosen by the EVENT'S scope, among its own connections BOUND
+    // there, so an own connection not (or no longer) bound never shadows anything: after an account
+    // change the old one stays live and unbound beside the new. Another scope's own is never listed.
+    const boundOn = async (c: Connection) =>
+      (await deps.host.admin.getConnectorState(c.id, verticalConnectorBindingKey(ctx.scopeId), { tenantId: c.tenantId })) != null;
     const own = (await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: ctx.scopeId }))
       .filter((c) => c.ownerScopeId === ctx.scopeId);
-    const boundOwn = own.length === 1
-      && (await deps.host.admin.getConnectorState(own[0]!.id, verticalConnectorBindingKey(ctx.scopeId), { tenantId: own[0]!.tenantId })) != null;
+    const boundOwn: Connection[] = [];
+    for (const c of own) if (await boundOn(c)) boundOwn.push(c);
     // #3530 step 6: a scope that is not an install (the drain admits only an environment given
     // connections of its own) never falls back to the tenant's connection, which is production's.
-    // With no own connection bound, the event is settled refused, never sent through another.
-    if (!boundOwn && ctx.connections !== undefined && ctx.connections !== 'all') {
+    const ownOnly = ctx.connections !== undefined && ctx.connections !== 'all';
+    let row: Connection;
+    const named = namedConnection(payload.event.payload);
+    if (named !== undefined) {
+      // #4854: the event names its connection. Only one bound to its scope is admitted, its own or
+      // (for an install) the tenant's; an unknown, revoked, unbound or another scope's connection is
+      // refused in the same words, so the answer tells nothing about a connection the scope cannot use.
+      let chosen = boundOwn.find((c) => c.id === named);
+      if (!chosen && !ownOnly) {
+        const tenants = (await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null }))
+          .find((c) => c.id === named && c.ownerScopeId === null);
+        if (tenants && (await boundOn(tenants))) chosen = tenants;
+      }
+      if (!chosen) {
+        return {
+          status: 'failed',
+          error: `event ${payload.event.id} names connection ${named}, which is not a '${provider}' connection bound to scope ${ctx.scopeId}`,
+        };
+      }
+      row = chosen;
+    } else if (boundOwn.length === 1) {
+      row = boundOwn[0]!;
+    } else if (boundOwn.length > 1) {
       return {
         status: 'failed',
-        error: `no connection of this environment's own is bound to scope ${ctx.scopeId} for '${provider}', and an environment never uses the tenant's`,
+        error:
+          `scope ${ctx.scopeId} has ${boundOwn.length} '${provider}' connections of its own bound, and event ${payload.event.id} names none of them: ` +
+          `its payload's connectionId names the one it is for`,
       };
+    } else {
+      // With no own connection bound, an environment's event is settled refused, never sent through another.
+      if (ownOnly) {
+        return {
+          status: 'failed',
+          error: `no connection of this environment's own is bound to scope ${ctx.scopeId} for '${provider}', and an environment never uses the tenant's`,
+        };
+      }
+      const rows = await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null });
+      if (rows.length !== 1) {
+        throw new Error(
+          rows.length === 0
+            ? `no live '${provider}' connection for tenant ${ctx.tenantId} / app '${ctx.vertical}'`
+            : `tenant ${ctx.tenantId} holds ${rows.length} live '${provider}' connections for app '${ctx.vertical}'; a routed event names none of them`,
+        );
+      }
+      row = rows[0]!;
     }
-    const rows = boundOwn
-      ? own
-      : await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null });
-    if (rows.length !== 1) {
-      throw new Error(
-        rows.length === 0
-          ? `no live '${provider}' connection for tenant ${ctx.tenantId} / app '${ctx.vertical}'`
-          : `tenant ${ctx.tenantId} holds ${rows.length} live '${provider}' connections for app '${ctx.vertical}'; a routed event names none of them`,
-      );
-    }
-    const row = rows[0]!;
     const resolved = await deps.resolve({ tenantId: ctx.tenantId, vertical: ctx.vertical, scopeId: ctx.scopeId, provider, connectionOwner: row.ownerScopeId });
     if ('refused' in resolved) throw new Error(resolved.refused);
     const through = await callThrough(deps, resolved, await openFor(deps, row));
