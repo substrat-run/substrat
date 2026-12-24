@@ -71,6 +71,81 @@ describe('the egress gate entry (#3476)', () => {
     }
   });
 
+  // §8, the gate's row: a gate given a tenant policy port. It is asked for the tenant the loader's props name,
+  // only once the platform's rules and the declared hosts admit the call, and it narrows and never
+  // widens. Every way the policy cannot be known refuses, with nothing sent and the body unread.
+  describe('with a tenant policy port', () => {
+    interface PolicyRun extends Run {
+      asked: unknown[];
+    }
+    const runPolicy = async (
+      policy: unknown,
+      url: string,
+      props: Record<string, unknown> | null = { ...caller, hosts: ['api.example.com', 'files.example.com'] },
+      headers: Record<string, string> = {},
+    ): Promise<PolicyRun> => {
+      const res = await SELF.fetch('https://fixture.internal/run', {
+        method: 'POST',
+        body: JSON.stringify({ props, policy, call: { url, method: 'POST', body: 'secret-body', headers: { [CREDENTIAL_REF_HEADER]: REF, ...headers } } }),
+      });
+      return (await res.json()) as PolicyRun;
+    };
+    // `bodyUnmoved: false` for a call carrying a claim: removing it moves the body to a copy of the
+    // request, unread, so `bodyUsed` is true there whatever the gate decides; nothing sent still holds.
+    const refused = (r: PolicyRun, code: string, bodyUnmoved = true) => {
+      expect(r.facet.status).toBe(403);
+      expect(r.facet.type).toBe('application/problem+json');
+      expect(JSON.parse(r.facet.body)).toMatchObject({ status: 403, code });
+      expect(r.forwarded).toEqual([]);
+      if (bodyUnmoved) expect(r.bodyUsed).toEqual([false]);
+      expect(r.lines.map((l) => l.verdict)).toEqual([code]);
+      expect(JSON.stringify(r.lines)).not.toMatch(/secret-body|acme-crm\.token|directory unreachable/);
+      expect(r.facet.body).not.toMatch(/directory unreachable/);
+    };
+
+    it('asks for the props’ tenant and app, and admits what the policy lets through, its reference unresolved', async () => {
+      for (const policy of [undefined, null, {}, { allow: ['api.example.com'] }, { deny: ['files.example.com'] }]) {
+        const r = await runPolicy(policy === undefined ? '__unset__' : policy, 'https://api.example.com/v1');
+        expect(r.forwarded).toEqual([{ method: 'POST', url: 'https://api.example.com/v1', credentialRef: REF, body: 'secret-body' }]);
+        expect(r.lines).toEqual([line('allowed', 'api.example.com', 'POST')]);
+        expect(r.asked).toEqual([{ tenant: 't1', app: 'acme' }]);
+      }
+    });
+
+    it('refuses a host the tenant denies, or one outside its allow list', async () => {
+      for (const policy of [{ deny: ['api.example.com'] }, { deny: ['*.example.com'] }, { allow: ['files.example.com'] }, { allow: [] }]) {
+        refused(await runPolicy(policy, 'https://API.example.com./v1'), 'tenant-denied');
+      }
+    });
+
+    it('never widens: a tenant allowing an undeclared or platform-denied host is refused, and not asked', async () => {
+      const cases = [
+        { url: 'https://evil.example.net/', code: 'undeclared' },
+        { url: 'http://metadata.internal/', code: 'platform-denied' },
+        { url: 'http://10.0.0.1/', code: 'platform-denied' },
+      ];
+      for (const c of cases) {
+        const r = await runPolicy({ allow: ['evil.example.net', 'metadata.internal', '10.0.0.1'] }, c.url);
+        refused(r, c.code);
+        expect(r.asked).toEqual([]);
+      }
+    });
+
+    it('refuses when the policy cannot be known: the port throws, or answers a shape it does not hold to', async () => {
+      const malformed = ['throws', 'api.example.com', [], { deny: 'api.example.com' }, { allow: [1] }, { allowed: ['files.example.com'] }, { allow: null }];
+      for (const policy of malformed) refused(await runPolicy(policy, 'https://api.example.com/v1'), 'tenant-policy-unavailable');
+    });
+
+    it('refuses a call whose tenant the props do not name, a claimed one included, without asking', async () => {
+      const { tenant: _, ...staticProps } = { ...caller, hosts: ['api.example.com'] };
+      for (const headers of [{}, { 'x-substrat-egress-tenant': 't1' }] as Record<string, string>[]) {
+        const r = await runPolicy({}, 'https://api.example.com/v1', staticProps, headers);
+        refused(r, 'tenant-unproven', Object.keys(headers).length === 0);
+        expect(r.asked).toEqual([]);
+      }
+    });
+  });
+
   // #3476 M3: the module the platform packages (control-plane-api's PLATFORM_EGRESS_GATE_SOURCE), not
   // the source: the bytes a later upload would carry admit and refuse as the source does. Defined with
   // no deny list, they are fed the platform's from the domains the gate's env names (§8 row 39).

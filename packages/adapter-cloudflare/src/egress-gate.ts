@@ -24,8 +24,8 @@
  * `SUBSTRAT_PLATFORM_DOMAINS` (comma-separated, the variable the pass box reads for a public read).
  * A gate whose deployment names none refuses every call (`no-deny-list`) rather than let an app reach
  * the platform as a stranger. Every address literal is refused besides (`judgeEgress`). A `platformDeny`
- * passed in replaces the list, for a host that judges with its own. There is no tenant policy, and no
- * rate limit unless a limiter is passed. Where an admitted call goes (`forward`) is the caller's: in
+ * passed in replaces the list, for a host that judges with its own. No tenant policy is judged unless
+ * a `tenantPolicy` port is passed, which no deployment does, and no rate limit unless a limiter is. Where an admitted call goes (`forward`) is the caller's: in
  * the fence's worker, the fence's own judgement of a gated call (`fenceGatedCall`).
  *
  * Each verdict is one `egress-gate` log line: the verdict, the caller, the host and the method, and
@@ -33,7 +33,7 @@
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
 // The zod-free subpath, so the platform can bundle this file on its own (#3476 M3).
-import { judgeEgress, type EgressGateVerdict, type EgressRateLimiter } from '@substrat-run/contracts/egress-gate';
+import { judgeEgress, type EgressGateVerdict, type EgressRateLimiter, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { PLATFORM_EGRESS_DENY, platformEgressDeny } from '@substrat-run/contracts/egress-deny';
 
 /** Where a deployment names the platform's own base domains, comma-separated: what the gate denies besides the fixed list. */
@@ -69,7 +69,7 @@ export interface EgressGateProps {
 /** One verdict, as the gate logs it. Deliberately no header, body, path or credential. */
 export interface EgressGateLine {
   substrat: 'egress-gate';
-  verdict: EgressGateVerdict['verdict'] | 'no-caller' | 'no-deny-list';
+  verdict: EgressGateVerdict['verdict'] | 'no-caller' | 'no-deny-list' | 'tenant-unproven' | 'tenant-policy-unavailable';
   tenant: string | null;
   /** The tenant is the call's claim (`EGRESS_CLAIMED_TENANT_HEADER`), never the props'. */
   tenantClaimed?: true;
@@ -90,6 +90,16 @@ export interface EgressGateOptions {
   forward(request: Request): Promise<Response>;
   /** A rate limit per (tenant, app, host); none without one. */
   limiter?: EgressRateLimiter;
+  /**
+   * The calling tenant's policy for this app (§8, the gate's row): `undefined` or `null` when the
+   * tenant set none. Absent: no tenant policy is judged, as in every deployment today, where nothing
+   * passes it. Given, the gate asks it only for a tenant the props name, and only once the platform's
+   * rules and the declared hosts have admitted the call; a call whose props name no tenant (a gate
+   * bound with static props, where the tenant is at most a claim) is refused as `tenant-unproven`, and
+   * a port that throws or answers anything but a policy of host lists as `tenant-policy-unavailable`.
+   * Either way nothing is sent: a policy the gate cannot know is never judged as no policy.
+   */
+  tenantPolicy?(key: { tenant: string; app: string }): EgressTenantPolicy | null | undefined | Promise<EgressTenantPolicy | null | undefined>;
   /** Where the verdict line goes; `console.log` as JSON by default. */
   log?(line: EgressGateLine): void;
 }
@@ -123,6 +133,33 @@ function denyListOf(options: EgressGateOptions, env: unknown): readonly string[]
   return deny.length > PLATFORM_EGRESS_DENY.length ? deny : null;
 }
 
+const isHostList = (v: unknown): v is readonly string[] => Array.isArray(v) && v.every((h) => typeof h === 'string');
+
+/**
+ * The tenant's policy as the port answers it: `undefined` when it set none, or `false` when it cannot
+ * be known — the port threw, or answered anything but an object holding only `deny` and `allow` host
+ * lists. A key the gate does not know is refused rather than ignored: a misspelt `allow` would
+ * otherwise pass as no narrowing at all. The port's error is never logged or answered.
+ */
+async function tenantPolicyOf(
+  port: NonNullable<EgressGateOptions['tenantPolicy']>,
+  key: { tenant: string; app: string },
+): Promise<EgressTenantPolicy | undefined | false> {
+  let answer: unknown;
+  try {
+    answer = await port(key);
+  } catch {
+    return false;
+  }
+  if (answer === undefined || answer === null) return undefined;
+  if (typeof answer !== 'object' || Array.isArray(answer)) return false;
+  const policy = answer as Record<string, unknown>;
+  for (const [k, v] of Object.entries(policy)) {
+    if ((k !== 'deny' && k !== 'allow') || !isHostList(v)) return false;
+  }
+  return { ...(policy.deny ? { deny: policy.deny as readonly string[] } : {}), ...(policy.allow ? { allow: policy.allow as readonly string[] } : {}) };
+}
+
 /**
  * Judge one call from a facet, and hand it on or refuse it. `env` is the gate's own, read only for
  * the platform's domains when `options` passes no deny list.
@@ -146,11 +183,27 @@ export async function gateEgress(request: Request, props: unknown, options: Egre
     log({ ...line, verdict: 'no-deny-list' });
     return refusal('no-deny-list', "the gate's deployment names none of the platform's domains, so its deny list is incomplete and nothing is sent");
   }
-  const verdict = judgeEgress(
-    { hostname: host, method },
-    { platformDeny, appHosts: props.hosts },
-    options.limiter ? { limiter: options.limiter, key: { tenant: who.tenant ?? '', app: props.app } } : undefined,
-  );
+  const target = { hostname: host, method };
+  const limit = options.limiter ? { limiter: options.limiter, key: { tenant: who.tenant ?? '', app: props.app } } : undefined;
+  let verdict: EgressGateVerdict;
+  if (options.tenantPolicy === undefined) {
+    verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts }, limit);
+  } else {
+    // The platform's rules and the declared hosts first, so a call they refuse asks no one.
+    verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts });
+    if (verdict.allowed) {
+      if (props.tenant === undefined) {
+        log({ ...line, verdict: 'tenant-unproven' });
+        return refusal('tenant-unproven', "the gate's caller names no tenant its loader set, so the tenant's policy cannot be judged and nothing is sent");
+      }
+      const tenant = await tenantPolicyOf(options.tenantPolicy, { tenant: props.tenant, app: props.app });
+      if (tenant === false) {
+        log({ ...line, verdict: 'tenant-policy-unavailable' });
+        return refusal('tenant-policy-unavailable', "the tenant's policy for this app could not be read, so nothing is sent");
+      }
+      verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts, tenant }, limit);
+    }
+  }
   log({ ...line, verdict: verdict.verdict });
   if (!verdict.allowed) return refusal(verdict.verdict, verdict.detail);
   return options.forward(request);
