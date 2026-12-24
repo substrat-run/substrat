@@ -86,11 +86,18 @@ describe('the switch', () => {
     expect((await on('/api/auth/get-session', '198.51.100.7')).status).toBe(200);
     expect(binding.keys).toEqual(['iss|198.51.100.7|/get-session']);
 
-    // The address Cloudflare gives every Worker (folded to its /64 by Better Auth) is nobody's own,
-    // so it is not one shared bucket that any caller could fill for everyone.
+    // Passwords sent from a Worker are counted: the Worker range (folded to its /64 by Better
+    // Auth) is one bucket on a credential path, and an address a same-zone Worker chose itself
+    // (it arrives with `CF-Worker`) joins it. A person's browser keeps its own count.
     const fromWorkers = [];
-    for (let i = 0; i < 4; i++) fromWorkers.push((await on('/api/auth/sign-in/email', SHARED_WORKER_ADDRESS, wrongPassword)).status);
-    expect(fromWorkers).toEqual([401, 401, 401, 401]);
+    for (let i = 0; i < 3; i++) fromWorkers.push((await on('/api/auth/sign-in/email', SHARED_WORKER_ADDRESS, wrongPassword)).status);
+    const relayed = { ...wrongPassword, headers: { ...wrongPassword.headers, 'cf-worker': 'apps.example' } };
+    fromWorkers.push((await on('/api/auth/sign-in/email', '203.0.113.50', relayed)).status);
+    expect(fromWorkers).toEqual([401, 401, 401, 429]);
+    expect((await on('/api/auth/sign-in/email', '198.51.100.9', wrongPassword)).status).toBe(401);
+    // Plain traffic from the Worker range stays uncounted: hosted apps' servers share it.
+    expect((await on('/api/auth/get-session', SHARED_WORKER_ADDRESS)).status).toBe(200);
+    expect(binding.keys).toEqual(['iss|198.51.100.7|/get-session']);
   });
 });
 
@@ -124,14 +131,17 @@ describe('routing', () => {
     expect(exact.keys).toEqual(['1.2.3.4|/oauth2/authorize', '1.2.3.4|/jwks']);
   });
 
-  it('counts nothing for a request with no caller address, and none for the Worker range', async () => {
+  it('counts no plain traffic with no caller address or from the Worker range, and a credential path from it as one bucket', async () => {
     const exact = counting();
     const binding = fakeBinding(false);
     const store = routedStore({ exact, bindings: { AUTH_RATE_LIMIT_TRAFFIC: binding }, issuer: 'iss' });
-    for (const key of ['no-trusted-ip|/jwks', 'no-trusted-ip|/oauth2/register', '2a06:98c0:3600:0000:0000:0000:0000:0000|/sign-in/email']) {
+    for (const key of ['no-trusted-ip|/jwks', 'no-trusted-ip|/oauth2/register', '2a06:98c0:3600:0000:0000:0000:0000:0000|/oauth2/authorize']) {
       expect((await store.consume(key, rule)).allowed).toBe(true);
     }
     expect([exact.keys, binding.keys]).toEqual([[], []]);
+    // On a credential path the Worker range is counted, as one bucket.
+    await store.consume('2a06:98c0:3600:0000:0000:0000:0000:0000|/sign-in/email', rule);
+    expect(exact.keys).toEqual(['2a06:98c0:3600:0000:0000:0000:0000:0000|/sign-in/email']);
   });
 
   it('counts exactly when the binding fails, rather than failing the request', async () => {

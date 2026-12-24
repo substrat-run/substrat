@@ -144,12 +144,16 @@ export function memoryStore(now: () => number = Date.now): ExactStore {
 export function routedStore(opts: { exact: LimitStore; bindings?: RateLimitBindings; issuer: string }): LimitStore {
   return {
     async consume(key, rule) {
-      // No caller to count: a request the object builds itself (the outer request was counted,
-      // or carries its address on), or one from the address Cloudflare gives every Worker. One
-      // bucket for either would let any caller lock everyone out, so they are left uncounted,
-      // as every request is today.
-      if (!callerAddress(key.slice(0, key.indexOf('|')))) return { allowed: true, retryAfter: null };
+      // A credential's limit is counted whoever sends it. From the Worker range (and with no
+      // address) Better Auth's key is already one bucket per path, which is right here: people
+      // sign in from their own browsers, and a Worker sending passwords or codes is the caller
+      // these limits exist for, so it shares that bucket rather than going uncounted.
       if (protectsCredential(key)) return opts.exact.consume(key, rule);
+      // Anything else with no caller to count: a request the object builds itself (the outer
+      // request was counted, or carries its address on), or one from the Worker range, where
+      // hosted apps' servers really do share one address. One bucket would let any caller lock
+      // everyone out, so they are left uncounted, as every request is today.
+      if (!callerAddress(key.slice(0, key.indexOf('|')))) return { allowed: true, retryAfter: null };
       const binding = bindingFor(opts.bindings, rule);
       if (!binding) return opts.exact.consume(key, rule);
       try {
@@ -366,14 +370,37 @@ const tooMany = (retryAfter: number): Response =>
     headers: { 'content-type': 'application/json', 'retry-after': String(retryAfter), 'x-retry-after': String(retryAfter) },
   }) as unknown as Response;
 
-/** `handler` with the three client-authenticating paths counted as described above. */
+/**
+ * Cloudflare adds `CF-Worker` to every subrequest a Worker sends with `fetch()`. On a same-zone
+ * subrequest `CF-Connecting-IP` is the `x-real-ip` that Worker may set itself (Cloudflare's HTTP
+ * headers reference), so whether or not a hosted app can share a zone with its issuer, an address
+ * arriving with `CF-Worker` is the Worker's choice and is read as the Worker range. A caller that
+ * forges the header only puts itself in the Worker range's bucket.
+ */
+export function asWorkerIfRelayed(request: Request, clientIpHeader: string): Request {
+  if (!request.headers.has('cf-worker') || request.headers.get(clientIpHeader) === SHARED_WORKER_ADDRESS) return request;
+  const headers = new Headers(request.headers);
+  headers.set(clientIpHeader, SHARED_WORKER_ADDRESS);
+  // The cast is the undici-vs-DOM Request collision of the node tsconfig, not a shape difference.
+  return new Request(request, { headers }) as unknown as Request;
+}
+
+/**
+ * `handler` with every request's address read as above, and the three client-authenticating paths
+ * counted as described there. The check comes before the handler and the count after it, so
+ * requests in flight together can pass a limit by as many as are in flight: a load limit, not a
+ * strict one. A refused client credential from the Worker range counts nowhere (its address is
+ * nobody's, and only an accepted credential counts under the client's id): the issuer generates
+ * client secrets with high entropy, so guessing one is load, not a practical attack.
+ */
 export function limitClientAuth(
   handler: (request: Request) => Promise<Response>,
   limits: AuthRateLimits,
   basePath: string,
 ): (request: Request) => Promise<Response> {
   const rule = CLIENT_AUTH_RULE;
-  return async (request) => {
+  return async (arriving) => {
+    const request = asWorkerIfRelayed(arriving, limits.clientIpHeader);
     const path = new URL(request.url).pathname;
     const which = CLIENT_AUTH_PATHS.find((p) => path === `${basePath}${p}`);
     if (!which || request.method !== 'POST') return handler(request);
