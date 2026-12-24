@@ -282,8 +282,11 @@ for my users to log in" has a stock answer; it stops being special the moment yo
   permission surface: a version that adds or drops one shows it in the promote's permission
   diff and cannot be promoted without acknowledging it, as with a new permission key. The
   promote, or a rollback to an earlier version, then settles the client of every install it
-  moved in the same step, so a scope a version no longer declares is taken away at once. The
-  client holds the declared scopes that `MACHINE_SCOPES`
+  moved in the same step, so a scope a version no longer declares is taken away at once. An
+  install moved to another version on its own, outside a promote, is settled on the next Apps
+  list, with no acknowledgement of its own, as for any permission. A version pushed with an
+  older CLI, which stored no copy of its scopes in the permission surface, changes no client
+  until it is pushed again. The client holds the declared scopes that `MACHINE_SCOPES`
   allows, and nothing else: the scopes are read from the version the app runs, and the
   dashboard cannot name any. A declared scope outside the ceiling is not granted, and the
   dashboard's log names it. The client id and secret are delivered to the app as the
