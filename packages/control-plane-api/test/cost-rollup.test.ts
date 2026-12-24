@@ -170,9 +170,12 @@ describe('the cost rollup reader', () => {
     expect(none.calls.some((c) => c.startsWith('scripts@'))).toBe(false);
   });
 
-  it('reads a day older than Cloudflare keeps container usage without it, rather than having the day refused (#3316)', async () => {
+  it('reads a day older than Cloudflare keeps container usage and R2 for without them, rather than having the day refused (#3316)', async () => {
     const cf = cloudflare();
     const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW })('2026-10-01');
+    // Nor R2, which answers for 31 days.
+    expect(day.r2).toBeUndefined();
+    expect(cf.calls.filter((c) => c.startsWith('r2'))).toEqual([]);
     expect(day.containers).toBeUndefined();
     expect(day.workers).toHaveLength(2);
     expect(cf.calls.some((c) => c.startsWith('containersUsageAdaptiveGroups'))).toBe(false);
@@ -235,6 +238,11 @@ describe('the cost rollup reader', () => {
         { bucket: 'blob-a', actionType: 'GetObject', requests: 9 },
       ],
     });
+    // The sweep's re-read of a day read without R2 asks R2 alone.
+    const cf = cloudflare();
+    const alone = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW }).r2('2026-11-20');
+    expect(alone).toEqual(day.r2);
+    expect(cf.calls.every((c) => c.startsWith('r2'))).toBe(true);
     const refused = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cloudflare({ refuseR2: 'not authorized' }).fetch, now: NOW })('2026-11-20');
     expect(refused.r2).toBeUndefined();
     expect(refused.workers).toHaveLength(2);

@@ -273,6 +273,8 @@ export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
 export const WFP_CATALOG_COUNT_PREFIX = 'catalog-count:';
 /** An R2 row's `script`: its bucket, which is not a Worker script. */
 const R2_SCRIPT_PREFIX = 'r2:';
+/** The pseudo script a day's `r2_read` marker is kept under. */
+const R2_READ_SCRIPT = 'r2-read';
 /** An R2 row's `objectClass`. */
 const R2_OBJECT_CLASS = 'R2Bucket';
 /** The name `blobStoreBucketName` gives a tenant's file bucket when it fits: `blob-…-<tenant id, lowercased>`. */
@@ -536,6 +538,14 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
       previewTag: null,
     };
   };
+  // The marker that the day's R2 was read, so a day with no R2 is told from one whose R2 is unknown.
+  if (usage.r2) {
+    add(
+      { script: R2_READ_SCRIPT, scopeId: null, objectClass: null, objectId: null, attribution: 'platform', tenantId: null, vertical: null, kind: 'live', versionId: null, previewTag: null },
+      'r2_read',
+      1,
+    );
+  }
   for (const b of usage.r2?.storage ?? []) add(bucketRow(b.bucket), 'r2_storage_bytes', b.payloadBytes + b.metadataBytes);
   for (const o of usage.r2?.operations ?? []) {
     if (R2_FREE_ACTIONS.has(o.actionType)) continue;
@@ -793,6 +803,50 @@ export function recordCostContainerRows(sql: RedactionSql, input: CostContainers
   const usage = cloudflareUsageDay.parse({ day, workers: [], doInvocations: [], doObjects: [], namespaces: [], containers: input.containers });
   const empty: CostDirectory = { objects: new Map(), slugByScript: new Map(), versionByScript: new Map(), versionById: new Map(), ownerBySlug: new Map(), liveScripts: new Set(), copyTenantByScript: new Map() };
   const rows = attributeCostDay(usage, empty).map((r) => costDay.parse(r));
+  insertCostRows(sql, day, rows);
+  sql('UPDATE _substrat_cost_day_reads SET row_count = COALESCE(row_count, 0) + ? WHERE day = ?', [rows.length, day]);
+  return { recorded: rows.length };
+}
+
+/** One day's R2 for `recordCostR2Rows`: what `CloudflareUsageDay.r2` carries. */
+export interface CostR2Input {
+  day: string;
+  r2: NonNullable<CloudflareUsageDay['r2']>;
+}
+
+/** What `recordCostR2Rows` did: the rows it added (the marker among them), or why it added none. */
+export type CostR2Result = { recorded: number } | { refused: 'not-read' | 'already-recorded' };
+
+/**
+ * The read days in `[since, until]` that hold no R2 reading (#3316): read before R2 was, or whose R2
+ * read failed while the rest of the day was read. Oldest first. The sweep reads R2 alone for them.
+ */
+export function costR2DueRows(sql: RedactionSql, window: { since: string; until: string }): string[] {
+  const rows = sql(
+    `SELECT r.day FROM _substrat_cost_day_reads r
+      WHERE r.read_at IS NOT NULL AND r.day >= ? AND r.day <= ?
+        AND NOT EXISTS (SELECT 1 FROM _substrat_cost_days d WHERE d.day = r.day AND d.dimension = 'r2_read')
+      ORDER BY r.day`,
+    [assertUtcDay('since', window.since), assertUtcDay('until', window.until)],
+  ) as { day: string }[];
+  return rows.map((r) => r.day);
+}
+
+/**
+ * Add a day's R2 rows and its `r2_read` marker to a day the rollup read without them (#3316),
+ * attributed through the directory as `recordCostDayRows` attributes a whole day. Only R2's rows are
+ * added: re-reading the whole day would lose what Cloudflare no longer answers for (observability
+ * volume, the dispatch list). Refused for a day not read yet, or one that holds its R2 already, so a
+ * day's R2 is never counted twice.
+ */
+export function recordCostR2Rows(sql: RedactionSql, input: CostR2Input): CostR2Result {
+  const day = assertUtcDay('day', input.day);
+  const read = sql('SELECT read_at FROM _substrat_cost_day_reads WHERE day = ?', [day]) as { read_at: string | null }[];
+  if (read[0]?.read_at == null) return { refused: 'not-read' };
+  const held = sql(`SELECT 1 FROM _substrat_cost_days WHERE day = ? AND dimension = 'r2_read' LIMIT 1`, [day]);
+  if (held.length > 0) return { refused: 'already-recorded' };
+  const usage = cloudflareUsageDay.parse({ day, workers: [], doInvocations: [], doObjects: [], namespaces: [], r2: input.r2 });
+  const rows = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
   insertCostRows(sql, day, rows);
   sql('UPDATE _substrat_cost_day_reads SET row_count = COALESCE(row_count, 0) + ? WHERE day = ?', [rows.length, day]);
   return { recorded: rows.length };

@@ -124,6 +124,8 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   r2_storage_bytes: null,
   r2_class_a_ops: null,
   r2_class_b_ops: null,
+  // The day's R2 was read (#3316): a marker, never a quantity.
+  r2_read: null,
 };
 
 /** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
@@ -532,6 +534,16 @@ export const staffPlatformCosts = z.object({
       costUsd: usd,
       byDimension: z.array(z.object({ dimension: costDimension, costUsd: usd })),
       tenants: z.array(z.object({ tenantId: tenantId.nullable(), costUsd: usd })),
+    })
+    .optional(),
+  /**
+   * R2 per read day of the window (#3316): whether the day's R2 was read (its `r2_read` marker), and
+   * its list cost when it was; null when it was not, so a day whose R2 is unknown never reads as $0.
+   * `unbilled` and `series.unbilled` count R2 on the read days only. Absent from a plane from before R2.
+   */
+  r2: z
+    .object({
+      days: z.array(z.object({ day: utcDay, read: z.boolean(), costUsd: usd.nullable() })),
     })
     .optional(),
   /**

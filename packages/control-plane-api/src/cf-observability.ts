@@ -19,6 +19,10 @@ import {
   ROUTER_REQUEST_POINT,
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
+  R2_ANALYTICS_DAYS,
+  R2_CLASS_A_ACTIONS,
+  R2_CLASS_B_ACTIONS,
+  R2_FREE_ACTIONS,
   splitEntityTypes,
   utcDay,
   type CloudflareUsageDay,
@@ -3215,10 +3219,14 @@ export async function listAllDispatchScripts(opts: Parameters<typeof listDispatc
  * holds, so a ScopeDO is told from a ConfigDO, IdentityDO or SweeperDO. It is read once per reader,
  * and the sweep builds one reader per pass, so a pass that reads several days lists it once.
  *
- * And R2 (#3316): `r2StorageAdaptiveGroups` per bucket, the day's peak payload and metadata bytes,
- * and `r2OperationsAdaptiveGroups` per (bucket, action), the requests. Operations are one page:
- * paging on the bucket alone would skip the rest of a bucket's actions at a page's edge, so a full
- * page is refused. An R2 read that fails leaves the day without R2 and never fails the day.
+ * And R2 (#3316), for a day inside `R2_ANALYTICS_DAYS`: `r2StorageAdaptiveGroups` per bucket, the
+ * day's peak payload and metadata bytes, and `r2OperationsAdaptiveGroups` per (bucket, action), the
+ * requests. Operations are one page: paging on the bucket alone would skip the rest of a bucket's
+ * actions at a page's edge, so a full page (`COST_USAGE_PAGE` bucket-and-action pairs, about 2,000
+ * active buckets at five actions each) is refused. An R2 read that fails leaves the day without R2,
+ * and so without its `r2_read` marker, and never fails the day: the sweep reads R2 alone for it again
+ * (`readR2`, the reader's `r2`) while it is inside the window, and until then the day's R2 reads as
+ * not read, never as none.
  *
  * The token needs Account Analytics Read (the GraphQL datasets, R2's included, so R2 needs no new
  * permission) and Workers Scripts Read (the namespace list). Every number is the account's, so the reader belongs only to the environment
@@ -3247,7 +3255,7 @@ export function createCloudflareUsageDayReader(opts: {
    * day without them and never fails the day.
    */
   dispatchNamespace?: string;
-}): (day: string) => Promise<CloudflareUsageDay> {
+}): ((day: string) => Promise<CloudflareUsageDay>) & { r2: (day: string) => Promise<NonNullable<CloudflareUsageDay['r2']>> } {
   const now = opts.now ?? Date.now;
   const volumeOf = opts.observabilityVolume
     ? createObservabilityVolumeReader({ accountId: opts.accountId, apiToken: opts.apiToken, ...(opts.fetch ? { fetch: opts.fetch } : {}) })
@@ -3349,6 +3357,13 @@ export function createCloudflareUsageDayReader(opts: {
       { account: opts.accountId, day },
     );
     if (operations.length >= COST_USAGE_PAGE) throw new Error(`r2OperationsAdaptiveGroups for ${day} fills a page of ${COST_USAGE_PAGE}`);
+    // Counted as class A, the dearer, until the lists name it: said once per day, so they can be kept current.
+    const unlisted = new Set(
+      operations
+        .map((r) => String(at(r, 'dimensions', 'actionType') ?? ''))
+        .filter((a) => !R2_CLASS_A_ACTIONS.has(a) && !R2_CLASS_B_ACTIONS.has(a) && !R2_FREE_ACTIONS.has(a)),
+    );
+    if (unlisted.size > 0) console.warn(JSON.stringify({ substrat: 'cost-rollup.r2-unlisted-action', day, actions: [...unlisted] }));
     return {
       storage: storage.map((r) => ({
         bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
@@ -3363,7 +3378,7 @@ export function createCloudflareUsageDayReader(opts: {
     };
   };
 
-  return async (day) => {
+  const readDay = async (day: string): Promise<CloudflareUsageDay> => {
     if (!utcDay.safeParse(day).success) {
       throw new Error(`cost rollup: refusing a day that is not a UTC day: ${JSON.stringify(day)}`);
     }
@@ -3418,10 +3433,15 @@ export function createCloudflareUsageDayReader(opts: {
       throw err;
     });
     const dispatchScripts = scriptsNow === null ? null : scriptsNow.length;
-    const r2 = await readR2(day).catch((err: unknown) => {
-      console.warn('cost-rollup: R2 was not read:', err instanceof Error ? err.message : String(err));
-      return null;
-    });
+    // Only a day R2's analytics still answer for; an older one is read without R2, and says so.
+    const oldestR2Day = new Date(now() - R2_ANALYTICS_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const r2 =
+      day >= oldestR2Day
+        ? await readR2(day).catch((err: unknown) => {
+            console.warn(JSON.stringify({ substrat: 'cost-rollup.r2-not-read', day, error: err instanceof Error ? err.message : String(err) }));
+            return null;
+          })
+        : null;
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
@@ -3466,6 +3486,12 @@ export function createCloudflareUsageDayReader(opts: {
       ...(r2 !== null ? { r2 } : {}),
     });
   };
+  return Object.assign(readDay, {
+    r2: (day: string) => {
+      if (!utcDay.safeParse(day).success) return Promise.reject(new Error(`cost rollup: refusing a day that is not a UTC day: ${JSON.stringify(day)}`));
+      return readR2(day);
+    },
+  });
 }
 
 /**

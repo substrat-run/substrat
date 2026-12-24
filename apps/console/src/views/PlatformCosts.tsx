@@ -4,7 +4,7 @@ import { Badge, Card, Segmented, Stat, Table } from '../components';
 import type { TableColumn } from '../components';
 import type { Api } from '../lib/api';
 import { ApiError } from '../lib/api';
-import { DIMENSION_LABEL, notBilledOf, tenantDaysOf } from '../lib/cost-series';
+import { DIMENSION_LABEL, notBilledOf, r2CoverageOf, tenantDaysOf } from '../lib/cost-series';
 
 /**
  * Platform cost (#3316), staff only: what each tenant's usage costs the platform at Cloudflare's
@@ -74,6 +74,8 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
   }, [api, period]);
   useEffect(load, [load]);
 
+  // #3316: R2 over the days its R2 was read; the others are unknown, never $0.
+  const r2 = reading ? r2CoverageOf(reading) : null;
   const nameOf = (id: string) => tenants.get(id as TenantId)?.name ?? id;
   // Cost Cloudflare charges the account that no tenant is billed on, per tenant (the scripts a tenant's
   // versions and previews leave in the dispatch namespace, and its own R2 file buckets): list price, no
@@ -198,6 +200,17 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
                 label="Scripts and R2"
                 value={usd(reading.unbilled.costUsd)}
                 meta={`${reading.unbilled.byDimension.map((d) => `${DIMENSION_LABEL[d.dimension] ?? d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price before the free tier, charged to no tenant`}
+              />
+            )}
+            {r2 && (
+              <Stat
+                label="R2"
+                value={r2.costUsd === null ? 'not read' : usd(r2.costUsd)}
+                meta={
+                  r2.notRead.length === 0
+                    ? `read on all ${r2.totalDays} days; in the figure beside it`
+                    : `read on ${r2.readDays} of ${r2.totalDays} days, the figure for those only; not read: ${r2.notRead.length > 3 ? `${r2.notRead.slice(0, 3).join(', ')} and ${r2.notRead.length - 3} more` : r2.notRead.join(', ')}`
+                }
               />
             )}
           </div>

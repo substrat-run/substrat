@@ -89,6 +89,21 @@ export const DIMENSION_LABEL: Record<string, string> = {
 /** An unbilled line with no tenant: the platform's own when it is R2 on the platform's buckets, else no one could be named. */
 const R2_DIMENSIONS: ReadonlySet<string> = new Set(['r2_storage_bytes', 'r2_class_a_ops', 'r2_class_b_ops']);
 
+/**
+ * R2 over the window (#3316): its cost summed over the days its R2 was read (null when none was), and
+ * the read days whose R2 was not read, which are unknown rather than $0. Null for a plane from before R2.
+ */
+export function r2CoverageOf(reading: StaffPlatformCosts): { costUsd: string | null; readDays: number; totalDays: number; notRead: string[] } | null {
+  if (!reading.r2) return null;
+  const read = reading.r2.days.filter((d) => d.read);
+  return {
+    costUsd: read.length === 0 ? null : read.reduce((n, d) => addDecimal(n, d.costUsd ?? '0'), '0'),
+    readDays: read.length,
+    totalDays: reading.r2.days.length,
+    notRead: reading.r2.days.filter((d) => !d.read).map((d) => d.day),
+  };
+}
+
 /** Whether the plane's answer carries the per-day cuts the class and app breakdowns need. */
 export const hasSeries = (r: StaffPlatformCosts): boolean => r.series !== undefined;
 

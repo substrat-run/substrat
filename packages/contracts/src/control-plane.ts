@@ -2768,6 +2768,9 @@ export const costDimension = z.enum([
   'r2_storage_bytes',
   'r2_class_a_ops',
   'r2_class_b_ops',
+  // One platform row (quantity 1, script `r2-read`) on each day whose R2 was read: a day without it
+  // has no R2 reading, which is never the same as a day with no R2 usage. Never priced.
+  'r2_read',
 ]);
 export type CostDimension = z.infer<typeof costDimension>;
 
@@ -3015,6 +3018,11 @@ export const R2_CLASS_B_ACTIONS: ReadonlySet<string> = new Set([
   'HeadBucket', 'HeadObject', 'GetObject', 'UsageSummary', 'GetBucketEncryption', 'GetBucketLocation', 'GetBucketCors',
   'GetBucketLifecycleConfiguration',
 ]);
+/**
+ * How many days back R2's analytics answer, and so the window inside which the cost rollup reads a
+ * day's R2, and reads it again for a read day that holds none (#3316).
+ */
+export const R2_ANALYTICS_DAYS = 31;
 export const R2_FREE_ACTIONS: ReadonlySet<string> = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 /**
