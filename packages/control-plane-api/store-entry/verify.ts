@@ -31,7 +31,8 @@ export { storeFenceWipeBody, storeObjectFence } from './fence.js';
  */
 export interface StoreCallRefusal {
   readonly ok: false;
-  readonly status: 401 | 410 | 413 | 503;
+  /** D-70 adds 409, an object served by the other entry, and 500, a supervised script whose driver bytes or loader are wrong. */
+  readonly status: 401 | 409 | 410 | 413 | 500 | 503;
   readonly message: string;
   readonly contentType?: string;
 }

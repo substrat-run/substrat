@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { storeDriverReleaseDigest } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, issueScopeStoreEnvelope, type ScopeStoreActor } from '@substrat-run/contracts/scope-store-envelope';
-import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
+import { withPythonStoreEntry, withSupervisedStoreEntry } from '@substrat-run/control-plane-api';
 
 /**
  * The fence (D-71) on the Python entry, running: the entry and the counter driver as the upload builds
@@ -288,5 +289,84 @@ describe.each([
     expectFenced(await ask(written, 'substrat.stage-page', 'platform'));
     expectFenced(await ask(neverWritten, 'increment'));
     expect(result(await ask(live, 'increment'))).toBe(2);
+  });
+});
+
+/**
+ * D-70, part 1 (#4596): the Python counter as the switch uploads it, behind the supervised entry. The
+ * supervisor is JavaScript; the driver's modules go up as data and are loaded, with the Python runtime's
+ * flag, into an isolate of their own with no network and an empty env. The runtime's own SDK only.
+ */
+describe('a Python driver behind the supervised entry (D-70)', () => {
+  let mf: Miniflare;
+  let caller: Awaited<ReturnType<typeof generateScopeStoreKeyPair>>;
+
+  beforeAll(async () => {
+    caller = await generateScopeStoreKeyPair();
+    const platform = await generateScopeStoreKeyPair();
+    const driverRoot = join(PACKAGE, 'src');
+    const release = {
+      language: 'py' as const,
+      entry: 'driver_counter/store.py',
+      modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
+        name: relative(driverRoot, path).replaceAll('\\', '/'),
+        content: new Uint8Array(readFileSync(path)),
+      })),
+    };
+    const built = withSupervisedStoreEntry(release, {
+      className: 'CounterStore',
+      script: SCRIPT,
+      callerPublicKeys: [caller.publicKey],
+      platformPublicKeys: [platform.publicKey],
+    });
+    const bindings = built.bindings as readonly { type: string; name: string; text?: string }[];
+    mf = new Miniflare({
+      workers: [
+        {
+          name: 'store',
+          compatibilityDate: built.compatibilityDate,
+          compatibilityFlags: [...built.compatibilityFlags],
+          modules: built.modules.map((module) => ({
+            type: module.contentType === 'application/javascript+module' ? ('ESModule' as const) : ('Data' as const),
+            path: module.name,
+            contents: module.content,
+          })),
+          bindings: {
+            ...Object.fromEntries(bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text!])),
+            SUBSTRAT_STORE_RELEASE: await storeDriverReleaseDigest(release),
+          },
+          workerLoaders: { SUBSTRAT_STORE_LOADER: {} },
+          durableObjects: { SUBSTRAT_STORE: { className: 'SubstratStoreObject', useSQLite: true } },
+        },
+      ],
+    });
+    await mf.ready;
+  }, TIMEOUT_MS);
+
+  afterAll(async () => {
+    await mf?.dispose();
+  }, TIMEOUT_MS);
+
+  async function ask(name: string, operation: string) {
+    const body = JSON.stringify({ operation, objectName: name });
+    const issued = await issueScopeStoreEnvelope({ privateKey: caller.privateKey, aud: 'caller', script: SCRIPT, name, op: operation, body, actor: 'app' });
+    const response = await mf.dispatchFetch('http://store/invoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature },
+      body,
+    });
+    return { status: response.status, text: await response.text() };
+  }
+
+  it('answers from its facet, and a driver that arms an alarm is refused, since a facet cannot hold one', { timeout: TIMEOUT_MS }, async () => {
+    const name = `tenant/docs/supervised-${Date.now()}/GRAPH`;
+    const counted = async () => {
+      const { status, text } = await ask(name, 'increment');
+      return { status, body: JSON.parse(text) as unknown };
+    };
+    expect(await counted()).toEqual({ status: 200, body: { result: 1 } });
+    expect(await counted()).toEqual({ status: 200, body: { result: 2 } });
+    // Not built in this part (#4596): a driver's alarm needs a wake the supervisor holds.
+    expect((await ask(name, 'set-alarm')).status).toBe(500);
   });
 });

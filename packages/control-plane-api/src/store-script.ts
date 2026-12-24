@@ -15,8 +15,8 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { StoreDriverApprovalRecord } from '@substrat-run/kernel';
 import { scopeStoreUploadPlan } from './deploy.js';
-import { STORE_OBJECT_CLASS, STORE_RESERVED_BINDING_PREFIX } from './store-entry.generated.js';
-import { withPythonStoreEntry, type PythonStoreDriverRelease, type PythonStoreScript } from './store-entry.js';
+import { STORE_ISOLATION_BINDING, STORE_ISOLATION_LOADED, STORE_OBJECT_CLASS, STORE_RESERVED_BINDING_PREFIX } from './store-entry.generated.js';
+import { withPythonStoreEntry, withSupervisedStoreEntry, type PythonStoreDriverRelease, type PythonStoreScript } from './store-entry.js';
 
 /**
  * The binding that records which release a store script runs: the release bundle's
@@ -34,7 +34,7 @@ export const STORE_BUILD_VAR = `${STORE_RESERVED_BINDING_PREFIX}_BUILD`;
 export async function readStoreScriptSettings(
   opts: Pick<ScopeStoreEnsurerOptions, 'accountId' | 'namespace' | 'apiToken'>,
   scriptName: string,
-): Promise<{ exists: boolean; release?: string; build?: string }> {
+): Promise<{ exists: boolean; release?: string; build?: string; isolation?: string }> {
   const url = `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +
     `/workers/dispatch/namespaces/${opts.namespace}/scripts/${encodeURIComponent(scriptName)}`;
   const res = await fetch(`${url}/settings`, { headers: { authorization: `Bearer ${opts.apiToken}` } });
@@ -42,7 +42,8 @@ export async function readStoreScriptSettings(
   if (!res.ok) throw new ControlPlaneError(502, `store script settings failed (${res.status})`);
   const body = (await res.json()) as { result?: { bindings?: { name?: string; text?: string }[] } };
   const text = (name: string) => body.result?.bindings?.find((b) => b.name === name)?.text;
-  return { exists: true, release: text(STORE_RELEASE_VAR), build: text(STORE_BUILD_VAR) };
+  const isolation = text(STORE_ISOLATION_BINDING);
+  return { exists: true, release: text(STORE_RELEASE_VAR), build: text(STORE_BUILD_VAR), ...(isolation ? { isolation } : {}) };
 }
 
 /**
@@ -152,6 +153,15 @@ export interface ScopeStoreEnsurerOptions {
   }) => Promise<StoreDriverReleaseArtifact | undefined>;
   /** The driver's approvals, read by the caller under its hold (`readStoreDriverApprovals`). */
   approvals: StoreDriverApprovals;
+  /**
+   * D-70's switch (#4596), the control plane's `STORE_LOADED_ISOLATES`, off by default. On, a vertical's
+   * store script that does not exist yet is uploaded with the supervised entry, which runs the driver in
+   * a loaded isolate of its own: its objects are all new, so none holds data in its own storage. A
+   * script that exists keeps the entry it has. A script that records `SUBSTRAT_STORE_ISOLATION=loaded`
+   * is rebuilt supervised whatever this says, since its objects' data lives in their driver facets and
+   * the other entry could not reach it. The canary script is not switched in this part.
+   */
+  loadedIsolates?: boolean;
 }
 
 /**
@@ -169,7 +179,16 @@ export async function storePlatformFingerprint(
     { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
     { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
   );
-  return buildDigest(built);
+  // D-70: the supervised entry is the platform's half of a supervised script, so a fix to it moves the fingerprint too.
+  const supervised = withSupervisedStoreEntry(
+    { language: 'py', entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
+    { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
+  );
+  return buildDigest({
+    ...built,
+    modules: [...built.modules, ...supervised.modules],
+    bindings: [...built.bindings, ...supervised.bindings],
+  });
 }
 
 /** Everything the upload sends, as one digest, so a script built from anything else differs. */
@@ -214,7 +233,9 @@ export function createScopeStoreEnsurer(opts: ScopeStoreEnsurerOptions) {
   }): Promise<{ uploaded: number }> => {
     const plan = scopeStoreUploadPlan({ vertical: input.vertical, stores: input.stores, drivers: opts.drivers });
     let uploaded = 0;
-    for (const script of plan.scripts) if ((await ensure(script, input.to, { existingOnly: input.existingOnly })).uploaded) uploaded++;
+    for (const script of plan.scripts) {
+      if ((await ensure(script, input.to, { existingOnly: input.existingOnly, mayLoad: true })).uploaded) uploaded++;
+    }
     return { uploaded };
   };
 }
@@ -265,7 +286,7 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
   return async (
     script: EnsuredScript,
     to: string | undefined,
-    rule: { anySchema?: boolean; existingOnly?: boolean; fixture?: boolean } = {},
+    rule: { anySchema?: boolean; existingOnly?: boolean; fixture?: boolean; mayLoad?: boolean } = {},
   ): Promise<{ uploaded: boolean; release?: PythonStoreDriverRelease }> => {
     if (opts.approvals.registration.driver !== script.driver) {
       throw new ControlPlaneError(500, `store script '${script.scriptName}' was handed the approvals of driver '${opts.approvals.registration.driver}'`);
@@ -323,14 +344,17 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
         );
       }
     }
+    // D-70: supervised once, supervised for good; new only while the switch is on.
+    const supervised = current.isolation === STORE_ISOLATION_LOADED || (rule.mayLoad === true && opts.loadedIsolates === true && !current.exists);
     let built: PythonStoreScript;
     try {
-      built = withPythonStoreEntry(loaded, {
+      const entryOptions = {
         className: approval.className,
         script: script.scriptName,
         callerPublicKeys: opts.callerPublicKeys,
         platformPublicKeys: opts.platformPublicKeys,
-      });
+      };
+      built = supervised ? withSupervisedStoreEntry({ language: 'py', ...loaded }, entryOptions) : withPythonStoreEntry(loaded, entryOptions);
     } catch (e) {
       throw new ControlPlaneError(422, e instanceof Error ? e.message : String(e));
     }
