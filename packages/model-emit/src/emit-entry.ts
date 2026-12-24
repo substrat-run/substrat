@@ -34,7 +34,16 @@
  * path or machine in it (D-76: an emitter's output is part of its contract).
  */
 
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS, STORE_CALL_PERSON_BINDING, STORE_CALL_PERSON_ON } from '@substrat-run/contracts';
+import {
+  DEV_NODE_SCOPE_ID,
+  DEV_NODE_TENANT_ID,
+  PEOPLE_TTL_SECONDS,
+  PLATFORM_HOST_DATA_VERSION,
+  platformHostData,
+  STORE_CALL_PERSON_BINDING,
+  STORE_CALL_PERSON_ON,
+  type PlatformHostData,
+} from '@substrat-run/contracts';
 
 /** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
 export class EntryEmitError extends Error {
@@ -1025,4 +1034,43 @@ export function renderRoutesFacet(config: RoutesFacetConfig): string {
       : 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({}));',
     '',
   ].join('\n');
+}
+
+/**
+ * The data the platform's own host serves this entry from (25d A, scope-facets.md §9, broker RFC §6.4):
+ * the same declaration {@link renderEntry} renders, for an entry whose every scope and whose routes run
+ * in their facets, as one JSON value (`platformHostData` in contracts) rather than as code. The platform
+ * host (`@substrat-run/platform-host`) reads it at run time and answers as the rendered entry does, so the
+ * script can run the platform's build alone.
+ *
+ * Checked exactly as `renderEntry` checks it (it is rendered once and thrown away), then refused unless it
+ * is such an entry: the platform host carries nothing the app wrote, so an entry that imports any of the
+ * app's code has no data form.
+ */
+export function platformHostDataOf(config: EntryConfig): PlatformHostData {
+  renderEntry(config);
+  const supervisor = config.supervisor;
+  if (supervisor === undefined || supervisor.routesFacet !== true || supervisor.newScopesOnly) {
+    fail('platform host: only an entry whose every scope and whose routes run in their facets (scopes "supervised", routesFacet) has a data form');
+  }
+  const data = {
+    v: PLATFORM_HOST_DATA_VERSION,
+    app: supervisor.app,
+    ownerRole: config.ownerRole,
+    declarations: config.declarations,
+    operations: config.operationSurface,
+    ...(config.doorDeclaration !== undefined ? { door: config.doorDeclaration } : {}),
+    ...(config.worldDeclaration !== undefined ? { world: config.worldDeclaration } : {}),
+    ...(config.join !== undefined ? { join: config.join } : {}),
+    ...(config.signUp !== undefined ? { signUp: { ...config.signUp } } : {}),
+    ...(config.services !== undefined ? { services: config.services } : {}),
+    ...(config.attachments ? { attachments: true as const } : {}),
+    ...(config.delegations ? { delegations: true as const } : {}),
+    ...(config.offers ? { offers: true as const } : {}),
+    ...(config.refreshTokens ? { refreshTokens: true as const } : {}),
+    ...(config.storeCalls ? { storeCalls: true as const } : {}),
+    ...(supervisor.broker ? { broker: true as const } : {}),
+  };
+  // Through JSON, as the host reads it: a value JSON does not carry fails here, not in the script.
+  return platformHostData.parse(JSON.parse(JSON.stringify(data)));
 }
