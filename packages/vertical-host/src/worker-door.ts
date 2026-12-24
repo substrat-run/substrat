@@ -259,6 +259,14 @@ export interface WorkerDoorDeps<E extends object> {
    */
   me?: (scope: ScopeStub, who: { node: DoorNode; principal: PrincipalId }) => Promise<Record<string, unknown>>;
   /**
+   * `/api/me` tells a page "nobody is signed in" from "signed in, but no seat here" (#4640): both
+   * answer 200, `{ status: 'signed-out' }` and `{ status: 'no-access', principal: null, display,
+   * email? }`, in place of the 401 they share without it. What `no-access` carries is the caller's
+   * own name and address, and that they hold nothing here, which the 401 said already. A page that
+   * sends a signed-out visitor straight to the issuer needs it (`<sub-auth-gate>`), or it loops.
+   */
+  unbound?: true;
+  /**
    * The tenant's scopes are picked in-app (#3524, multi-scope-manyfold.md): a request may select
    * another scope of the ROUTED tenant, by id in `x-scope` or by slug in `x-site`, resolved through
    * the tenant's own site registry, which this door fills as the platform provisions each scope.
@@ -1727,6 +1735,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           await arrive(c.env, node, who, subject, scope);
           return deps.me ? deps.me(scope, { node, principal: who }) : {};
         },
+        ...(deps.unbound ? { unbound: {} } : {}),
       });
       if (!people) {
         const claim = deps.ownerClaim;

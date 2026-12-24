@@ -51,6 +51,54 @@ items, then "Switch user" and "Sign out".
   name ("Account: Ada") are `labels`, a partial `UserMenuLabels`, resolved like the table's
   below. `registerUserMenuLabels('sv', {…})` registers them for a language.
 
+- Someone signed in with no seat here (the session read's `no-access`, below) gets the menu with
+  their own name, "Switch user" and "Sign out", and none of your items or teams.
+
+## `<sub-auth-gate>`
+
+The frame between an app and the people using it. It shows its content to someone signed in, and
+owns every other case, so the app keeps no signed-out code of its own.
+
+```html
+<sub-auth-gate heading="Sales OS" tagline="Your pipeline, deals and forecasts in one place.">
+  <my-app></my-app>
+</sub-auth-gate>
+```
+
+- **`mode="redirect"`** (the default) sends a signed-out visitor straight to sign in, with
+  `location.replace`, and back to the same page. While the first read is in flight it shows a
+  spinner, never the app and never a sign-in prompt. It draws a screen only where a redirect
+  cannot work:
+  - **just signed out** (the `sb_signed_out` cookie the logout route sets): "Sign in again", which
+    asks the issuer to sign in anew;
+  - **no access**, someone signed in with no seat here: who they are, "Use another account",
+    "Sign out", and "Ask for access" when `access-url` is set. This needs a session read that tells
+    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`;
+  - **sign-in failed**: the login callback came back with `auth_error=<code>`. The gate says what
+    happened in its own words and offers "Try again". Only the code is read, and only a code it
+    knows; anything else reads as `failed`. It removes the marker from the address, so a reload
+    does not say it again;
+  - **the loop guard**: the gate sent this tab to sign in less than a minute ago and it is still
+    signed out (a cookie that did not stick, in a frame or a strict browser). It stops and shows
+    the sign-in screen with a button.
+- **`mode="landing"`** shows the sign-in screen instead of redirecting, for an app with a public face.
+- **`layout="card"`** (the default) is one centred card on a backdrop tinted with the brand colour;
+  **`layout="split"`** puts the screen beside a picture (`slot="hero"`, with an optional `caption`),
+  or the brand colour's gradient without one. Narrow screens drop the picture. Both are drawn from
+  Web Awesome's tokens alone, so they follow the theme, light and dark.
+- Attributes: `heading` (default: the page's title), `tagline`, `eyebrow` (split only),
+  `session-url`, `login-url`, `logout-url`, `access-url`. The `session` property draws a session the
+  host already read (`null` is signed out) and fetches nothing.
+- Slots: the default (the app), `logo`, `heading`, `tagline`, `hero`, `caption`, `actions` (the
+  sign-in screen's button) and `footer`.
+- The host reflects `phase`: `loading`, `signed-out`, `no-access` or `signed-in`.
+- `sub-sign-in` is sent before the redirect, cancelable, with the address in `detail.href`: an app
+  that signs in another way calls `preventDefault()`.
+- **Words** are `labels`, a partial `AuthGateLabels`; `registerAuthGateLabels('sv', {…})`
+  registers them for a language.
+
+`demos/todo` is the first app on it.
+
 ## `<sub-avatar>`
 
 <ElementDemo name="avatar" />
@@ -447,6 +495,12 @@ Beyond the tokens, `--sub-assistant-gap` sets the spacing and `::part()` reaches
 so the page reads `/api/me` once. It reads again when the tab comes back into view, and a refresh
 that fails keeps the last answer: going offline does not look like signing out. Subscribe to it
 for your own sign-in gate, so it and the header agree.
+
+Its `state.phase` is `loading`, `signed-in` (with the `session`), `signed-out`, or `no-access`
+(with the `visitor`'s `display` and `email`): someone the issuer signed in who has no seat here,
+when the read says so. `parseSessionState(body)` reads an answer the same way. `signInHref(urls,
+returnTo, prompt?)` and `switchUserHref(urls, returnTo, prompt?)` build the sign-in addresses;
+`prompt` is `login` or `select_account`.
 
 ## Importing one element
 

@@ -480,11 +480,25 @@ still do over a whole table: the last step reads each table that holds trash onc
 index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in
 one call on each side. A scope never quiet for one load, check and seal (above). And the cost of the
 record's read on every call, which a cache would have to bound without letting a route outlive a move.
-Nothing finishes a rollback whose run stopped between the facet's seal and the route but the platform's
-next rollback: meanwhile the record names the facet, which is sealed, so a call is refused rather than
-taken (a move's seal answers for its record; a rollback's has nothing to answer for it). And a caller that
-addresses one class directly, as a release that runs the object form alone does, reads a whole load the
-other class has not yet routed to, either way.
+And a caller that addresses one class directly, as a release that runs the object form alone does, reads a
+whole load the other class has not yet routed to, either way.
+
+**What finishes or ends a run that stopped** (#3466). A rollback whose run stopped between the facet's seal
+and the route left the record naming a facet that is sealed, so every call was refused until the platform's
+next rollback. Its load, recorded in the object form (`noteFacetRollback` with `loaded`), now arms the object
+form's alarm for when its claim lapses, and the scope's own wake (`routeSealedRollback`) moves the route back
+when the facet answers that it is sealed toward this object and the object holds the copy whole, under a
+rollback claim of its own; a wake while the claim is still held comes back at its end. A mark as a copy
+(`markCopy`) is bookkeeping, which skipped the refusal every other write to a sealed store meets, so a mark
+landing on a tombstone was lost while the scope went live unmarked where it moved: a sealed store now
+refuses it (`conflict`), and the mark made again reaches the class the route names. A copy a run continues
+counts the continuation on its record before it starts (`stalls`, written by the side that keeps the record:
+the object form for a rollback, the registration for a wake), and any boundary the copy reaches writes
+fresh progress, which carries none. Past `FACET_MOVE_MAX_STALLS` (3) runs from the same point, the copy is
+not continued: the platform's rollback gives up readably, which wipes its copy in the object form while the
+facet serves (a facet sealed toward that copy is not given up: the rollback moves its route), and a wake
+ends its paused copy and counts a failed attempt, which wipes its copy in the facet while the object form
+serves and tries again from the start after its backoff. Shown in local workerd (`move.test.ts`).
 
 ## 7. What is not built, and what is not measured
 

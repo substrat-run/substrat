@@ -378,7 +378,7 @@ static files, and a vertical with no UI must legitimately declare no assets.
 "substrat": {
   "runtimeNeeds": {
     "entry": "src/worker.ts",
-    "build": "npm --prefix app install && npm --prefix app run build",
+    "build": "vite build app",
     "assets": {
       "directory": "app/dist",
       "notFoundHandling": "single-page-application",   // deep client routes → index.html
@@ -388,7 +388,10 @@ static files, and a vertical with no UI must legitimately declare no assets.
 }
 ```
 
-`build` runs before assets are collected, so the directory may be pure build output. The
+`build` runs before assets are collected, so the directory may be pure build output.
+`app/` is part of the app's one pnpm package: its dependencies go in the root
+`package.json`, never in an `app/package.json` with a lockfile of its own, which `substrat push`
+refuses. The
 old pattern of base64-inlining `app/dist` into a generated worker module (the CRM's
 `gen-assets.mjs`) predates #340 — don't copy it into new verticals; it costs ~+33 % script
 size and a worker invocation per image.

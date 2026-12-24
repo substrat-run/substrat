@@ -22,9 +22,11 @@ import {
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_RESTARTS,
+  FACET_MOVE_MAX_STALLS,
   FacetMoveError,
   FacetMovePaused,
   SCOPE_CLASS_KEY,
+  SCOPE_TRANSITION_KEY,
   facetMoveBackoffMs,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SUPERSEDED_TRANSITION_REFUSAL,
@@ -68,6 +70,8 @@ const objectStub = (s: ScopeId) =>
     wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: string }>;
     wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: string }>;
     noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }>;
+    facetRollbackCopy(fence?: number): Promise<FacetMoveCopyProgress | null>;
+    markCopy(): Promise<boolean>;
   };
 
 /** An object-form scope with two notes and one pending platform intent: a scope as it runs today. */
@@ -1358,6 +1362,109 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     ).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
     expect(await routed.scopeClassLocal(two.s)).toBe('supervised');
     expect([await count(facetOnly, two.t, two.s), await count(routed, two.t, two.s), await objectNotes(two.s)]).toEqual([3, 3, 0]);
+  });
+
+  // #3466: what finishes or ends a transition whose run stopped, other than the platform's next rollback.
+  const noStage = async (ns: DurableObjectNamespace, s: ScopeId) =>
+    runInDurableObject(ns.get(ns.idFromName(s)), (_i, state) =>
+      state.storage.sql.exec(`SELECT COUNT(*) AS n FROM sqlite_master WHERE name GLOB '_substrat_stage*' OR name GLOB '_substrat_capture*'`).one().n,
+    );
+
+  it("moves the route back on the scope's own wake when a rollback stopped between the facet's seal and the route", async () => {
+    const { t, s } = await existingScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    await runInDurableObject(stub, (_i, state) => state.storage.deleteAlarm());
+    const claimed = await objectStub(s).claimScopeTransition(ulid(), 'object');
+    if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+    const { fence } = claimed;
+    // The rollback loaded, checked and sealed the facet, and its run stopped before the route.
+    await copyAndSeal({
+      scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence,
+      onProgress: async (p) => void (await objectStub(s).noteFacetRollback(fence, p)),
+    });
+    await expect(count(routed, t, s)).rejects.toThrow(/routed before the move/);
+    // Recording its load armed the object form's wake for when its claim lapses; a wake before that leaves
+    // the route to the run that holds the claim.
+    const lease = await runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))!.until);
+    expect(await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())).toBe(lease);
+    await runDurableObjectAlarm(stub);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    // The claim lapses (its run is gone): the wake moves the route back.
+    await runInDurableObject(stub, async (_i, state) => {
+      const held = (await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))!;
+      await state.storage.put(SCOPE_TRANSITION_KEY, { ...held, until: Date.now() - 1 });
+    });
+    await runDurableObjectAlarm(stub);
+    await eventually(async () => expect(await routed.scopeClassLocal(s)).toBe('object'));
+    expect(await count(routed, t, s)).toBe(2);
+    // Nothing is left to continue or to wipe, and the scope rolls forward again.
+    expect(await objectStub(s).facetRollbackCopy()).toBeNull();
+    expect(await objectStub(s).wipeObjectCopy()).toEqual({ wiped: false, reason: 'none' });
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it('refuses a mark as a copy on a sealed store, so the mark is made where the scope is served', async () => {
+    const { t, s } = await existingScope();
+    // A move's run sealed the object form and has not yet moved the route.
+    await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' });
+    await expect(() => objectStub(s).markCopy()).rejects.toThrow(/sealed .*nothing was marked/);
+    // Made through the route, it reaches the facet, which serves the scope.
+    expect(await routed.markCopyLocal(s, { kind: 'preview', forkedFrom: null })).toEqual({ marked: true });
+    expect(await routed.isCopyLocal(s)).toBe(true);
+  });
+
+  it('gives a rollback continued from the same point as often as it may up, wiping its copy while the facet serves', async () => {
+    const { t, s, fence } = await movedWithLapsedClaim();
+    await rollbackPausedMidLoad(t, s, fence);
+    // Runs that took the record up and stopped where it was, each under a claim of its own that lapsed
+    // (an error repeating at the same step, or an eviction there, which no catch counts).
+    for (let run = 1; run <= FACET_MOVE_MAX_STALLS; run++) {
+      const claim = ulid();
+      const claimed = await objectStub(s).claimScopeTransition(claim, 'object');
+      if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
+      expect((await objectStub(s).facetRollbackCopy(claimed.fence))?.stalls).toBe(run);
+      await objectStub(s).releaseScopeTransition(claim);
+    }
+    await expect(routed.rollbackScopeFromFacetLocal(s, { loadPieceRows: 3 })).rejects.toThrow(
+      new RegExp(`continued ${FACET_MOVE_MAX_STALLS} times from the same point .* the facet still serves the scope`),
+    );
+    // One side serves: the facet, whole; the object form is the tombstone again, with no stage or record.
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect([await count(routed, t, s), await objectNotes(s), await noStage(e.OBJECT_SCOPE, s)]).toEqual([3, 0, 0]);
+    expect(await objectStub(s).facetRollbackCopy()).toBeNull();
+    // The next rollback copies from the start and lands whole.
+    await routed.rollbackScopeFromFacetLocal(s, { loadPieceRows: 3 });
+    expect([await routed.scopeClassLocal(s), await count(routed, t, s)]).toEqual(['object', 3]);
+  });
+
+  it("ends a wake's move continued from the same point as often as it may, as a failed attempt, the source whole", async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const paused = await copyAndSeal({
+      scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised', maxBytes: 512, keepCopying: () => false,
+    }).catch((err: unknown) => err);
+    expect(paused).toBeInstanceOf(FacetMovePaused);
+    // Wakes that continued it were killed at the same step each time: counted, never caught.
+    const copy = { ...(paused as FacetMovePaused).progress, stalls: FACET_MOVE_MAX_STALLS };
+    await runInDurableObject(stub, (_i, state) =>
+      Promise.all([
+        state.storage.put(FACET_MOVE_KEY, { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, copy } satisfies FacetMoveRegistration),
+        state.storage.setAlarm(Date.now()),
+      ]),
+    );
+    // Set for now, the alarm runs by itself; run it here in case it has not yet.
+    await runDurableObjectAlarm(stub);
+    await eventually(async () => expect((await routed.facetMoveStateLocal(s)).registration?.attempts).toBe(1));
+    const { registration, class: served } = await routed.facetMoveStateLocal(s);
+    expect(served).toBe('object');
+    expect(registration).toMatchObject({ attempts: 1, lastError: expect.stringMatching(/continued 3 times from the same point/) });
+    expect(registration?.copy).toBeUndefined();
+    // Its capture and the facet's stage are ended, and the facet holds no copy: a new copy starts at page one.
+    expect([await noStage(e.OBJECT_SCOPE, s), await count(routed, t, s)]).toEqual([0, 2]);
+    expect(await objectStub(s).wipeFacetCopy()).toEqual({ wiped: false, reason: 'none' });
+    await expect(copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' })).resolves.toMatchObject({ attempt: 1 });
   });
 });
 

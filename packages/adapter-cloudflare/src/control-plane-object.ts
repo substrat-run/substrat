@@ -86,7 +86,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'restoreSwitchRecord', 'tenantHeldOf', 'listSystemSwitches', 'switchRecordsOf', 'switchedOffByOf', 'switchRecordStatesOf',
   'switchesOwedOf', 'clearSwitchOwed', 'listConnectionGrants', 'recordConnectionUse', 'putConnectorState',
   'swapConnectorState', 'putConnectorStateFenced', 'getConnectorState', 'listConnectorState', 'linkIdentity',
-  'unlinkIdentity', 'resolveIdentity', 'dumpTenantIdentities', 'recordAccess', 'accessLog',
+  'unlinkIdentity', 'scopeIdentityLink', 'resolveIdentity', 'dumpTenantIdentities', 'recordAccess', 'accessLog',
   'markAccessLogDrained', 'setDirectoryLakeCapture', 'directoryLakeCapture', 'directoryOutbox',
   'ackDirectoryOutbox', 'directoryLakeBackfill', 'directoryLakeCensus', 'advanceDirectoryLakeBackfill',
   'advanceDirectoryLakeArchiveBackfill', 'pruneDirectoryLakeWindow',

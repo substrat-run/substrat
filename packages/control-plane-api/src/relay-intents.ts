@@ -2,6 +2,9 @@ import {
   CONNECTION_BINDING_APPLIED,
   CONNECTION_BINDING_REFUSED,
   CONNECTION_BIND_KIND,
+  CONNECTION_REVOKED,
+  CONNECTION_REVOKE_KIND,
+  CONNECTION_REVOKE_REFUSED,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKED,
   CONNECT_LINK_REVOKE_KIND,
@@ -13,6 +16,7 @@ import {
   codeForRefusalStatus,
   connectLinkRevokeIntent,
   connectionBindIntent,
+  connectionRevokeIntent,
   connectionUnbindIntent,
   mailInAddressIntent,
   principalId,
@@ -20,6 +24,8 @@ import {
   type ConnectLinkRevokeRelayResult,
   type ConnectionBindRequest,
   type ConnectionBindResult,
+  type ConnectionRevokeRequest,
+  type ConnectionRevokeResult,
   type ConnectionUnbindRequest,
   type ConnectionUnbindResult,
   type MailInAddressIntent,
@@ -36,7 +42,8 @@ import { deliveryPathOf, type PlatformRequestContext, type PlatformRequestHandle
 
 /**
  * The drain's handlers for the relay writes a vertical asks for by writing (K-58 step 6, #3374
- * decision (d)(1)): `connection-bind`, `connection-unbind`, `connect-link-revoke`, `mail-in-address`.
+ * decision (d)(1)): `connection-bind`, `connection-unbind`, `connect-link-revoke`, `mail-in-address`; and
+ * `connection-revoke` (#4828), a scope ending its own connection.
  *
  * Each runs the core its synchronous relay runs, with two inputs the relay took on the caller's word
  * now read from where they cannot be forged:
@@ -45,7 +52,8 @@ import { deliveryPathOf, type PlatformRequestContext, type PlatformRequestHandle
  *   needed a caller the egress hop proved; a row in the scope's own journal is the stronger proof, so
  *   each core is handed a proven caller.
  * - **The principal** is the kernel's stamp on the row (`requestedBy`), the actor of the operation
- *   whose check passed. A bind, an unbind and a mail-in act record a person (`boundBy`, `createdBy`),
+ *   whose check passed. A bind, an unbind, a connection's revoke and a mail-in act record a person
+ *   (`boundBy`, `revokedBy`, `createdBy`),
  *   so they are refused for a requester who is not one: a schedule or a consumer. A link's revoke only
  *   takes something away and records nobody, so any requester may ask for it.
  *
@@ -63,8 +71,10 @@ import { deliveryPathOf, type PlatformRequestContext, type PlatformRequestHandle
  * gives up itself and writes the refused event with `gaveUp: true`, rather than leaving the give-up to
  * the drain's generic ceiling, which writes none.
  *
- * **At least once.** A write whose settle is lost runs again on the next pass. Bind, unbind, a link's
- * revoke and a mail-in request are idempotent. A rotation is made idempotent by the address's own time:
+ * **At least once.** A write whose settle is lost runs again on the next pass. Bind, unbind, a
+ * connection's revoke, a link's revoke and a mail-in request are idempotent. A connection's revoke
+ * writes `connection.revoked` only once the relay read the connection revoked, its credential deleted;
+ * anything short of that is `connection.revoke-refused`, never a revoked. A rotation is made idempotent by the address's own time:
  * a scope whose live address is no older than the request has been rotated since it asked, so a
  * repeat does not rotate again.
  */
@@ -82,6 +92,8 @@ export interface RelayWriteIntentDeps {
   bind(input: ConnectionBindRequest): Promise<ConnectionBindResult>;
   /** `relayConnectionUnbind`, with a proven caller. */
   unbind(input: ConnectionUnbindRequest): Promise<ConnectionUnbindResult>;
+  /** `relayConnectionRevoke`, with a proven caller (#4828). */
+  revoke(input: ConnectionRevokeRequest): Promise<ConnectionRevokeResult>;
   /** `relayConnectLinkRevoke`. */
   revokeLink(input: ConnectLinkRevokeRelayRequest): Promise<ConnectLinkRevokeRelayResult>;
   /**
@@ -219,7 +231,7 @@ function relayWriteHandler<P>(spec: RelayWriteSpec<P>, deps: Pick<RelayWriteInte
 const applied = { code: null, status: null, gaveUp: false } as const;
 
 /**
- * The four handlers, keyed by kind, for the control plane's drain. Every outcome that ends a request
+ * The five handlers, keyed by kind, for the control plane's drain. Every outcome that ends a request
  * writes its event into the scope; see the module note for what is journaled and what is retried.
  */
 export function relayWriteIntentHandlers(deps: RelayWriteIntentDeps): Record<string, PlatformRequestHandler> {
@@ -274,6 +286,30 @@ export function relayWriteIntentHandlers(deps: RelayWriteIntentDeps): Record<str
           type: CONNECTION_BINDING_REFUSED,
           entity: entityOf(request),
           payload: { request: request.id, ...why, connectionId: p.connectionId, action: 'unbind' },
+        }),
+      },
+      deps,
+    ),
+    [CONNECTION_REVOKE_KIND]: relayWriteHandler(
+      {
+        kind: CONNECTION_REVOKE_KIND,
+        schema: connectionRevokeIntent,
+        needsPerson: true,
+        run: async (ctx, p, person, request) => {
+          const done = await deps.revoke({ tenantId: ctx.tenantId, scopeId: ctx.scopeId, connectionId: p.connectionId, revokedBy: person! });
+          return {
+            result: { connectionId: done.connectionId, revoked: done.revoked },
+            event: {
+              type: CONNECTION_REVOKED,
+              entity: entityOf(request),
+              payload: { request: request.id, attempts: request.attempts + 1, ...applied, connectionId: p.connectionId },
+            },
+          };
+        },
+        refused: (request, p, why) => ({
+          type: CONNECTION_REVOKE_REFUSED,
+          entity: entityOf(request),
+          payload: { request: request.id, ...why, connectionId: p.connectionId },
         }),
       },
       deps,

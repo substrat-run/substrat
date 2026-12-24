@@ -6830,6 +6830,27 @@ export function scopeHostContractSuite(
         // The bookkeeping is gone with the connection that owned it.
         expect(await host.admin.getConnectorState(id, 'k')).toBeUndefined();
       });
+
+      it('takes no write once the connection is revoked, so a sweep still running leaves nothing behind (#4828)', async () => {
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(staff, {
+          id,
+          tenantId: t1,
+          vertical: 'connector-vertical',
+          provider: 'revoked-mid-sweep',
+          label: 'revoked mid-sweep',
+          secret: { accessToken: 'x' },
+        });
+        await host.admin.putConnectorState(id, 'lease', { holder: 'sweep' });
+        await host.admin.revokeConnection(staff, id);
+        // Each write a sweep that read the connection before the revoke could still make. The fence
+        // row went with the revoke, so a fence on its absence would otherwise hold.
+        const refused = expect.objectContaining({ message: expect.stringContaining(`connection ${id} is revoked`) });
+        await expect(host.admin.putConnectorState(id, 'cursor', { at: 2 })).rejects.toEqual(refused);
+        await expect(host.admin.swapConnectorState(id, 'lease', undefined, { holder: 'late' })).rejects.toEqual(refused);
+        await expect(host.admin.putConnectorStateFenced(id, { key: 'lease', expected: undefined }, [{ key: 'cursor', value: 3 }])).rejects.toEqual(refused);
+        expect(await host.admin.listConnectorState(id)).toEqual([]);
+      });
     });
 
 

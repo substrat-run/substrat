@@ -174,7 +174,7 @@ written from the declarations the rest of the project is emitted from.
 | `document` | a module exporting `API_DOCUMENT`, served at `/api/openapi.json` and rendered at `/api/docs` beside the app's event contract |
 | `attachments` | `true`: the door serves and removes files at `/api/attachments/:id` |
 | `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
-| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section |
+| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section, `unbound: true` for an `/api/me` that tells signed out from signed in without a seat |
 | `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
@@ -248,6 +248,8 @@ is and where the file goes:
 | `out` | the file to write, a `*.generated.ts` inside the project |
 | `name` | the interface becomes `<name>Client` |
 | `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds. `{ "unbound": true }`: the route is mounted with `mountSession`'s `unbound`, so `me()` answers `SignedOut` (also on a 401) or `NoAccess` (signed in, no seat here) instead of `null`. `me<Extra, Unbound>()` types the fields your route adds to each |
+
+| `authRoutes` | the export, or exports, holding routes declared with `defineAuthRoutes` (`@substrat-run/contracts`): routes that are not operations, such as a sign-up for a caller with no principal yet. Each gets a typed method named after the route (`claim-owner` → `claimOwner`). None is batched with the reads |
 
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 
@@ -751,7 +753,7 @@ undeclared UI is the declaration it prints:
 
 ```json
 "runtimeNeeds": {
-  "build": "npm --prefix app install && npm --prefix app run build",
+  "build": "vite build app",
   "assets": {
     "directory": "app/dist",
     "notFoundHandling": "single-page-application",
@@ -764,6 +766,14 @@ undeclared UI is the declaration it prints:
 handling, a prefix missing from it answers `index.html`, so the app reports parse errors where
 it should report denials. If the app is deliberately not part of this deploy — a mock, a
 fixture, or built and deployed elsewhere — `--allow-unserved-ui` says so and the push proceeds.
+
+**An app is one pnpm package.** `app/` belongs to the app's root package: its dependencies
+sit in the root `package.json` and it builds with `vite build app`, or it is a member listed in
+the app's `pnpm-workspace.yaml`. It never has a lockfile of its own. A `package-lock.json`,
+`npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` or `bun.lock` below the app's root makes
+its directory a separate project that the root `pnpm install` leaves empty,
+so `push` and `push --check` refuse it, naming the file. `node_modules` and dot directories are not
+read.
 
 **Push runs the layer rules.** Before anything is built, `push` runs
 [`boundary-lint`](/concepts/modules) over your source and refuses on a violation — data access
