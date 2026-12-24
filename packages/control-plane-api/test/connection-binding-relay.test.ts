@@ -291,6 +291,20 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(await listFortnoxBindings(connectionBindingDoor(host, conn).state)).toEqual([expect.objectContaining({ kind: 'supplier-invoice', firstPass: 'all' })]);
   });
 
+  it('grants the landing key on the one entity the bind names, and a rebind naming none moves it to the scope (#4857)', async () => {
+    await runs('on-request');
+    const conn = await own(a);
+    const folder = { entityType: 'folder', entityId: 'inbox' };
+    const targets = async () =>
+      (await host.connectionGrantsInScope(t, a)).filter((g) => g.connectionId === conn).map((g) => [g.permission, g.entity ?? 'scope']);
+
+    await relayConnectionBind(host, relayActor, { ...bindBody(a, conn), entity: folder }, landings());
+    expect(await targets()).toEqual([[LAND, folder]]);
+
+    await relayConnectionBind(host, relayActor, bindBody(a, conn), landings());
+    expect(await targets()).toEqual([[LAND, 'scope']]);
+  });
+
   it("takes the previous key back on a rebind under a landing whose key changed, so an unbind then leaves nothing", async () => {
     await runs('on-request');
     const conn = await own(a);
