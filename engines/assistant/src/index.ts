@@ -9,7 +9,11 @@
  * What the engine guarantees, each of which a test pins:
  *
  *   1. **The record is append-only and numbered.** Events are rows `(thread, seq)`, `seq`
- *      from 1, never updated or removed. `seq` is the cursor a client resumes after.
+ *      from 1, never updated or removed one by one. `seq` is the cursor a client resumes
+ *      after. A thread leaves only WHOLE: `deleteThread`, by its owner under
+ *      `assistant:delete` (a retention purge, #4379), or an erasure of its owner — or, for
+ *      the `user-message` a message wrote on someone's behalf, an erasure of its `sender`
+ *      (never the `turn-start` above it, so the newest `seq` is never a sender's).
  *   2. **Only the lease holder writes the assistant's side.** `acquireRun` takes a
  *      single-writer lease; `appendEvents` is fenced by it, so a holder that was replaced
  *      while still running (a zombie) cannot write. A holder that stopped beating can be
@@ -105,6 +109,7 @@ import {
   type ClaimExecutionInput,
   type ClaimedApproved,
   type CreateThreadInput,
+  type DeletedThread,
   type EventsPage,
   type ListThreadsInput,
   type ReadEventsInput,
@@ -127,6 +132,7 @@ export type {
   ClaimExecutionInput,
   ClaimedApproved,
   CreateThreadInput,
+  DeletedThread,
   EventsPage,
   ListThreadsInput,
   ReadEventsInput,
@@ -148,6 +154,7 @@ export {
   type AssistantApprovalRequestedPayload,
   type AssistantApprovalResolvedPayload,
   type AssistantThreadClosedPayload,
+  type AssistantThreadDeletedPayload,
 } from './events.js';
 
 /**
@@ -171,6 +178,7 @@ export const ASSISTANT_CONFLICT_REASONS = [
   'digest_mismatch',
   'approval_expired',
   'no_turn_open',
+  'thread_has_files',
 ] as const;
 export type AssistantConflictReason = (typeof ASSISTANT_CONFLICT_REASONS)[number];
 
@@ -181,6 +189,7 @@ export const ASSISTANT_PERM = {
   use: permissionKey.parse('assistant:use'),
   audit: permissionKey.parse('assistant:audit'),
   run: permissionKey.parse('assistant:run'),
+  delete: permissionKey.parse('assistant:delete'),
 };
 
 export const assistantManifest = moduleManifest.parse({
@@ -203,6 +212,11 @@ export const assistantManifest = moduleManifest.parse({
         "Drive a run: take the lease, append the assistant's events, claim a tool's execution. For a system principal (the assistant host's) only — never a role a person holds",
       // A person holding it could write the assistant's side of their own thread.
       holder: 'system',
+    },
+    {
+      key: 'assistant:delete',
+      description:
+        'Delete one of your own threads whole — every event, tool call and lease — as a retention purge does. Never one event: the record stays append-only',
     },
   ],
   events: { emits: assistantEmitDeclarations, consumes: [] },
@@ -275,6 +289,15 @@ export const assistantMigrations = [
                 AND expires_at IS NOT NULL AND nonce IS NOT NULL AND request_seq IS NOT NULL))
       );
       CREATE INDEX assistant_tool_calls_by_subject ON assistant_tool_calls (subject_id);
+    `,
+  },
+  {
+    // #4379: who typed a message the owner wrote for them. Null on every row before it: a
+    // sender is never guessed. Indexed for the erasure that matches on it.
+    version: '0002-event-sender',
+    sql: `
+      ALTER TABLE assistant_events ADD COLUMN sender_id TEXT;
+      CREATE INDEX assistant_events_by_sender ON assistant_events (sender_id);
     `,
   },
 ];
@@ -447,7 +470,12 @@ function requestEvent(
 }
 
 /** Insert one event and move the thread's activity mark. Returns the event as a client sees it. */
-function insertEvent(ctx: OperationContext, row: ThreadRow, body: AssistantStreamBody): AssistantStreamEvent {
+function insertEvent(
+  ctx: OperationContext,
+  row: ThreadRow,
+  body: AssistantStreamBody,
+  sender: string | null = null,
+): AssistantStreamEvent {
   const serialised = JSON.stringify(body);
   // Bytes, not characters: the Durable Object row limit is in bytes.
   // A user's message never gets here over the bound: `sendMessageInput` bounds it in bytes.
@@ -460,8 +488,8 @@ function insertEvent(ctx: OperationContext, row: ThreadRow, body: AssistantStrea
   const seq = nextSeq(ctx, row.id);
   const now = ctx.now();
   ctx.sql.exec(
-    `INSERT INTO assistant_events (thread_id, seq, type, body, subject_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    [row.id, seq, body.t, serialised, row.subject_id, now],
+    `INSERT INTO assistant_events (thread_id, seq, type, body, subject_id, created_at, sender_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [row.id, seq, body.t, serialised, row.subject_id, now, sender],
   );
   ctx.sql.exec(`UPDATE assistant_threads SET last_event_at = ? WHERE id = ?`, [now, row.id]);
   return { ...body, id: seq } as AssistantStreamEvent;
@@ -562,7 +590,10 @@ export function sendMessage(ctx: OperationContext, rawInput: SendMessageInput): 
     if (!file) throw substratError('not_found', `file not found in thread: ${id}`);
     return returns(assistantMessageFile, `message file ${id}`, file);
   });
-  const first = insertEvent(ctx, row, { t: 'user-message', text: input.text, ...(files ? { files } : {}) });
+  // The sender is on the message alone. The `turn-start` holds no words and is the thread's own,
+  // so it is always above the message: an erasure of the sender never takes the newest `seq`
+  // (which the next one is counted from), and every turn keeps its start.
+  const first = insertEvent(ctx, row, { t: 'user-message', text: input.text, ...(files ? { files } : {}) }, input.sender ?? null);
   const second = insertEvent(ctx, row, { t: 'turn-start', v: ASSISTANT_STREAM_VERSION });
   emitAssistantEvent(ctx, row.subject_id, {
     type: 'assistant.turn-started',
@@ -679,6 +710,42 @@ export function closeThread(ctx: OperationContext, rawInput: ThreadIdInput): Thr
     payload: { threadId: row.id },
   });
   return toThread(getThreadRow(ctx, row.id));
+}
+
+/**
+ * Delete one of the caller's threads whole: its events, tool calls and lease, then the thread.
+ * As the owner: somebody else's thread reads as one that is not there (`{ deleted: false }`),
+ * so a holder of the key cannot tell another person's thread from none. What a retention purge runs
+ * (#4379); the record is otherwise append-only, and no event is ever removed alone.
+ *
+ * It runs on a thread in any state, a turn left open by a host that died included: a purge
+ * meets those, and waiting for them to rest would keep them for good. A thread that still
+ * lists a stored file is refused (`thread_has_files`): the kernel never shreds attachment
+ * bytes with an engine's rows, so the host runs `purgeAssistantThreadFiles` first, as it does
+ * before an erasure. A thread that is not there deletes nothing and emits nothing, so a purge
+ * that stopped part-way repeats safely.
+ */
+export function deleteThread(ctx: OperationContext, rawInput: ThreadIdInput): DeletedThread {
+  const input = threadIdInput.parse(rawInput);
+  const raw = ctx.sql.query<ThreadRow>(`SELECT ${THREAD_COLUMNS} FROM assistant_threads WHERE id = ?`, [input.threadId])[0];
+  if (!raw) return { deleted: false };
+  const row = storedThread(raw);
+  if (row.subject_id !== String(ctx.principal)) return { deleted: false };
+  const files = ctx.sql.query<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM _substrat_attachments WHERE entity_type = 'assistant-thread' AND entity_id = ?`,
+    [row.id],
+  )[0]!.n;
+  if (files > 0) throw conflict('thread_has_files', `thread ${row.id} still has ${files} stored files; purge them first`);
+  ctx.sql.exec(`DELETE FROM assistant_tool_calls WHERE thread_id = ?`, [row.id]);
+  ctx.sql.exec(`DELETE FROM assistant_runs WHERE thread_id = ?`, [row.id]);
+  ctx.sql.exec(`DELETE FROM assistant_events WHERE thread_id = ?`, [row.id]);
+  ctx.sql.exec(`DELETE FROM assistant_threads WHERE id = ?`, [row.id]);
+  emitAssistantEvent(ctx, row.subject_id, {
+    type: 'assistant.thread-deleted',
+    entity: threadRef(row.id),
+    payload: { threadId: row.id },
+  });
+  return { deleted: true };
 }
 
 const DEFAULT_STALE_MS = 15_000;
@@ -1010,6 +1077,11 @@ const closeThreadOp: Handlers['assistant/close-thread'] = async (ctx, input) => 
   return closeThread(ctx, input);
 };
 
+const deleteThreadOp: Handlers['assistant/delete-thread'] = async (ctx, input) => {
+  assertAllowed(await ctx.check(ASSISTANT_PERM.delete));
+  return deleteThread(ctx, input);
+};
+
 const acquireRunOp: Handlers['assistant/acquire-run'] = async (ctx, input) => {
   assertAllowed(await ctx.check(ASSISTANT_PERM.run));
   return acquireRun(ctx, input);
@@ -1064,6 +1136,7 @@ export const assistantModule: ModuleRegistration = {
     'assistant/authorize-file-upload': authorizeFileUploadOp,
     'assistant/resolve-approval': resolveApprovalOp,
     'assistant/close-thread': closeThreadOp,
+    'assistant/delete-thread': deleteThreadOp,
     'assistant/acquire-run': acquireRunOp,
     'assistant/release-run': releaseRunOp,
     'assistant/append-events': appendEventsOp,

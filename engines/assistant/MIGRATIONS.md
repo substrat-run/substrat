@@ -12,3 +12,4 @@ once it is on the base branch: add a new migration instead.
 | Module | Version | sha256 |
 |---|---|---|
 | @substrat-run/engine-assistant | 0001-init | `4f529c2d84938ae42e2d90283de139b6e717831133d1c7e92c3a5819720b85b0` |
+| @substrat-run/engine-assistant | 0002-event-sender | `20554628a9e7157d5e88edd6c8821505b96538ae1867f3c2f3f3976c515e494b` |
