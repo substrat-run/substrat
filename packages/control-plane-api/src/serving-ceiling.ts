@@ -35,7 +35,7 @@
 import {
   compareDecimal,
   mulDecimal,
-  PAYMENT_METHOD_ENTITLEMENT,
+  readPayerStanding,
   UNBILLED_ATTRIBUTIONS,
   type PlatformActorId,
   type teamBillingAllowance,
@@ -102,9 +102,11 @@ export type ServingCheckOutcome =
   | 'throttled'
   /** The payer holds a card: no ceiling (any hold it had is released). */
   | 'card'
+  /** Staff marked the payer not billable: no ceiling and no pause (any it had are released). */
+  | 'not-billable'
   /** Staff released the hold this month. */
   | 'cleared'
-  /** The month could not be read. */
+  /** The month, or whether the payer is billed, could not be read: nothing is held or paused. */
   | 'unread'
   | 'under'
   | 'warned'
@@ -116,10 +118,6 @@ const monthStartAfter = (month: string): string => {
   const [y, m] = month.split('-').map(Number) as [number, number];
   return new Date(Date.UTC(y, m, 1)).toISOString();
 };
-
-/** Whether `grants` hold a card at `at`: a `payment-method` grant that has not expired. */
-export const holdsCard = (grants: readonly { entitlementKey: string; expiresAt?: string | null }[], at: string): boolean =>
-  grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
 
 /** The notice values `serving_notice` holds for `month`. */
 export const servingNoticeFor = (month: string, kind: 'warn' | 'stop' | 'cleared'): string => `${month}:${kind}`;
@@ -145,11 +143,15 @@ export async function checkServingCeiling(
   if (!claim) return { outcome: 'throttled' };
   const { payer } = claim;
   const pausedUntil = claim.pausedUntil ?? null;
-  if (holdsCard(await admin.listEntitlements(actor, payer), at)) {
+  // The one rule every judge asks (`readPayerStanding`): a payer marked not billable or holding a card
+  // is never held or paused, and one whose standing cannot be read is left as it is.
+  const standing = await readPayerStanding(() => admin.listEntitlements(actor, payer), at);
+  if (standing.kind === 'unreadable') return { outcome: 'unread', payer };
+  if (standing.kind === 'card' || standing.kind === 'not-billable') {
     if (claim.heldUntil !== null && claim.heldUntil > at) await admin.setServingHold(actor, payer, null);
     // Whether or not the pause is switched on now: a pause set before it was switched off still ends.
     if (admin.setBackgroundPause && pausedUntil !== null && pausedUntil > at) await admin.setBackgroundPause(actor, payer, null);
-    return { outcome: 'card', payer };
+    return { outcome: standing.kind, payer };
   }
   const window = allowanceWindow(at.slice(0, 7), now);
   if (typeof window === 'string') return { outcome: 'unread', payer };
@@ -254,9 +256,10 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
 }
 
 /**
- * A card on file ends the team's serving hold and its background pause at once, when the card is the
- * payer's own: a card granted to a managed tenant does not release the team its manager pays for,
- * since the check judges the payer's card. A hold or a pause already lapsed is left as it is.
+ * A card on file, or staff marking the team not billable, ends the team's serving hold and its
+ * background pause at once, when the team is the payer: a card granted to a managed tenant does not
+ * release the team its manager pays for, since the check judges the payer's card. A hold or a pause
+ * already lapsed is left as it is.
  */
 export async function releaseServingHoldOnCard(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, now: Date = new Date()): Promise<void> {
   const hold = admin.setServingHold && admin.servingHoldOf;

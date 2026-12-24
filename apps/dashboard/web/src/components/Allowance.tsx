@@ -52,9 +52,18 @@ export function Allowance({ teamId }: { teamId: string }) {
   const through = reading.platform.through;
   // D-88's serving ceiling: a team with no card stops serving at it, until a card or the month's turn.
   const ceiling = reading.servingCeiling;
-  const nearCeiling = ceiling !== undefined && ceiling.heldUntil === null && Number(reading.usedUsd) >= 0.8 * Number(ceiling.ceilingUsd);
+  // D-88 amendment (proposed): staff marked this team, or the team paying for it, not billed. Nothing is
+  // charged and nothing is paused for it; usage is still counted and shown.
+  const notBilled = reading.notBilled;
+  const nearCeiling = notBilled === undefined && ceiling !== undefined && ceiling.heldUntil === null && Number(reading.usedUsd) >= 0.8 * Number(ceiling.ceilingUsd);
   return (
     <section aria-label="Free allowance" style={section}>
+      {notBilled && (
+        <div role="status" style={{ ...card, padding: 12, marginBottom: 12 }}>
+          <strong>This team is not billed.</strong> Nothing is charged for its usage and no card is needed
+          {notBilled.until ? `, until ${dateName(notBilled.until)}` : ''}. Usage is still counted below.
+        </div>
+      )}
       {ceiling?.heldUntil && (
         <div role="alert" style={{ ...card, padding: 12, marginBottom: 12, borderColor: 'var(--status-danger-fg)' }}>
           <strong>Your apps are paused.</strong> This month reached the {usd(ceiling.ceilingUsd)} limit for teams with no card
@@ -76,7 +85,7 @@ export function Allowance({ teamId }: { teamId: string }) {
       )}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <h3 style={{ margin: 0 }}>{monthName(reading.month)}</h3>
-        {allowance !== null && (over
+        {notBilled ? <Pill kind="neutral">Not billed</Pill> : allowance !== null && (over
           ? <Pill kind="warning">Over the free allowance</Pill>
           // A partial count cannot prove the month stays within it, only that it has so far.
           : <Pill kind="success">{reading.lowerBound ? 'Within the free allowance so far' : 'Within the free allowance'}</Pill>)}
@@ -100,6 +109,8 @@ export function Allowance({ teamId }: { teamId: string }) {
       <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
         {allowance === null
           ? 'No free allowance applies to this month.'
+          : over && notBilled
+            ? `${usd(reading.overUsd!)} over the free allowance${reading.lowerBound ? ' so far' : ''}. This team is not billed, so none of it is charged.`
           : over
             ? `${usd(reading.overUsd!)} over the free allowance${reading.lowerBound ? ' so far' : ''}. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged.`
             : `${usd(reading.remainingUsd!)} of the free allowance left${reading.lowerBound ? ' at most' : ''}.`}

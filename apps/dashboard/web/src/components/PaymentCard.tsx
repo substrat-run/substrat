@@ -3,7 +3,7 @@ import { Button } from '@substrat-run/ui/wa';
 import { isApiError, teamApi } from '../lib/api';
 import { card, Pill } from './ui';
 
-type Result = { teamId: string; hasCard: boolean | null; error: 'absent' | 'unavailable' | null };
+type Result = { teamId: string; hasCard: boolean | null; notBilled?: { until: string | null }; error: 'absent' | 'unavailable' | null };
 
 /** The query a return from Stripe's card page carries (the worker sets it on the success URL). */
 const RETURNED = 'card';
@@ -28,11 +28,11 @@ export function PaymentCard({ teamId }: { teamId: string }) {
       url.searchParams.delete(RETURNED);
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     }
-    const read = returned
+    const read: Promise<{ hasCard: boolean; notBilled?: { until: string | null } }> = returned
       ? api.refreshBillingCard().then((r) => (r.hasCard ? { hasCard: true } : api.readBillingCard()))
       : api.readBillingCard();
     void read.then(
-      ({ hasCard }) => { if (current) setResult({ teamId, hasCard, error: null }); },
+      ({ hasCard, notBilled }) => { if (current) setResult({ teamId, hasCard, notBilled, error: null }); },
       (error: unknown) => {
         if (current) setResult({ teamId, hasCard: null, error: isApiError(error) && error.status === 501 ? 'absent' : 'unavailable' });
       },
@@ -61,6 +61,27 @@ export function PaymentCard({ teamId }: { teamId: string }) {
   if (!shown) return <section aria-label="Card on file" style={section}><div role="status">Loading the card on file…</div></section>;
   if (shown.error === 'unavailable' || shown.hasCard === null) {
     return <section aria-label="Card on file" style={section}><div role="status">The card on file is unavailable. Try again later.</div></section>;
+  }
+  // D-88 amendment (proposed): a team staff marked not billed is asked for no card and charged nothing,
+  // even with one on file. A card already saved stays manageable.
+  if (shown.notBilled) {
+    return (
+      <section aria-label="Card on file" style={section}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <h3 style={{ margin: 0 }}>This team is not billed</h3>
+            <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
+              No card is needed and nothing is charged{shown.notBilled.until ? ` until ${new Date(shown.notBilled.until).toLocaleDateString(undefined, { dateStyle: 'long' })}` : ''}, even with a card on file. Changes are never paused for it.
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Pill kind="neutral">Not billed</Pill>
+            {shown.hasCard && <Button variant="ghost" disabled={opening} onClick={() => open('manage')}>Manage card</Button>}
+          </div>
+        </div>
+        {failed && <div role="alert" style={{ marginTop: 10, fontSize: 13, color: 'var(--danger-text, var(--text-secondary))' }}>{failed}</div>}
+      </section>
+    );
   }
   return (
     <section aria-label="Card on file" style={section}>

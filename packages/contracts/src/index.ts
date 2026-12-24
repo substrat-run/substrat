@@ -148,6 +148,7 @@ export * from './reserved-keys.js';
 export * from './delegation-surface.js';
 export * from './scope-types.js';
 export * from './entitlement-namespace.js';
+export * from './payer-standing.js';
 export * from './migration-diff.js';
 export * from './promotion-judgement.js';
 export * from './review-text.js';

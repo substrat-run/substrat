@@ -502,3 +502,16 @@ it('reads the card from Stripe at once on the way back from saving it, and drops
     window.history.replaceState(null, '', '/');
   }
 });
+
+it('tells a team staff marked not billed, asks for no card and shows no charge (D-88 amendment)', async () => {
+  readAllowance.mockResolvedValue(allowanceReading({ usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: false, notBilled: { until: null } }));
+  cardApi.readBillingCard.mockResolvedValue({ hasCard: false, notBilled: { until: null } });
+  await render();
+  const allowance = container.querySelector('[aria-label="Free allowance"]');
+  expect(allowance?.querySelector('[role="status"]')?.textContent).toContain('This team is not billed.');
+  expect(allowance?.textContent).toContain('This team is not billed, so none of it is charged.');
+  expect(allowance?.textContent).not.toContain('charged monthly to the card on file');
+  const card = container.querySelector('[aria-label="Card on file"]');
+  expect(card?.textContent).toContain('This team is not billed');
+  expect(Array.from(card!.querySelectorAll('wa-button, button')).map((b) => b.textContent)).toEqual([]);
+});

@@ -1,4 +1,4 @@
-import { PAYMENT_METHOD_ENTITLEMENT, type EntitlementGrant, type IdentityMembership, type PlatformActorId } from '@substrat-run/contracts';
+import { payerMayBeStopped, readPayerStanding, type EntitlementGrant, type IdentityMembership, type PlatformActorId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { VERTICAL } from './provision.js';
 
@@ -11,7 +11,8 @@ import { VERTICAL } from './provision.js';
  * "Owns" is the team's roster: the login's member row says `owner`, which `dashboard/my-role`
  * answers. A team a manager provisioned (`provisionedByTenant`, D-80) is billed through its
  * manager and is not counted. A card is an unexpired `payment-method` grant on the team, the fact
- * the billing app records through `set-payment-standing`. That grant is on the CONTROL PLANE's
+ * the billing app records through `set-payment-standing`; a team staff marked not billable counts as
+ * one, since it is never asked for a card (D-88 amendment, proposed). That grant is on the CONTROL PLANE's
  * directory and is never copied to the dashboard's own, so it is read from the plane.
  *
  * A soft check, read when a team is created and held by no lock: two creations at the same moment
@@ -57,8 +58,10 @@ export async function teamLimitRefusal(
       )
     ).filter((m) => m !== null);
     if (owned.length === 0) return null;
-    const grants = await Promise.all(owned.map(grantsOf));
-    if (grants.flat().some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > now))) return null;
+    // The one rule every judge asks: an owned team with a card, one staff marked not billable, or one
+    // whose standing cannot be read lets the login through.
+    const standings = await Promise.all(owned.map((m) => readPayerStanding(() => grantsOf(m), now)));
+    if (standings.some((s) => !payerMayBeStopped(s))) return null;
     return new TeamLimitRefused();
   } catch (e) {
     console.warn(JSON.stringify({ event: 'team-limit.read-failed', error: e instanceof Error ? e.message : String(e) }));
