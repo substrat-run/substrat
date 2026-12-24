@@ -5,7 +5,6 @@ import {
   ARCHIVE_SCOPE_KIND,
   assertTransition,
   CURSOR_FIELD_SEPARATOR,
-  defineLifecycles,
   listLimitOf,
   mapPage,
   pageOf,
@@ -32,7 +31,7 @@ import {
   type ContentTypeDef,
 } from './content-types.js';
 import { MF_PERM, manyfoldManifest } from './manifest.js';
-import { manyfoldOperations } from './operations.js';
+import { manyfoldLifecycles, manyfoldOperations } from '../spec/model.js';
 import { manyfoldMigrations } from './migrations.js';
 import {
   entryMovedPayload,
@@ -846,55 +845,6 @@ const OPERATIONS = {
   'manyfold/whoami': whoamiOp,
   'manyfold/timeline': timelineOp,
 };
-
-/**
- * The entry's editorial lifecycle, declared (#844).
- *
- * A **vertical-owned** machine: there is no engine lifecycle beneath it to
- * refine, which is why it declares states outright rather than substates. The
- * format permits that deliberately — not every machine belongs to an engine.
- *
- * Every non-terminal state can be archived, so `manyfold/archive` appears on
- * five of the six. That repetition is the honest shape: an edge per source
- * state is what a reviewer needs to see, and collapsing it into a wildcard would
- * hide which states an entry can leave.
- */
-export const manyfoldLifecycles = defineLifecycles(
-  manyfoldEntities,
-  OPERATIONS,
-)({
-  'manyfold-entry': {
-    field: 'status',
-    initial: 'draft',
-    states: {
-      draft: {
-        on: { 'manyfold/submit-for-review': 'in_review', 'manyfold/archive': 'archived' },
-      },
-      in_review: {
-        on: {
-          'manyfold/approve': 'approved',
-          'manyfold/reject': 'draft',
-          'manyfold/archive': 'archived',
-        },
-      },
-      approved: {
-        on: {
-          'manyfold/publish': 'published',
-          'manyfold/submit-for-review': 'in_review',
-          'manyfold/archive': 'archived',
-        },
-      },
-      published: {
-        on: { 'manyfold/unpublish': 'unpublished', 'manyfold/archive': 'archived' },
-      },
-      unpublished: {
-        on: { 'manyfold/submit-for-review': 'in_review', 'manyfold/archive': 'archived' },
-      },
-      /** Terminal, and the only state an entry cannot leave. */
-      archived: { terminal: true },
-    },
-  },
-});
 
 export const manyfoldModule: ModuleRegistration = {
   manifest: manyfoldManifest,

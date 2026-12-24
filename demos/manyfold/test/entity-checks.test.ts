@@ -9,7 +9,7 @@
  *
  * ## Two halves, and neither is enough alone
  *
- * The first is the DECLARATION (`src/operations.ts`, landed for #865's tail).
+ * The first is the DECLARATION (`spec/model.ts`, landed for #865's tail).
  * The plan `planEntityCheckCoverage` derives from it is empty, which is exact
  * rather than lexical: the tripwire this replaces read the module's source for a
  * two-argument `ctx.check` and would have missed one assembled through a helper.
