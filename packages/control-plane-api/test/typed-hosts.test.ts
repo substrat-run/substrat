@@ -16,7 +16,7 @@ import {
   verticalConnectorBindingKey,
   verticalConnectorDeclaration,
   verticalConnectorStateKey,
-  SOURCE_HEADER_CHECK_KEY,
+  sourceHeaderCheckKey,
   type Connection,
   type ConnectorCallRequest,
   type PlatformRequest,
@@ -268,7 +268,9 @@ describe("the address of a customer's own server", () => {
       host.admin.putConnectorState((await rowOf(who)).id, verticalConnectorBindingKey(who.s), {
         scopeId: who.s, operation: 'docs/land', permission: LAND, options: { fileSourceRoot: { bucket: 'bucket', prefix: 'docs' } }, declared: {}, boundAt: NOW,
       });
-    const stored = async (who: { t: TenantId }) => host.admin.getConnectorState((await rowOf(who)).id, SOURCE_HEADER_CHECK_KEY, { tenantId: who.t });
+    // Path-style links name the typed host itself, so each team's record sits under its own address.
+    const stored = async (who: { t: TenantId }) =>
+      host.admin.getConnectorState((await rowOf(who)).id, sourceHeaderCheckKey(who === one ? 'files-a.example.com' : 'files-b.example.com'), { tenantId: who.t });
 
     it('runs when the connection is tested, on its first bound folder and its own address, and tells the person', async () => {
       declares = { reaches: true, presign: true };

@@ -6,6 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   sourceHeaderCheckDue,
+  sourceHeaderCheckKey,
+  sourceReadLinkHost,
   sourceHeaderCheckHonoured,
   sourceHeaderCheckRespond,
   sourceHeadersVerified,
@@ -391,13 +393,22 @@ describe('the header check', () => {
   const DAY = 24 * HOUR;
   const respond = sourceHeaderCheckRespond('abc123');
 
+  it('is recorded per host a link names: the bucket is part of it in virtual-hosted style', () => {
+    expect(sourceReadLinkHost('Files.Example.com', 'path', 'a')).toBe('files.example.com');
+    expect(sourceReadLinkHost('files.example.com', 'virtual-hosted', 'a')).toBe('a.files.example.com');
+    expect(sourceHeaderCheckKey(sourceReadLinkHost('files.example.com', 'virtual-hosted', 'a'))).not.toBe(
+      sourceHeaderCheckKey(sourceReadLinkHost('files.example.com', 'virtual-hosted', 'b')),
+    );
+    expect(sourceHeaderCheckKey('a.files.example.com')).toBe('vc:source-headers:a.files.example.com');
+  });
+
   it('binds a type and a file name no stored object carries', () => {
-    expect(respond).toEqual({ contentType: 'application/x-substrat-header-check', contentDisposition: 'attachment; filename="substrat-header-check-abc123.bin"' });
+    expect(respond).toEqual({ contentType: 'application/x-abc123', contentDisposition: 'attachment; filename="abc123.bin"' });
   });
 
   it.each([
     ['exactly as bound', { contentType: respond.contentType, contentDisposition: respond.contentDisposition }, true],
-    ['the type with a parameter and in other case', { contentType: 'Application/X-Substrat-Header-Check; charset=binary', contentDisposition: respond.contentDisposition }, true],
+    ['the type with a parameter and in other case', { contentType: 'Application/X-ABC123; charset=binary', contentDisposition: respond.contentDisposition }, true],
     ['the stored type instead', { contentType: 'text/html', contentDisposition: respond.contentDisposition }, false],
     ['no disposition', { contentType: respond.contentType, contentDisposition: null }, false],
     ['another file name', { contentType: respond.contentType, contentDisposition: 'attachment; filename="report.pdf"' }, false],

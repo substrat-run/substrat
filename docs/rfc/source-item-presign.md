@@ -488,7 +488,10 @@ server that ignores them would serve a third party's stored `.html` as HTML on i
   to presign a read of one file under the root, with distinctive override values. The connector names
   the file through a `presign-sample` role, which may list the folder (it is handed `fetch`) but lands
   nothing; the platform then signs that file through `presign` with a type and a file name no stored
-  object carries, and judges the resolved item and the link as every read link is judged.
+  object carries, both made of a fresh nonce (`application/x-<nonce>`, `<nonce>.bin`) so a server or a
+  proxy cannot recognise the check and honour only its values, and judges the resolved item and the
+  link as every read link is judged. One sample shows that the server honours the overrides in general,
+  which is all this claims.
 - The platform then fetches that link itself, `GET` with `Range: bytes=0-0`, after judging it by §4.6.
   It compares the answered `Content-Type` and `Content-Disposition` with the values it chose.
 - **That fetch goes through D-98's egress checks, as a connection's own call does.** The link is held to
@@ -498,12 +501,16 @@ server that ignores them would serve a third party's stored `.html` as HTML on i
   address when it was saved and points at a private one now gets no answer, and so no browser link; and
   no redirect is followed (`redirect: 'manual'`): a server that redirects a signed read does not pass.
   The read has a 10-second limit and its body is cancelled unread.
-- The result is recorded on the connection (its connector state, under `vc:source-headers`, outside
-  the state a connector is handed), with the time and the typed host it was checked against, and one of
+- The result is recorded on the connection (its connector state, under `vc:source-headers:<link host>`,
+  outside the state a connector is handed), against **the host the link names**: the typed host for a
+  path-style link, `<bucket>.<typed host>` for a virtual-hosted one. So two bindings of one connection
+  to different buckets reach two servers and are checked apart, and a pass earned on one never admits
+  links to another, nor a pass from before a connector changed its URL style. The record holds the
+  time, that host, and one of
   `verified`, `ignored`, `redirected`, `unreachable`, `no-file` or `refused`. No item, link or header
   value is recorded, and a failure is an outcome, never the runtime's error text.
-- **It is checked again when the address changes** (a pass names the host it ran against, so a new
-  address has none), **and after 7 days**: as built, the read that finds no current pass runs the check
+- **It is checked again when the host a link names changes** (an address, a bucket or a URL style:
+  a pass names the host it ran against, so a new one has none), **and after 7 days**: as built, the read that finds no current pass runs the check
   itself before it answers, rather than a sweep. A check that did not pass is not run again by a read
   for 60 minutes, so a read cannot make the platform call a server on every click.
 - Testing the connection shows the outcome as a fact, "Files open in a browser".
@@ -1364,5 +1371,7 @@ customer's server.
 a sweep, because the platform must check before any read and holds no list of a folder's items; the
 re-check after 7 days runs from the read rather than a connection's sweep, so that no new work is
 added to a scheduled pass, and a read that needs it is the one moment it matters; the stored record lives in the connection's existing connector state, so no table or
-column is added.
+column is added; and it is kept per link host, not per connection, because in virtual-hosted style each
+bucket is its own server (review of #5193). Not done: a guard that keeps one probe per due window while
+several reads find the check due at once; the per-person cap bounds them meanwhile.
 

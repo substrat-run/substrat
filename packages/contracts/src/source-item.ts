@@ -295,10 +295,23 @@ export const sourcePresignSampleAnswer = z.object({ itemId: z.string().min(1).ma
 export type SourcePresignSampleAnswer = z.infer<typeof sourcePresignSampleAnswer>;
 
 /**
- * Where the header check's result is kept: under this key of the connection's connector state, one per
- * connection, since what it judges is the server behind the connection's typed host.
+ * The host a read link names (§4.6): the typed host for a path-style link, `<bucket>.<typed host>` for a
+ * virtual-hosted one. The link judge holds every link to it, and the header check is recorded against
+ * it, so a pass is never lent to a server the check did not reach.
+ */
+export function sourceReadLinkHost(typedHost: string, urlStyle: SourcePresignDeclaration['urlStyle'], bucket: string): string {
+  const typed = typedHost.toLowerCase();
+  return urlStyle === 'path' ? typed : `${bucket.toLowerCase()}.${typed}`;
+}
+
+/**
+ * The prefix of the header check's records in a connection's connector state, outside `vc:state:`, so no
+ * connector is handed or writes one. One record per link host ({@link sourceHeaderCheckKey}): two bindings
+ * of one connection to different buckets in virtual-hosted style reach two servers, each checked apart.
  */
 export const SOURCE_HEADER_CHECK_KEY = 'vc:source-headers';
+/** Where the header check's result for one link host is kept. */
+export const sourceHeaderCheckKey = (linkHost: string): string => `${SOURCE_HEADER_CHECK_KEY}:${linkHost.toLowerCase()}`;
 /** A passed check holds this long; after it the next read checks again (§4.9). */
 export const SOURCE_HEADER_CHECK_MAX_AGE_DAYS = 7;
 /** A check that did not pass is not tried again by a read sooner than this, so a read cannot make the platform call a server on every click. */
@@ -317,7 +330,7 @@ export const SOURCE_HEADER_CHECK_TIMEOUT_MS = 10_000;
 export const sourceHeaderCheckOutcome = z.enum(['verified', 'ignored', 'redirected', 'unreachable', 'no-file', 'refused']);
 export type SourceHeaderCheckOutcome = z.infer<typeof sourceHeaderCheckOutcome>;
 
-/** The stored result: the typed host it was checked against, when, and the outcome. No item, link or header value. */
+/** The stored result: the link host it was checked against ({@link sourceReadLinkHost}), when, and the outcome. No item, link or header value. */
 export const sourceHeaderCheck = z
   .object({
     host: z.string().min(1).max(253),
@@ -327,11 +340,15 @@ export const sourceHeaderCheck = z
   .strict();
 export type SourceHeaderCheck = z.infer<typeof sourceHeaderCheck>;
 
-/** The distinctive values the check binds into its link: a type and a file name no stored object carries. */
+/**
+ * The values the check binds into its link: a type and a file name no stored object carries, both made
+ * of the check's nonce, so a server or a proxy cannot recognise the check and honour only its values.
+ * One sample shows that the server honours the overrides in general, which is all §4.9 claims.
+ */
 export function sourceHeaderCheckRespond(nonce: string): SourceReadRespond {
   return {
-    contentType: 'application/x-substrat-header-check',
-    contentDisposition: `attachment; filename="substrat-header-check-${nonce}.bin"`,
+    contentType: `application/x-${nonce}`,
+    contentDisposition: `attachment; filename="${nonce}.bin"`,
   };
 }
 
@@ -345,12 +362,13 @@ export function sourceHeaderCheckHonoured(
 }
 
 /**
- * Whether a stored check admits a browser link now: it passed, against the connection's CURRENT typed
- * host (an address change makes it stale), within {@link SOURCE_HEADER_CHECK_MAX_AGE_DAYS}.
+ * Whether a stored check admits a browser link now: it passed, against the host the link will name
+ * ({@link sourceReadLinkHost}: an address, bucket or URL style change makes it stale), within
+ * {@link SOURCE_HEADER_CHECK_MAX_AGE_DAYS}.
  */
-export function sourceHeadersVerified(stored: unknown, typedHost: string, now: number): boolean {
+export function sourceHeadersVerified(stored: unknown, linkHost: string, now: number): boolean {
   const check = sourceHeaderCheck.safeParse(stored);
-  if (!check.success || check.data.outcome !== 'verified' || check.data.host !== typedHost) return false;
+  if (!check.success || check.data.outcome !== 'verified' || check.data.host !== linkHost) return false;
   const at = Date.parse(check.data.checkedAt);
   return Number.isFinite(at) && at <= now && now - at < SOURCE_HEADER_CHECK_MAX_AGE_DAYS * 86_400_000;
 }
@@ -359,12 +377,12 @@ export function sourceHeadersVerified(stored: unknown, typedHost: string, now: n
  * Whether a read may run the check again now: never checked, checked against another host, or a pass
  * that aged out, at once; a check that did not pass, only after {@link SOURCE_HEADER_CHECK_RETRY_MINUTES}.
  */
-export function sourceHeaderCheckDue(stored: unknown, typedHost: string, now: number): boolean {
+export function sourceHeaderCheckDue(stored: unknown, linkHost: string, now: number): boolean {
   const check = sourceHeaderCheck.safeParse(stored);
-  if (!check.success || check.data.host !== typedHost) return true;
+  if (!check.success || check.data.host !== linkHost) return true;
   const at = Date.parse(check.data.checkedAt);
   if (!Number.isFinite(at)) return true;
-  if (check.data.outcome === 'verified') return !sourceHeadersVerified(stored, typedHost, now);
+  if (check.data.outcome === 'verified') return !sourceHeadersVerified(stored, linkHost, now);
   return now - at >= SOURCE_HEADER_CHECK_RETRY_MINUTES * 60_000;
 }
 
@@ -445,8 +463,7 @@ export function judgeSourceReadLink(url: string, expect: SourceReadLinkExpectati
   if (!hostPort) return no('an unreadable host');
   if (hostPort[2] !== undefined && hostPort[2] !== '443') return no('a port other than 443');
   const host = hostPort[1]!.toLowerCase();
-  const typed = expect.typedHost.toLowerCase();
-  const wantHost = expect.urlStyle === 'path' ? typed : `${expect.bucket}.${typed}`;
+  const wantHost = sourceReadLinkHost(expect.typedHost, expect.urlStyle, expect.bucket);
   if (host !== wantHost) return no('another host than the connection\'s');
 
   const rawPath = m[2] ?? '';
