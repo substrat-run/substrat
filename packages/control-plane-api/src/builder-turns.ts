@@ -5,6 +5,28 @@ import {
   type BuilderTurnsPage,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { z } from '@substrat-run/contracts';
+
+/**
+ * What the builder answers for an erasure of one person's studio messages (#4379): per project,
+ * what a dry run found or an erasure took, the messages nobody can be named for, and whether some
+ * are left for another run. Counts and ids only.
+ */
+export const builderSenderErasure = z.object({
+  dryRun: z.boolean(),
+  runId: z.string().nullable(),
+  projects: z.array(
+    z.object({ projectId: z.string().nullable(), tenantId: z.string().nullable(), threads: z.number().int(), messages: z.number().int() }),
+  ),
+  unattributed: z.number().int(),
+  erased: z.object({ threads: z.number().int(), messages: z.number().int() }),
+  more: z.boolean(),
+});
+export type BuilderSenderErasure = z.infer<typeof builderSenderErasure>;
+
+/** Who to erase, by their subject at the studio's issuer; a dry run unless `apply`. */
+export const builderSenderErasureInput = z.object({ subject: z.string().min(1).max(512), apply: z.boolean().default(false) });
+export type BuilderSenderErasureInput = z.input<typeof builderSenderErasureInput>;
 
 /**
  * The builder studio's turn summaries, read across every team (the builder's
@@ -15,6 +37,8 @@ export interface BuilderTurnsService {
   list(query: URLSearchParams): Promise<BuilderTurnsPage>;
   /** Null when the builder holds no turn with that id. */
   get(turnId: string): Promise<BuilderTurnDetail | null>;
+  /** Count, or erase, one person's messages in the studio's record, as the staff actor `actor`. */
+  eraseSender(input: z.output<typeof builderSenderErasureInput>, actor: string): Promise<BuilderSenderErasure>;
 }
 
 /** The service over the builder's binding, behind the platform service token. */
@@ -22,11 +46,13 @@ export function builderTurnsService(
   service: { fetch(request: Request): Promise<Response> } | undefined,
   token: string | undefined,
 ): BuilderTurnsService {
-  const read = async (path: string): Promise<Response> => {
+  const read = async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'the builder studio is not configured');
     let response: Response;
     try {
-      response = await service.fetch(new Request(`https://builder/internal/${path}`, { headers: { 'x-service-token': token } }));
+      response = await service.fetch(
+        new Request(`https://builder/internal/${path}`, { ...init, headers: { ...init.headers, 'x-service-token': token } }),
+      );
     } catch (e) {
       console.error('builder-turns.connection-failed', { detail: e instanceof Error ? e.message : String(e) });
       throw new ControlPlaneError(502, 'the builder studio connection failed before it answered');
@@ -53,6 +79,14 @@ export function builderTurnsService(
       const response = await read(`turns/${encodeURIComponent(turnId)}`);
       if (response.status === 404) return null;
       return body(response, builderTurnDetail);
+    },
+    async eraseSender(input, actor) {
+      const response = await read('sender-erasure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-substrat-actor': actor },
+        body: JSON.stringify(input),
+      });
+      return body(response, builderSenderErasure);
     },
   };
 }

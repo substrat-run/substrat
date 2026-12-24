@@ -143,6 +143,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listFailingSyncs: [(c) => c.listFailingSyncs({ tenantId: T as never }), 'GET', `/failing-syncs?tenantId=${T}`],
   listBuilderTurns: [(c) => c.listBuilderTurns({ troubled: true, redGate: 'model-emit' }), 'GET', '/builder-turns?troubled=true&redGate=model-emit'],
   getBuilderTurn: [(c) => c.getBuilderTurn('a/b'), 'GET', '/builder-turns/a%2Fb'],
+  eraseBuilderSender: [(c) => c.eraseBuilderSender({ subject: 'auth0|anna', apply: true }), 'POST', '/builder-erasures', { subject: 'auth0|anna', apply: true }],
   getBuilderBuild: [(c) => c.getBuilderBuild('a/b', 'c/d'), 'GET', '/builder-builds/a%2Fb/c%2Fd'],
   listSystemSwitches: [(c) => c.listSystemSwitches({ position: 'all' }), 'GET', '/system-switches?position=all'],
   listConnectionHealth: [(c) => c.listConnectionHealth({ q: 'a b' }), 'GET', '/connections/health?q=a+b'],

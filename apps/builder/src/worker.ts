@@ -32,6 +32,7 @@ import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
 import { agentListing, purgeRemovedRecords } from './record-retention.js';
+import { eraseStudioSender } from './sender-erasure.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -237,6 +238,20 @@ app.all('/internal/*', async (c) => {
 		if (id === 'malformed') return refuse(400, 'invalid turn id');
 		const turn = id === null ? null : await readTurn(c.env, id);
 		return turn ? c.json(turn) : refuse(404, 'no such turn');
+	}
+	// Erasing one person's messages from the studio's record (#4379, sender-erasure.ts), at staff's
+	// request through the control plane, which names the staff actor. A dry run unless the body says
+	// `{ "apply": true }`; erases a bounded share per call and answers `more` while some are left.
+	if (c.req.method === 'POST' && path === '/internal/sender-erasure') {
+		const body = (await c.req.json().catch(() => ({}))) as { subject?: unknown; apply?: unknown };
+		if (typeof body.subject !== 'string' || !body.subject.length || body.subject.length > 512) return refuse(400, 'subject is required');
+		const apply = body.apply === true;
+		const requestedBy = c.req.header('x-substrat-actor');
+		if (apply && !requestedBy) return refuse(400, 'x-substrat-actor is required to erase');
+		const run = await eraseStudioSender(c.env, { subject: body.subject, apply, ...(requestedBy ? { requestedBy } : {}) });
+		// Counts and who asked, never whom: the subject is not logged.
+		console.log(JSON.stringify({ msg: 'studio.sender-erasure', runId: run.runId, dryRun: run.dryRun, requestedBy: requestedBy ?? null, projects: run.projects.length, ...run.erased, unattributed: run.unattributed, more: run.more }));
+		return c.json(run);
 	}
 	// The per-build `snapshot-<buildId>` repositories from before #2952, namespace-wide: an
 	// operator's cleanup. A dry run unless the body says `{ "apply": true }`; deletes a bounded

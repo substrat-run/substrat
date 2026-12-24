@@ -30,13 +30,22 @@
  * only: the outbox is the kernel's, nothing a module runs removes from it, and
  * its prune never takes an entity's only event, so a fuller copy would outlive
  * the purge for good.
+ *
+ * **Erasing a person (#4379).** Staff erase one person's messages through
+ * `studio/erase-sender` (sender-erasure.ts), after a dry run
+ * (`studio/sender-footprint`) that counts them per project. Both compose
+ * engine-assistant's in-scope erasure, which deletes exactly the rows the kernel's
+ * erasure of that sender would; this scope has no control plane, so the kernel's
+ * own cannot run here. Each call leaves `studio.sender-erased`: the run, who asked
+ * and how much went, never whose.
  */
 import { z } from 'zod';
-import { deleteThread } from '@substrat-run/engine-assistant';
+import { deleteThread, eraseSenderMessages, senderMessages, unattributedMessages } from '@substrat-run/engine-assistant';
 import {
 	builderTurn,
 	builderTurnInput,
 	builderTurnsQuery,
+	dataSubjectId,
 	defineEntities,
 	defineOperations,
 	LIST_PAGE_DEFAULT,
@@ -56,6 +65,7 @@ export const TURNS_PERM = {
 	record: permissionKey.parse('studio:record-turns'),
 	read: permissionKey.parse('studio:read-turns'),
 	purge: permissionKey.parse('studio:purge-records'),
+	erase: permissionKey.parse('studio:erase-senders'),
 };
 
 /**
@@ -68,6 +78,8 @@ export const PROJECT_REMOVAL_MARKED = 'studio.project-removal-marked';
 export const PROJECT_RECORD_PURGED = 'studio.project-record-purged';
 /** A removal mark dropped because the project is still in use; nothing was deleted. */
 export const PROJECT_REMOVAL_KEPT = 'studio.project-removal-kept';
+/** One call of a staff erasure of a person's messages: the run, who asked, how much went. Never whose. */
+export const SENDER_ERASED = 'studio.sender-erased';
 
 /** How long a removed project's record is kept after the removal, as the owner decided (#4379). */
 export const RECORD_RETENTION_DAYS = 30;
@@ -78,7 +90,7 @@ export const PURGE_THREADS_DEFAULT = 10;
 const turnId = builderTurnInput.shape.turnId;
 
 const entities = defineEntities({});
-const PERMISSIONS = ['studio:record-turns', 'studio:read-turns', 'studio:purge-records'] as const;
+const PERMISSIONS = ['studio:record-turns', 'studio:read-turns', 'studio:purge-records', 'studio:erase-senders'] as const;
 
 const recordThreadId = z.string().min(1).max(64);
 
@@ -112,6 +124,53 @@ export const purgedProject = z.object({
 	done: z.boolean(),
 });
 export type PurgedProject = z.infer<typeof purgedProject>;
+
+/** A thread holding a sender's messages, and the project its turn rows name (null when none does). */
+export const senderThread = z.object({
+	threadId: z.string(),
+	projectId: z.string().nullable(),
+	tenantId: z.string().nullable(),
+	messages: z.number().int(),
+});
+export type SenderThread = z.infer<typeof senderThread>;
+
+export const senderFootprintInput = z.object({
+	sender: dataSubjectId,
+	/** The last thread id already read. */
+	after: recordThreadId.optional(),
+	limit: z.number().int().min(1).max(100).default(50),
+});
+export const senderFootprint = z.object({
+	threads: z.array(senderThread.extend({ files: z.number().int() })),
+	next: z.string().nullable(),
+	/** Messages in the record that carry no sender, studio-wide; on the first page only. */
+	unattributed: z.number().int().nullable(),
+});
+export type SenderFootprint = z.infer<typeof senderFootprint>;
+
+export const eraseSenderInput = z.object({
+	sender: dataSubjectId,
+	/** The staff actor who asked, as the control plane names them. */
+	requestedBy: z.string().min(1).max(64),
+	/** One erasure run's id, the same on every call of it. */
+	runId: z.string().min(1).max(64),
+	threads: z.number().int().min(1).max(50).default(10),
+});
+export const erasedSenderThreads = z.object({
+	threads: z.array(senderThread),
+	/** Whether none of the sender's messages are left. */
+	done: z.boolean(),
+});
+export type ErasedSenderThreads = z.infer<typeof erasedSenderThreads>;
+
+/** The project each thread's turn rows name. One bound parameter, whatever the page's size. */
+function projectsOf(ctx: OperationContext, threadIds: string[]): Map<string, { projectId: string; tenantId: string }> {
+	const rows = ctx.sql.query<{ thread_id: string; project_id: string; tenant_id: string }>(
+		'SELECT thread_id, MIN(project_id) AS project_id, MIN(tenant_id) AS tenant_id FROM studio_turns WHERE thread_id IN (SELECT value FROM json_each(?)) GROUP BY thread_id',
+		[JSON.stringify(threadIds)],
+	);
+	return new Map(rows.map((r) => [r.thread_id, { projectId: r.project_id, tenantId: r.tenant_id }]));
+}
 
 export const turnOperations = defineOperations(entities, PERMISSIONS)({
 	'studio/record-turn': {
@@ -161,6 +220,18 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 		permission: 'studio:purge-records',
 		input: purgeRemovedProjectInput,
 		output: purgedProject,
+	},
+	'studio/sender-footprint': {
+		summary: "Where one person's messages are in the record, per thread and project — changes nothing",
+		permission: 'studio:erase-senders',
+		input: senderFootprintInput,
+		output: senderFootprint,
+	},
+	'studio/erase-sender': {
+		summary: "Erase one person's messages from a bounded share of the record's threads — repeatable",
+		permission: 'studio:erase-senders',
+		input: eraseSenderInput,
+		output: erasedSenderThreads,
 	},
 });
 
@@ -265,6 +336,10 @@ const manifest = moduleManifest.parse({
 			key: 'studio:purge-records',
 			description: "Mark a removed project's conversation record and turn summaries for deletion, and delete them once 30 days have passed",
 		},
+		{
+			key: 'studio:erase-senders',
+			description: "Count, then erase, the messages one person sent in the studio's record, keeping everything else",
+		},
 	],
 	events: {
 		emits: [
@@ -272,6 +347,7 @@ const manifest = moduleManifest.parse({
 			{ type: PROJECT_REMOVAL_MARKED, schemaVersion: 1 },
 			{ type: PROJECT_RECORD_PURGED, schemaVersion: 1 },
 			{ type: PROJECT_REMOVAL_KEPT, schemaVersion: 1 },
+			{ type: SENDER_ERASED, schemaVersion: 1 },
 		],
 		consumes: [],
 	},
@@ -518,6 +594,49 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 				payload: { projectId: due.project_id, tenantId: due.tenant_id, removedAt: due.removed_at, turns },
 			});
 			return { projectId: due.project_id, kept: false, threadsDeleted: deleted, turnsDeleted: turns, done: true };
+		},
+		'studio/sender-footprint': async (ctx, input) => {
+			assertAllowed(await ctx.check(TURNS_PERM.erase));
+			// The record's threads are the recorder's, as the caller is: the engine reads its own.
+			const page = senderMessages(ctx, { sender: input.sender, limit: input.limit, ...(input.after ? { after: input.after } : {}) });
+			const projects = projectsOf(ctx, page.threads.map((t) => t.threadId));
+			return {
+				threads: page.threads.map((t) => ({ ...t, projectId: projects.get(t.threadId)?.projectId ?? null, tenantId: projects.get(t.threadId)?.tenantId ?? null })),
+				next: page.next,
+				unattributed: input.after ? null : unattributedMessages(ctx).messages,
+			};
+		},
+		'studio/erase-sender': async (ctx, input) => {
+			assertAllowed(await ctx.check(TURNS_PERM.erase));
+			// Every thread of this call goes in one transaction or none does; the next call goes on.
+			const page = senderMessages(ctx, { sender: input.sender, limit: input.threads });
+			const projects = projectsOf(ctx, page.threads.map((t) => t.threadId));
+			const threads: SenderThread[] = [];
+			for (const { threadId } of page.threads) {
+				const { erased } = eraseSenderMessages(ctx, { threadId, sender: input.sender });
+				if (erased > 0) {
+					const at = projects.get(threadId);
+					threads.push({ threadId, projectId: at?.projectId ?? null, tenantId: at?.tenantId ?? null, messages: erased });
+				}
+			}
+			// Judged after the erasure, so a last page that was exactly full still reads as done.
+			const done = page.next === null || senderMessages(ctx, { sender: input.sender, limit: 1 }).threads.length === 0;
+			if (threads.length) {
+				ctx.emit({
+					type: SENDER_ERASED,
+					schemaVersion: 1,
+					entity: { entityType: 'studio-erasure', entityId: input.runId },
+					piiClass: 'none',
+					payload: {
+						runId: input.runId,
+						requestedBy: input.requestedBy,
+						threads: threads.length,
+						messages: threads.reduce((n, t) => n + t.messages, 0),
+						done,
+					},
+				});
+			}
+			return { threads, done };
 		},
 	}),
 };

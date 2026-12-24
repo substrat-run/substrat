@@ -293,6 +293,16 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers
   `404`, and a non-staff caller `403`. The studio's turns reach a team's usage through this door.
+- **Erasing one person from the builder studio's record** — `POST /builder-erasures` (staff
+  client: `eraseBuilderSender({ subject, apply })`) names a person by their subject at the
+  studio's issuer. Without `apply` it is a dry run: it counts their messages per project, and the
+  messages nobody can be named for (`unattributed`, recorded before the studio stored a sender),
+  and changes nothing. With `apply: true` it erases their messages a bounded share at a time and
+  answers `more: true` while some are left, so run it again until it answers `false`. It is
+  repeatable and safe to stop at any point. It takes their messages only: the answers written to
+  them, the turn summaries and the usage ledger stay. Each erasing call leaves a
+  `studio.sender-erased` event in the studio scope naming the run and the staff actor, never the
+  person. Staff-only; any other caller gets `403`, and a control plane with no builder `501`.
 - **Source build records** — `GET /builder-builds/:tenantId/:buildId` (staff client:
   `getBuilderBuild(tenantId, buildId)`) returns the retained record of one hosted source build:
   its outcome, the steps it reached, each command's exit code, duration and output, and what

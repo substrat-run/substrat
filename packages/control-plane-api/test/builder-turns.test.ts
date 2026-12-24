@@ -91,4 +91,37 @@ describe('builder turns, relayed for the console', () => {
     builder.mockResolvedValueOnce(Response.json({ entries: [{ turnId: 'T1' }], nextCursor: null }));
     expect((await app.request('/builder-turns', { headers: asStaff })).status).toBe(502);
   });
+
+  it("relays a staff erasure of one person's studio messages: a dry run by default, and the staff actor with an erasure", async () => {
+    const answer = {
+      dryRun: true,
+      runId: null,
+      projects: [{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2 }],
+      unattributed: 3,
+      erased: { threads: 0, messages: 0 },
+      more: false,
+    };
+    builder.mockImplementation(async () => Response.json(answer));
+    const post = (body: unknown, headers: Record<string, string> = asStaff) =>
+      app.request('/builder-erasures', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    const dry = await post({ subject: 'auth0|anna' });
+    expect(dry.status, await dry.clone().text()).toBe(200);
+    expect(await dry.json()).toEqual(answer);
+    const asked = builder.mock.calls[0]![0];
+    expect(new URL(asked.url).pathname).toBe('/internal/sender-erasure');
+    expect(asked.headers.get('x-service-token')).toBe('service-token');
+    expect(asked.headers.get('x-substrat-actor')).toBe(staff);
+    expect(await asked.json()).toEqual({ subject: 'auth0|anna', apply: false });
+
+    builder.mockClear();
+    await post({ subject: 'auth0|anna', apply: true });
+    expect(await builder.mock.calls[0]![0].json()).toEqual({ subject: 'auth0|anna', apply: true });
+
+    builder.mockClear();
+    expect((await post({ apply: true })).status).toBe(400);
+    const token = await mintPushToken(secret, { actor: await pushActorFor(tenant), tenantId: tenant, tenantSlug: 'acme' });
+    expect((await post({ subject: 'auth0|anna', apply: true }, { 'x-service-token': token })).status).toBe(403);
+    expect(builder).not.toHaveBeenCalled();
+  });
 });
