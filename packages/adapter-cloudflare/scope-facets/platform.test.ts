@@ -367,6 +367,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'importDumpProjected',
       'commitStagedDumpChecked',
       'commitStagedDumpJudged',
+      'loadStagedStep',
       'wipeCarried',
       'releaseKeptCopy',
       'discardKeptCopy',

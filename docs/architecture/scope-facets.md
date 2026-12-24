@@ -415,10 +415,36 @@ finish with a copy they never reached. A scope that was never moved is not asked
 its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the
 platform's failed move, erasure, deletion, and a facet that serves, sealed or recorded, left whole.
 
-**Not built.** One step larger than a wake: a page and a change batch are bounded by their bytes, but the
-load is one transaction on the target, in the target's own request, and the check counts each table in
-one call, so a scope whose load alone exceeds one request is not moved. And the cost of the record's read
-on every call, which a cache would have to bound without letting a route outlive a move.
+**A load in pieces.** A forward move's load runs on the facet in bounded steps (`loadStagedStep`), each
+one transaction in a request of its own and each followed by a boundary the wake records and pauses at,
+so a load need not fit in one request. The first step runs every refusal a whole load runs (the transition
+fence, the stage, the target's load marker, the tenant receipt, a kept copy, a condemned attachment),
+drops the facet's tables, builds the schema with its indexes (the dump's, and the kernel's list and search
+indexes, which each insert then keeps, so no index is built over a whole table at the end), and moves the
+facet's write revision on at once. Each next step inserts at most `STAGED_LOAD_PIECE_ROWS` (5000) staged
+rows, in stage rowid order; foreign keys are off for the piece alone, since a child table may load before
+its parent's. Then each table's foreign keys are checked, a table a step, and a row naming a parent the
+dump does not hold refuses the load. The last step writes what a whole load writes after its rows: the
+facet's own meta, the copied work settled, the grants re-pointed, the dump's guards and the kernel's state
+triggers. The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
+the step's transaction, so a step asked again after an eviction goes on from there and doubles nothing;
+the wake records only how many steps it has seen (`loading`). From the first step to the last the facet
+serves nothing: every call that reaches its store is refused, and the supervisor sends a caller that
+addressed it on to the object form, which serves the scope whole. A whole load replaces the part done,
+and a first step for another stage begins again over it. A stage lost from under a paused load refuses the
+next step, and the copy starts again from the first page. The facet's copy is marked before the first
+step, so the wipe a withdrawal, a failed or abandoned try, an erasure or a deletion runs reaches a load
+left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts`): pauses between pieces
+with the facet refusing, evictions after the first step, after a piece and after the last, a part-done load
+wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
+parent, with a dangling row refused by the check and the part done wiped by the platform's failed move. A rollback's load is still one request: its target is the object form, which holds
+the scope's route.
+
+**Not built.** A rollback larger than one request of the object form's. What the last step and the check
+still do over a whole table: the last step reads each table that holds trash once, to build its purge
+index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in
+one call on each side. A scope never quiet for one load, check and seal (above). And the cost of the
+record's read on every call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 
