@@ -1066,6 +1066,7 @@ export function platformHostDataOf(config: EntryConfig): PlatformHostData {
     ...(config.services !== undefined ? { services: config.services } : {}),
     ...(config.attachments ? { attachments: true as const } : {}),
     ...(config.delegations ? { delegations: true as const } : {}),
+    ...(config.mcpDelegations ? { mcpDelegations: true as const } : {}),
     ...(config.offers ? { offers: true as const } : {}),
     ...(config.refreshTokens ? { refreshTokens: true as const } : {}),
     ...(config.storeCalls ? { storeCalls: true as const } : {}),

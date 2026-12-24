@@ -19,7 +19,7 @@ describe('platformHostData: the door options the host takes from the app (RFC §
   // Every option the entry writes itself, one the host never takes from an app, and one nobody declares yet.
   it.each([
     'directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'worldBuild', 'attachments', 'services',
-    'people', 'delegations', 'offers', 'refreshTokens', 'storeCalls', 'signUp', 'declaredEntitlements', 'someFutureOption',
+    'people', 'delegations', 'mcpDelegations', 'offers', 'refreshTokens', 'storeCalls', 'signUp', 'declaredEntitlements', 'someFutureOption',
   ])('refuses %s in a door declaration', (key) => {
     const r = platformHostData.safeParse(withDoor({ members: true, [key]: { role: 'owner' } }));
     expect(r.success).toBe(false);
