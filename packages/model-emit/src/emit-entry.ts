@@ -766,7 +766,7 @@ export function renderEntry(config: EntryConfig): string {
       line('/** The door module\'s hooks, run in the routes facet over the scope the door opened for the caller. */');
       line('const ROUTES_HOOKS = routesDoorHooks({');
       // The adapter knows the facet's hooks by name only (`RoutesHooksLike`); what they answer is vertical-host's.
-      line('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,');
+      line('  hooksFor: (tenant, scope) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant, scope) as RoutesHooksHandle,');
       line('  target: routesScopeTarget,');
       line('});');
       line();
@@ -781,7 +781,7 @@ export function renderEntry(config: EntryConfig): string {
       line();
       line('/** The world\'s `build`, run in the routes facet of the tenant being seated. */');
       line('const WORLD_BUILD = routesWorldBuild({');
-      line('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,');
+      line('  hooksFor: (tenant, scope) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant, scope) as RoutesHooksHandle,');
       line('  target: routesWorldTarget,');
       line('});');
       line();

@@ -129,8 +129,12 @@ export interface PlatformRequestContext {
    * refuses a non-install a connection it does not own.
    */
   connections?: ConnectionReach;
-  /** The control plane's trigger for this drain while the app runs broker-live. */
-  deliveryPath?: ProvisionReconcileResult['deliveryPath'];
+  /**
+   * Who delivered the intent while the app runs broker-live, recorded on its settled receipt: the
+   * control plane's trigger for this drain (`broker-kick`, `drain`), or `broker` when the broker's peer
+   * receiver delivered one queued peer call itself (D-90 §5, `brokerPeerDelivery`).
+   */
+  deliveryPath?: DeliveryPath;
   /**
    * #3186: the scope's intents this drain listed before this one and has not settled `done` or
    * `failed`, oldest first: one whose handler threw or deferred this pass, one held for the scope's
@@ -1382,6 +1386,12 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
  * #3473: the drain's own trigger, for a settled receipt while the app runs broker-live, spread into
  * a `done` result. Never the payload's. Nothing outside broker-live, or when the drain cannot say.
  */
+/**
+ * Who delivered an intent, as its receipt records it: a drain the broker asked for (`broker-kick`), any
+ * other drain (`drain`), or the broker's own delivery of a queued peer call (`broker`, D-90 §5).
+ */
+export type DeliveryPath = NonNullable<ProvisionReconcileResult['deliveryPath']> | 'broker';
+
 export const deliveryPathOf = (ctx: PlatformRequestContext): { deliveryPath?: NonNullable<PlatformRequestContext['deliveryPath']> } =>
   ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath };
 

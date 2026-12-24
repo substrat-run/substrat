@@ -92,6 +92,11 @@ export interface WakeAnswer {
    * handed off live are also owed the relay subscription. Taken only with `broker: 'live'`.
    */
   brokerRelay?: true;
+  /**
+   * D-90 (§5): the broker delivers the scope's queued peer calls itself (`DELIVERY_BROKER_PEER`), so each
+   * `peer-invoke` intent handed off live is owed the peer receiver. Taken only with `broker: 'live'`.
+   */
+  brokerPeer?: true;
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -297,7 +302,15 @@ export async function kickControlPlane(
     return null;
   }
   const answer = (await res.json().catch(() => ({}))) as {
-    wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown; brokerEnvironment?: unknown; brokerLake?: unknown; brokerRelay?: unknown };
+    wake?: {
+      platformRequests?: unknown;
+      events?: unknown;
+      broker?: unknown;
+      brokerEnvironment?: unknown;
+      brokerLake?: unknown;
+      brokerRelay?: unknown;
+      brokerPeer?: unknown;
+    };
   };
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
@@ -319,5 +332,7 @@ export async function kickControlPlane(
     ...(broker === 'live' && wake.brokerLake === true ? { brokerLake: true as const } : {}),
     // K-74: the same for the relay — anything but a literal true beside live owes it nothing.
     ...(broker === 'live' && wake.brokerRelay === true ? { brokerRelay: true as const } : {}),
+    // D-90 (§5): the same for the broker's own peer delivery — anything else leaves peer calls to the drain.
+    ...(broker === 'live' && wake.brokerPeer === true ? { brokerPeer: true as const } : {}),
   };
 }

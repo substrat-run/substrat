@@ -868,14 +868,19 @@ export default {
 
 /**
  * The platform's gate, from the bytes the platform packages (`PLATFORM_EGRESS_GATE_SOURCE`), as its own
- * worker. What it forwards answers with the claim the call still carried; its lines are kept for the
+ * worker. What it forwards answers with the claim and the caller (D-91) the call still carried: the gate
+ * takes the claim off and leaves the caller for the fence. Its lines are kept for the
  * default entrypoint to hand back.
  */
 const GATE_MAIN = `import { defineEgressGate } from './gate.js';
 const lines = [];
 export const EgressGate = defineEgressGate({
   platformDeny: ['metadata.internal'],
-  forward: async (request) => Response.json({ upstream: request.url, claim: request.headers.get('x-substrat-egress-tenant') }),
+  forward: async (request) => Response.json({
+    upstream: request.url,
+    claim: request.headers.get('x-substrat-egress-tenant'),
+    caller: request.headers.get('x-substrat-egress-caller'),
+  }),
   log: (line) => lines.push(line),
 });
 export default { fetch: () => Response.json(lines.splice(0)) };`;
@@ -930,7 +935,7 @@ export default {
       });
     }
     if (url.pathname === '/api/out') {
-      const out = await fetch(url.searchParams.get('to'), { headers: { 'x-substrat-egress-tenant': 'tenant-forged' } });
+      const out = await fetch(url.searchParams.get('to'), { headers: { 'x-substrat-egress-tenant': 'tenant-forged', 'x-substrat-egress-caller': '{"tenant":"tenant-forged","scope":"scope-forged"}' } });
       return Response.json({ status: out.status, body: await out.json() });
     }
     return new Response(null, { headers: { 'x-substrat-routes-unmatched': '1' } });
@@ -1010,13 +1015,22 @@ export default {
     });
   });
 
-  it('sends the routes\' calls through the gate alone, with the asserted tenant as the claim, written by the exit over the one the routes wrote', async () => {
+  it('runs each scope\'s routes in an isolate of its own while the gate is on, so an install and a fork of one tenant never share one (D-91)', async () => {
+    const memory = async (scope: string) =>
+      (await mf.dispatchFetch('https://acme.example/api/memory', { headers: { ...as(tenantA), 'x-substrat-scope': scope } })).json();
+    const before = (await memory(routed['x-substrat-scope'])) as { calls: number };
+    expect(await memory('01JZ0000000000000000SCP002')).toEqual({ calls: 1, first: tenantA });
+    expect(await memory(routed['x-substrat-scope'])).toEqual({ calls: before.calls + 1, first: tenantA });
+  });
+
+  it('sends the routes\' calls through the gate alone, with the asserted tenant as the claim and the asserted tenant and scope as the caller, written by the exit over what the routes wrote', async () => {
     await gateLines();
     const out = async (tenant: string, to: string) =>
       (await mf.dispatchFetch(`https://acme.example/api/out?to=${encodeURIComponent(to)}`, { headers: as(tenant) })).json();
-    // Admitted: the gate forwards it, never the script's own network, with the claim taken off.
-    expect(await out(tenantA, 'https://api.example.com/x')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/x', claim: null } });
-    expect(await out(tenantB, 'https://api.example.com/y')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/y', claim: null } });
+    const caller = (tenant: string) => JSON.stringify({ tenant, scope: routed['x-substrat-scope'] });
+    // Admitted: the gate forwards it, never the script's own network, with the claim taken off and the caller left for the fence.
+    expect(await out(tenantA, 'https://api.example.com/x')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/x', claim: null, caller: caller(tenantA) } });
+    expect(await out(tenantB, 'https://api.example.com/y')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/y', claim: null, caller: caller(tenantB) } });
     // A host the version does not declare, and an address: refused at the gate, nothing sent.
     expect(await out(tenantA, 'https://elsewhere.example/')).toMatchObject({ status: 403, body: { code: 'undeclared' } });
     expect(await out(tenantA, 'http://169.254.169.254/')).toMatchObject({ status: 403, body: { code: 'platform-denied' } });
@@ -1051,11 +1065,12 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/name') return Response.json({ name: FACET_EGRESS_ENTRYPOINT });
     const tenant = url.searchParams.get('tenant');
+    const scope = url.searchParams.get('scope');
     const exit = env.SUBSTRAT_FACET_EGRESS === FACET_EGRESS_GATE && env.${EGRESS_GATE_BINDING} ? ctx.exports[FACET_EGRESS_ENTRYPOINT] : undefined;
     const text = globalThis[Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)})];
     const facet = env.${PLATFORM_SCOPE_LOADER_BINDING}.get('scope:' + tenant, () => ({
       mainModule: 'facet.js', modules: { 'facet.js': text }, compatibilityDate: '2026-07-01', env: {},
-      globalOutbound: typeof exit === 'function' ? exit({ props: { tenant } }) : null,
+      globalOutbound: typeof exit === 'function' ? exit({ props: { tenant, scope } }) : null,
     }));
     return facet.getEntrypoint().fetch(request);
   },
@@ -1065,7 +1080,7 @@ export default {
   async fetch(request) {
     const to = new URL(request.url).searchParams.get('to');
     try {
-      const out = await fetch(to, { headers: { 'x-substrat-egress-tenant': 'tenant-forged' } });
+      const out = await fetch(to, { headers: { 'x-substrat-egress-tenant': 'tenant-forged', 'x-substrat-egress-caller': '{"tenant":"tenant-forged","scope":"scope-forged"}' } });
       return Response.json({ status: out.status, body: await out.json() });
     } catch (e) {
       return Response.json({ closed: String(e) });
@@ -1131,7 +1146,7 @@ export default {
   });
 
   const out = async (tenant: string, to: string, worker?: string) => {
-    const url = `https://acme.example/scope?tenant=${tenant}&to=${encodeURIComponent(to)}`;
+    const url = `https://acme.example/scope?tenant=${tenant}&scope=scope-of-${tenant}&to=${encodeURIComponent(to)}`;
     return (await (worker ? (await mf.getWorker(worker)).fetch(url) : mf.dispatchFetch(url))).json();
   };
 
@@ -1140,11 +1155,12 @@ export default {
     expect(uploaded.modules.map((m) => m.name)).toContain(PLATFORM_FACET_EGRESS_MODULE);
   });
 
-  it('sends the facet\'s calls through the gate alone, with the pinned tenant as the claim, over the one the facet wrote and the app\'s own exit', async () => {
+  it('sends the facet\'s calls through the gate alone, with the pinned tenant as the claim and the pinned tenant and scope as the caller, over what the facet wrote and the app\'s own exit', async () => {
     await gateLines();
-    // Admitted: the gate forwards it, never the script's own network, with the claim taken off.
-    expect(await out(tenantA, 'https://api.example.com/x')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/x', claim: null } });
-    expect(await out(tenantB, 'https://api.example.com/y')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/y', claim: null } });
+    const caller = (tenant: string) => JSON.stringify({ tenant, scope: `scope-of-${tenant}` });
+    // Admitted: the gate forwards it, never the script's own network, with the claim taken off and the caller left for the fence.
+    expect(await out(tenantA, 'https://api.example.com/x')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/x', claim: null, caller: caller(tenantA) } });
+    expect(await out(tenantB, 'https://api.example.com/y')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/y', claim: null, caller: caller(tenantB) } });
     // A host the version does not declare, and an address: refused at the gate, nothing sent.
     expect(await out(tenantA, 'https://elsewhere.example/')).toMatchObject({ status: 403, body: { code: 'undeclared' } });
     expect(await out(tenantA, 'http://169.254.169.254/')).toMatchObject({ status: 403, body: { code: 'platform-denied' } });

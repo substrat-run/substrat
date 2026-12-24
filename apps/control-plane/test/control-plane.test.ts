@@ -753,6 +753,40 @@ describe('router kick — /internal/drain-scope', () => {
       expect(asks).toHaveLength(1);
     });
 
+    it("D-90 (§5): tells a live install its peer calls are the broker's only while switched on, and hands every peer ask it does not deliver to the drain", async () => {
+      const spy = spyNamespace();
+      const reads = { DISPATCH: {}, PLATFORM_DRAIN_KICK: spy.ns };
+      const on = { ...reads, DELIVERY_BROKER_PEER: `${t}:${leavingApp}` };
+      const peerAsk = (scopeId: string, extra: object = {}) =>
+        ({ tenantId: t, scopeId, platformRequests: false, events: false, broker: true, peerIntent: ulid(), ...extra });
+      const ask = async (over: Record<string, unknown>, body: object) => {
+        const res = await kickRoute(over, body);
+        return { status: res.status, body: (await res.json()) as { peer?: unknown; broker?: string; wake: Record<string, unknown> } };
+      };
+      const wakeOf = async (over: Record<string, unknown>, scopeId: string) =>
+        (await ask(over, { tenantId: t, scopeId, platformRequests: true, exports: false, source: 'scope', brokerEnvironments: true })).body.wake;
+
+      // Off by default: the scope is told nothing of peer calls, so it owes them the live receiver as before.
+      expect((await wakeOf(reads, leaving)).brokerPeer).toBeUndefined();
+      // On: a live install of the app it names is told; another app's install, a scope off the broker, a fork are not.
+      expect(await wakeOf(on, leaving)).toMatchObject({ broker: 'live', brokerPeer: true });
+      for (const scopeId of [producers[0]!, fork]) expect((await wakeOf(on, scopeId)).brokerPeer).toBeUndefined();
+      spy.asked.length = 0;
+
+      // A call still owed the broker after the switch went off is handed to the drain at its next attempt.
+      expect(await ask(reads, peerAsk(leaving))).toMatchObject({ status: 200, body: { peer: { owned: false } } });
+      // A scope that is not live declines the broker outright, as it does any broker ask: no peer answer at all.
+      expect(await ask(on, peerAsk(producers[0]!))).toMatchObject({ status: 200, body: { broker: 'declined' } });
+      expect((await ask(on, peerAsk(producers[0]!))).body.peer).toBeUndefined();
+      // Switched on, with a deployment this control plane cannot reach: nothing is delivered here, the drain's.
+      expect(await ask(on, peerAsk(leaving))).toMatchObject({ status: 200, body: { peer: { owned: false } } });
+      // An ask that names no well-formed intent, or is not a broker's, asks for no delivery and gets no peer answer.
+      expect((await ask(on, peerAsk(leaving, { peerIntent: 'not-an-id' }))).body.peer).toBeUndefined();
+      expect((await ask(on, peerAsk(leaving, { broker: false }))).body.peer).toBeUndefined();
+      // A peer ask drains nothing: the scope's drain object is never asked by it.
+      expect(spy.asked).toEqual([]);
+    });
+
     it("A6: gives a named environment's lake to its broker only beside the environments switch, while the environment has connections of its own", async () => {
       const asks: { name: string; wants: readonly string[] | undefined }[] = [];
       const ns = {
@@ -872,13 +906,13 @@ describe('router kick — /internal/drain-scope', () => {
   });
 
   it('reads what the kick asks for: a legacy router means the intent drain, and only `true` runs edges', () => {
-    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false });
-    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false });
-    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false });
-    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false });
-    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false });
+    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
     // K-69: a scope's own wake asking for its lake shipment alone is not a legacy kick.
-    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false });
+    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
     // A5 (#3471): a delivery broker's ask, only on a literal `true`.
     expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ intents: true, broker: true });
     expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false, brokerEnvironments: false, lake: false });

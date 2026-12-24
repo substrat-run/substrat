@@ -425,6 +425,68 @@ describe('accepting at SMTP time', () => {
     ).toMatchObject({ accepted: true });
   });
 
+  describe('forwarding from Gmail (#3563)', () => {
+    /** What Cloudflare stamps on a Gmail automatic forward: the supplier's DKIM survives, SPF judges Gmail's rewritten envelope. */
+    const forwardEnvelope = (local: string, to: string) => `${local}+caf_=${to.replace('@', '=')}@gmail.com`;
+    const forwardAuth = (envelope: string) =>
+      `mx.cloudflare.net; dkim=pass header.d=supplier.example header.s=s1; spf=pass smtp.mailfrom=${envelope}; dmarc=pass header.from=supplier.example`;
+
+    it("admits an automatic forward by the forwarder's own address on the list, and no other mailbox's", async () => {
+      const w = await world();
+      const a = await w.request(['me@gmail.com']);
+      const mine = forwardEnvelope('me', a.address);
+      // The supplier's From is not on the list; the envelope Gmail rewrote, proven by SPF, is the forwarder's.
+      expect(await w.send(a.address, mail({ to: a.address, messageId: '<fw1@x>', auth: forwardAuth(mine) }), mine)).toMatchObject({ accepted: true });
+      // Another Gmail user's forward is not admitted by my entry.
+      const theirs = forwardEnvelope('mallory', a.address);
+      expect(await w.send(a.address, mail({ to: a.address, messageId: '<fw2@x>', auth: forwardAuth(theirs) }), theirs)).toMatchObject({
+        accepted: false,
+        reason: 'sender-not-allowed',
+      });
+      // My subaddress with SPF failing proves nothing.
+      expect(
+        await w.send(a.address, mail({ to: a.address, messageId: '<fw3@x>', auth: `mx.cloudflare.net; dkim=none; spf=fail smtp.mailfrom=${mine}; dmarc=none` }), mine),
+      ).toMatchObject({ accepted: false, reason: 'sender-not-allowed' });
+    });
+
+    const confirmation = (to: string, auth: string, messageId = '<confirm-1@google.com>') =>
+      mail({
+        to,
+        from: 'forwarding-noreply@google.com',
+        messageId,
+        subject: '(#123456789) Gmail Forwarding Confirmation - Receive Mail from me@gmail.com',
+        auth,
+        text: 'me@gmail.com has requested to automatically forward mail to your email address.\r\nConfirmation code: 123456789\r\nhttps://mail-settings.google.com/mail/vf-abc',
+      });
+    const GOOGLE_AUTH = 'mx.cloudflare.net; dkim=pass header.d=google.com header.s=20230601; spf=pass smtp.mailfrom=forwarding-noreply@google.com; dmarc=pass header.from=google.com';
+
+    it("holds Google's proven forwarding confirmation for the address's owner, past an allowlist, and never lands it", async () => {
+      const w = await world();
+      const a = await w.request(['@supplier.example']);
+      const out = await w.send(a.address, confirmation(a.address, GOOGLE_AUTH), 'forwarding-noreply@google.com');
+      expect(out).toMatchObject({ accepted: true, held: 'forwarding-confirmation' });
+      expect(w.store.keys()).toHaveLength(0);
+      await sweepMailIn(w.door(a.connectionId), w.deps);
+      expect(w.landed).toHaveLength(0);
+      const view = (await mailInAddressOf(w.book(), w.s))!;
+      expect(view.forwardingConfirmation).toEqual({ code: '123456789', requestedBy: 'me@gmail.com', receivedAt: '2026-10-26T09:00:00.000Z' });
+      // The link in the message is never carried: the code is entered in Gmail.
+      expect(JSON.stringify(view)).not.toContain('http');
+    });
+
+    it('lets a look-alike confirmation no further than any other mail: refused by a list, an ordinary message without one', async () => {
+      const w = await world();
+      const a = await w.request(['@supplier.example']);
+      const forged = 'mx.cloudflare.net; dkim=pass header.d=evil.example; spf=pass smtp.mailfrom=x@evil.example; dmarc=fail header.from=google.com';
+      expect(await w.send(a.address, confirmation(a.address, forged), 'x@evil.example')).toMatchObject({ accepted: false, reason: 'sender-not-allowed' });
+      await w.request([]);
+      const open = await w.send(a.address, confirmation(a.address, forged, '<confirm-2@x>'), 'x@evil.example');
+      expect(open).toMatchObject({ accepted: true, duplicate: false });
+      expect(open).not.toHaveProperty('held');
+      expect((await mailInAddressOf(w.book(), w.s))!.forwardingConfirmation).toBeNull();
+    });
+  });
+
   it('accepts the same Message-ID once, and it lands once', async () => {
     const w = await world();
     const a = await w.request();

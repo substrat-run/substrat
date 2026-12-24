@@ -197,6 +197,10 @@ describe('the delivery mode on the wake answer (A5)', () => {
       { wake: { broker: 'live', brokerLake: true, brokerRelay: true } },
       { wake: { broker: 'shadow', brokerLake: true, brokerRelay: true } },
       { wake: { broker: 'live', brokerRelay: 'yes' } },
+      // D-90 (§5): the broker's own peer delivery, the same way: a literal true beside live, and nothing otherwise.
+      { wake: { broker: 'live', brokerPeer: true } },
+      { wake: { broker: 'shadow', brokerPeer: true } },
+      { wake: { broker: 'live', brokerPeer: 'yes' } },
     ];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
     const kick = () =>
@@ -211,6 +215,9 @@ describe('the delivery mode on the wake answer (A5)', () => {
     expect(await kick()).toEqual({ broker: 'off', brokerEnvironment: 'staging' });
     expect(await kick()).toEqual({ platformRequests: 'pass' });
     expect(await kick()).toEqual({ broker: 'live', brokerLake: true, brokerRelay: true });
+    expect(await kick()).toEqual({ broker: 'off' });
+    expect(await kick()).toEqual({ broker: 'live' });
+    expect(await kick()).toEqual({ broker: 'live', brokerPeer: true });
     expect(await kick()).toEqual({ broker: 'off' });
     expect(await kick()).toEqual({ broker: 'live' });
   });

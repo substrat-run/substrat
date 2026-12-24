@@ -7518,6 +7518,7 @@ function scopeClass(
         let answeredEnvironment: string | undefined;
         let answeredLake = false;
         let answeredRelay = false;
+        let answeredPeer = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
@@ -7525,13 +7526,17 @@ function scopeClass(
           answeredEnvironment = answer?.brokerEnvironment;
           answeredLake = answer?.brokerLake === true;
           answeredRelay = answer?.brokerRelay === true;
+          answeredPeer = answer?.brokerPeer === true;
           return answer;
         });
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
-        // that broker's, and (K-74) whether its events go to the relay as well.
+        // that broker's, and (K-74) whether its events go to the relay as well, and (D-90) whether its
+        // queued peer calls are the broker's own to deliver.
         if (answered) {
-          const wentLive = await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
+          const wentLive = await this.applyDeliveryMode(
+            state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay, answeredPeer,
+          );
           // K-74: asked for once. One that does not land leaves them to the wake's next look, armed below.
           if (wentLive && this.wakeWork().pendingIntents) {
             await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
@@ -7712,7 +7717,7 @@ function scopeClass(
       environment?: string,
       lake?: boolean,
       relay?: boolean,
-      /** D-90 (§5): the broker delivers this scope's queued peer calls itself. Nothing tells a scope so yet. */
+      /** D-90 (§5): the broker delivers this scope's queued peer calls itself (`wake.brokerPeer`). */
       peer?: boolean,
     ): Promise<boolean> {
       await this.ensureMigrations();

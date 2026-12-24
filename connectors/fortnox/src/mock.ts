@@ -165,6 +165,10 @@ export class FortnoxMock {
    * `null` sends none, which a connector must read as "unknown". Independent of
    * {@link deniedScopes}, which is what a read is refused for.
    */
+  /** Whether an archive response states its `Content-Length`, as Fortnox's does. */
+  statesLength = true;
+  /** The archive files a caller read whole (`arrayBuffer()`), rather than as a stream. */
+  archiveReadWhole: string[] = [];
   grantedScope: string | null = 'bookkeeping companyinformation supplierinvoice archive connectfile';
   /**
    * The company books only attested invoices: `bookkeep` on one nobody attested answers `2001109`,
@@ -313,9 +317,16 @@ export class FortnoxMock {
       return {
         ok: true,
         status: 200,
-        headers: { get: (name: string) => (name === 'Content-Type' ? (file.contentType ?? null) : null) },
+        headers: {
+          get: (name: string) =>
+            name === 'Content-Type' ? (file.contentType ?? null) : name === 'Content-Length' && this.statesLength ? String(file.bytes.length) : null,
+        },
         text: async () => '',
-        arrayBuffer: async () => file.bytes.buffer as ArrayBuffer,
+        arrayBuffer: async () => {
+          this.archiveReadWhole.push(fileId);
+          return file.bytes.buffer as ArrayBuffer;
+        },
+        body: inPieces(file.bytes),
       } as Awaited<ReturnType<FetchLike>>;
     }
     const sieMatch = /\/sie\/4\?financialyear=(\d+)$/.exec(path);

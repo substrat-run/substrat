@@ -84,3 +84,17 @@ it('keeps a refused save in its dialog, across the read that follows it', async 
   expect(seen).toEqual({ reads: 2, writes: 1 });
   expect(dialog.textContent).toContain('an address, or @domain');
 });
+
+it("shows Gmail's forwarding confirmation code to whoever manages the address (#3563)", async () => {
+  plane(() =>
+    Response.json({
+      ...standing,
+      address: { ...standing.address, forwardingConfirmation: { code: '123456789', requestedBy: 'me@gmail.com', receivedAt: '2026-11-17T09:00:00.000Z' } },
+    }),
+  );
+  await render();
+  const notice = container.querySelector('[role="status"]')!;
+  expect(notice.textContent).toContain('123456789');
+  expect(notice.textContent).toContain('me@gmail.com');
+  expect(notice.querySelector('a')).toBeNull();
+});

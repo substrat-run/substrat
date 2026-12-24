@@ -67,58 +67,95 @@ describe('a call through the egress gate, at the fence', () => {
 });
 
 /**
- * The trusted half (D-91): only with the fence's switch on AND the upload's `isolated` mark AND a
- * well-formed platform-written caller is a gated call judged as a dispatch for that caller. No
- * uploader sets the mark yet; these hold what it unlocks once one does, and that nothing else does.
+ * The trusted half (D-91): only with the fence's switch on AND the upload's `isolated` mark on a host
+ * build this fence's table trusts AND a well-formed platform-written caller the directory confirms is a
+ * gated call judged as a dispatch for that caller, with the kind the directory gives. The table is passed
+ * in here; the deployed fence reads contracts' own.
  */
 describe('the trusted gate path', () => {
   const SECRET = 'sk_live_gated_0a1b2c';
   const REF = credentialRefHeader({ provider: 'acme.crm', field: 'apiKey' });
-  const isolated = { ...caller, isolated: true };
-  const install = JSON.stringify({ tenant: 't1', scope: 's1', primary: true });
+  const DIGEST = 'a'.repeat(64);
+  const trustedBuild = { digest: DIGEST, version: '0.1.0', state: 'trusted' as const };
+  const revokedBuild = { ...trustedBuild, state: 'revoked' as const, revoked: { on: '2026-12-24', reason: 'a hole' } };
+  const isolated = { ...caller, isolated: true, hostDigest: DIGEST };
+  const install = JSON.stringify({ tenant: 't1', scope: 's1' });
   const granted = () => ({ ok: true, value: SECRET, binding: { hosts: ['api.crm.example'], methods: ['GET'], paths: ['/v1'] }, scheme: { as: 'bearer' } });
-
-  function trusted(over: Partial<Env> = {}) {
+  type Directory = (ask: { tenantId: string; scopeId: string; app: string }) => Promise<{ state: string; primary: boolean }>;
+  const confirms: Directory = async () => ({ state: 'ok', primary: true });
+  function trusted(over: Partial<Env> = {}, directory: Directory | null = confirms) {
     const asked: unknown[][] = [];
-    const s = setup({ GATED_FENCE: 'on', CREDENTIALS: { resolve: async (...args: unknown[]) => (asked.push(args), granted()) }, ...over } as Partial<Env>);
-    return { ...s, asked };
+    const looked: unknown[] = [];
+    const PEER_CALLS = { invoke: async () => ({}), ...(directory ? { gatedCaller: async (ask: never) => (looked.push(ask), directory(ask)) } : {}) };
+    const s = setup({ GATED_FENCE: 'on', PEER_CALLS, CREDENTIALS: { resolve: async (...args: unknown[]) => (asked.push(args), granted()) }, ...over } as Partial<Env>);
+    return { ...s, asked, looked };
   }
   const gated = (url: string, headers: Record<string, string>, method = 'GET') => new Request(url, { method, headers });
+  const TRUST = { builds: [trustedBuild] };
 
-  it('injects for the caller a platform exit wrote, at a declared host its binding admits, and strips both headers', async () => {
+  it('injects for the caller the directory confirms, at a declared host its binding admits, and strips both headers', async () => {
     const s = trusted();
 
-    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env);
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env, undefined, TRUST);
 
     expect(res.status).toBe(200);
     expect(s.sent).toHaveLength(1);
     expect(s.sent[0]!.headers.get('authorization')).toBe(`Bearer ${SECRET}`);
     expect(s.sent[0]!.headers.has(CREDENTIAL_REF_HEADER)).toBe(false);
     expect(s.sent[0]!.headers.has(GATED_CALLER_HEADER)).toBe(false);
+    expect(s.looked).toEqual([{ tenantId: 't1', scopeId: 's1', app: 'acme' }]);
     expect(s.asked[0]![0]).toEqual({ vertical: 'acme', tenantId: 't1', scopeId: 's1' });
   });
 
   it.each([
-    ['the switch off', { GATED_FENCE: undefined }, isolated, install],
-    ['no isolated mark on the upload', {}, caller, install],
-    ['isolated: a string, not true', {}, { ...caller, isolated: 'true' }, install],
-    ['no caller header', {}, isolated, null],
-    ['a caller header that is not JSON', {}, isolated, 'tenant=t1'],
-    ['a caller header with a key besides the three', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1', primary: true, role: 'owner' })],
-    ['a caller header without primary', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1' })],
-    ['a copy (primary false)', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1', primary: false })],
-    ['a version that declared no hosts', {}, { ...isolated, hosts: null }, install],
-  ])('refuses with %s, sends nothing and asks no resolver', async (_name, over, props, header) => {
-    const s = trusted(over as Partial<Env>);
+    ['the switch off', { GATED_FENCE: undefined }, isolated, install, TRUST, confirms],
+    ['no isolated mark on the upload', {}, caller, install, TRUST, confirms],
+    ['isolated: a string, not true', {}, { ...isolated, isolated: 'true' }, install, TRUST, confirms],
+    ['an isolated mark with no host digest', {}, { ...caller, isolated: true }, install, TRUST, confirms],
+    ['a host build this fence does not know', {}, isolated, install, { builds: [] }, confirms],
+    ['a host build this fence revoked', {}, isolated, install, { builds: [revokedBuild] }, confirms],
+    ['no caller header', {}, isolated, null, TRUST, confirms],
+    ['a caller header that is not JSON', {}, isolated, 'tenant=t1', TRUST, confirms],
+    ['a caller header with a key besides the two', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1', primary: true }), TRUST, confirms],
+    ['a version that declared no hosts', {}, { ...isolated, hosts: null }, install, TRUST, confirms],
+    ['a scope the directory does not know as that tenant\'s and app\'s', {}, isolated, install, TRUST, async () => ({ state: 'unknown', primary: false })],
+    ['a scope the directory says is not active', {}, isolated, install, TRUST, async () => ({ state: 'inactive', primary: false })],
+    ['a directory that cannot be asked', {}, isolated, install, TRUST, async () => { throw new Error('down'); }],
+    ['a router with no directory read', {}, isolated, install, TRUST, null],
+  ] as const)('refuses with %s, sends nothing and asks no resolver', async (_name, over, props, header, trust, directory) => {
+    const s = trusted(over as Partial<Env>, directory as Directory | null);
     const headers: Record<string, string> = { [CREDENTIAL_REF_HEADER]: REF };
     if (header !== null) headers[GATED_CALLER_HEADER] = header;
 
-    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', headers), props, s.env);
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', headers), props, s.env, undefined, trust);
 
     expect(res.status).toBe(403);
     expect(s.sent).toEqual([]);
     expect(s.asked).toEqual([]);
     expect(await res.text()).not.toContain(SECRET);
+  });
+
+  it('takes the kind from the directory, never the call: a copy it names is inert, and its credential is never resolved', async () => {
+    const s = trusted({}, async () => ({ state: 'ok', primary: false }));
+
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env, undefined, TRUST);
+
+    expect(res.status).toBe(403);
+    expect(s.sent).toEqual([]);
+    expect(s.asked).toEqual([]);
+    expect(s.points.map((p) => p.blobs[1])).toEqual(['inert']);
+  });
+
+  it('refuses a revoked build’s calls as refused, not as a copy’s, and asks the directory nothing', async () => {
+    const s = trusted();
+
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', { [GATED_CALLER_HEADER]: install }), isolated, s.env, undefined, { builds: [revokedBuild] });
+
+    expect(res.status).toBe(403);
+    expect(res.headers.get('x-substrat-egress')).toBe('refused');
+    expect(s.points.map((p) => p.blobs[1])).toEqual(['refused']);
+    expect(s.looked).toEqual([]);
+    expect(s.sent).toEqual([]);
   });
 
   it.each([
@@ -128,7 +165,7 @@ describe('the trusted gate path', () => {
   ])('refuses a call to %s, sends nothing and asks no resolver', async (_name, url) => {
     const s = trusted();
 
-    const res = await fenceGatedCall(gated(url, { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env);
+    const res = await fenceGatedCall(gated(url, { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env, undefined, TRUST);
 
     expect(res.status).toBe(403);
     expect(s.sent).toEqual([]);

@@ -155,6 +155,11 @@ export interface KindEvidence {
   /** Settled (`done`) rows of this kind read. */
   settled: number;
   brokerKick: number;
+  /**
+   * D-90 (§5): delivered by the broker itself, not by a drain it asked for: a queued peer call the
+   * broker's peer receiver delivered (`deliveryPath: 'broker'`). Absent from a report from before it.
+   */
+  broker: number;
   drain: number;
   /** No path recorded: a kind whose writer records none, or a row from before its writer did, or from while the app was not live. */
   unattributed: number;
@@ -179,7 +184,7 @@ export interface ScopeKindEvidence {
  * deliveryPath? }`), the provisioning family's (`{ scopeId, … }`, `{ archived, … }`, `{ tenantId, … }`)
  * and a relay write's (what its relay answered), each with `deliveryPath?`. Only the path is read.
  */
-const pathReceipt = z.object({ deliveryPath: z.enum(['broker-kick', 'drain']).optional() });
+const pathReceipt = z.object({ deliveryPath: z.enum(['broker-kick', 'broker', 'drain']).optional() });
 
 /** The capability a vertical declares to be a team issuer, and the slug rows pushed before it carry (`preview-auth.ts`). */
 const OIDC_ISSUER = 'oidc-issuer';
@@ -299,7 +304,7 @@ export function kindEvidenceOf(rows: readonly PlatformRequestEntry[]): KindEvide
     const attribution = attributionOfKind(kind);
     let e = byKind.get(kind);
     if (!e) {
-      e = { kind, attribution, settled: 0, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, why: whyUnattributed(attribution) };
+      e = { kind, attribution, settled: 0, brokerKick: 0, broker: 0, drain: 0, unattributed: 0, unreadable: 0, why: whyUnattributed(attribution) };
       byKind.set(kind, e);
     }
     e.settled += 1;
@@ -317,7 +322,7 @@ export function kindEvidenceOf(rows: readonly PlatformRequestEntry[]): KindEvide
       e.unreadable += 1;
       continue;
     }
-    let path: 'broker-kick' | 'drain' | undefined;
+    let path: 'broker-kick' | 'broker' | 'drain' | undefined;
     if (attribution === 'provision-reconcile') {
       const parsed = provisionReconcileResult.safeParse(row.result);
       if (!parsed.success) {
@@ -339,6 +344,7 @@ export function kindEvidenceOf(rows: readonly PlatformRequestEntry[]): KindEvide
       path = parsed.data.deliveryPath;
     }
     if (path === 'broker-kick') e.brokerKick += 1;
+    else if (path === 'broker') e.broker += 1;
     else if (path === 'drain') e.drain += 1;
     else e.unattributed += 1;
   }
@@ -354,6 +360,7 @@ function sumKinds(lists: readonly KindEvidence[][]): KindEvidence[] {
     else {
       s.settled += e.settled;
       s.brokerKick += e.brokerKick;
+      s.broker += e.broker;
       s.drain += e.drain;
       s.unattributed += e.unattributed;
       s.unreadable += e.unreadable;

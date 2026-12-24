@@ -45,7 +45,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'resolvePeerInstance', 'peerBinding', 'peerBindings', 'contractBindingsTo', 'contractBindingTargets', 'fleetEntitlements', 'homeScopeOf', 'listEnvironments',
   'defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit',
   'claimEnvironmentServe', 'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentConnectorRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit', 'setEnvironmentSecretAndAudit', 'environmentSecrets', 'connectionReach', 'recordedConnector',
-  'setPeerBinding', 'peerCallTarget', 'relaySubscribers', 'readRoute', 'readRegionRoute', 'demoteCanonical', 'upsertHostname',
+  'setPeerBinding', 'peerCallTarget', 'gatedCaller', 'relaySubscribers', 'readRoute', 'readRegionRoute', 'demoteCanonical', 'upsertHostname',
   'bindHostnameInDirectory', 'setHostnameStatus', 'setHostnameIssuance', 'deleteHostname', 'listHostnames',
   'readVertical', 'insertVertical', 'updateVerticalManifestMeta', 'updateVerticalListed',
   'updateVerticalPublishRequest', 'updateVerticalInstallsBlocked', 'updateVerticalTenantProvisioner',

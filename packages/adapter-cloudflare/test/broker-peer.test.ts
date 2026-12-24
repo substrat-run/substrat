@@ -5,10 +5,11 @@
  * receiver's asks are answered after the pass (test/worker.ts says why).
  */
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PEER_INVOKE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerPeerContractSuite, type DriveHandler } from '@substrat-run/contract-tests';
 import { brokerName, PEER_RECEIVER, ulid, type BrokerMessage, type DeliveryMode, type HandOffOptions } from '@substrat-run/kernel';
+import { askControlPlaneToDeliverPeer } from '../src/delivery-broker-platform.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } from './worker.js';
 
@@ -63,5 +64,51 @@ describe('the platform broker’s peer receiver with no hosted delivery (D-90)',
     );
     expect(owed).toEqual([PEER_RECEIVER]);
     expect(brokerShadowTest().asks.splice(0)).toEqual([{ tenantId: t, scopeId: s, intentId: id }]);
+  });
+});
+
+describe('the hosted transport: the broker asks the control plane to deliver one queued peer call (D-90)', () => {
+  it('names only the scope and the intent, over the drain door, and reads the answer strictly', async () => {
+    const origin = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    const asked: { url: string; headers: [string, string][]; body: unknown }[] = [];
+    const replies: { status: number; body: unknown }[] = [];
+    const door = {
+      fetch: async (url: string, init: RequestInit) => {
+        asked.push({ url, headers: [...new Headers(init.headers)], body: JSON.parse(String(init.body)) });
+        const next = replies.shift()!;
+        return Response.json(next.body, { status: next.status });
+      },
+    };
+    // The credential stays on every script until it is withdrawn: the door wins beside it, as for every ask.
+    const env0 = { SUBSTRAT_SCOPE_PROMPTS: door, CONTROL_PLANE_URL: 'https://control-plane.peer.test', PLATFORM_SECRET: 'secret' };
+    const m = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), id: ulid() };
+    const settle = { status: 'done', result: { invoked: 'doc/write', result: null, deliveryPath: 'broker' }, event: null };
+    replies.push(
+      { status: 200, body: { wake: { broker: 'live', brokerPeer: true }, peer: { settle } } },
+      { status: 200, body: { wake: { broker: 'live' }, peer: { owned: false } } },
+      { status: 200, body: { peer: { deferred: true, reason: 'the scope is held' } } },
+      // A control plane from before this transport answers a drain report; a broker it declines, `declined`.
+      { status: 200, body: { drained: 0, done: 0, failed: 0, pending: 0, wake: { broker: 'live' } } },
+      { status: 200, body: { broker: 'declined', wake: { broker: 'off' } } },
+      { status: 503, body: { code: 'unavailable' } },
+    );
+    expect(await askControlPlaneToDeliverPeer(env0, m)).toEqual({ settle });
+    expect(await askControlPlaneToDeliverPeer(env0, m)).toEqual({ owned: false });
+    expect(await askControlPlaneToDeliverPeer(env0, m)).toEqual({ deferred: true, reason: 'the scope is held' });
+    expect(await askControlPlaneToDeliverPeer(env0, m)).toEqual({ owned: false });
+    expect(await askControlPlaneToDeliverPeer(env0, m)).toEqual({ owned: false });
+    // A failure is retried by the broker: nothing settles and nothing is handed back on it.
+    await expect(askControlPlaneToDeliverPeer(env0, m)).rejects.toMatchObject({ status: 503 });
+    for (const a of asked) {
+      expect(a).toEqual({
+        url: 'https://control-plane/internal/drain-scope',
+        headers: [['content-type', 'application/json']],
+        body: { tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: false, events: false, broker: true, peerIntent: m.id },
+      });
+    }
+    // A script with no control plane to ask leaves the call to the drain, which has none either.
+    expect(await askControlPlaneToDeliverPeer({}, m)).toEqual({ owned: false });
+    expect(origin).not.toHaveBeenCalled();
+    origin.mockRestore();
   });
 });

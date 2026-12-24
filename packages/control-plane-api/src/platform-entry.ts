@@ -58,6 +58,7 @@ import {
   platformHostBuildState,
   sweeperConflict,
   type DeployManifest,
+  type PlatformHostBuild,
   type PlatformHostBuildState,
 } from '@substrat-run/contracts';
 import type { VerticalBundle } from './deploy.js';
@@ -476,10 +477,13 @@ export interface PlatformHostSupply {
  * - or its scopes or its routes do not run in their facets: the host serves only such an app.
  *
  * A build this deployment does not know, or has revoked, is uploaded all the same: it runs as any app's
- * entry does, and its `state` is what keeps a mark off it. Nothing marks a release yet.
+ * entry does, and its `state` is what keeps a mark off it. The uploader marks the gate binding's props
+ * `isolated` for a `trusted` build alone (D-91, `wfp.ts`); `builds` is the table it judges by, this
+ * deployment's own unless a test passes another.
  */
 export async function platformHostDecision(
   bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+  builds?: readonly PlatformHostBuild[],
 ): Promise<{ supply: false } | PlatformHostSupply | { refuse: string }> {
   const host = bundle.modules.find((m) => m.name === PLATFORM_HOST_MODULE);
   const data = bundle.modules.find((m) => m.name === PLATFORM_HOST_DATA_MODULE);
@@ -506,7 +510,7 @@ export async function platformHostDecision(
     if (!bundle.modules.some((m) => m.name === module)) return refuse(`its ${what} do not run in their facet, and the host serves only an app whose do`);
   }
   const digest = await sha256Hex(host.content);
-  return { supply: true, digest, state: platformHostBuildState(digest) };
+  return { supply: true, digest, state: platformHostBuildState(digest, builds) };
 }
 
 /** The compatibility flags a release with a routes facet may not declare ({@link platformRoutesFacetDecision}). */

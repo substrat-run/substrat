@@ -141,6 +141,15 @@ export {
   type FacetEgressEnv,
   type FacetEgressProps,
 } from './facet-egress.js';
+// D-91: the directory's word on the caller a platform exit named on a call through the egress gate.
+export {
+  gatedCallerAnswer,
+  readGatedCaller,
+  type GatedCallerAnswer,
+  type GatedCallerAsk,
+  type GatedCallerRow,
+  type GatedCallerState,
+} from './gated-caller.js';
 // 25d, alternative A (scope-facets.md §9): the platform's side of an app's routes in a loaded isolate.
 // The generated entry calls it under `supervisor.routesFacet`. The routes side (`liveReadsThrough`) is the
 // `./routes-facet` subpath.
@@ -314,6 +323,7 @@ export {
 export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from './delivery-handoff.js';
 // A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.
 export {
+  askControlPlaneToDeliverPeer,
   askControlPlaneToDrain,
   askControlPlaneToShip,
   lakeShipAnswerOf,

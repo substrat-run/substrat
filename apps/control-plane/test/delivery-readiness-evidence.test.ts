@@ -33,7 +33,7 @@ const scope = (over: Partial<ScopeReadiness> = {}): ScopeReadiness => ({
   ...over,
 });
 const kind = (over: Partial<KindEvidence>): KindEvidence => ({
-  kind: 'provision-reconcile', attribution: 'provision-reconcile', settled: 3, brokerKick: 3, drain: 0, unattributed: 0, unreadable: 0, why: null, ...over,
+  kind: 'provision-reconcile', attribution: 'provision-reconcile', settled: 3, brokerKick: 3, broker: 0, drain: 0, unattributed: 0, unreadable: 0, why: null, ...over,
 });
 
 /** A report whose every part is the broker's and complete: F1. Each case changes one thing. */
@@ -73,6 +73,20 @@ describe('one report, judged on its own (#3473)', () => {
     expect(p.intents).toMatchObject({ verdict: 'consistent', reasons: [], configured: { broker: 1 }, receipts: { brokerKick: 3, drain: 0 } });
     expect(p.lake).toMatchObject({ verdict: 'unproven', configured: { broker: 1 } });
     expect(p.lake.reasons.join()).toMatch(/no evidence of who shipped/);
+  });
+
+  it('D-90 (§5): counts a queued peer call the broker delivered itself as the broker\'s, and reads a report from before the count as none', () => {
+    const peer = kind({ kind: 'peer-invoke', attribution: 'peer-invoke', settled: 2, brokerKick: 0, broker: 2 });
+    const evidence = { read: 0, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: false };
+    const only = scope({ evidence, evidenceByKind: { read: 2, limited: false, kinds: [peer] } });
+    expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [peer], omitted: [] } }, [only]))).intents).toMatchObject({ verdict: 'consistent', reasons: [] });
+    // A saved report from before `broker` was counted parses, and its rows count no broker delivery.
+    const { broker: _b, ...before } = peer;
+    const old = scope({ evidence, evidenceByKind: { read: 2, limited: false, kinds: [before as KindEvidence] } });
+    expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [before as KindEvidence], omitted: [] } }, [old]))).intents).toMatchObject({
+      verdict: 'unproven',
+      reasons: expect.arrayContaining(['no receipt attributes a broker kick']),
+    });
   });
 
   it('blocks on each definite fact that the drain is still a path, and keeps the reason', () => {

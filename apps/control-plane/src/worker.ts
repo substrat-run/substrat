@@ -101,6 +101,8 @@ import {
   errorCodeOf,
   type ErrorCode,
   wireLegacyWithheldFor,
+  isUndecodablePlatformRequest,
+  platformRequestId,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
@@ -163,6 +165,7 @@ import {
   retryOwedDependentErasures,
   AccessSummarySlot,
   type KeptAccessSummary,
+  type PeerIntentAnswer,
   type ScopeAttachments,
 } from '@substrat-run/kernel';
 import {
@@ -407,6 +410,9 @@ import {
   type OutsideConnectorReleaseOf,
   outsideConnectorReleaseOf,
   StreamedUploadMismatch,
+  brokerPeerDelivery,
+  type PeerInvokeDeps,
+  type PlatformDrainOptions,
 } from '@substrat-run/control-plane-api';
 import {
   ControlPlaneError,
@@ -1524,6 +1530,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Production's scopes only, unless `ENVIRONMENT_BROKER_RELAY` is `on`.
    */
   DELIVERY_BROKER_RELAY?: string;
+  /**
+   * D-90 (§5): the tenants or exact `<tenant id>:<registry app slug>` pairs whose production scopes hand
+   * their queued peer calls to the broker's own delivery (`wake.brokerPeer`), where the app is also live:
+   * the broker asks this control plane to deliver each call (`/internal/drain-scope` with `peerIntent`),
+   * which runs the drain's own step for it and records `deliveryPath: 'broker'` on its receipt. Unset or
+   * `off` (the default): none, and the drain delivers every queued peer call, as before. Removing an entry
+   * hands a call still owed the broker back to the drain at its next attempt.
+   */
+  DELIVERY_BROKER_PEER?: string;
   /**
    * D-83, #3530 step 5: `on` lets a named environment's scope owe its events to the relay as well,
    * where `DELIVERY_BROKER_RELAY` names its app. The router's switch of the same name carries them to
@@ -5515,6 +5530,7 @@ export function drainKickOf(body: {
   broker?: unknown;
   brokerEnvironments?: unknown;
   lake?: unknown;
+  peerIntent?: unknown;
 }): {
   intents: boolean;
   exports: boolean;
@@ -5522,6 +5538,7 @@ export function drainKickOf(body: {
   broker: boolean;
   brokerEnvironments: boolean;
   lake: boolean;
+  peerIntent: PlatformRequestId | null;
 } {
   const legacy = body.platformRequests === undefined && body.exports === undefined && body.events === undefined;
   // K-69: `events` is a scope's own wake asking for its lake shipment (`scope-wake.ts`).
@@ -5537,6 +5554,9 @@ export function drainKickOf(body: {
     // A6 (#3472): a broker's lake receiver asking for the scope's events to be shipped now. Only a
     // broker's own ask counts: anything else asking for `lake` is an ordinary kick.
     lake: body.broker === true && body.lake === true,
+    // D-90 (§5): a broker's peer receiver asking for ONE queued peer call to be delivered now. Only a
+    // broker's own ask, naming a well-formed intent id; anything else asks for no delivery.
+    peerIntent: body.broker === true ? (platformRequestId.safeParse(body.peerIntent).data ?? null) : null,
   };
 }
 
@@ -5567,6 +5587,7 @@ export function deliveryOfScope(
     | 'DELIVERY_DRAIN_RETIRED'
     | 'DELIVERY_BROKER_RELAY'
     | 'ENVIRONMENT_BROKER_RELAY'
+    | 'DELIVERY_BROKER_PEER'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
@@ -5578,7 +5599,7 @@ export function deliveryOfScope(
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
   switches = deliveryBrokerSwitchesOf(env),
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; issuerMail?: true; drainRetired?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; peer?: true; issuerMail?: true; drainRetired?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
@@ -5603,7 +5624,10 @@ export function deliveryOfScope(
   // scope needs its own opt-in as well (`ENVIRONMENT_BROKER_RELAY`, D-83).
   const relay =
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
-  return { mode, ...named, ...lake, ...relay, ...retired };
+  // D-90 (§5): the broker delivers this scope's queued peer calls itself, through `peerIntent` below,
+  // where its tenant and app are switched on. A production install's only: an environment's stay the drain's.
+  const peer = switches.peerFor(rec.tenantId, rec.vertical, environment) ? { peer: true as const } : {};
+  return { mode, ...named, ...lake, ...relay, ...peer, ...retired };
 }
 
 type IssuerMailBrokerEnv = Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP' | 'AUTH_SERVER_MAIL_BROKER_SERVICE' | 'PLATFORM_DRAIN_KICK'>;
@@ -5635,6 +5659,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     broker?: unknown;
     brokerEnvironments?: unknown;
     lake?: unknown;
+    peerIntent?: unknown;
     source?: unknown;
   };
   const ids = tenantId.safeParse(body.tenantId);
@@ -5684,9 +5709,23 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     ...(delivery.lake ? { brokerLake: true as const } : {}),
     // K-74: and owed to the relay, which hands each event to the tenant's importing apps.
     ...(delivery.relay ? { brokerRelay: true as const } : {}),
+    // D-90 (§5): and its queued peer calls owed to the broker's own delivery.
+    ...(delivery.peer ? { brokerPeer: true as const } : {}),
   };
   // A broker asks for the drain only while its app is live for this tenant: otherwise it is the drain's again.
   if (kick.broker && (broker !== 'live' || delivery.issuerMail)) return Response.json({ ...report, wake, broker: 'declined' });
+  // D-90 (§5): a broker's peer receiver asking for one queued peer call. Delivered here, through the
+  // drain's own step, only while this scope's peer calls are the broker's; otherwise, and whatever this
+  // control plane cannot do, the answer hands the call to the drain (`owned: false`), which is the path
+  // that ran before. Nothing here settles: the broker settles the answer in the scope.
+  if (kick.peerIntent) {
+    if (!delivery.peer || !modeRec || modeRec.status !== 'active') return Response.json({ ...report, wake, peer: { owned: false } });
+    const peer = await deliverBrokerPeerIntent(env, modeRec, kick.peerIntent, delivery, reach).catch((err: unknown): PeerIntentAnswer => {
+      console.error('broker peer delivery: handed to the drain', { scopeId: sids.data, err: err instanceof Error ? err.message : String(err) });
+      return { owned: false };
+    });
+    return Response.json({ ...report, wake, peer });
+  }
   // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
   // lake is the broker's here; otherwise the event is the drain's again (`declined`), as it is for a
   // control plane from before A6, which never says `shipping`. A drain object out of reach is a 503
@@ -5742,6 +5781,36 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
   const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
   if (!isKickableProducer(rec)) return Response.json({ ...report, wake, crossVertical: 'not-a-producer' });
   return Response.json({ ...report, wake, crossVertical: await kickCrossVertical(env, { tenantId: ids.data, scopeId: sids.data }) });
+}
+
+/**
+ * D-90 (§5): the platform's delivery of ONE queued peer call the broker asked for, from the scope's own
+ * row (read here, as the drain reads it, never from the ask), through the drain's own step
+ * (`brokerPeerDelivery`: the gates, `peerInvokeHandler`'s authority re-check, the call keyed by the
+ * intent id), with the deps and options the drain gives the same step. A row that is settled, absent or
+ * did not decode is the drain's (`owned: false`): the live receiver then finds it settled, or the drain
+ * refuses it as it refuses every such row.
+ */
+async function deliverBrokerPeerIntent(
+  env: Env,
+  rec: Scope,
+  id: PlatformRequestId,
+  delivery: Awaited<ReturnType<typeof effectiveDeliveryOfScope>>,
+  reach: ConnectionReach | undefined,
+): Promise<PeerIntentAnswer> {
+  const host = hostFor(env);
+  const resolveVerticalForScope = resolveVerticalForScopeFor(env);
+  const target = await drainTarget(rec, resolveVerticalForScope);
+  if ('report' in target) return { owned: false };
+  const request = await target.client.getPendingPlatformRequest(rec.tenantId, rec.id, id);
+  if (!request || isUndecodablePlatformRequest(request) || request.decodeError !== undefined || request.kind !== PEER_INVOKE_KIND) return { owned: false };
+  const tenant = await host.admin.getTenant(SWEEP_ACTOR, rec.tenantId);
+  const backgroundPause = drainBackgroundPauseFor(env, host, rec.tenantId, target.vertical);
+  return brokerPeerDelivery({
+    ...peerInvokeDepsFor(env, host, resolveVerticalForScope),
+    contextOf: async () => ({ ...drainContextOf(target.rec, target.vertical, tenant, reach), broker: delivery }),
+    options: () => ({ ...drainFailureOptionsFor(host), ...(backgroundPause ? { backgroundPause } : {}) }),
+  })({ tenantId: rec.tenantId, scopeId: rec.id }, request);
 }
 
 /**
@@ -6276,6 +6345,49 @@ function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { atte
   return report;
 }
 
+/**
+ * #1706: the deps of the queued peer call's delivery (`peerInvokeHandler`), one copy for the drain and
+ * for the broker's own delivery of one call (D-90 §5), so both re-check the same authority.
+ */
+function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVerticalForScope: ReturnType<typeof resolveVerticalForScopeFor>): PeerInvokeDeps {
+  const environmentPeerCalls = environmentPeerCallsFor(env);
+  return {
+    host,
+    actor: SWEEP_ACTOR,
+    resolveVerticalForScope,
+    // #3530 step 5: a named environment's queued call, through the router, only while switched on.
+    ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
+    // K-63: a queued call to an unbound people master is refused as the router refuses one.
+    ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
+  };
+}
+
+/**
+ * D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
+ * queued peer calls left waiting, on every path into the drain, the broker's own delivery included.
+ * Never the sign-in issuer's or the billing app's: a person signs in to read, and a card is what lifts
+ * the pause. Read only while `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause.
+ */
+function drainBackgroundPauseFor(env: Env, host: ReturnType<typeof hostFor>, t: TenantId, vertical: string) {
+  return drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
+    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
+    exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
+  });
+}
+
+/** The drain's failure sinks, for the drain and the broker's own delivery of one peer call alike. */
+function drainFailureOptionsFor(host: ReturnType<typeof hostFor>): Pick<PlatformDrainOptions, 'recordFailure' | 'listFailures'> {
+  return {
+    // #570: the drain's attempt-ceiling give-up lands a durable ops-failure row
+    // (#559). Fire-and-forget — a recorder failure must never mask the settle.
+    recordFailure: (entry) => {
+      void host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }).catch(() => undefined);
+    },
+    // #2556: where a withheld transient failure finds the row an earlier pass filed.
+    listFailures: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
+  };
+}
+
 async function drainOneScope(
   env: Env,
   t: TenantId,
@@ -6355,14 +6467,7 @@ async function drainOneScope(
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
-  // D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
-  // queued peer calls left waiting, on every path into this drain. Never the sign-in issuer's or the
-  // billing app's: a person signs in to read, and a card is what lifts the pause. Read only while
-  // `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause, and once per drain.
-  const backgroundPause = drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
-    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
-    exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
-  });
+  const backgroundPause = drainBackgroundPauseFor(env, host, t, vertical);
   const report = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
@@ -6389,15 +6494,7 @@ async function drainOneScope(
       // where it has no network and no egress worker to name it, so a handler asks for the
       // call instead and this delivers it — with the caller taken from the scope this drain
       // found the row in, never from the payload.
-      [PEER_INVOKE_KIND]: peerInvokeHandler({
-        host,
-        actor: SWEEP_ACTOR,
-        resolveVerticalForScope,
-        // #3530 step 5: a named environment's queued call, through the router, only while switched on.
-        ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
-        // K-63: a queued call to an unbound people master is refused as the router refuses one.
-        ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
-      }),
+      [PEER_INVOKE_KIND]: peerInvokeHandler(peerInvokeDepsFor(env, host, resolveVerticalForScope)),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
       // D-88 (#3186): the billing app's word on a team's card, as one audited entitlement. Only while named.
@@ -6477,13 +6574,7 @@ async function drainOneScope(
       ),
     },
     {
-      // #570: the drain's attempt-ceiling give-up lands a durable ops-failure row
-      // (#559). Fire-and-forget — a recorder failure must never mask the settle.
-      recordFailure: (entry) => {
-        void host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }).catch(() => undefined);
-      },
-      // #2556: where a withheld transient failure finds the row an earlier pass filed.
-      listFailures: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
+      ...drainFailureOptionsFor(host),
       // A vertical-defined provider's routed event (vertical-connectors.md §6.4), which no
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
