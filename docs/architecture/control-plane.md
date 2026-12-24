@@ -1063,7 +1063,9 @@ the read's name, the app and the query (`outcome: asked`). If that row cannot be
 is not asked. A second row records the outcome: `answered` with the count, or `failed` with the
 status. The lake keeps the name, the app, the outcome and the status. The read itself is handed no
 `env` and no host, only the scope's read-only console (`introspectScopeQuery`), so nothing the
-platform hands it can write.
+platform hands it can write. The console's hidden-data refusal applies too (`hiddenQueryRefusal`),
+and a value staff gave is bound to a placeholder (`scopeQueryParams`, at most 100), never written
+into the statement.
 
 ### 4.7 The router and the hostname map (K-26)
 

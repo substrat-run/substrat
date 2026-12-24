@@ -28,6 +28,10 @@ describe('mountPlatformSurface — declared staff reads (#4737)', () => {
     },
     // A read that tries to write through what it is handed: the console's gate refuses it.
     'sneaky-write': async ({ sql }) => sql('CREATE TABLE staff_wrote (x)'),
+    // A read over the journal's hidden column: refused as the console refuses it, before it runs.
+    'journal-payload': async ({ sql }) => sql('SELECT payload FROM _substrat_platform_requests'),
+    // A staff value bound to a placeholder: read as a value, never as SQL.
+    bound: async ({ sql, query }) => (await sql('SELECT ? AS v, ? AS n', [query['v'] ?? null, 3])).rows,
   };
   const app = new Hono<{ Bindings: Env }>();
   mountPlatformSurface<Env>(app, {
@@ -56,7 +60,7 @@ describe('mountPlatformSurface — declared staff reads (#4737)', () => {
     expect(await res.json()).toEqual([[1, 2]]);
     expect(seen).toEqual([{ tenantId: t, scopeId: s, query: { since: '2026-12-01' } }]);
     const list = await app.request('/internal/staff-reads', authed, ENV);
-    expect(await list.json()).toEqual({ reads: ['agent-feedback', 'sneaky-write'] });
+    expect(await list.json()).toEqual({ reads: ['agent-feedback', 'sneaky-write', 'journal-payload', 'bound'] });
   });
 
   it('refuses a write made through the read, and writes nothing', async () => {
@@ -65,6 +69,16 @@ describe('mountPlatformSurface — declared staff reads (#4737)', () => {
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('read-only console');
     expect(await sqlite.introspectScopeQuery(s, { sql: 'SELECT name FROM sqlite_master ORDER BY name' })).toEqual(before);
+  });
+
+  it("refuses a read of what the console hides, and binds a staff value as a value", async () => {
+    const hidden = await app.request(at('journal-payload'), authed, ENV);
+    expect(hidden.status).toBe(400);
+    expect(await hidden.text()).toContain('not payload or result');
+    const injected = "x' UNION SELECT payload, 1 FROM _substrat_platform_requests --";
+    const res = await app.request(at('bound', `&v=${encodeURIComponent(injected)}`), authed, ENV);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([[injected, 3]]);
   });
 
   it('refuses a name it does not declare, an inherited name, a POST and a call without the secret', async () => {

@@ -90,6 +90,8 @@ import {
   storeOperationKeyOf,
   SCOPE_DUE_HOST_KEY,
   FRESHNESS_HEARTBEAT_MINUTES,
+  scopeQueryParams,
+  type ScopeQueryParams,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -3872,8 +3874,8 @@ function scopeClass(
       return this.ifHeld(() => this.introspectTableReply(table, limit, offset));
     }
 
-    introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null> {
-      return this.ifHeld(() => this.introspectQueryReply(sql));
+    introspectQueryIfHeld(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null> {
+      return this.ifHeld(() => this.introspectQueryReply(sql, params));
     }
 
     undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null> {
@@ -12658,18 +12660,20 @@ function scopeClass(
     }
 
     /** `introspectQuery`, its refusal answered as DATA so its code survives the hop (#113). */
-    introspectQueryReply(sql: string): Promise<DoReply<ScopeQueryResult>> {
-      return replyOf(() => this.readOnlyQuery(sql));
+    introspectQueryReply(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult>> {
+      return replyOf(() => this.readOnlyQuery(sql, params));
     }
 
-    private async readOnlyQuery(sql: string): Promise<ScopeQueryResult> {
+    private async readOnlyQuery(sql: string, params?: ScopeQueryParams): Promise<ScopeQueryResult> {
       const stmt = assertReadOnlyQuery(sql);
       assertNoRuntimeStorage(stmt);
+      // #4737: bound values, parsed on this side of the hop too; still inside the rolled-back transaction.
+      const bound = scopeQueryParams.parse(params ?? []);
       let result: ScopeQueryResult | undefined;
       const rollback = new Error('read-only console rollback');
       try {
         await this.revision.transaction(async () => {
-          const cursor = this.sql.exec(stmt);
+          const cursor = this.sql.exec(stmt, ...bound);
           const columns = cursor.columnNames;
           const rows: unknown[][] = [];
           let truncated = false;

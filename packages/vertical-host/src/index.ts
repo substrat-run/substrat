@@ -70,6 +70,9 @@ import {
   tenantId as tenantIdOf,
   STAFF_READ_PATH,
   STAFF_READS_LIST_PATH,
+  hiddenQueryRefusal,
+  scopeQueryParams,
+  type ScopeQueryParams,
   principalId as principalIdOf,
   connectionId as connectionIdOf,
   permissionKey as permissionKeyOf,
@@ -733,7 +736,7 @@ export interface VerticalScopeHost {
   ): Promise<unknown>;
   /** #2563: a table of a store the deployment may no longer hold; the carry's tombstone read, by name. */
   readTombstoneTable(scopeId: ScopeId, input: z.infer<typeof readScopeTableInput>): Promise<unknown>;
-  introspectScopeQuery(scopeId: ScopeId, input: { sql: string }): Promise<ScopeQueryResult>;
+  introspectScopeQuery(scopeId: ScopeId, input: { sql: string; params?: ScopeQueryParams }): Promise<ScopeQueryResult>;
   listDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<PermissionDenial[]>;
   summarizeDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<DenialSummary>;
   /** The operator's capability read (#1686): records, never a secret or a hash. */
@@ -2029,16 +2032,18 @@ async function signedCallerMismatch(
  * #4737: one read an app serves to staff. It is handed the scope the control plane checked, the query
  * staff gave (never `tenantId` or `scopeId`, which are the platform's), and `sql`, the scope's
  * read-only console (`introspectScopeQuery`): one statement, refused if it writes, alters the schema
- * or changes the session, with the adapter's own read-only backstop behind it. It is handed no `env`
- * and no host, so nothing the platform hands it can write. `sql` takes no bound parameters: a value
- * from `query` written into a statement must be quoted by the read. The answer is JSON; the control
- * plane withholds one over 1 MiB, or one that carries the platform's credential.
+ * or changes the session, with the adapter's own read-only backstop behind it, and refused, as the
+ * console refuses it, if it reads what the console hides (`hiddenQueryRefusal`: the journal's
+ * `payload` and `result`, a copy's working tables). It is handed no `env` and no host, so nothing the
+ * platform hands it can write. A value from `query` goes in `params`, bound to the statement's `?`
+ * placeholders, never written into the statement. The answer is JSON; the control plane withholds one
+ * over 1 MiB, or one that carries the platform's credential.
  */
 export type StaffRead = (read: {
   tenantId: TenantId;
   scopeId: ScopeId;
   query: Record<string, string>;
-  sql: (statement: string) => Promise<ScopeQueryResult>;
+  sql: (statement: string, params?: ScopeQueryParams) => Promise<ScopeQueryResult>;
 }) => Promise<unknown>;
 
 /** A deployment's sample world, as `/internal/seed-world` and `/internal/personas` serve it (#3108). */
@@ -2228,7 +2233,14 @@ export function mountPlatformSurface<Env extends object>(
     const node = z.object({ tenantId: tenantIdOf, scopeId: scopeIdOf }).safeParse({ tenantId, scopeId });
     if (!node.success) return refuse(c, 'validation_failed', 'a staff read names its tenantId and scopeId');
     const host = deps.hostFor(c.env);
-    const sql = (statement: string) => host.introspectScopeQuery(node.data.scopeId, { sql: statement });
+    const sql = async (statement: string, params?: ScopeQueryParams) => {
+      const hidden = hiddenQueryRefusal(statement);
+      if (hidden) throw substratError('validation_failed', hidden);
+      return host.introspectScopeQuery(node.data.scopeId, {
+        sql: statement,
+        ...(params === undefined ? {} : { params: scopeQueryParams.parse(params) }),
+      });
+    };
     return c.json((await read({ ...node.data, query, sql })) ?? null);
   });
 

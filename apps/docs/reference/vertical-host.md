@@ -64,7 +64,7 @@ mountPlatformSurface(app, {
   // …
   staffReads: {
     'agent-feedback': async ({ sql, query }) =>
-      (await sql(`SELECT id, kind, at FROM feedback WHERE at >= ${quoted(query.since)} ORDER BY at`)).rows,
+      (await sql('SELECT id, kind, at FROM feedback WHERE at >= ? ORDER BY at', [query.since ?? ''])).rows,
   },
 });
 ```
@@ -80,9 +80,10 @@ declare here. They cannot reach the platform's own `/internal/*` routes or your 
 
 A read gets no `env` and no host. It gets `sql`, the scope's read-only console, so it cannot write
 through anything the platform hands it. `sql` runs one statement and refuses anything that writes,
-changes the schema or changes the session. It takes no bound parameters, so quote any value from
-`query` yourself (`quoted` above stands for your own quoting). A read answers JSON of at most 1 MiB
-within 30 seconds. If an answer
+changes the schema or changes the session. Like the console, it also refuses a statement that reads
+what the console hides: the platform-request journal's `payload` and `result`, and a copy's working
+tables. Put each value from `query` in the second argument, bound to a `?` placeholder (at most 100),
+never into the statement itself. A read answers JSON of at most 1 MiB within 30 seconds. If an answer
 contains the platform's credential, staff are not shown it. `GET /internal/staff-reads` lists the
 names you declare.
 
