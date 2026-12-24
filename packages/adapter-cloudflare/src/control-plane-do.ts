@@ -46,6 +46,8 @@ import {
   pruneCostDayRows,
   recordCostDayRows,
   recordCostContainerRows,
+  recordCostR2Rows,
+  costR2DueRows,
   attributeScopeObjectCost,
   recordScopeObjectRow,
   scopeObjectsDueRows,
@@ -54,6 +56,8 @@ import {
   type CostDayTotalsFilter,
   type CostDayReadInput,
   type CostContainersInput,
+  type CostR2Input,
+  type CostR2Result,
   type CostContainersResult,
   type CostRollupDayFilter,
   type ScopeObjectReadInput,
@@ -9030,6 +9034,14 @@ export class ControlPlaneDO extends DurableObject {
 
   recordCostContainers(input: CostContainersInput): CostContainersResult {
     return this.ctx.storage.transactionSync(() => recordCostContainerRows(doRedactionSql(this.sql), input));
+  }
+
+  listCostR2Due(window: { since: string; until: string }): string[] {
+    return costR2DueRows(doRedactionSql(this.sql), window);
+  }
+
+  recordCostR2(input: CostR2Input): CostR2Result {
+    return this.ctx.storage.transactionSync(() => recordCostR2Rows(doRedactionSql(this.sql), input));
   }
 
   listCostDays(filter?: CostDayFilter): CostDay[] {

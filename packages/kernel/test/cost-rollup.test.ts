@@ -8,8 +8,10 @@ import {
   listCostDayRows,
   listCostRollupDayRows,
   pruneCostDayRows,
+  costR2DueRows,
   readCostDirectory,
   recordCostDayRows,
+  recordCostR2Rows,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   type ScopeObjectTarget,
@@ -47,6 +49,8 @@ function directory() {
     CREATE TABLE vertical_versions (id TEXT PRIMARY KEY, vertical_slug TEXT NOT NULL, deployment_ref TEXT);
     CREATE TABLE scope_script_copies (tenant_id TEXT NOT NULL, scope_id TEXT NOT NULL, script_ref TEXT NOT NULL,
       move_id TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY (tenant_id, scope_id, script_ref, move_id));
+    CREATE TABLE blob_stores (tenant_id TEXT NOT NULL, vertical TEXT NOT NULL, binding TEXT NOT NULL, kind TEXT NOT NULL,
+      ref TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (tenant_id, vertical, binding));
     ${VERTICAL_OWNERS_DDL}
     ${COST_ROLLUP_DDL}
   `);
@@ -69,6 +73,8 @@ function directory() {
     recordScopeObject: async (_a: unknown, input: Parameters<typeof recordScopeObjectRow>[1]) => recordScopeObjectRow(sql, input),
     listCostRollupDays: async () => listCostRollupDayRows(sql),
     recordCostDay: async (_a: unknown, input: Parameters<typeof recordCostDayRows>[1]) => ({ recorded: recordCostDayRows(sql, input) }),
+    listCostR2Due: async (_a: unknown, window: Parameters<typeof costR2DueRows>[1]) => costR2DueRows(sql, window),
+    recordCostR2: async (_a: unknown, input: Parameters<typeof recordCostR2Rows>[1]) => recordCostR2Rows(sql, input),
     pruneCostDays: async (_a: unknown, limit: number, months: number | null) => pruneCostDayRows(sql, Date.now(), limit, months),
   };
   const host = { admin, drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }) } as unknown as ScopeHost;
@@ -470,5 +476,91 @@ describe('the dispatch namespace script count (#3316)', () => {
     expect(attributeCostDay(base, dir)).toEqual([]);
     // An empty namespace is a reading, not a list that was never read.
     expect(attributeCostDay({ ...base, dispatchScripts: 0 }, dir)).toMatchObject([{ dimension: 'dispatch_scripts', quantity: '0' }]);
+  });
+});
+
+describe('R2 (#3316)', () => {
+  it("charges a tenant's own file bucket to it by the ledger or the name the platform gave it, and every other bucket to the platform", () => {
+    const { db, sql } = directory();
+    const ledgered = `blob-tenant-a-crm-files-${INSTALLER.toLowerCase()}`;
+    db.exec(`INSERT INTO blob_stores VALUES ('${INSTALLER}', 'tenant-a/crm', 'FILES', 'r2', '${ledgered}', '2026-11-10T00:00:00.000Z')`);
+    // A tenant whose ledger moved to its own directory object: the name still says whose it is.
+    const named = `blob-tenant-a-crm-files-${OWNER.toLowerCase()}`;
+    // A hashed long name in no ledger here: a tenant's, but not one this directory can name.
+    const hashed = 'blob-some-very-long-vertical-name-with-a-long-bin-0123456789abcdef';
+    const rows = attributeCostDay(
+      {
+        day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [],
+        r2: {
+          storage: [
+            { bucket: ledgered, payloadBytes: 2_000_000_000, metadataBytes: 1_000 },
+            { bucket: named, payloadBytes: 5, metadataBytes: 0 },
+            { bucket: hashed, payloadBytes: 7, metadataBytes: 0 },
+            { bucket: 'substrat-scope-backups', payloadBytes: 9_000, metadataBytes: 100 },
+          ],
+          operations: [
+            { bucket: ledgered, actionType: 'PutObject', requests: 3 },
+            { bucket: ledgered, actionType: 'ListObjects', requests: 2 },
+            { bucket: ledgered, actionType: 'GetObject', requests: 40 },
+            { bucket: ledgered, actionType: 'HeadObject', requests: 1 },
+            // Free: no row.
+            { bucket: ledgered, actionType: 'DeleteObject', requests: 6 },
+            { bucket: 'substrat-scope-backups', actionType: 'UploadPart', requests: 11 },
+          ],
+        },
+      },
+      readCostDirectory(sql, DAY),
+    );
+    expect(rows.map((r) => [r.script, r.objectClass ?? '-', r.dimension, r.attribution, r.tenantId ?? '-', r.vertical ?? '-', r.quantity].join(' '))).toEqual([
+      // The day's R2 was read: what tells a day with no R2 from a day whose R2 was not read.
+      'r2-read - r2_read platform - - 1',
+      `r2:${ledgered} R2Bucket r2_storage_bytes bucket ${INSTALLER} tenant-a/crm 2000001000`,
+      `r2:${named} R2Bucket r2_storage_bytes bucket ${OWNER} - 5`,
+      `r2:${hashed} R2Bucket r2_storage_bytes unknown - - 7`,
+      'r2:substrat-scope-backups R2Bucket r2_storage_bytes platform - - 9100',
+      `r2:${ledgered} R2Bucket r2_class_a_ops bucket ${INSTALLER} tenant-a/crm 5`,
+      `r2:${ledgered} R2Bucket r2_class_b_ops bucket ${INSTALLER} tenant-a/crm 41`,
+      'r2:substrat-scope-backups R2Bucket r2_class_a_ops platform - - 11',
+    ]);
+  });
+
+  it('marks a day whose R2 was read even when it holds no bucket, and no day whose R2 was not', () => {
+    const dir = readCostDirectory(directory().sql, DAY);
+    const base = { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
+    expect(attributeCostDay({ ...base, r2: { storage: [], operations: [] } }, dir).map((r) => r.dimension)).toEqual(['r2_read']);
+    expect(attributeCostDay(base, dir)).toEqual([]);
+  });
+
+  it('adds R2 alone to a read day without it, once, and leaves the day\'s other rows as they were', () => {
+    const { sql } = directory();
+    const day = '2026-11-20';
+    expect(recordCostR2Rows(sql, { day, r2: { storage: [], operations: [] } })).toEqual({ refused: 'not-read' });
+    recordCostDayRows(sql, { day, attemptedAt: NOW, usage: USAGE });
+    const before = listCostDayRows(sql).length;
+    expect(costR2DueRows(sql, { since: '2026-11-01', until: '2026-11-30' })).toEqual([day]);
+    expect(costR2DueRows(sql, { since: '2026-11-21', until: '2026-11-30' })).toEqual([]);
+    const r2 = { storage: [{ bucket: 'substrat-lake', payloadBytes: 10, metadataBytes: 0 }], operations: [] };
+    expect(recordCostR2Rows(sql, { day, r2 })).toEqual({ recorded: 2 });
+    expect(listCostDayRows(sql)).toHaveLength(before + 2);
+    expect(costR2DueRows(sql, { since: '2026-11-01', until: '2026-11-30' })).toEqual([]);
+    expect(recordCostR2Rows(sql, { day, r2 })).toEqual({ refused: 'already-recorded' });
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day, rows: before + 2 }]);
+  });
+
+  it('re-reads R2 for a read day without it on a later pass, after a failure, within the 31 days R2 answers for', async () => {
+    const { sql, host } = directory();
+    // Read without R2, as a refused R2 query leaves it; and a day older than R2 keeps, read the same way.
+    recordCostDayRows(sql, { day: DAY, attemptedAt: NOW, usage: USAGE });
+    recordCostDayRows(sql, { day: '2026-10-01', attemptedAt: NOW, usage: { ...USAGE, day: '2026-10-01' } });
+    const asked: string[] = [];
+    const pass = (r2: (day: string) => Promise<NonNullable<CloudflareUsageDay['r2']>>) =>
+      sweep(host, { cloudflareCosts: { ...costs(async () => { throw new Error('every day was read'); }), readR2: async (day) => { asked.push(day); return r2(day); } } });
+    const failed = await pass(async () => { throw new Error('unknown field bucketName_gt'); });
+    expect(failed.cloudflareCosts?.r2).toEqual({ due: 1, read: 0, failed: 1, failure: `${DAY}: unknown field bucketName_gt` });
+    expect(costR2DueRows(sql, { since: '2026-10-01', until: DAY })).toEqual(['2026-10-01', DAY]);
+    const read = await pass(async () => ({ storage: [], operations: [] }));
+    expect(read.cloudflareCosts?.r2).toEqual({ due: 1, read: 1, failed: 0, failure: null });
+    expect(asked).toEqual([DAY, DAY]);
+    expect(costR2DueRows(sql, { since: '2026-10-21', until: DAY })).toEqual([]);
   });
 });

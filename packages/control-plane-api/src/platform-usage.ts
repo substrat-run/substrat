@@ -408,6 +408,7 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
     truncated: inputs.requests.truncated || inputs.storage.truncated,
     scripts: scriptCountsOf(inputs, reads),
     unbilled: unbilledOf(inputs, reads),
+    r2: r2DaysOf(inputs, reads),
     series: seriesOf(all, inputs, reads),
   };
 }
@@ -471,8 +472,11 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
 function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] {
   const out: { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] = [];
   const holders = new Map<string, { tenantId: string | null; quantity: string }[]>();
+  const r2Read = r2ReadDays(inputs);
   for (const t of inputs.costs.totals) {
     if (COST_DIMENSION_BILLED[t.dimension] !== null || !reads.has(t.day)) continue;
+    // R2 counts only on a day whose R2 was read: elsewhere it is unknown, never $0 (`r2DaysOf`).
+    if (R2_DIMENSIONS.has(t.dimension) && !r2Read.has(t.day)) continue;
     if (t.dimension === 'wfp_script_days') {
       holders.set(t.day, [...(holders.get(t.day) ?? []), { tenantId: t.tenantId, quantity: t.quantity }]);
       continue;
@@ -497,6 +501,29 @@ function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>
     }
   }
   return out;
+}
+
+/** The rollup dimensions R2 is costed on (#3316). */
+const R2_DIMENSIONS: ReadonlySet<CostDimension> = new Set<CostDimension>(['r2_storage_bytes', 'r2_class_a_ops', 'r2_class_b_ops']);
+
+/** The days whose R2 was read: those holding the `r2_read` marker (#3316). */
+function r2ReadDays(inputs: PlatformUsageInputs): Set<string> {
+  return new Set(inputs.costs.totals.filter((t) => t.dimension === 'r2_read').map((t) => t.day));
+}
+
+/**
+ * #3316: each day the rollup read, whether its R2 was read, and R2's list cost on it when it was
+ * (from `unbilledLinesOf`, so the two always agree); null when it was not, never $0.
+ */
+function r2DaysOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['r2']> {
+  const r2Read = r2ReadDays(inputs);
+  const cost = new Map<string, string>();
+  for (const l of unbilledLinesOf(inputs, reads)) {
+    if (R2_DIMENSIONS.has(l.dimension)) cost.set(l.day, addDecimal(cost.get(l.day) ?? '0', l.costUsd));
+  }
+  return {
+    days: [...reads].sort().map((day) => (r2Read.has(day) ? { day, read: true, costUsd: cost.get(day) ?? '0' } : { day, read: false, costUsd: null })),
+  };
 }
 
 /** Cloudflare's own count of the dispatch namespace's scripts per read day (`dispatch_scripts`): the script fee's basis. */

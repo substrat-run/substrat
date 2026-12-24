@@ -528,6 +528,8 @@ import {
   pruneCostDayRows,
   recordCostDayRows,
   recordCostContainerRows,
+  recordCostR2Rows,
+  costR2DueRows,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   type CostDayFilter,
@@ -535,6 +537,7 @@ import {
   type CostDayTotalsFilter,
   type CostDayReadInput,
   type CostContainersInput,
+  type CostR2Input,
   type CostRollupDayFilter,
   type ScopeObjectReadInput,
   METER_DAYS_DDL,
@@ -18030,6 +18033,9 @@ export class SqliteScopeHost implements ScopeHost {
       }),
       recordCostContainers: async (_actor, input: CostContainersInput) =>
         this.directory.transaction(() => recordCostContainerRows(redactionSqlOf(this.directory), input))(),
+      listCostR2Due: async (_actor, window: { since: string; until: string }) => costR2DueRows(redactionSqlOf(this.directory), window),
+      recordCostR2: async (_actor, input: CostR2Input) =>
+        this.directory.transaction(() => recordCostR2Rows(redactionSqlOf(this.directory), input))(),
       listCostDays: async (actor, filter?: CostDayFilter) => {
         const rows = listCostDayRows(redactionSqlOf(this.directory), filter);
         this.recordAccess(

@@ -1,6 +1,8 @@
 import {
   CONNECTOR_SCRIPT_PREFIX,
   PLATFORM_SCRIPT_NAMES,
+  R2_CLASS_B_ACTIONS,
+  R2_FREE_ACTIONS,
   SCOPE_STORE_SCRIPT_PREFIX,
   SUPERVISED_SCOPE_CLASS,
   ULID_PATTERN,
@@ -239,6 +241,8 @@ export interface CostDirectory {
    * belong to several (`installation`). Optional, as `tenants` is.
    */
   installationTenantByScript?: ReadonlyMap<string, string | null>;
+  /** #3316: each tenant file bucket the ledger records (`blob_stores.ref`) → its tenant and vertical. Optional, as `tenants` is. */
+  bucketOwners?: ReadonlyMap<string, { tenantId: string; vertical: string }>;
 }
 
 /** The classes whose objects hold a scope: an object of one is attributed by its recorded id, never by its script. */
@@ -267,6 +271,14 @@ export const DISPATCH_SCRIPTS_SCRIPT = 'dispatch-namespace';
 export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
 /** The same count from the platform's own catalog (`wfp_catalog_script_days`), kept under its own pseudo script. */
 export const WFP_CATALOG_COUNT_PREFIX = 'catalog-count:';
+/** An R2 row's `script`: its bucket, which is not a Worker script. */
+const R2_SCRIPT_PREFIX = 'r2:';
+/** The pseudo script a day's `r2_read` marker is kept under. */
+const R2_READ_SCRIPT = 'r2-read';
+/** An R2 row's `objectClass`. */
+const R2_OBJECT_CLASS = 'R2Bucket';
+/** The name `blobStoreBucketName` gives a tenant's file bucket when it fits: `blob-…-<tenant id, lowercased>`. */
+const TENANT_BUCKET_NAME = /^blob-.+-([0-9a-hjkmnp-tv-z]{26})$/;
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -507,6 +519,38 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     add(row, o.signal === 'logs' ? 'log_events' : 'span_events', o.events);
     if (o.bytes !== null) add(row, o.signal === 'logs' ? 'log_bytes' : 'span_bytes', o.bytes);
   }
+  // R2 (#3316): a bucket is a tenant's when the platform minted it as that tenant's file store
+  // (`bucket`), and the platform's otherwise. One row per bucket and dimension; a free action, none.
+  const bucketRow = (bucket: string) => {
+    const ledgered = dir.bucketOwners?.get(bucket);
+    const named = ledgered ? undefined : TENANT_BUCKET_NAME.exec(bucket)?.[1]?.toUpperCase();
+    const tenant = ledgered?.tenantId ?? (named !== undefined && dir.tenants?.has(named) ? named : null);
+    return {
+      script: `${R2_SCRIPT_PREFIX}${bucket}`,
+      scopeId: null,
+      objectClass: R2_OBJECT_CLASS,
+      objectId: null,
+      attribution: tenant !== null ? ('bucket' as const) : bucket.startsWith('blob-') ? ('unknown' as const) : ('platform' as const),
+      tenantId: tenant as TenantId | null,
+      vertical: ledgered?.vertical ?? null,
+      kind: 'live' as const,
+      versionId: null,
+      previewTag: null,
+    };
+  };
+  // The marker that the day's R2 was read, so a day with no R2 is told from one whose R2 is unknown.
+  if (usage.r2) {
+    add(
+      { script: R2_READ_SCRIPT, scopeId: null, objectClass: null, objectId: null, attribution: 'platform', tenantId: null, vertical: null, kind: 'live', versionId: null, previewTag: null },
+      'r2_read',
+      1,
+    );
+  }
+  for (const b of usage.r2?.storage ?? []) add(bucketRow(b.bucket), 'r2_storage_bytes', b.payloadBytes + b.metadataBytes);
+  for (const o of usage.r2?.operations ?? []) {
+    if (R2_FREE_ACTIONS.has(o.actionType)) continue;
+    add(bucketRow(o.bucket), R2_CLASS_B_ACTIONS.has(o.actionType) ? 'r2_class_b_ops' : 'r2_class_a_ops', o.requests);
+  }
   return [...byKey.values()];
 }
 
@@ -590,7 +634,11 @@ export function readCostDirectory(sql: RedactionSql, day: string): CostDirectory
   for (const r of sql(INSTALLATION_TENANTS_SQL, []) as { script: string; tenant_id: string; tenants: number }[]) {
     installationTenantByScript.set(r.script, r.tenants === 1 ? r.tenant_id : null);
   }
-  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope, tenants, installationTenantByScript };
+  const bucketOwners = new Map<string, { tenantId: string; vertical: string }>();
+  for (const r of sql('SELECT ref, tenant_id, vertical FROM blob_stores', []) as { ref: string; tenant_id: string; vertical: string }[]) {
+    bucketOwners.set(r.ref, { tenantId: r.tenant_id, vertical: r.vertical });
+  }
+  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope, tenants, installationTenantByScript, bucketOwners };
 }
 
 /**
@@ -755,6 +803,50 @@ export function recordCostContainerRows(sql: RedactionSql, input: CostContainers
   const usage = cloudflareUsageDay.parse({ day, workers: [], doInvocations: [], doObjects: [], namespaces: [], containers: input.containers });
   const empty: CostDirectory = { objects: new Map(), slugByScript: new Map(), versionByScript: new Map(), versionById: new Map(), ownerBySlug: new Map(), liveScripts: new Set(), copyTenantByScript: new Map() };
   const rows = attributeCostDay(usage, empty).map((r) => costDay.parse(r));
+  insertCostRows(sql, day, rows);
+  sql('UPDATE _substrat_cost_day_reads SET row_count = COALESCE(row_count, 0) + ? WHERE day = ?', [rows.length, day]);
+  return { recorded: rows.length };
+}
+
+/** One day's R2 for `recordCostR2Rows`: what `CloudflareUsageDay.r2` carries. */
+export interface CostR2Input {
+  day: string;
+  r2: NonNullable<CloudflareUsageDay['r2']>;
+}
+
+/** What `recordCostR2Rows` did: the rows it added (the marker among them), or why it added none. */
+export type CostR2Result = { recorded: number } | { refused: 'not-read' | 'already-recorded' };
+
+/**
+ * The read days in `[since, until]` that hold no R2 reading (#3316): read before R2 was, or whose R2
+ * read failed while the rest of the day was read. Oldest first. The sweep reads R2 alone for them.
+ */
+export function costR2DueRows(sql: RedactionSql, window: { since: string; until: string }): string[] {
+  const rows = sql(
+    `SELECT r.day FROM _substrat_cost_day_reads r
+      WHERE r.read_at IS NOT NULL AND r.day >= ? AND r.day <= ?
+        AND NOT EXISTS (SELECT 1 FROM _substrat_cost_days d WHERE d.day = r.day AND d.dimension = 'r2_read')
+      ORDER BY r.day`,
+    [assertUtcDay('since', window.since), assertUtcDay('until', window.until)],
+  ) as { day: string }[];
+  return rows.map((r) => r.day);
+}
+
+/**
+ * Add a day's R2 rows and its `r2_read` marker to a day the rollup read without them (#3316),
+ * attributed through the directory as `recordCostDayRows` attributes a whole day. Only R2's rows are
+ * added: re-reading the whole day would lose what Cloudflare no longer answers for (observability
+ * volume, the dispatch list). Refused for a day not read yet, or one that holds its R2 already, so a
+ * day's R2 is never counted twice.
+ */
+export function recordCostR2Rows(sql: RedactionSql, input: CostR2Input): CostR2Result {
+  const day = assertUtcDay('day', input.day);
+  const read = sql('SELECT read_at FROM _substrat_cost_day_reads WHERE day = ?', [day]) as { read_at: string | null }[];
+  if (read[0]?.read_at == null) return { refused: 'not-read' };
+  const held = sql(`SELECT 1 FROM _substrat_cost_days WHERE day = ? AND dimension = 'r2_read' LIMIT 1`, [day]);
+  if (held.length > 0) return { refused: 'already-recorded' };
+  const usage = cloudflareUsageDay.parse({ day, workers: [], doInvocations: [], doObjects: [], namespaces: [], r2: input.r2 });
+  const rows = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
   insertCostRows(sql, day, rows);
   sql('UPDATE _substrat_cost_day_reads SET row_count = COALESCE(row_count, 0) + ? WHERE day = ?', [rows.length, day]);
   return { recorded: rows.length };
