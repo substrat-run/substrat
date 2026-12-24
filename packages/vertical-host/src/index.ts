@@ -4540,6 +4540,8 @@ export function mountPlatformSurface<Env extends object>(
 }
 
 export * from './operations-routes.js';
+// #3134 part 3: the app's machine client (`substrat:machine`), and a local stand-in for its issuer.
+export * from './machine-token.js';
 // 25d A (scope-facets.md §9): the declared operations as data, for an entry that runs none of the app's code.
 export {
   isOperationSurface,
