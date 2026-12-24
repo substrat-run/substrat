@@ -8966,6 +8966,8 @@ export default {
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
+        // D-83 with D-89: the directory binds environments for contracts only where K-69 owns the reconciles.
+        ...(reconcileOwnedByTenant(env) ? { environmentContractBindings: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

@@ -998,6 +998,17 @@ export function environmentPeerResolutionIn(
 }
 
 /**
+ * D-83 with D-89: what a hosted answer says when it gives a named environment no contract binding
+ * because the tenant's reconciles do not run from its alarm (K-69, `RECONCILE_OWNER` off). Only that
+ * alarm takes a binding production let go back from an environment at once, so without it an
+ * environment is bound for nothing, rather than for what production held when it was last set up.
+ */
+export const ENVIRONMENT_CONTRACT_BINDINGS_WAIT =
+  'Contract bindings in environments wait for the platform to run reconciles from each team\'s alarm ' +
+  '(RECONCILE_OWNER): until it does, an environment takes no contract call, queued write or event, ' +
+  'and production\'s bindings are unchanged.';
+
+/**
  * D-83 with D-89: the named environments' scopes of the apps `scopeIds` run in the tenant, which
  * `scopeContractBindingsIn` binds from those installs' contract bindings. A change to what an install
  * of app T is bound for, or by, moves what every environment of T is seated with, so whoever re-seats

@@ -176,6 +176,50 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     expect(app.asked).toEqual([staging]);
   });
 
+  // D-83 with D-89, fail closed: only the tenant's alarm takes back at once what production lets go, so with
+  // the switch off an environment is bound from production for no contract, on the seat (which reads this
+  // answer) and on the relay alike. Switched off after a seat, the next seat's answer is that nothing is held.
+  it('binds a named environment from production only while the switch is on, and an unbind or a switch-off ends it', async () => {
+    const other = `${slug}-pair`;
+    const otherVersion = ulid();
+    await host().admin.registerVertical(staff, { slug: other, name: 'Pair', source: 'cli', ownerTenant: t });
+    await host().admin.publishVersion(staff, {
+      id: otherVersion, verticalSlug: other, version: `1.0.${otherVersion.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `${other}-1`,
+    });
+    const planted = async (vertical: string, v: string, extra: { kind?: string; slug?: string } = {}): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical, ...extra });
+      await host().admin.activateScope(staff, t, s);
+      await host().admin.bindScopeVersion(staff, t, s, v);
+      return s;
+    };
+    const name = `e${ulid().toLowerCase().slice(-6)}`;
+    const environment = async (vertical: string, v: string): Promise<ScopeId> => {
+      const s = await planted(vertical, v, { kind: 'preview', slug: previewScopeSlug(vertical, name) });
+      await host().admin.defineEnvironment(staff, { tenantId: t, vertical, name });
+      return s;
+    };
+    const [caller, target] = [await planted(slug, version), await planted(other, otherVersion)];
+    const [callerStaging, targetStaging] = [await environment(slug, version), await environment(other, otherVersion)];
+    const off = { RECONCILE_OWNER: undefined };
+    const held = (plane: ControlPlaneDO) => Promise.resolve(plane.contractBindingsTo(t, targetStaging)).then((rows) => rows.map((r) => r.callerScopeId));
+
+    await inDirectory(async (plane) => {
+      expect(await plane.setPeerBinding(t, caller, other, target, JSON.stringify(['owed.orders']))).toMatchObject({ ok: true });
+      // Production itself is bound either way; it is the environment that waits for the switch.
+      expect((await Promise.resolve(plane.contractBindingsTo(t, target))).map((r) => r.callerScopeId)).toEqual([caller]);
+    }, off);
+    await inDirectory(async (plane) => expect(await held(plane)).toEqual([]), off);
+    await inDirectory(async (plane) => expect(await held(plane)).toEqual([callerStaging]));
+    // Seated while on, then switched off: the directory holds nothing for it, so its next seat takes it back.
+    await inDirectory(async (plane) => expect(await held(plane)).toEqual([]), off);
+    await inDirectory(async (plane) => {
+      expect(await plane.setPeerBinding(t, caller, other, null)).toMatchObject({ ok: true });
+      expect(await held(plane)).toEqual([]);
+    });
+  });
+
   it('reconciles the install when the alarm fires, writes the receipt as itself, and then wakes nothing', async () => {
     const s = await install();
     const app = deployment();

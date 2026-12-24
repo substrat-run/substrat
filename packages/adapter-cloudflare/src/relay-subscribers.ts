@@ -6,6 +6,7 @@ import {
   namedEnvironmentScopeIn,
   samePeerVertical,
   scopeContractBindingsIn,
+  ENVIRONMENT_CONTRACT_BINDINGS_WAIT,
   SCRIPT_SERVING_VERSION_SQL,
   type PeerTenant,
   type SwitchSql,
@@ -78,6 +79,11 @@ export interface RelaySubscribersRow {
    * app. Beside the list for `types`' reason; absent when no listed app takes one that way.
    */
   offered?: Record<string, OfferedMember[]>;
+  /**
+   * D-83 with D-89: why a named environment's caller was bound for no contract, said for a person
+   * (`ENVIRONMENT_CONTRACT_BINDINGS_WAIT`). Absent unless a binding was withheld.
+   */
+  note?: string;
 }
 
 /** The method the router reads it through: `ControlPlaneDO.relaySubscribers`. */
@@ -105,7 +111,15 @@ export function readRelaySubscribers(
   callerScopeId: string,
   callerVertical: string,
   type: string,
-  opts?: { environments?: boolean },
+  opts?: {
+    environments?: boolean;
+    /**
+     * D-83 with D-89: a named environment's caller is bound for its derived contracts only where the
+     * tenant's reconciles run from its alarm (K-69), the one thing that takes a binding production let go
+     * back from it at once. Absent ⇒ none: it fails closed, and the answer says why.
+     */
+    environmentBindings?: boolean;
+  },
 ): RelaySubscribersRow {
   const caller = sql
     .exec(
@@ -141,7 +155,9 @@ export function readRelaySubscribers(
   // D-89: the scopes bound to the caller's for a contract: an install's by the tenant's rows, a named
   // environment's as its app's install is, from its pair (D-83, `scopeContractBindingsIn`), so an
   // environment's use takes its events from its pair alone.
-  const bound = scopeContractBindingsIn(readSql(sql), tenantId, callerScopeId);
+  const derived = scopeContractBindingsIn(readSql(sql), tenantId, callerScopeId);
+  const withheld = environment !== null && opts?.environmentBindings !== true && derived.length > 0;
+  const bound = withheld ? [] : derived;
 
   const installs = sql
     .exec(
@@ -237,6 +253,7 @@ export function readRelaySubscribers(
     subscribers: [...byApp.values()],
     types,
     ...(Object.keys(offered).length > 0 ? { offered } : {}),
+    ...(withheld ? { note: ENVIRONMENT_CONTRACT_BINDINGS_WAIT } : {}),
   };
 }
 

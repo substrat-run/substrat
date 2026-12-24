@@ -1,8 +1,9 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
+import { ENVIRONMENT_CONTRACT_BINDINGS_WAIT, previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
+import { readRelaySubscribers } from '../src/relay-subscribers.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -246,7 +247,18 @@ it("answers a named environment's caller with the same-paired environments bound
   const staging = { tenantId: t, vertical: SHOP, name: 'staging' };
   await host.admin.setEnvironmentEffects(staff, staging, 'own-connections');
 
+  // Off (this pool sets no RECONCILE_OWNER, as production today): nothing would take a binding production
+  // let go back from the environment, so the directory binds it for no contract, and says why.
   expect(await dir().relaySubscribers(t, shopStaging, SHOP, TYPE, { environments: true })).toEqual({
+    caller: { state: 'ok', status: 'active' },
+    subscribers: [],
+    types: {},
+    note: ENVIRONMENT_CONTRACT_BINDINGS_WAIT,
+  });
+  // On: the same directory's rows, read as a tenant whose reconciles run from its alarm.
+  const read = (opts: { environments?: boolean; environmentBindings?: boolean }) =>
+    runInDurableObject(dir(), (_i, state) => readRelaySubscribers(state.storage.sql, t, shopStaging, SHOP, TYPE, opts));
+  expect(await read({ environments: true, environmentBindings: true })).toEqual({
     caller: { state: 'ok', status: 'active' },
     subscribers: [{ app: BILLING }],
     types: { [BILLING]: [TYPE] },

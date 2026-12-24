@@ -1380,6 +1380,7 @@ export {
   environmentPeerResolutionIn,
   scopeContractBindingsIn,
   environmentScopesOfAppsIn,
+  ENVIRONMENT_CONTRACT_BINDINGS_WAIT,
   environmentScopesBoundFromIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,

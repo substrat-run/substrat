@@ -206,6 +206,12 @@ after you do. When you take a contract away from your installed app, narrow what
 move it to a version that takes less, the other app's environments are set up again with it; if one
 still answers, run `substrat scope provision` on its scope.
 
+On the hosted platform this needs the platform to set up your team's apps on its own schedule, which
+is not yet switched on everywhere. Until it is, an environment is bound for no contract at all: calls,
+queued writes and events through a contract stay away from it, your installed app's bindings are
+unchanged, and adding or pushing to an environment of an app that takes part in a contract binding
+says that its contract bindings wait for that switch.
+
 An environment that you gave connections of its own sends mail through a mail connection it owns,
 and only from an address that connection covers. With no such connection, its mail is not sent.
 A connection the environment stores itself, such as a Scrive account, takes effect at once.

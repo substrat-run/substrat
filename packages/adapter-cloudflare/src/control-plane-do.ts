@@ -2672,6 +2672,11 @@ export class ControlPlaneDO extends DurableObject {
    * install no longer does. Only the due work arms (K-69, `RECONCILE_OWNER`); with it off, a scope is seated
    * again at its own next seat (a define, a serve, a `scope provision`), as before.
    */
+  /** Whether a named environment is bound for the contracts it derives from production: only with K-69's due work. */
+  private environmentBindingsHeld(): boolean {
+    return reconcileOwnedByTenant(this.env as ReconcileOwnerEnv);
+  }
+
   private environmentsOfTargets(tenantId: string, targets: readonly (string | null)[]): string[] {
     return environmentScopesOfAppsIn(this.kernelSql, tenantId, targets);
   }
@@ -6551,6 +6556,10 @@ export class ControlPlaneDO extends DurableObject {
   // D-89 (row 14 step 3-3): each with the contracts its caller runs a use of with personal data, read
   // here from the versions, which the tenant's own object does not hold (`withPersonalUses`).
   contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] | Promise<ContractBindingTo[]> {
+    // D-83 with D-89: a named environment's scope is bound from production's bindings only where the tenant's
+    // reconciles run from its alarm, which takes back at once what production lets go
+    // (`ENVIRONMENT_CONTRACT_BINDINGS_WAIT`). Without it, nothing: its next seat tombstones what it held.
+    if (!this.environmentBindingsHeld() && namedEnvironmentScopeIn(this.kernelSql, tenantId, targetScopeId) !== null) return [];
     if (this.peersCutOver(tenantId)) {
       return this.peerRead<ContractBindingTo[]>(tenantId, { kind: 'contractsTo', targetScopeId }).then((rows) => withPersonalUses(this.kernelSql, rows));
     }
@@ -6900,7 +6909,11 @@ export class ControlPlaneDO extends DurableObject {
     type: string,
     opts?: { environments?: boolean },
   ): RelaySubscribersRow {
-    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type, { environments: opts?.environments === true });
+    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type, {
+      environments: opts?.environments === true,
+      // D-83 with D-89: an environment's derived bindings only where its alarm takes them back at once.
+      environmentBindings: this.environmentBindingsHeld(),
+    });
   }
 
   /**

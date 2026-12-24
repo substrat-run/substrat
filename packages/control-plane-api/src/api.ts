@@ -272,7 +272,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
+import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -1215,6 +1215,13 @@ export interface ControlPlaneApiOptions {
    * refused, and an environment that already has it keeps answering from its recordings.
    */
   environmentRecordedConnections?: boolean;
+  /**
+   * D-83 with D-89: the directory binds a named environment for the contracts its app's install is bound
+   * for, which it does only where the tenant's reconciles run from its alarm (K-69, `RECONCILE_OWNER`).
+   * Absent ⇒ off: a push to an environment, or its definition, of an app taking part in a contract binding
+   * says that its environments' contract bindings wait for that switch (`ENVIRONMENT_CONTRACT_BINDINGS_WAIT`).
+   */
+  environmentContractBindings?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
@@ -7408,6 +7415,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         trigger: 'hostname-active',
         detail: e instanceof Error ? e.message : String(e),
       });
+    }
+  };
+
+  /**
+   * D-83 with D-89: the note a push to a named environment, or its definition, carries while the directory
+   * binds environments for no contract: only for an app whose install takes part in a contract binding.
+   */
+  const environmentContractNote = async (c: ReqCtx, tenantId: TenantId, slug: string): Promise<string | null> => {
+    if (options.environmentContractBindings === true) return null;
+    const actor = c.get('actor');
+    try {
+      const install = await c.var.admin.homeScopeOf(actor, tenantId, slug);
+      if (install === null) return null;
+      const bound = (await c.var.admin.contractBindingsTo(actor, tenantId, install)).length > 0 ||
+        (await c.var.admin.peerBindings(actor, tenantId, install)).some((b) => (b.contracts?.length ?? 0) > 0);
+      return bound ? ENVIRONMENT_CONTRACT_BINDINGS_WAIT : null;
+    } catch {
+      // A note, never a refusal: a read that fails leaves the answer as it was.
+      return null;
     }
   };
 
@@ -20011,6 +20037,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // was answered 403. A fork's copy came with production's grants, which this only tops up within the same
     // bound. A failure leaves the environment served, and the push's notes say so.
     let seatNote: string | null = null;
+    let contractNote: string | null = null;
     const seatEnvironment = async (previewId: ScopeId): Promise<void> => {
       if (!environment) return;
       try {
@@ -20024,6 +20051,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `Grants: the environment '${opts.tag}' could not be seated with what its version declares, so a call from ` +
           'another app may be refused. `substrat scope provision` on its scope seats it again.';
       }
+      contractNote = await environmentContractNote(c, tenantId, slug);
     };
 
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
@@ -20236,6 +20264,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : []),
       ...(servicesNote ? [servicesNote] : []),
       ...(seatNote ? [seatNote] : []),
+      ...(contractNote ? [contractNote] : []),
     ];
 
     // The `--<tag>` URL's base — the source's canonical hostname (fork) or the tenant-app
@@ -21243,6 +21272,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           );
         }
       }
+      const contractNote = await environmentContractNote(c, gate.tenantId, gate.slug);
+      if (contractNote) notes.push(contractNote);
     }
     return c.json(notes.length ? { ...out, notes } : out, out.created ? 201 : 200);
   });
