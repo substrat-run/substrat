@@ -263,6 +263,10 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
  * background pause at once, when the team is the payer: a card granted to a managed tenant does not
  * release the team its manager pays for, since the check judges the payer's card. A hold or a pause
  * already lapsed is cleared with the rest; it held nothing.
+ *
+ * It asks the one rule the check asks (`readPayerStanding`) first, and releases only what the check would:
+ * a card that has not expired, or a mark. A grant that ended before it was written (a staff PUT with an
+ * `expiresAt` already past), or grants that cannot be read, leave the hold and the pause as they are.
  */
 export async function releaseServingHoldOnCard(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void> {
   const hold = admin.setServingHold;
@@ -270,6 +274,8 @@ export async function releaseServingHoldOnCard(admin: HostAdmin, actor: Platform
   if (!hold && !pause) return;
   const tenant = await admin.getTenant(actor, tenantId);
   if (!tenant || tenant.provisionedByTenant) return;
+  const standing = await readPayerStanding(() => admin.listEntitlements(actor, tenantId), new Date().toISOString());
+  if (standing.kind !== 'card' && standing.kind !== 'not-billable') return;
   // The whole family, whatever the payer's own row says: a write that failed on a managed tenant after the
   // payer's row was cleared is retried by the next grant. A setter writes and audits nothing when every row
   // already matches.
