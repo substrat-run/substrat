@@ -66,7 +66,11 @@ const switchOn = (env: unknown, name: string): boolean => Reflect.get((env ?? {}
  * the app's index too: the app delete's refusal (`installsHeld`) and the peer re-evaluation on a version or
  * serving change (`installTenants`). While the copy is kept, the index only adds: a delete is refused when
  * either side holds an install, or the index holds one being added, or cannot be read; and the index's
- * tenants are re-evaluated beside the copy's. Each difference is logged as counts.
+ * tenants are re-evaluated beside the copy's. Each difference is logged as counts. A delete closes the index
+ * to new installs before it reads it (`closeForDelete`); that refuses an install only where installs are
+ * registered, so the guarantee that every install is counted or refused needs `DIRECTORY_INSTALL_INTENTS`
+ * (with the feed) on too. With this switch on and intents off, the close refuses nothing and the copy,
+ * read in the deleting unit, is what holds.
  */
 export const DIRECTORY_INSTALL_INDEX_WALKS_SWITCH = 'DIRECTORY_INSTALL_INDEX_WALKS';
 
@@ -330,54 +334,67 @@ export function overdueIntentScopesIn(sql: SqlStorage, tenantId: string, nowMs: 
 /**
  * An app's delete closes its index to new installs before it reads it (`closeForDelete`), in one unit with
  * that read, so an install is either registered before the close, and counted, or refused after it: never
- * registered between the read and the delete. The close is a lease, not a flag: the directory reopens it
- * when the delete ends, refused, failed or done (`reopenAfterDelete`), and a close the directory never comes
- * back to lapses at `closed_until`. One close at a time: a later delete's close replaces an earlier one, and
- * a reopen names its own close, so it never lifts another's.
- * Its table is created by the first close.
+ * registered between the read and the delete. A close is a lease, not a flag: one row per close, keyed by the
+ * delete's `closure_id`, each with its own `closed_until`, and the index is closed while any row is live. The
+ * directory lifts its own row when its delete ends, whatever the outcome (`reopenAfterDelete`), and a row
+ * whose delete never ends lapses. Since each row holds on its own, one delete's reopen never lifts another's
+ * close, and a late close of an earlier attempt neither replaces nor shortens a newer one.
+ *
+ * The lease is the directory's to set (`closeForDelete(closureId, leaseMs)`): the directory also judges its
+ * own delete against it, timed on its own clock from before it sent the close, and refuses a delete whose
+ * close answered too late (`ControlPlaneDO.installCloseLeaseMs`). The table is created by the first close.
+ *
+ * Refusing installs needs them to be registered: it holds only where `DIRECTORY_INSTALL_INTENTS` is on too.
  */
-export const INSTALL_CLOSURE_TABLE = '_substrat_install_index_closure';
+export const INSTALL_CLOSURES_TABLE = '_substrat_install_index_closures';
 
-/** How long a delete's close holds: far above the one directory unit between the close and the delete. */
+/** A delete's close, in production: far above the one directory unit between the close and the delete. */
 export const INSTALL_CLOSE_LEASE_MS = 60_000;
+/** The longest close the index takes, whatever it is asked: a close can never stick. */
+const INSTALL_CLOSE_LEASE_MAX_MS = 5 * 60_000;
 
 /** The words an install refused by a close carries across the RPC hop; the directory answers them readably. */
 export const INSTALL_INDEX_CLOSED = 'install index closed for a delete';
 
-const CLOSURE_DDL = `CREATE TABLE IF NOT EXISTS ${INSTALL_CLOSURE_TABLE} (
-  id           INTEGER PRIMARY KEY CHECK (id = 1),
-  closure_id   TEXT NOT NULL,
+const CLOSURES_DDL = `CREATE TABLE IF NOT EXISTS ${INSTALL_CLOSURES_TABLE} (
+  closure_id   TEXT PRIMARY KEY,
   closed_at    TEXT NOT NULL,
   closed_until TEXT NOT NULL
 )`;
 
-const hasClosure = (sql: SqlStorage): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_CLOSURE_TABLE).toArray().length > 0;
+const hasClosures = (sql: SqlStorage): boolean =>
+  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_CLOSURES_TABLE).toArray().length > 0;
 
-/** The live close, or null: none, or one past its lease. */
-export function liveClosureIn(sql: SqlStorage, nowMs: number): { closureId: string; closedUntil: string } | null {
-  if (!hasClosure(sql)) return null;
-  const [r] = sql.exec(`SELECT closure_id, closed_until FROM ${INSTALL_CLOSURE_TABLE} WHERE id = 1 AND closed_until > ?`, new Date(nowMs).toISOString())
-    .toArray() as { closure_id: string; closed_until: string }[];
-  return r ? { closureId: r.closure_id, closedUntil: r.closed_until } : null;
+/** Until when the index is closed (the latest live row's `closed_until`), or null: no live row. */
+export function liveClosureIn(sql: SqlStorage, nowMs: number): { closedUntil: string } | null {
+  if (!hasClosures(sql)) return null;
+  const { until } = sql.exec(`SELECT MAX(closed_until) AS until FROM ${INSTALL_CLOSURES_TABLE} WHERE closed_until > ?`, new Date(nowMs).toISOString())
+    .one() as { until: string | null };
+  return until === null ? null : { closedUntil: until };
 }
 
-/** Close the index for a delete and read what it holds, in one unit. Replaces any earlier close. */
-export function closeForDeleteIn(sql: SqlStorage, closureId: string, nowMs: number): InstallsHeld & { closedUntil: string } {
-  sql.exec(CLOSURE_DDL);
-  const closedUntil = new Date(nowMs + INSTALL_CLOSE_LEASE_MS).toISOString();
+/**
+ * Close the index for one delete and read what it holds, in one unit. Adds (or renews) this delete's own row;
+ * every other row stays as it is. Lapsed rows are dropped on the way.
+ */
+export function closeForDeleteIn(sql: SqlStorage, closureId: string, leaseMs: number, nowMs: number): InstallsHeld & { closedUntil: string } {
+  if (!Number.isFinite(leaseMs) || leaseMs <= 0) throw new Error(`a delete's close needs a positive lease, not ${leaseMs}`);
+  sql.exec(CLOSURES_DDL);
+  const now = new Date(nowMs).toISOString();
+  sql.exec(`DELETE FROM ${INSTALL_CLOSURES_TABLE} WHERE closed_until <= ?`, now);
+  const closedUntil = new Date(nowMs + Math.min(leaseMs, INSTALL_CLOSE_LEASE_MAX_MS)).toISOString();
   sql.exec(
-    `INSERT INTO ${INSTALL_CLOSURE_TABLE} (id, closure_id, closed_at, closed_until) VALUES (1, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET closure_id = excluded.closure_id, closed_at = excluded.closed_at, closed_until = excluded.closed_until`,
-    closureId, new Date(nowMs).toISOString(), closedUntil,
+    `INSERT INTO ${INSTALL_CLOSURES_TABLE} (closure_id, closed_at, closed_until) VALUES (?, ?, ?)
+     ON CONFLICT (closure_id) DO UPDATE SET closed_at = excluded.closed_at, closed_until = excluded.closed_until`,
+    closureId, now, closedUntil,
   );
   return { ...installsHeldIn(sql), closedUntil };
 }
 
-/** Lift a delete's own close; another delete's close stays. */
+/** Lift one delete's own close; every other close stays. */
 export function reopenAfterDeleteIn(sql: SqlStorage, closureId: string): { reopened: boolean } {
-  if (!hasClosure(sql)) return { reopened: false };
-  return { reopened: sql.exec(`DELETE FROM ${INSTALL_CLOSURE_TABLE} WHERE closure_id = ?`, closureId).rowsWritten > 0 };
+  if (!hasClosures(sql)) return { reopened: false };
+  return { reopened: sql.exec(`DELETE FROM ${INSTALL_CLOSURES_TABLE} WHERE closure_id = ?`, closureId).rowsWritten > 0 };
 }
 
 /** What an index holds of intents. */
@@ -596,9 +613,9 @@ export class AppInstallIndexDO extends DurableObject {
     return installsHeldIn(this.sql);
   }
 
-  /** A delete's close and read, in one unit (`closeForDeleteIn`). */
-  closeForDelete(closureId: string): InstallsHeld & { closedUntil: string } {
-    return this.ctx.storage.transactionSync(() => closeForDeleteIn(this.sql, closureId, Date.now()));
+  /** A delete's close and read, in one unit (`closeForDeleteIn`), for the lease the directory sets. */
+  closeForDelete(closureId: string, leaseMs: number): InstallsHeld & { closedUntil: string } {
+    return this.ctx.storage.transactionSync(() => closeForDeleteIn(this.sql, closureId, leaseMs, Date.now()));
   }
 
   /** A delete's reopen of its own close (`reopenAfterDeleteIn`). */

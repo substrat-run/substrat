@@ -384,6 +384,7 @@ import {
   installIntentsOn,
   installIndexWalksOn,
   INSTALL_INDEX_CLOSED,
+  INSTALL_CLOSE_LEASE_MS,
   DIRECTORY_INSTALL_INTENTS_SWITCH,
   DIRECTORY_INSTALL_INDEX_WALKS_SWITCH,
   type InstallIntent,
@@ -2590,6 +2591,9 @@ export function scopeAccessRefusalOf(tenantId: string, scopeId: string, scope: S
 
 /** An install refused because its app's index is closed for a delete (`INSTALL_INDEX_CLOSED`), across the RPC hop. */
 const closedForDelete = (err: unknown): boolean => err instanceof Error && err.message.includes(INSTALL_INDEX_CLOSED);
+
+/** The part of a delete's lease it keeps in hand: a sixth, so 10 s of the production minute. */
+const installCloseMarginMs = (leaseMs: number): number => Math.ceil(leaseMs / 6);
 
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
@@ -7392,7 +7396,7 @@ export class ControlPlaneDO extends DurableObject {
     // period, on this DO's own reading of that clock; anything but an instant is refused.
     const closedAt = until === undefined ? verticalOwnerNow() : instant.parse(until);
     // The deleting unit, in this method so the directory-split inventory finds its `writeAndAudit` here.
-    const deleteNow = (index?: InstallsHeld): void => {
+    const deleteNow = (index?: InstallsHeld, closeHeld?: () => void): void => {
       let before: unknown = null;
       this.writeAndAudit(() => {
         const existing = this.readVertical(slug);
@@ -7421,6 +7425,8 @@ export class ControlPlaneDO extends DurableObject {
         if (index && index.adding > 0) {
           throw substratError('conflict', `app '${slug}' has ${index.adding} install(s) being added — try again once they have settled`);
         }
+        // The last judgment before the writes: the index's close still holds by this directory's own clock.
+        closeHeld?.();
         before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
         this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
         this.sql.exec('DELETE FROM vertical_channel_history WHERE vertical_slug = ?', slug);
@@ -7440,10 +7446,21 @@ export class ControlPlaneDO extends DurableObject {
     if (!installIndexWalksOn(this.env)) return deleteNow();
     // The index is closed to new installs in the unit that reads it, so none is registered between that read
     // and this delete. Reopened when the delete ends, whatever its outcome; one that never ends lapses with the lease.
+    // Its lease is timed on this directory's own clock, from before the close is sent: the index's lease starts
+    // no earlier, so a delete judged inside lease less margin is inside the index's lease too, whatever the two clocks say.
     const closureId = ulid();
-    return this.closeIndexForDelete(slug, closureId).then(async (held) => {
+    const leaseMs = this.installCloseLeaseMs();
+    const sentAt = Date.now();
+    return this.closeIndexForDelete(slug, closureId, leaseMs).then(async (held) => {
       try {
-        deleteNow(held);
+        deleteNow(held, () => {
+          const elapsed = Date.now() - sentAt;
+          if (elapsed >= leaseMs - installCloseMarginMs(leaseMs)) {
+            throw substratError('unavailable',
+              `the close of app '${slug}'s install index took too long to answer (${elapsed} ms of its ${leaseMs} ms lease), ` +
+                'so the app was not deleted and nothing was written. Try again.');
+          }
+        });
       } finally {
         await this.reopenIndexAfterDelete(slug, closureId);
       }
@@ -7455,16 +7472,24 @@ export class ControlPlaneDO extends DurableObject {
    * index that cannot be reached, or none bound with the switch on, refuses the delete: it is never decided on
    * the copy alone once the index is asked. A close that did land and whose answer was lost lapses with its lease.
    */
-  private async closeIndexForDelete(slug: string, closureId: string): Promise<InstallsHeld> {
+  private async closeIndexForDelete(slug: string, closureId: string, leaseMs: number): Promise<InstallsHeld> {
     const ns = appInstallIndexNamespaceOf(this.env);
     try {
       if (!ns) throw new Error(`${DIRECTORY_INSTALL_INDEX_WALKS_SWITCH} is on and no install index is bound`);
-      return await appInstallIndexStub(ns, slug).closeForDelete(closureId);
+      return await appInstallIndexStub(ns, slug).closeForDelete(closureId, leaseMs);
     } catch (err) {
       console.error(`install index: the installs of '${slug}' could not be read for its delete, which was refused`, err);
       throw substratError('unavailable',
         `the install index of app '${slug}' could not be read, so the app was not deleted and nothing was written. Try again.`);
     }
+  }
+
+  /**
+   * How long a delete's close of its app's install index holds (`INSTALL_CLOSE_LEASE_MS`, a minute). A host
+   * option: a test directory sets a small one rather than wait out a minute.
+   */
+  protected installCloseLeaseMs(): number {
+    return INSTALL_CLOSE_LEASE_MS;
   }
 
   /** Lift this delete's own close, once it has ended. A failure is logged: the close lapses with its lease. */

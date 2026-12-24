@@ -215,12 +215,15 @@ describe('the two conditions before the index may answer alone (K-68 step 3f)', 
 });
 
 describe('an app delete closes its install index to new installs first (K-68 step 3f)', () => {
-  const CLOSURE_TABLE = '_substrat_install_index_closure';
-  const closure = (vertical: string) =>
+  const CLOSURES_TABLE = '_substrat_install_index_closures';
+  /** Every close row the index holds, live or lapsed, by id. */
+  const closures = (vertical: string) =>
     runInDurableObject(index(vertical), (_i, state) =>
-      state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE name = ?`, CLOSURE_TABLE).toArray().length === 0
-        ? null
-        : (state.storage.sql.exec(`SELECT closure_id, closed_until FROM ${CLOSURE_TABLE}`).toArray()[0] ?? null));
+      state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE name = ?`, CLOSURES_TABLE).toArray().length === 0
+        ? []
+        : state.storage.sql.exec(`SELECT closure_id FROM ${CLOSURES_TABLE} ORDER BY closure_id`).toArray().map((r) => String(r.closure_id)));
+  const register = (vertical: string) =>
+    index(vertical).registerInstallIntent({ intentId: ulid(), tenantId: `t-${ulid()}`, scopeId: ulid(), vertical });
 
   it('an install registered before the close is counted, and the refused delete reopens the index at once', async () => {
     const vertical = app();
@@ -235,7 +238,7 @@ describe('an app delete closes its install index to new installs first (K-68 ste
       expect(appExists(state.storage.sql, vertical)).toBe(true);
     });
     // Reopened: the next install is taken at once, not after the lease.
-    expect(await closure(vertical)).toBeNull();
+    expect(await closures(vertical)).toEqual([]);
     const next = ulid();
     await runInDurableObject(cp, async (instance) => {
       expect(await instance.provisionScope(tenantId, next, scopeRecord('next', vertical), NOW())).toBe(true);
@@ -248,7 +251,7 @@ describe('an app delete closes its install index to new installs first (K-68 ste
     const { cp, tenantId } = await directoryWithTenant();
     await runInDurableObject(cp, (_instance, state) => addApp(state.storage.sql, vertical));
     // The delete has closed the index and not yet committed (its close, as the directory makes it).
-    const held = await index(vertical).closeForDelete(ulid());
+    const held = await index(vertical).closeForDelete(ulid(), 60_000);
     expect(held).toMatchObject({ live: 0, archived: 0, adding: 0 });
     const late = ulid();
     await runInDurableObject(cp, async (instance, state) => {
@@ -258,31 +261,88 @@ describe('an app delete closes its install index to new installs first (K-68 ste
         message: expect.stringMatching(/app .* is being deleted.*nothing was written.*[Tt]ry again/),
       });
       expect(state.storage.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', late).toArray()).toEqual([]);
-      // Its own delete closes again (another close id) and goes through: nothing is lost, the install was refused.
+      // Its own delete closes too (its own row) and goes through: nothing is lost, the install was refused.
       await instance.deleteVertical(vertical);
       expect(appExists(state.storage.sql, vertical)).toBe(false);
-      // Its close is lifted when it ends. Repeated: unknown, and it leaves no close behind either.
-      expect(await closure(vertical)).toBeNull();
+      // Repeated: unknown, and it leaves no close of its own behind.
+      const kept = await closures(vertical);
       await expect(instance.deleteVertical(vertical)).rejects.toMatchObject({ code: 'not_found' });
-      expect(await closure(vertical)).toBeNull();
+      expect(await closures(vertical)).toEqual(kept);
     });
     expect(await intentScopes(vertical)).toEqual([]);
   });
 
-  it('a close whose delete never comes back lapses with its lease; a close by another delete is not reopened by this one', async () => {
+  it('each close holds on its own: another delete lifting its close leaves this one closed, and a close that is never lifted lapses', async () => {
     const vertical = app();
-    const tenantId = `t-${ulid()}`;
-    const [first, second] = [ulid(), ulid()];
-    await index(vertical).closeForDelete(first);
-    await expect(() => index(vertical).registerInstallIntent({ intentId: ulid(), tenantId, scopeId: ulid(), vertical })).rejects.toThrow(/being deleted/);
-    // A second delete closes over the first; the first's reopen leaves the second's close in place.
-    await index(vertical).closeForDelete(second);
-    expect(await index(vertical).reopenAfterDelete(first)).toEqual({ reopened: false });
-    await expect(() => index(vertical).registerInstallIntent({ intentId: ulid(), tenantId, scopeId: ulid(), vertical })).rejects.toThrow(/being deleted/);
-    // The directory that closed it never answers: past the lease, the index is open again.
+    const [a, b] = [ulid(), ulid()];
+    await index(vertical).closeForDelete(a, 60_000);
+    await expect(() => register(vertical)).rejects.toThrow(/being deleted/);
+    // A second delete closes, is refused and reopens: the first delete's close still holds.
+    await index(vertical).closeForDelete(b, 60_000);
+    expect(await index(vertical).reopenAfterDelete(b)).toEqual({ reopened: true });
+    await expect(() => register(vertical)).rejects.toThrow(/being deleted/);
+    // A late close of an earlier attempt adds its own row; it neither replaces nor shortens a.
+    await index(vertical).closeForDelete(b, 1);
+    await expect(() => register(vertical)).rejects.toThrow(/being deleted/);
+    // The directory that closed with a never answers: past its lease, the index is open again.
     await runInDurableObject(index(vertical), (_i, state) =>
-      state.storage.sql.exec(`UPDATE ${CLOSURE_TABLE} SET closed_until = ?`, new Date(Date.now() - 1).toISOString()));
-    await index(vertical).registerInstallIntent({ intentId: ulid(), tenantId, scopeId: ulid(), vertical });
+      state.storage.sql.exec(`UPDATE ${CLOSURES_TABLE} SET closed_until = ?`, new Date(Date.now() - 1).toISOString()));
+    await register(vertical);
     expect(await index(vertical).intentStatus()).toMatchObject({ open: 1 });
+  });
+
+  it('a delete whose close answers too late for its own lease is refused, and the app remains', async () => {
+    const vertical = app();
+    const { cp } = await directoryWithTenant();
+    // The lease is a host option: 60 s in production, with a sixth of it kept as the margin.
+    await runInDurableObject(cp, (instance) => {
+      expect((instance as unknown as { installCloseLeaseMs(): number }).installCloseLeaseMs()).toBe(60_000);
+    });
+    // The close lands at once in the index and its answer reaches the directory after 300 ms; the lease is 240 ms.
+    const real = env.APP_INSTALL_INDEX;
+    const slow = {
+      idFromName: (n: string) => real.idFromName(n),
+      get: (id: DurableObjectId) => {
+        const stub = real.get(id);
+        return {
+          closeForDelete: async (c: string, l: number) => {
+            const held = await stub.closeForDelete(c, l);
+            await new Promise((r) => setTimeout(r, 300));
+            return held;
+          },
+          reopenAfterDelete: (c: string) => stub.reopenAfterDelete(c),
+        };
+      },
+    };
+    await runInDurableObject(cp, async (instance, state) => {
+      addApp(state.storage.sql, vertical);
+      Object.assign(instance, { env: { ...env, ...WALKS_ON, ...INTENTS_ON, APP_INSTALL_INDEX: slow }, installCloseLeaseMs: () => 240 });
+      await expect(instance.deleteVertical(vertical)).rejects.toMatchObject({
+        code: 'unavailable',
+        message: expect.stringMatching(/close .* took too long.*not deleted.*[Tt]ry again/),
+      });
+      expect(appExists(state.storage.sql, vertical)).toBe(true);
+    });
+    // Its close was lifted on the way out.
+    expect(await closures(vertical)).toEqual([]);
+  });
+
+  it('a rewind of a tenant object while one of its apps is being deleted is refused, with nothing written', async () => {
+    const vertical = app();
+    const { cp, tenantId } = await directoryWithTenant();
+    const installed = ulid();
+    await runInDurableObject(cp, async (instance) => {
+      expect(await instance.provisionScope(tenantId, installed, scopeRecord('installed', vertical), NOW())).toBe(true);
+    });
+    await index(vertical).closeForDelete(ulid(), 60_000);
+    await runInDurableObject(cp, async (instance, state) => {
+      Object.assign(instance, { env: { ...env, ...INTENTS_ON } });
+      expect(await instance.rewindDirectoryObject(tenantId, { bookmark: 'bm' }, 'staff')).toEqual({
+        refused: expect.stringMatching(/app .* is being deleted.*nothing was written.*[Tt]ry again/),
+      });
+      expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'rewindDirectoryObject'`).one()['n']).toBe(0);
+    });
+    // The batch registration was refused whole: no intent for the installed scope.
+    expect(await intentScopes(vertical)).toEqual([]);
   });
 });
