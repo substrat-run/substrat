@@ -10,7 +10,9 @@
  * Worker Loader under (release, tenant, app), with no binding but the two handles, whose props pin the
  * tenant, and the way out below. An answer marked unmatched goes on to the app's entry with its body,
  * as does a request no router asserted (the entry answers it as it does today: a `503`, or the local dev
- * node) and one whose assertion does not hold (the entry refuses it as it does today).
+ * node) and one whose assertion does not hold (the entry refuses it as it does today). A facet that does
+ * not answer at all, because its code throws as it is evaluated or outside its handlers, is this module's
+ * `500` problem document, carrying none of the app's error text: never the runtime's own exception page.
  *
  * The handles are this module's entrypoints, so their props are the platform's. What answers them is
  * what the app's entry registers (`registerRoutesDoor`): the adapter's handle classes, constructed here
@@ -233,7 +235,16 @@ export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, u
       if (node === null) return onward(request, env, ctx);
       const { tenantId, scopeId } = node;
       const exports = (ctx as ExecutionContext & { exports: Record<string, Loopback> }).exports;
-      const outcome = await dispatchToRoutesFacet(request, node, (forwarded) => worker(env, exports, tenantId, scopeId).getEntrypoint().fetch(forwarded));
+      let outcome: Awaited<ReturnType<typeof dispatchToRoutesFacet>>;
+      try {
+        outcome = await dispatchToRoutesFacet(request, node, (forwarded) => worker(env, exports, tenantId, scopeId).getEntrypoint().fetch(forwarded));
+      } catch (err) {
+        // The facet did not answer at all: its code threw as it was evaluated, or outside every handler.
+        // A throw inside a route is the routes' own problem document; this is the isolate failing. It is
+        // the platform's answer, so it carries none of the app's error text, which goes to the script's log.
+        console.error('routes facet failed', tenantId, scopeId, err);
+        return problem(500, 'Internal Server Error', "this app's routes did not answer: they failed to start");
+      }
       return 'answered' in outcome ? outcome.answered : onward(outcome.onward, env, ctx);
     },
   };
