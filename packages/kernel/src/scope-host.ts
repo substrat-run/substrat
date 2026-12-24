@@ -898,6 +898,30 @@ export interface OperationContext {
   /** Withdraw a grant this caller could have made. Same guardrails. */
   revoke(principal: PrincipalId, permission: PermissionKey, entity: EntityRef): Promise<void>;
   /**
+   * Mark `entity` as needing `permission` as well (K-85, #4855): from now on every check on it,
+   * or on anything beneath it along declared parent edges, needs `permission` on `entity` beside
+   * whatever key it asks for. A principal holding `permission` at the scope, on `entity` or on
+   * anything above it passes; `ctx.grant(principal, permission, entity)` is how one person is
+   * let in. It ADDS a requirement and never denies one: there are no negative grants (K-2).
+   *
+   * The caller must hold `permission` on `entity` itself, so a mark never shuts out the person
+   * placing it. Refuses a key reserved to a system principal (#2430), as `grant` does.
+   * Transactional with the operation. Placing a mark that is already live changes nothing.
+   *
+   * What it reaches: `ctx.check` on the entity or anything beneath it, so every operation, the
+   * attachment surface and live updates; `ctx.page` and `ctx.search`, which leave out the rows
+   * the caller is fenced from; and `ctx.grantedEntities`, whose node-wide `all` becomes
+   * `incomplete` (`reason: 'requirement'`) for a caller fenced from any mark. What it cannot
+   * reach is a module's own `ctx.sql` read: a list written in SQL after a node-level check
+   * filters its own rows (`ctx.check(key, row)`, or `ctx.page`).
+   */
+  requireKey(entity: EntityRef, permission: PermissionKey): Promise<void>;
+  /**
+   * Take a mark `requireKey` placed off — a tombstone (K-21). The caller must hold `permission`
+   * on `entity`: removing a requirement widens who reads beneath it.
+   */
+  releaseKey(entity: EntityRef, permission: PermissionKey): Promise<void>;
+  /**
    * May the CALLER confer `roleKey` at this node? (K-21, membership.md §5.1.)
    *
    * *A principal may assign role `R` at node `N` only if the assigner already holds

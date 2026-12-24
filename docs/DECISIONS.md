@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-182 decisions · 98 plan · 84 kernel
+183 decisions · 98 plan · 85 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -34,7 +34,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-21](decisions/D-021-typescript-end-to-end.md) | 2026-07-12 | plan | TypeScript end-to-end |  |
 | [D-22](decisions/D-022-contracts-are-zod-first-zod-openapi-on-hono.md) | 2026-07-12 | plan | Contracts are Zod-first (zod-openapi on Hono) |  |
 | [K-1](decisions/K-001-parentscopeid-column-ships-in-v1-even-though-trees-are-two-l.md) | 2026-07-12 | kernel | parentScopeId column ships in v1 even though trees are two-level |  |
-| [K-2](decisions/K-002-deny-by-default-no-negative-grants-in-v1.md) | 2026-07-12 | kernel | Deny-by-default, no negative grants in v1 |  |
+| [K-2](decisions/K-002-deny-by-default-no-negative-grants-in-v1.md) | 2026-07-12 | kernel | Deny-by-default, no negative grants in v1 <br>*amended by K-85* |  |
 | [K-3](decisions/K-003-scopeids-globally-unique.md) | 2026-07-12 | kernel | ScopeIds globally unique |  |
 | [K-4](decisions/K-004-event-emission-transactional-via-outbox-in-scope-storage.md) | 2026-07-12 | kernel | Event emission transactional via outbox in scope storage |  |
 | [K-5](decisions/K-005-milestone-1-demo-runs-on-the-pure-sqlite-adapter-only.md) | 2026-07-12 | kernel | Milestone-1 demo runs on the pure-SQLite adapter only |  |
@@ -193,3 +193,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-83](decisions/K-083-a-shared-issuer-runs-better-auth-in-its-stateless-worker-and-its-configuration-object-keeps-configuration-only.md) | 2026-12-17 | kernel | A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only <br>*amends K-71* |  |
 | [D-98](decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md) | 2026-12-19 | plan | A connection may reach the address its customer typed in, for its own calls and no other <br>*amends D-46* | #4846 |
 | [K-84](decisions/K-084-the-backups-of-a-deleted-app-are-deleted-30-days-after-it.md) | 2026-12-22 | kernel | The backups of a deleted app are deleted 30 days after it <br>*amends K-79* | #36, #557 |
+| [K-85](decisions/K-085-part-of-a-scope-may-need-a-second-key-which-every-read-asks-for-beneath-it.md) | 2026-12-24 | kernel | Part of a scope may need a second key, which every read asks for beneath it <br>*amends K-2* | #4855 |

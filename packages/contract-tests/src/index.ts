@@ -111,6 +111,8 @@ export {
 } from './read-signals-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
+export { fenceMod, FENCE_MODULE_ID, FENCE_READ, FENCE_SECRET } from './fence-module.js';
+export { entityRequirementContractSuite } from './entity-requirement-suite.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';
 export { delegationCeilingMod, DELEGATION_CEILING_MODULE_ID } from './delegation-ceiling-module.js';
 export { asyncLogContractSuite, type AsyncLogFixture } from './async-log-suite.js';

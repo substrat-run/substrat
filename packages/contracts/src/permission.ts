@@ -702,6 +702,12 @@ export const decision = z.discriminatedUnion('allowed', [
     allowed: z.literal(false),
     checked: permissionKey,
     node,
+    /**
+     * K-85 (#4855): the check itself would have allowed, but a marked entity on or above the one
+     * checked needs a second key the subject does not hold there. Names that key and that
+     * entity, so a refusal says what is missing. Absent on every other refusal.
+     */
+    requires: z.object({ permission: permissionKey, entity: entityRef }).optional(),
   }),
 ]);
 export type Decision = z.infer<typeof decision>;

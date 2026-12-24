@@ -164,7 +164,10 @@ export function assertAllowed(decision: Decision): asserts decision is Extract<
   { allowed: true }
 > {
   if (!decision.allowed) {
-    throw new PermissionDenied(`permission denied: ${decision.checked}`, {
+    const missing = decision.requires
+      ? ` (needs '${decision.requires.permission}' on ${decision.requires.entity.entityType}:${decision.requires.entity.entityId})`
+      : '';
+    throw new PermissionDenied(`permission denied: ${decision.checked}${missing}`, {
       permission: decision.checked,
       node: decision.node,
     });
