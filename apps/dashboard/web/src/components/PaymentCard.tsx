@@ -76,7 +76,7 @@ export function PaymentCard({ teamId }: { teamId: string }) {
   if (shown.error === 'unavailable' || shown.hasCard === null) {
     return <section aria-label="Card on file" style={section}><div role="status">The card on file is unavailable. Try again later.</div></section>;
   }
-  // D-88 amendment (proposed): a team staff marked not billed is asked for no card and charged nothing,
+  // D-88 amendment (2026-12-24): a team staff marked not billed is asked for no card and charged nothing,
   // even with one on file. A card already saved stays manageable, and one may still be added: a mark is not
   // a card, so a person whose teams are all marked needs one to create another team.
   if (shown.notBilled) {
