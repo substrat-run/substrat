@@ -22,15 +22,16 @@
  */
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { isPrimaryScope, type HostAdmin } from '@substrat-run/kernel';
-import { reconcilePayloadFor, reconcileThenReassert, type ReconcileGatherAdmin, type SwitchCarryAdmin } from './reconcile.js';
-import { versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { reconcileEnvironmentScope } from './environment-reconcile.js';
+import type { ReconcileGatherAdmin, SwitchCarryAdmin } from './reconcile.js';
+import type { ScopeDeployment } from './scope-deployment.js';
 import type { ReconciledInstance } from './vertical-client.js';
 
 /** What `reconcileEnvironmentOwnScope` reads and writes. */
 export interface EnvironmentOwnReconcileDeps {
   admin: ReconcileGatherAdmin &
     SwitchCarryAdmin &
-    Pick<HostAdmin, 'getScopeRecord' | 'connectionReach' | 'verticalServing' | 'reassertSystemSwitches'>;
+    Pick<HostAdmin, 'getScopeRecord' | 'connectionReach' | 'verticalServing' | 'reassertSystemSwitches' | 'listEnvironments' | 'listScopes'>;
   actor: PlatformActorId;
   /** The deployment that serves the scope, by the ladder every reconcile climbs. */
   deploymentFor: (scope: Scope) => Promise<ScopeDeployment | undefined>;
@@ -81,29 +82,8 @@ export async function reconcileEnvironmentOwnScope(
   if (!scope || scope.tenantId !== connection.tenantId || !scope.vertical) return { outcome: 'skipped', reason: 'unknown-scope' };
   if (isPrimaryScope(scope)) return { outcome: 'skipped', reason: 'install' };
   if (!(await isOwnEnvironmentScope(admin, actor, scope))) return { outcome: 'skipped', reason: 'not-own' };
-  const reached = await deps.deploymentFor(scope);
-  if (!reached) return { outcome: 'skipped', reason: 'no-deployment' };
-  // The version the reached deployment runs, as the provision route names it: a scope on its
-  // environment's own script is not on production's, so `runningVersionOf` answers its bound version.
-  const serving = reached.via === 'serving-script' ? await admin.verticalServing(actor, scope.vertical).catch(() => null) : null;
-  const ranAs = versionReachedAt(reached.via, scope, serving);
-  const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);
-  const node = { tenantId: scope.tenantId, scopeId: scope.id };
-  const result = await reconcileThenReassert(admin, actor, node, (carry) =>
-    reached.client.reconcileInstance({
-      ...node,
-      entitlements: payload.entitlements as never,
-      identityLinks: payload.identityLinks as never,
-      connectionGrants: payload.connectionGrants as never,
-      connectionKeys: payload.connectionKeys as never,
-      ...(payload.entityGrants ? { entityGrants: payload.entityGrants } : {}),
-      // As the provision route: a vertical with no owner of record still seats what its version declares.
-      ownerless: 'seat',
-      // And one that keeps a record has none for an environment: nothing installed the app there.
-      environment: true,
-      ...carry,
-    }),
-  );
+  const result = await reconcileEnvironmentScope(deps, scope);
+  if (result === null) return { outcome: 'skipped', reason: 'no-deployment' };
   // Seated ownerless by packages that predate `environment`: the scope still seals to the tenant's key,
   // so this is no reconcile, whatever the deployment answered.
   if (result.owner === null && result.sealingKeys === undefined) {

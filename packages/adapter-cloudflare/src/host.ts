@@ -727,6 +727,7 @@ import {
   type ContractBindingsOfTarget,
   peerCallerAt,
   peerSeats,
+  type PeerSeatCap,
   connectorCallRecord,
   noopConnectorCallRecorder,
   recordConnectorCall,
@@ -2515,6 +2516,8 @@ interface ScopeStubRpc {
     entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
     /** D-83: a named environment's sealing keys, replaced in the same unit. */
     connectionKeys?: { connection_id: string; provider: string; key_id: string; public_key: string }[],
+    /** D-83: a named environment's peer cap, stored in the same unit; it bounds every later check. */
+    peerCap?: PeerSeatCap,
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
   /** App contracts step 5b: the scope's bound markers converged on the directory's contract
    *  bindings to it, and each bound contract's offered keys seated, in one unit. */
@@ -16670,6 +16673,8 @@ export class CloudflareScopeHost implements ScopeHost {
     connectionGrants: readonly ProjectedConnectionGrant[] | undefined,
     /** #2993 part 3: only the modules this type runs seat their schedule and peer grants. */
     scopeType: string,
+    /** D-83: a named environment's peer seat, bounded by its install. */
+    peerCap?: PeerSeatCap,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
       ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
@@ -16679,7 +16684,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const p of this.moduleSystemKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
-      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),
+      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId, peerCap).map((seat) => ({ ...seat, expires_at: null })),
       ...(connectionGrants ?? []).map((g) => ({
         subject: `connection:${g.connectionId}`,
         relation: `granted:${g.permission}`,
@@ -16716,6 +16721,13 @@ export class CloudflareScopeHost implements ScopeHost {
    * seat's own unit, after the recorded-off positions: until then every door still refuses the
    * scope, and a seat that fails records nothing.
    */
+  /**
+   * D-83: this host applies a `peerCap` handed to `seatScopeLocal`, and stores it in the scope where it
+   * bounds every later check. What `/internal/environment-seat` asks before it seats anything, so a host
+   * built before the cap is refused rather than seating every declared peer.
+   */
+  readonly appliesPeerCap = true as const;
+
   async seatScopeLocal(input: {
     tenantId: TenantId;
     scopeId: ScopeId;
@@ -16736,12 +16748,16 @@ export class CloudflareScopeHost implements ScopeHost {
     contractBindings?: readonly ContractBindingTo[];
     /** D-83: a named environment's own sealing keys. Absent ⇒ untouched. */
     connectionKeys?: ProjectedConnectionKey[];
+    /** D-83: a named environment's peers seat no more than its install holds (`peerSeatCapOf`). Absent ⇒ every declared key. */
+    peerCap?: PeerSeatCap;
   }): Promise<{
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: SkippedConnectionGrant[];
     contractBindings?: ContractBindingsApplied;
     /** D-83: how many of `connectionKeys` the scope now holds. Absent when none were handed over. */
     sealingKeys?: number;
+    /** D-83: the peer seat was bounded by `peerCap`. */
+    peerCapped?: true;
   }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -16751,7 +16767,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const seated = await stub.seatTuplesFor(
       input.tenantId,
       // #2993 part 3: the type the scope holds; this seat never names one.
-      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId)),
+      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId), input.peerCap),
       carry ? { scopeId: input.scopeId, at: new Date().toISOString(), ...carry } : undefined,
       input.entitlements?.map((e) => ({
         entitlement_key: e.entitlementKey,
@@ -16765,6 +16781,7 @@ export class CloudflareScopeHost implements ScopeHost {
         key_id: k.keyId,
         public_key: k.publicKey,
       })),
+      input.peerCap,
     );
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -16777,6 +16794,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
       ...(contractBindings ? { contractBindings } : {}),
       ...(input.connectionKeys ? { sealingKeys: input.connectionKeys.length } : {}),
+      ...(input.peerCap ? { peerCapped: true as const } : {}),
     };
   }
 

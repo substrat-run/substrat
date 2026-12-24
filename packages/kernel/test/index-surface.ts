@@ -205,6 +205,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
+  'ENVIRONMENT_PEER_CAP_META_KEY',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -738,6 +739,7 @@ export const INDEX_VALUE_EXPORTS = [
   'canonicalInstant',
   // #3161: a delegated call's ceiling, which both adapters thread into every decision a call makes.
   'capCoverage',
+  'capPeerDeclarations',
   'capabilitiesForLoad',
   'capabilityAttachmentWriteRefused',
   'capabilityByIdQuery',
@@ -1312,6 +1314,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
+  'peerSeatCapOf',
   'peerSeats',
   'peerSubjectRef',
   'peerVerticalSpellings',
