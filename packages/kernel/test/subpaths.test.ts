@@ -79,7 +79,7 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the sixteen', () => {
+  it('the kernel has the two the platform entry reaches, contracts the seventeen', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
@@ -93,6 +93,8 @@ describe('zero-import subpaths (#1998)', () => {
       './egress-gate',
       './invocation-record',
       './outbound-match',
+      // RFC §6.4: the platform host builds the platform trusts, which the egress fence bundles alone.
+      './platform-host-builds',
       './public-read',
       // #3708: the router's geo codes, whose normaliser wire-signing's unsigned-header list checks with.
       './routed-geo',

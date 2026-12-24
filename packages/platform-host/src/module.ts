@@ -9,6 +9,7 @@
  */
 // @ts-expect-error — a text module the upload supplies; the bundle leaves it external.
 import DATA from './substrat-platform-host-data.txt';
+import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { definePlatformHost } from './index.js';
 import { DurableObject } from 'cloudflare:workers';
 
@@ -26,7 +27,10 @@ export const RoutesDoorHandle = host.RoutesDoorHandle;
  */
 class NoDeliveryBroker extends DurableObject {
   override fetch(): Response {
-    return new Response('this app version serves no delivery broker', { status: 404 });
+    return new Response(JSON.stringify(problemForStatus(404, 'this app version serves no delivery broker')), {
+      status: 404,
+      headers: { 'content-type': PROBLEM_CONTENT_TYPE },
+    });
   }
 }
 export const DeliveryBrokerDO = host.DeliveryBrokerDO ?? NoDeliveryBroker;
