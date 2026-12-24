@@ -131,6 +131,34 @@ describe('the roster gate on the scope’s own path (K-69)', () => {
     await silent(s, 1);
   });
 
+  it('a route a carry moves away while the alarm\'s run is in flight is not re-armed after it', async () => {
+    const s = await served();
+    // The vertical's host, as the alarm builds it for this one run: the carry lands while the run is inside.
+    slot[KEY] = (e: typeof env) => {
+      const real = cadenceDueHost(e.CADENCE_DUE_SCOPE);
+      return new Proxy(real, {
+        get: (target, prop) =>
+          prop === 'runDueSchedules'
+            ? async (...args: Parameters<typeof real.runDueSchedules>) => {
+                // What a carry does to the object: the tombstone, and the flag its write door reads.
+                await runInDurableObject(scopeDo(s), (i, state) => {
+                  state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('carried_away', ?)`, JSON.stringify({ to: 'acme-next', at: new Date().toISOString() }));
+                  (i as unknown as { carriedAwayCopy: boolean }).carriedAwayCopy = true;
+                });
+                return target.runDueSchedules(...args);
+              }
+            : Reflect.get(target, prop, target),
+      });
+    };
+    try {
+      await handedOverAndFired(s);
+    } finally {
+      slot[KEY] = (e: typeof env) => cadenceDueHost(e.CADENCE_DUE_SCOPE);
+    }
+    // The run held at the door, and the scope is no longer this deployment's to wake: no record, no alarm.
+    await silent(s, 1);
+  });
+
   it('a noted scope held by its lifecycle runs nothing', async () => {
     const s = await served();
     await (scopeDo(s) as unknown as { setLifecycle(next: unknown, t: typeof tenant): Promise<unknown> }).setLifecycle(
