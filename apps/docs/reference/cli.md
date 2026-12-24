@@ -174,7 +174,7 @@ written from the declarations the rest of the project is emitted from.
 | `document` | a module exporting `API_DOCUMENT`, served at `/api/openapi.json` and rendered at `/api/docs` beside the app's event contract |
 | `attachments` | `true`: the door serves and removes files at `/api/attachments/:id` |
 | `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
-| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section |
+| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section, `unbound: true` for an `/api/me` that tells signed out from signed in without a seat |
 | `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
