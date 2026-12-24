@@ -94,6 +94,34 @@ export function linkIdentityIn(
 }
 
 /**
+ * Name `scopeId` on one link that names no scope yet, in the caller's transaction: one statement, so the
+ * link is never absent while it moves. Only the link `provider:externalId` held for `principal` with no
+ * scope is changed; false when there is none (another principal holds it, it names a scope already, or
+ * it is gone), so a link naming another scope is never moved and a repeat is a no-op.
+ */
+export function scopeIdentityLinkIn(
+  store: IdentityStore,
+  tenantId: string,
+  provider: string,
+  externalId: string,
+  principal: string,
+  scopeId: string,
+): boolean {
+  const changed = store.sql.exec(
+    `UPDATE _substrat_identities SET scope_id = ?
+     WHERE tenant_id = ? AND provider = ? AND external_id = ? AND principal_id = ? AND scope_id IS NULL`,
+    scopeId,
+    tenantId,
+    provider,
+    externalId,
+    principal,
+  ).rowsWritten;
+  if (changed === 0) return false;
+  store.touched?.(IDENTITIES, [tenantId, provider, externalId]);
+  return true;
+}
+
+/**
  * Remove every link of `principal` in the tenant, in the caller's transaction. Whether a row was
  * deleted, so a no-op stays silent. A principal may hold several links (one per provider and subject),
  * and each removed key is recorded on its own: the object owes the directory every one of them.

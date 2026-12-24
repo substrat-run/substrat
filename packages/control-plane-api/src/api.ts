@@ -674,6 +674,8 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { importSpellingWarning } from './import-spellings.js';
+import type { StoredDeployManifest } from '@substrat-run/contracts';
+import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-spellings.js';
 import { startupHeapWarning } from './startup-heap.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
@@ -1043,6 +1045,12 @@ export interface ControlPlaneApiOptions {
    * unset, no upload gives anything, and each still records that it gave nothing.
    */
   wireUpload?: WireUploadSettings;
+  /**
+   * D-89 (Q5): refuse a push that still writes a spelling the one dependency replaces (`substrat.calls`,
+   * `substrat.people`, an import naming its sender), naming what replaces it. Off by default, and never
+   * before 15 March 2027: a push is warned instead. Only a push is refused; no stored version stops.
+   */
+  refuseOldSpellings?: boolean;
   /**
    * Where the wire walk and the readiness report keep the window's wire counts for
    * `WIRE_COUNTS_TTL_MS`, so a flip's passes do not each read the whole window from the log store. The
@@ -14754,6 +14762,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (paused) return paused;
     input.verticalSlug = slug;
     let sentRegistry: unknown;
+    let publishedManifest: StoredDeployManifest | undefined;
     let scopeStores: readonly ScopeStoreNeed[] = [];
     // `manifestJson` is a string the schema cannot look inside, and every reader parses it
     // with `storedDeployManifest` and 500s on a row it refuses: the per-version reads below
@@ -14778,6 +14787,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         );
       const checked = storedDeployManifest.safeParse(raw);
       if (!checked.success) return refuseManifest(checked.error.issues[0]!);
+      publishedManifest = checked.data;
       if (checked.data.modules !== undefined && !checked.data.registry) {
         return refuseManifest({ path: ['registry'], message: 'required when modules are present' });
       }
@@ -14809,6 +14819,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // Target §3, first slice: a recorded dependency names only what calls and people carry.
       const dependencyProblems = pushedDependencyProblems(checked.data);
       if (dependencyProblems.length > 0) return refuseManifest({ path: ['dependencies'], message: dependencyProblems.join('; ') });
+      const oldSpelling = options.refuseOldSpellings ? oldSpellingRefusal(checked.data) : null;
+      if (oldSpelling) return refuseManifest({ path: ['dependencies'], message: oldSpelling });
       // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
@@ -15264,6 +15276,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // K-69 (rfc/tenant-scale.md §7.5): how far the provision reconcile has reached this vertical's
   // installs, idle ones included, counted per version run and per receipt. Staff-only: absent from
   // BUILDER_ROUTES and the tenant pins, since it counts other tenants' installs. The full slug.
+  // D-89 (Q5): which running versions still write a spelling the one dependency replaces, across every app,
+  // so the owner can see when `refuseOldSpellings` can go on. Staff-only, like the progress count below: it
+  // names other tenants' apps' versions, so it is absent from BUILDER_ROUTES and the tenant pins. Read-only.
+  app.get('/old-spellings', async (c) => c.json(await readOldSpellings(c.var.admin, c.get('actor'), c.req.query('vertical') || undefined)));
+
   app.get('/verticals/:slug/reconcile-progress', async (c) => {
     const slug = verticalSlug.parse(c.req.param('slug'));
     return c.json(await readReconcileProgress(c.var.admin, c.get('actor'), slug));
@@ -17339,6 +17356,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Target §3, first slice: a recorded dependency names only what calls and people carry.
     const dependencyProblems = pushedDependencyProblems(manifest);
     if (dependencyProblems.length > 0) return refuse(c, 'validation_failed', `manifest dependencies: ${dependencyProblems.join('; ')}`);
+    // D-89 (Q5): behind a switch that is off, a spelling the one dependency replaces is refused at push.
+    const oldSpelling = options.refuseOldSpellings ? oldSpellingRefusal(manifest) : null;
+    if (oldSpelling) return refuse(c, 'validation_failed', `manifest dependencies: ${oldSpelling}`);
     // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
     const scopeTypeProblems = pushedScopeTypeProblems(manifest);
     if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
@@ -17844,6 +17864,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // D-89 (row 14): an import that names its sender is a spelling the one dependency replaces.
     const importSpelling = importSpellingWarning(manifest.registry?.imports);
     if (importSpelling) warnings.push(importSpelling);
+    const callsSpelling = oldSpellingWarning(manifest);
+    if (callsSpelling) warnings.push(callsSpelling);
     const startup = startupHeapWarning(built?.startupHeapMB);
     if (startup) warnings.push(startup);
     if (manifest.digests.permission !== permissionDigest) {

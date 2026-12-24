@@ -242,26 +242,21 @@ export async function serveBolagsverketCall(path: string, method: string, body: 
 }
 
 /**
- * D-81 on the script's door: the call's fetch, held beside the credential the call carries.
- *
- * ENFORCING when the call carries a binding (`credentialBinding`, B16, owner decision 2026-12-08): the
- * control plane sends one only where its environment enforces this provider's binding and this script
- * has declared that it reads one. A request carrying a bound value somewhere the binding does not admit
- * is refused before it is sent, a redirect is followed by hand and judged hop by hop, and the refusal is
- * a failed use in the answer, as the control plane's own guard refuses in process. One `credential-binding`
- * line per refusal, `outcome: "refused"`.
- *
- * OBSERVING otherwise, against where this connector declares its client secret may go
- * ({@link bolagsverketCredentialHosts}, under the call's own configuration): every request is sent
- * exactly as it would be without it, and each that carries the secret somewhere the binding does not
- * admit is one `credential-binding` warn line, `outcome: "observed"`. Both lines have the shape the
- * control plane writes (provider, connection, field, host, method, hop; never the value or the path).
+ * D-81 on the script's door: the call's fetch, held beside the credential the call carries, ENFORCING
+ * on every call. The binding is the one the call carries (`credentialBinding`, B16, owner decision
+ * 2026-12-08), which the control plane sends wherever it places a probe here; a call carrying none is
+ * held to where this connector declares its client secret may go ({@link bolagsverketCredentialHosts},
+ * under the call's own configuration). A request carrying a bound value somewhere the binding does not
+ * admit is refused before it is sent, a redirect is followed by hand and judged hop by hop, and the
+ * refusal is a failed use in the answer, as the control plane's own guard refuses in process. One
+ * `credential-binding` line per refusal, `outcome: "refused"`, in the shape the control plane writes
+ * (provider, connection, field, host, method, hop; never the value or the path). A declaration that
+ * cannot be read sends nothing with the credential.
  */
 function scriptCredentialFetch(fetch: FetchLike, req: ConnectorScriptCallRequest, config: BolagsverketConfig): FetchLike {
   const { secret, connectionId } = req.role === 'probe-candidate' ? { secret: req.secret, connectionId: null } : { secret: req.connection.secret, connectionId: req.connection.id };
   // Read structurally, so this package's contracts floor does not move; the contract at HEAD has parsed it.
   const carried = (req as { credentialBinding?: CredentialBoundFetchOptions['bindings'] }).credentialBinding;
-  const enforce = carried !== undefined;
   let bindings: CredentialBoundFetchOptions['bindings'];
   if (carried) {
     bindings = carried;
@@ -271,15 +266,17 @@ function scriptCredentialFetch(fetch: FetchLike, req: ConnectorScriptCallRequest
       // so this package's contracts floor does not move.
       bindings = bolagsverketCredentialHosts(config) as unknown as CredentialBoundFetchOptions['bindings'];
     } catch (e) {
-      console.warn(JSON.stringify({ connector: 'credential-binding', provider: BOLAGSVERKET_PROVIDER, connectionId, outcome: 'unreadable-observed', error: message(e) }));
-      return fetch;
+      console.warn(JSON.stringify({ connector: 'credential-binding', provider: BOLAGSVERKET_PROVIDER, connectionId, outcome: 'unreadable-refused', error: message(e) }));
+      return async () => {
+        throw new Error(`${BOLAGSVERKET_PROVIDER}: the hosts this credential may be sent to could not be read, so nothing is sent with it (D-81)`);
+      };
     }
   }
   return credentialBoundFetch(fetch, {
     provider: BOLAGSVERKET_PROVIDER,
     secret,
     bindings,
-    enforce,
+    enforce: true,
     onViolation: (v) =>
       console.warn(
         JSON.stringify({
@@ -290,7 +287,7 @@ function scriptCredentialFetch(fetch: FetchLike, req: ConnectorScriptCallRequest
           host: v.host,
           method: v.method,
           hop: v.hop,
-          outcome: enforce ? 'refused' : 'observed',
+          outcome: 'refused',
           admits: v.binding.hosts,
         }),
       ),

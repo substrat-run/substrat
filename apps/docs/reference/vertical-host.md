@@ -658,12 +658,14 @@ The credential is stored through the platform's form
 asked for by writing, in your operation, after its own check:
 
 ```ts
-import { requestConnectionBind, requestConnectionUnbind } from '@substrat-run/kernel';
+import { requestConnectionBind, requestConnectionRevoke, requestConnectionUnbind } from '@substrat-run/kernel';
 
 assertAllowed(await ctx.check(PERM.manageSource));
 requestConnectionBind(ctx, { connectionId, options: { folder } });
 // later, from another permission-checked operation:
 requestConnectionUnbind(ctx, { connectionId });
+// or, to disconnect and delete the stored credential:
+requestConnectionRevoke(ctx, { connectionId });
 ```
 
 The platform runs it once the operation commits, as the person whose check passed, and tells your app
@@ -674,6 +676,15 @@ the request. The connector validates and normalises `options`; a rebind keeps th
 name. An unbind drops the binding and takes the landing key back on this scope, keeps everything the
 scope already landed, and is idempotent. Only the scope's own connection is reachable: another one is
 refused as an unknown one is.
+
+An unbind keeps the credential. To disconnect a source for good, ask for a **revoke**: it unbinds the
+connection, takes back every key it holds on this scope, and revokes it, which deletes the stored
+credential. Your app hears `connection.revoked` only once the credential is deleted, so it can tell the
+person their login is gone; anything short of that is `connection.revoke-refused`, with the code and
+whether the platform gave up. A repeat answers revoked again. Only the scope's own connection can be
+revoked; the tenant's connection, or another scope's, is refused as an unknown one is. Connecting the
+same account again makes a new connection. The platform's backups keep a copy of the encrypted
+credential until they age out.
 
 `listBindings` is what a settings screen shows for the scope's source: "last synced", and the last
 error.

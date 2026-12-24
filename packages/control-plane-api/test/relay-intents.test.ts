@@ -9,6 +9,9 @@ import {
   CONNECTION_BINDING_APPLIED,
   CONNECTION_BINDING_REFUSED,
   CONNECTION_BIND_KIND,
+  CONNECTION_REVOKED,
+  CONNECTION_REVOKE_KIND,
+  CONNECTION_REVOKE_REFUSED,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKED,
   CONNECT_LINK_REVOKE_KIND,
@@ -35,6 +38,7 @@ import {
   assertAllowed,
   requestConnectLinkRevoke,
   requestConnectionBind,
+  requestConnectionRevoke,
   requestConnectionUnbind,
   requestMailInAddressChange,
   ulid,
@@ -64,6 +68,8 @@ const MANAGE = permissionKey.parse('drive:manage');
 const OUTCOMES = [
   CONNECTION_BINDING_APPLIED,
   CONNECTION_BINDING_REFUSED,
+  CONNECTION_REVOKED,
+  CONNECTION_REVOKE_REFUSED,
   CONNECT_LINK_REVOKED,
   CONNECT_LINK_REVOKE_REFUSED,
   MAIL_IN_ADDRESS_APPLIED,
@@ -91,6 +97,7 @@ const driveMod = {
   ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
     'drive/bind': ask((ctx, input) => requestConnectionBind(ctx, input)),
     'drive/unbind': ask((ctx, input) => requestConnectionUnbind(ctx, input)),
+    'drive/revoke': ask((ctx, input) => requestConnectionRevoke(ctx, input)),
     'drive/revoke-link': ask((ctx, input) => requestConnectLinkRevoke(ctx, input)),
     'drive/mail-in': ask((ctx, input) => requestMailInAddressChange(ctx, input)),
     'drive/heard': ((ctx) => ctx.sql.query<{ type: string; payload: string }>('SELECT type, payload FROM heard')) as OperationHandler<never, unknown>,
@@ -158,6 +165,10 @@ describe('the relay writes, asked for by writing (#3374 (d)(1))', () => {
         calls.push({ core: 'unbind', input });
         return { connectionId: input.connectionId, scopeId: input.scopeId, unbound: true as const };
       },
+      revoke: async (input) => {
+        calls.push({ core: 'revoke', input });
+        return { connectionId: input.connectionId, scopeId: input.scopeId, revoked: true as const };
+      },
       revokeLink: async (input) => {
         calls.push({ core: 'revokeLink', input });
         return { link: { id: input.linkId, status: 'revoked' } } as never;
@@ -186,6 +197,7 @@ describe('the relay writes, asked for by writing (#3374 (d)(1))', () => {
   it.each([
     ['drive/bind', { connectionId: CONN, options: { folder: 'inbox' } }, 'bind', CONNECTION_BINDING_APPLIED, (w: { t: TenantId; s: ScopeId; clerk: PrincipalId }) => ({ tenantId: w.t, scopeId: w.s, connectionId: CONN, options: { folder: 'inbox' }, boundBy: w.clerk })],
     ['drive/unbind', { connectionId: CONN }, 'unbind', CONNECTION_BINDING_APPLIED, (w: { t: TenantId; s: ScopeId; clerk: PrincipalId }) => ({ tenantId: w.t, scopeId: w.s, connectionId: CONN, unboundBy: w.clerk })],
+    ['drive/revoke', { connectionId: CONN }, 'revoke', CONNECTION_REVOKED, (w: { t: TenantId; s: ScopeId; clerk: PrincipalId }) => ({ tenantId: w.t, scopeId: w.s, connectionId: CONN, revokedBy: w.clerk })],
     ['drive/revoke-link', { linkId: LINK }, 'revokeLink', CONNECT_LINK_REVOKED, (w: { t: TenantId; s: ScopeId }) => ({ tenantId: w.t, scopeId: w.s, linkId: LINK })],
     ['drive/mail-in', { action: 'request', allowlist: ['@acme.example'] }, 'mailIn', MAIL_IN_ADDRESS_APPLIED, (w: { t: TenantId; s: ScopeId; clerk: PrincipalId }) => ({ tenantId: w.t, scopeId: w.s, action: 'request', createdBy: w.clerk, allowlist: ['@acme.example'] })],
   ] as const)('%s: run for the scope it was read from, as the person whose check passed; the vertical hears it', async (op, input, core, type, expected) => {
@@ -235,6 +247,30 @@ describe('the relay writes, asked for by writing (#3374 (d)(1))', () => {
     );
   });
 
+  it("a connection's revoke is told revoked only when the relay answered it: a refusal and a give-up are each a revoke-refused (#4828)", async () => {
+    const w = await world();
+    w.deps.revoke = async () => {
+      throw Object.assign(new Error('unknown connection'), { status: 404, code: 'not_found' });
+    };
+    const refused = await w.stub.invoke<string>('drive/revoke', { connectionId: CONN });
+    expect(await w.drain()).toMatchObject({ failed: 1 });
+    expect(await w.intent(refused)).toMatchObject({ status: 'failed', failure: { origin: 'platform', code: 'not_found' } });
+
+    w.deps.revoke = async () => {
+      throw Object.assign(new Error('connection still reads live after its revoke; ask again'), { status: 503 });
+    };
+    const stuck = await w.stub.invoke<string>('drive/revoke', { connectionId: CONN });
+    for (let i = 0; i < 3; i++) {
+      await w.drain();
+      w.advance(RELAY_INTENT_RETRY_BASE_MS * 4);
+    }
+    expect(await w.intent(stuck)).toMatchObject({ status: 'failed', attempts: 3 });
+    expect(await w.heard()).toEqual([
+      expect.objectContaining({ type: CONNECTION_REVOKE_REFUSED, request: refused, connectionId: CONN, code: 'not_found', status: 404, gaveUp: false }),
+      expect.objectContaining({ type: CONNECTION_REVOKE_REFUSED, request: stuck, connectionId: CONN, status: 503, gaveUp: true, attempts: 3 }),
+    ]);
+  });
+
   it("the mail-in address never reaches the scope's journal; a rotation's repeat does not rotate again", async () => {
     const w = await world();
     const requested = await w.stub.invoke<string>('drive/mail-in', { action: 'request' });
@@ -279,6 +315,7 @@ describe('who may ask for a relay write (#3374 (d)(1))', () => {
     const handlers = relayWriteIntentHandlers({
       bind: async () => (ran.push('bind'), {}) as never,
       unbind: async () => (ran.push('unbind'), {}) as never,
+      revoke: async () => (ran.push('revoke'), {}) as never,
       revokeLink: async (input) => (ran.push('revokeLink'), { link: { id: input.linkId, status: 'revoked' } }) as never,
       mailIn: async () => (ran.push('mailIn'), null),
       currentMailIn: async () => null,
@@ -287,6 +324,9 @@ describe('who may ask for a relay write (#3374 (d)(1))', () => {
 
     const bind = await handlers[CONNECTION_BIND_KIND]!(ctx, rowOf(CONNECTION_BIND_KIND, { connectionId: CONN }));
     expect(bind).toMatchObject({ status: 'failed', failure: { code: 'forbidden' }, event: { type: CONNECTION_BINDING_REFUSED, payload: { status: 403 } } });
+    // #4828: a connection's revoke records who asked, so a schedule or a consumer cannot end one.
+    const ended = await handlers[CONNECTION_REVOKE_KIND]!(ctx, rowOf(CONNECTION_REVOKE_KIND, { connectionId: CONN }));
+    expect(ended).toMatchObject({ status: 'failed', failure: { code: 'forbidden' }, event: { type: CONNECTION_REVOKE_REFUSED, payload: { status: 403, connectionId: CONN } } });
 
     const revoke = await handlers[CONNECT_LINK_REVOKE_KIND]!(ctx, rowOf(CONNECT_LINK_REVOKE_KIND, { linkId: LINK }));
     expect(revoke).toMatchObject({ status: 'done', event: { type: CONNECT_LINK_REVOKED } });
@@ -300,6 +340,7 @@ describe("a relay write's receipt records the drain's delivery path (#3473)", ()
   const handlers = relayWriteIntentHandlers({
     bind: async (input) => ({ connectionId: input.connectionId, scopeId: input.scopeId, options: {}, boundAt: '2026-12-03T10:00:00.000Z' }),
     unbind: async (input) => ({ connectionId: input.connectionId, scopeId: input.scopeId, unbound: true as const }),
+    revoke: async (input) => ({ connectionId: input.connectionId, scopeId: input.scopeId, revoked: true as const }),
     revokeLink: async (input) => ({ link: { id: input.linkId, status: 'revoked' } }) as never,
     mailIn: async () => ADDRESS,
     currentMailIn: async () => null,
@@ -321,6 +362,7 @@ describe("a relay write's receipt records the drain's delivery path (#3473)", ()
   const writes = [
     [CONNECTION_BIND_KIND, { connectionId: CONN }, { connectionId: CONN }],
     [CONNECTION_UNBIND_KIND, { connectionId: CONN }, { unbound: true }],
+    [CONNECTION_REVOKE_KIND, { connectionId: CONN }, { connectionId: CONN, revoked: true }],
     [CONNECT_LINK_REVOKE_KIND, { linkId: LINK }, { linkId: LINK, status: 'revoked' }],
     [MAIL_IN_ADDRESS_KIND, { action: 'request' }, { action: 'request', active: true }],
   ] as const;

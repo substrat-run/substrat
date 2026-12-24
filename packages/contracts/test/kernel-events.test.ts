@@ -21,6 +21,8 @@ import { JOB_PASS_ENDED, JOB_RUN_ENDED, JOB_STEP_RECORDED } from '../src/job-run
 import {
   CONNECTION_BINDING_APPLIED,
   CONNECTION_BINDING_REFUSED,
+  CONNECTION_REVOKED,
+  CONNECTION_REVOKE_REFUSED,
   CONNECT_LINK_REVOKED,
   CONNECT_LINK_REVOKE_REFUSED,
   MAIL_IN_ADDRESS_APPLIED,
@@ -87,6 +89,9 @@ describe('kernel-authored event types (#1864)', () => {
         // #3374 (d)(1): what became of a relay write a vertical asked for by writing.
         CONNECTION_BINDING_APPLIED,
         CONNECTION_BINDING_REFUSED,
+        // #4828: what became of a scope's revoke of its own connection.
+        CONNECTION_REVOKED,
+        CONNECTION_REVOKE_REFUSED,
         CONNECT_LINK_REVOKED,
         CONNECT_LINK_REVOKE_REFUSED,
         MAIL_IN_ADDRESS_APPLIED,
@@ -152,7 +157,7 @@ describe('kernel-authored event types (#1864)', () => {
         // a frozen array throws in strict mode; either way, nothing may have changed
       }
     }
-    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(41);
+    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(43);
     for (const type of [ENTITY_RELINKED, ENTITY_LINKED, CAPABILITY_MINTED, ATTACHMENT_ADDED]) {
       expect(codeOf(() => assertModuleEmittableType(type))).toBe('validation_failed');
       expect(isKernelAuthoredEventType(type)).toBe(true);

@@ -180,11 +180,9 @@
 		// The kill switch: anything but "on", and both routes answer 501.
 		"DEV_MODEL_ACCESS": "on",
 		// D-81 (#3640): a request that would carry a platform connector's credential to a host its connector does not
-		// declare is refused before it is sent, for every provider, with nothing set. The providers named here are only
-		// observed (sent as before, one `credential-binding` line each). Bolagsverket is named, as in TEST: enforcing it
-		// stops the hop comparison there (`PROBE_CONNECTOR_HOP`). Drop it once that has been read. A version whose
-		// connector binds a secret to no host is refused at every serve, with no setting (#3633).
-		"CREDENTIAL_BINDING_OBSERVE": "bolagsverket",
+		// declare is refused before it is sent, for every provider, with no setting and no exception (the observe list
+		// that named Bolagsverket went once TEST's hop timing was read, 2026-12-23). A version whose connector binds a
+		// secret to no host is refused at every serve, with no setting (#3633).
 		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
 		// that reads this API as the person asking. "on" sends the records a question reads to the model
 		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
@@ -689,9 +687,6 @@
 				// (a send, its callback, a reconcile, an activity read). Off again: remove both lines.
 				"CONNECTOR_STATE_IN_CALL": "scrive", // differs
 				"CONNECTOR_DELIVERY_IN_CALL": "scrive", // differs
-				// D-81 (#3640): every provider's credential binding is enforced with nothing set; Bolagsverket's is only
-				// observed, since enforcing it stops the hop comparison below. Drop it once that has been read.
-				"CREDENTIAL_BINDING_OBSERVE": "bolagsverket",
 				// D-73 (#3377), TEST only: a failure an app's own connector answers is settled by the same rules as a
 				// platform connector's (who refused, and with which status) instead of always being retried. Production
 				// leaves it unset until TEST has proven it. Off again: remove the line.
@@ -699,12 +694,10 @@
 				// D-91 (#3476): see the prod entry; production's is a secret.
 				"CREDENTIAL_RESOLVER": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
-				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
-				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
-				// script is deployed there, or its probes answer 503. Production sets neither, by D-73. Off again:
-				// remove BOTH lines (the hop probe alone still calls the script).
-				"REMOTE_CONNECTORS": "bolagsverket", // differs
-				"PROBE_CONNECTOR_HOP": "bolagsverket" // differs
+				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, carrying the
+				// credential's binding, where the deployed script declares it enforces one (D-81, B16); otherwise they
+				// run here, through the guard. Production leaves it unset, by D-73. Off again: remove the line.
+				"REMOTE_CONNECTORS": "bolagsverket" // differs
 				// MODEL_RECONCILIATION is deliberately absent: see the prod entry. // differs
 			}, // differs
 			"durable_objects": {
