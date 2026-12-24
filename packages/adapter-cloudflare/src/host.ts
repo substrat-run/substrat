@@ -2367,6 +2367,10 @@ interface ScopeStubRpc {
   claimScheduleRun(operation: string, claimMs: number): Promise<{ token: string; lastRunAt: string | null } | null>;
   /** Give back a claim `claimScheduleRun` handed out. */
   releaseScheduleRun(operation: string, token: string): Promise<void>;
+  /** A claim on making one executor attempt, or null while another is under way or the delivery is no longer due. Absent on an older object. */
+  claimExecutorAttempt?(eventId: string, deliveryId: string, claimMs: number): Promise<string | null>;
+  /** Give back a claim `claimExecutorAttempt` handed out. */
+  releaseExecutorAttempt?(eventId: string, deliveryId: string, token: string): Promise<void>;
   /** #3540: one `due: 'event'` schedule's state, and whether its alarm runs it (`DueScheduleGate`). */
   dueScheduleGate(operation: string, tenantId: TenantId, scopeId: ScopeId, mode?: PurgeSweepMode): Promise<DueScheduleGate>;
   /**
@@ -4847,6 +4851,14 @@ export class CloudflareScopeHost implements ScopeHost {
           lines.write({ ...unitOf(event.id, attempt), startedAt, outcome: 'inert' });
           continue;
         }
+        // An attempt is journaled after its handler ran, so callers that overlap (an operation's tail, a
+        // pass, the scope's alarm) would each run it. The scope hands the attempt to one of them, and to
+        // none once it is journaled; a scope object that predates the claim is run as it was.
+        const claim = await this.claimExecutorAttempt(stub, event.id, deliveryId);
+        if (claim === null) {
+          report.attempted -= 1;
+          continue;
+        }
         // #2055: the handler writes through a view bound to its event, never through the host.
         const caused = this.causedByView(event.id);
         try {
@@ -4935,9 +4947,26 @@ export class CloudflareScopeHost implements ScopeHost {
             outcome: exhausted ? 'dead-lettered' : 'retrying',
             error: err,
           });
+        } finally {
+          if (claim !== 'unclaimed') {
+            await stub.releaseExecutorAttempt?.(event.id, deliveryId, claim).catch((err: unknown) => {
+              console.error('substrat: an executor claim was not given back; it lapses after its length', err);
+            });
+          }
         }
       }
     }
+  }
+
+  /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
+  private async claimExecutorAttempt(stub: ScopeStubRpc, eventId: string, deliveryId: string): Promise<string | null | 'unclaimed'> {
+    return Promise.resolve(stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs)).then(
+      (claim) => (claim === undefined ? 'unclaimed' : claim),
+      (err: unknown) => {
+        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
+        throw err;
+      },
+    );
   }
 
   async drainDue(

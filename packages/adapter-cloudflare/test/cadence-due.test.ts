@@ -388,6 +388,13 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     expect(await runDurableObjectAlarm(fdDo(s))).toBe(true);
     expect(executor().delivered).toHaveLength(1);
     await opened(fdDo(s));
+    // The state every test below starts from: no wait open on the alarm, which is what sends a pass to
+    // its own path (`leavesExecutorRetries`), and the alarm out of reach, so none runs under the test.
+    await vi.waitFor(async () => {
+      const held = await runInDurableObject(fdDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+      expect(held?.notBefore).toBeUndefined();
+    });
+    await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
     return s;
   };
   const fireFd = async (s: ScopeId) => {
@@ -407,6 +414,21 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     await fireFd(s);
     expect(deliveredTimes(lost)).toBe(1);
+  });
+
+  it('callers that overlap on one first attempt run its handler once, and none repeats it after (a wait open on the alarm sends the pass to it)', async () => {
+    const s = await handedOver();
+    const fresh = await lose(fdDo(s), 0);
+    // A wait open on the alarm: the pass drains the delivery itself (`leavesExecutorRetries`), young as it is.
+    await runInDurableObject(fdDo(s), async (_i, state) => {
+      const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, { ...held, notBefore: Date.now() + 3_600_000 } satisfies PurgeAlarmState);
+    });
+    // The operation's tail and the pass, in flight together: the journal row is written after the handler ran.
+    await Promise.all([fdHost.drainDue(tenant, s), fdHost.drainDue(tenant, s, { alarmRunsRetries: true })]);
+    expect(deliveredTimes(fresh)).toBe(1);
+    await fdHost.drainDue(tenant, s);
+    expect(deliveredTimes(fresh)).toBe(1);
   });
 
   it('a first attempt younger than the grace is its tail’s: the alarm waits for it, and never repeats it', async () => {

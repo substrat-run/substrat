@@ -371,7 +371,7 @@ export const SCOPE_RPC_METHODS = [
   'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'jobPassOpen', 'jobPassList', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild', 'lifecycle', 'setLifecycle', 'markCopy', 'noteServed', 'claimWireNonce', 'clearCopyMark',
-  'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',
+  'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',
   'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
   'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
   'executorDeadLetters', 'executorOwed', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
