@@ -390,6 +390,7 @@ import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, 
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
+import { environmentReconcileFields, environmentSeatRefusal, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
@@ -9363,7 +9364,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // version it reaches — never anything the vertical's own code names.
     const entityGrants =
       scope.vertical && ranAs ? await reviewedEntityGrants(c.var.admin, actor, scope.vertical, ranAs) : undefined;
-    const ownEnvironment = await isOwnEnvironmentScope(c.var.admin, actor, scope);
+    // D-83: a named environment's scope, whatever its effects, is seated ownerless: its script never ran
+    // the install that writes an owner record, so without this the deployment answered 409. Its peers are
+    // bounded by what the app's install holds (`environment-reconcile.ts`).
+    const environmentFields = await environmentReconcileFields(
+      { admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) },
+      scope,
+    );
+    // An environment is handed sealing keys only when its reach is `own`: its own connections' then. One
+    // given no connections keeps whatever it holds, as before it was seated at all.
+    const ownEnvironment = environmentFields !== null && (await isOwnEnvironmentScope(c.var.admin, actor, scope));
     try {
       // #1674: the recorded OFF positions go back after the reconcile, before the receipt.
       const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, (carry) =>
@@ -9373,13 +9383,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           entitlements,
           identityLinks,
           connectionGrants,
-          connectionKeys,
+          ...(environmentFields === null || ownEnvironment ? { connectionKeys } : {}),
           ...(entityGrants ? { entityGrants } : {}),
           // #2263: a vertical with no owner of record still seats what its version declares, and
           // answers `owner: null`, which the CLI reports as a lockout NOT repaired.
           ownerless: 'seat',
           // D-83: this is how an environment's own sealing keys are delivered again by hand.
-          ...(ownEnvironment ? { environment: true as const } : {}),
+          ...(environmentFields ?? {}),
           ...carry,
           // Handed over exactly as at provision: a store minted HERE has never been migrated
           // by the vertical, so the reconcile must carry it into the same ready-gate — a bound
@@ -9387,6 +9397,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ...(tenantStores.length ? { tenantStores } : {}),
         }),
       );
+      // D-83: a deployment whose packages predate the bounded peer seat seated every declared peer.
+      const environmentRefused = environmentFields ? environmentSeatRefusal(result) : null;
+      if (environmentRefused) throw new ControlPlaneError(409, environmentRefused);
       // #1172: the reconcile succeeded, so record WHICH version it ran against. Without
       // this the sweep would come back and do it again on the next pass — the console
       // button and the automatic phase have to write the same receipt, or pressing the
@@ -19656,6 +19669,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     };
 
+    // D-83: a named environment's scope is seated with what the version it serves declares, its peers no
+    // further than the app's install holds them (`reconcileEnvironmentScope`). Without it a clean-room
+    // environment's declared peers held nothing, and a call from the same-named environment of a peer app
+    // was answered 403. A fork's copy came with production's grants, which this only tops up within the same
+    // bound. A failure leaves the environment served, and the push's notes say so.
+    let seatNote: string | null = null;
+    const seatEnvironment = async (previewId: ScopeId): Promise<void> => {
+      if (!environment) return;
+      try {
+        const scope = await c.var.admin.getScopeRecord(actor, tenantId, previewId);
+        if (!scope) return;
+        await reconcileEnvironmentScope({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, scope);
+      } catch (e) {
+        // What the deployment answered is staff's (#2540): logged, never put in the push's notes.
+        console.warn(JSON.stringify({ event: 'environment.seat.failed', tenantId, scopeId: previewId, vertical: slug, message: messageOfThrow(e) }));
+        seatNote =
+          `Grants: the environment '${opts.tag}' could not be seated with what its version declares, so a call from ` +
+          'another app may be refused. `substrat scope provision` on its scope seats it again.';
+      }
+    };
+
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
     // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
     // carry. A key the version being served does not declare, or declares a model choice, stays held and
@@ -19865,6 +19899,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ]
         : []),
       ...(servicesNote ? [servicesNote] : []),
+      ...(seatNote ? [seatNote] : []),
     ];
 
     // The `--<tag>` URL's base — the source's canonical hostname (fork) or the tenant-app
@@ -19964,6 +19999,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await carrySettings(p.previewId, p.parent);
       await carryServiceAccounts(p.previewId, p.parent, p.forked);
       await deliverOwnSettings(p.previewId);
+      await seatEnvironment(p.previewId);
       const auth = await wireLogin(p.previewId, hostname, p.parent, true);
       return {
         scopeId: p.previewId,
@@ -20067,6 +20103,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await carrySettings(existing.id, parent);
       await carryServiceAccounts(existing.id, parent, Boolean(existing.forkedFrom));
       await deliverOwnSettings(existing.id);
+      await seatEnvironment(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -20271,6 +20308,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await carrySettings(existing.id, parent);
       await carryServiceAccounts(existing.id, parent, Boolean(existing.forkedFrom));
       await deliverOwnSettings(existing.id);
+      await seatEnvironment(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -20848,8 +20886,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (paused) return paused;
     const parsed = defineEnvironmentBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
-    const out = await c.var.admin.defineEnvironment(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name: parsed.data.name });
-    return c.json(out, out.created ? 201 : 200);
+    const actor = c.get('actor');
+    const out = await c.var.admin.defineEnvironment(actor, { tenantId: gate.tenantId, vertical: gate.slug, name: parsed.data.name });
+    // D-83: the preview it names is seated as an environment's from now on (`reconcileEnvironmentScope`), so
+    // a clean-room one's declared peers hold what the install holds. Its next serve seats it again. A failure
+    // leaves the name defined, and says so.
+    const notes: string[] = [];
+    if (out.created) {
+      const preview = (await c.var.admin.listScopes(actor, { tenantId: gate.tenantId, vertical: gate.slug, status: ['active'] }))
+        .find((s) => s.kind === 'preview' && s.slug === previewScopeSlug(gate.slug, parsed.data.name));
+      if (preview) {
+        try {
+          await reconcileEnvironmentScope({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, preview);
+        } catch (e) {
+          // What the deployment answered is staff's (#2540): logged, never answered.
+          console.warn(JSON.stringify({ event: 'environment.seat.failed', tenantId: gate.tenantId, scopeId: preview.id, vertical: gate.slug, message: messageOfThrow(e) }));
+          notes.push(
+            `Grants: the environment '${parsed.data.name}' could not be seated with what its version declares, so a call from ` +
+              'another app may be refused. `substrat scope provision` on its scope seats it again.',
+          );
+        }
+      }
+    }
+    return c.json(notes.length ? { ...out, notes } : out, out.created ? 201 : 200);
   });
 
   // #3530 step 4: `?deleteData=true` deletes the environment with its data: its preview is reaped

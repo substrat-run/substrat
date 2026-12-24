@@ -849,12 +849,17 @@ export interface ReconcileInstanceInput {
    */
   ownerless?: 'seat';
   /**
-   * D-83: the scope is a named environment's, given connections of its own (`isOwnEnvironmentScope`).
-   * Beside `ownerless`, a vertical that keeps an owner of record and finds none for it seats it
-   * ownerless too, and either seat projects `connectionKeys`, answering `sealingKeys`. Never set for
-   * an install. A vertical built before the field strips it: 409 with a record kept, no keys without.
+   * D-83: the scope is a named environment's (`reconcileEnvironmentScope`). Beside `ownerless`, a
+   * vertical that keeps an owner of record and finds none for it seats it ownerless too, and either
+   * seat projects `connectionKeys`, answering `sealingKeys`. Never set for an install. A vertical
+   * built before the field strips it: 409 with a record kept, no keys without.
    */
   environment?: true;
+  /**
+   * D-83: with `environment`, the most its declared peers are seated with: the keys the app's install
+   * holds for each (kernel `peerSeatCapOf`). Answered `peerCapped` by a deployment that applied it.
+   */
+  peerCap?: Record<string, string[]>;
   /** Of `switchedOff`, the modules held only by a tenant-level grant (#1823) — as at provision. */
   tenantHeld?: ModuleId[];
   /** #2029: the recorded-off peers, and those held only by a tenant grant — as at provision. */
@@ -929,6 +934,8 @@ export interface ReconciledInstance {
    * Absent from a full reconcile, which projects them, and from a deployment that predates the field.
    */
   sealingKeys?: number;
+  /** D-83: the ownerless seat was bounded by `peerCap`. Absent from a deployment that predates it. */
+  peerCapped?: true;
   /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
    *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
   contractBindings?: { bound: number; unbound: number };

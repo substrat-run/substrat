@@ -724,6 +724,7 @@ import {
   type ContractBindingsOfTarget,
   peerCallerAt,
   peerSeats,
+  type PeerSeatCap,
   connectorCallRecord,
   noopConnectorCallRecorder,
   recordConnectorCall,
@@ -16579,6 +16580,8 @@ export class CloudflareScopeHost implements ScopeHost {
     connectionGrants: readonly ProjectedConnectionGrant[] | undefined,
     /** #2993 part 3: only the modules this type runs seat their schedule and peer grants. */
     scopeType: string,
+    /** D-83: a named environment's peer seat, bounded by its install. */
+    peerCap?: PeerSeatCap,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
       ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
@@ -16588,7 +16591,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const p of this.moduleSystemKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
-      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),
+      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId, peerCap).map((seat) => ({ ...seat, expires_at: null })),
       ...(connectionGrants ?? []).map((g) => ({
         subject: `connection:${g.connectionId}`,
         relation: `granted:${g.permission}`,
@@ -16645,12 +16648,16 @@ export class CloudflareScopeHost implements ScopeHost {
     contractBindings?: readonly ContractBindingTo[];
     /** D-83: a named environment's own sealing keys. Absent ⇒ untouched. */
     connectionKeys?: ProjectedConnectionKey[];
+    /** D-83: a named environment's peers seat no more than its install holds (`peerSeatCapOf`). Absent ⇒ every declared key. */
+    peerCap?: PeerSeatCap;
   }): Promise<{
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: SkippedConnectionGrant[];
     contractBindings?: ContractBindingsApplied;
     /** D-83: how many of `connectionKeys` the scope now holds. Absent when none were handed over. */
     sealingKeys?: number;
+    /** D-83: the peer seat was bounded by `peerCap`. */
+    peerCapped?: true;
   }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -16660,7 +16667,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const seated = await stub.seatTuplesFor(
       input.tenantId,
       // #2993 part 3: the type the scope holds; this seat never names one.
-      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId)),
+      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId), input.peerCap),
       carry ? { scopeId: input.scopeId, at: new Date().toISOString(), ...carry } : undefined,
       input.entitlements?.map((e) => ({
         entitlement_key: e.entitlementKey,
@@ -16686,6 +16693,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
       ...(contractBindings ? { contractBindings } : {}),
       ...(input.connectionKeys ? { sealingKeys: input.connectionKeys.length } : {}),
+      ...(input.peerCap ? { peerCapped: true as const } : {}),
     };
   }
 

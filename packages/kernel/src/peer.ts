@@ -700,15 +700,35 @@ export interface PeerSeat {
 }
 
 /**
+ * D-83: what a named environment's scope may be seated with for its peers, by peer app: at most the
+ * keys the app's install holds live for that peer (its `peerGrantsStatus`), so an environment never
+ * holds more than production does. A peer the install holds nothing for, or holds switched off, is
+ * absent, and an absent peer seats nothing.
+ */
+export type PeerSeatCap = Readonly<Record<string, readonly string[]>>;
+
+/** The cap an install's peer status sets on an environment of the same app: its live keys, peer by peer. */
+export function peerSeatCapOf(install: readonly { vertical: string; calls: string; held?: readonly string[] }[]): PeerSeatCap {
+  const cap: Record<string, readonly string[]> = {};
+  for (const row of install) if (row.calls === 'on' && row.held?.length) cap[row.vertical] = [...row.held];
+  return cap;
+}
+
+/**
  * The grants a scope holds for its declared peers: `vertical:<slug>` / `granted:<perm>` /
  * `scope:<id>`, one per declared key, in a stable order. Seated with `seatScopeTuple` — so a
  * grant an operator's switch tombstoned stays tombstoned (#1659), and a peer whose switch is off
  * gets nothing seated at all.
+ *
+ * D-83: `cap` bounds the seat for a named environment's scope (`peerSeatCapOf` over its install):
+ * only a key both declared here and in the cap is seated. Absent for an install, which seats all it declares.
  */
-export function peerSeats(peers: PeerDeclarations, scopeId: string): PeerSeat[] {
+export function peerSeats(peers: PeerDeclarations, scopeId: string, cap?: PeerSeatCap): PeerSeat[] {
   const out: PeerSeat[] = [];
   for (const peer of [...peers.values()].sort((a, b) => a.vertical.localeCompare(b.vertical))) {
+    const allowed = cap === undefined ? undefined : (cap[peer.vertical] ?? []);
     for (const permission of [...peer.permissions].sort()) {
+      if (allowed !== undefined && !allowed.includes(permission)) continue;
       out.push({ subject: peerSubjectRef(peer.vertical), relation: `granted:${permission}`, object: `scope:${scopeId}` });
     }
   }
@@ -1006,6 +1026,12 @@ export function switchPeer(
 export interface PeerGrantsRow {
   vertical: string;
   calls: 'on' | 'off' | 'ungranted';
+  /**
+   * D-83: the keys the peer holds live on this scope, bounded as `calls` is (a key the running code
+   * declares for it, or one a live marker binds). Empty unless `calls` is `on`. What a named
+   * environment of the app may be seated with at most (`peerSeatCapOf`).
+   */
+  held: string[];
 }
 
 /**
@@ -1042,7 +1068,8 @@ export function peerGrantsStatus(db: SwitchSql, now: string, declarations: PeerD
     const vertical = row.subject.slice(PEER_SUBJECT_PREFIX.length);
     const calls = subjectGrantState(db, row.subject, now);
     const keys = new Set([...(declarations.get(vertical)?.permissions ?? []), ...boundKeysOfApp(db, offers, row.subject)]);
-    return { vertical, calls: calls === 'on' && !holdsOneOf(db, row.subject, now, keys) ? 'ungranted' : calls };
+    const held = calls === 'on' ? heldOf(db, row.subject, now, keys) : [];
+    return { vertical, calls: calls === 'on' && held.length === 0 ? 'ungranted' : calls, held };
   });
 }
 
@@ -1067,9 +1094,9 @@ function boundKeysOfApp(db: SwitchSql, offers: OfferDeclarations, subject: strin
   return rows.flatMap((r) => [...(offers.get(r.relation.slice(BOUND_RELATION_PREFIX.length))?.permissions ?? [])]);
 }
 
-/** Does `subject` hold a live, unexpired grant of one of `keys`? The status read's bound. */
-function holdsOneOf(db: SwitchSql, subject: string, now: string, keys: ReadonlySet<string>): boolean {
-  if (keys.size === 0) return false;
+/** Which of `keys` `subject` holds a live, unexpired grant of, sorted. The status read's bound. */
+function heldOf(db: SwitchSql, subject: string, now: string, keys: ReadonlySet<string>): string[] {
+  if (keys.size === 0) return [];
   const live = db.all(
     `SELECT relation FROM _substrat_tuples
       WHERE subject = ? AND substr(relation, 1, 8) = 'granted:'
@@ -1077,7 +1104,7 @@ function holdsOneOf(db: SwitchSql, subject: string, now: string, keys: ReadonlyS
     subject,
     now,
   ) as { relation: string }[];
-  return live.some((row) => keys.has(row.relation.slice('granted:'.length)));
+  return [...new Set(live.map((row) => row.relation.slice('granted:'.length)).filter((k) => keys.has(k)))].sort();
 }
 
 /**

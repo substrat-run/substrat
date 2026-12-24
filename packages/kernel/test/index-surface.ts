@@ -1308,6 +1308,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
+  'peerSeatCapOf',
   'peerSeats',
   'peerSubjectRef',
   'peerVerticalSpellings',

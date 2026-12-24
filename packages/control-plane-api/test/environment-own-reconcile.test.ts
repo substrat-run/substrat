@@ -29,12 +29,14 @@ describe("a named environment's scope is reconciled when its own connection is s
   let upserted: { tenantId: TenantId; ownerScopeId: ScopeId | null }[];
 
   /** A deployment with no owner of record; `answers` is what its seat says beside `owner: null`. */
-  const deployment = (answers: Record<string, unknown> = { sealingKeys: 1 }) =>
+  const deployment = (answers: Record<string, unknown> = { sealingKeys: 1, peerCapped: true }) =>
     ({
       reconcileInstance: async (input: Parameters<VerticalClient['reconcileInstance']>[0]) => {
         reconciled.push(input);
         return { owner: null, ...answers };
       },
+      // The install's peers, which bound the environment's (D-83): none here.
+      peerGrantsStatus: async () => [],
     }) as unknown as VerticalClient;
   const deps = (answers?: Record<string, unknown>) => ({
     admin: host.admin,
@@ -100,7 +102,8 @@ describe("a named environment's scope is reconciled when its own connection is s
 
     expect(await reconcileEnvironmentOwnScope(deps(), upserted[1]!)).toMatchObject({ outcome: 'reconciled', scopeId: env });
     expect(reconciled).toHaveLength(1);
-    expect(reconciled[0]).toMatchObject({ tenantId: t, scopeId: env, ownerless: 'seat', environment: true });
+    // Its peers no further than the install holds them, which is none.
+    expect(reconciled[0]).toMatchObject({ tenantId: t, scopeId: env, ownerless: 'seat', environment: true, peerCap: {} });
     // Its own account's key, in place of the tenant's, and never production's.
     expect((reconciled[0]!.connectionKeys ?? []).map((k) => k.connectionId)).toEqual([own.connectionId]);
     expect(tenants.connectionId).not.toBe(own.connectionId);
@@ -108,7 +111,7 @@ describe("a named environment's scope is reconciled when its own connection is s
 
   it('is no reconcile when the deployment seated the scope without projecting its keys', async () => {
     await store(env, true);
-    await expect(reconcileEnvironmentOwnScope(deps({}), upserted[0]!)).rejects.toThrow(/predate an environment's own sealing keys/);
+    await expect(reconcileEnvironmentOwnScope(deps({ peerCapped: true }), upserted[0]!)).rejects.toThrow(/predate an environment's own sealing keys/);
   });
 
   /** The repair by hand says it too, for the environment's scope alone: an install's missing owner record stays refused. */

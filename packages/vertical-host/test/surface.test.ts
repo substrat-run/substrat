@@ -1773,15 +1773,20 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     it('an environment with no owner of record: seated ownerless, with its own sealing keys', async () => {
       const key = { connectionId: 'conn-own', provider: 'acme', keyId: 'k1', publicKey: 'pk' };
       const seen: Parameters<NonNullable<VerticalScopeHost['seatScopeLocal']>>[0][] = [];
-      const host = fakeHost({ seatScopeLocal: async (input) => (seen.push(input), { sealingKeys: input.connectionKeys?.length }) });
+      const host = fakeHost({
+        seatScopeLocal: async (input) => (seen.push(input), { sealingKeys: input.connectionKeys?.length, ...(input.peerCap ? { peerCapped: true as const } : {}) }),
+      });
       const hooked: unknown[] = [];
       const onProvision = async (_e: unknown, b: unknown) => void hooked.push(b);
+      // And its peers are seated no further than the install holds them (`peerCap`), said back as `peerCapped`.
+      const peerCap = { 'acme/notes': ['doc:read'] };
       for (const deps of [{ resolveOwner: async () => null, onProvision }, { onProvision }]) {
-        const res = await reconcile(host, deps, { ownerless: 'seat', environment: true, connectionKeys: [key] });
+        const res = await reconcile(host, deps, { ownerless: 'seat', environment: true, connectionKeys: [key], peerCap });
         expect(res.status).toBe(200);
-        expect(await res.json()).toMatchObject({ scopeId: SCOPE, owner: null, sealingKeys: 1 });
+        expect(await res.json()).toMatchObject({ scopeId: SCOPE, owner: null, sealingKeys: 1, peerCapped: true });
       }
       expect(seen.map((s) => s.connectionKeys)).toEqual([[key], [key]]);
+      expect(seen.map((s) => s.peerCap)).toEqual([peerCap, peerCap]);
       expect(host.calls).not.toContain('provisionScopeLocal');
       expect(hooked).toEqual([]);
     });

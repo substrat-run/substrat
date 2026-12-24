@@ -415,12 +415,18 @@ export interface VerticalScopeHost {
     /** D-83: a named environment's sealing keys, in place of what the scope holds. Passed for an
      *  environment alone; a host built before it ignores the field and answers no `sealingKeys`. */
     connectionKeys?: ProjectedConnectionKey[];
+    /** D-83: a named environment's peer seat, bounded by what its install holds (kernel `PeerSeatCap`).
+     *  Passed for an environment alone; a host built before it seats every declared peer and answers
+     *  no `peerCapped`. */
+    peerCap?: Readonly<Record<string, readonly string[]>>;
   }): Promise<void | {
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: { connectionId: string; permission: string }[];
     contractBindings?: { bound: number; unbound: number };
     /** D-83: how many of `connectionKeys` the scope now holds. */
     sealingKeys?: number;
+    /** D-83: the peer seat was bounded by `peerCap`. */
+    peerCapped?: true;
   }>;
   /** `opts.switchedOff` (#1742): as on `provisionScopeLocal`, applied in the restore's own event.
    *  `opts.sourceScopeId` (#1869): the scope the dump was captured from, whose grants move, and
@@ -1152,6 +1158,12 @@ const reconcileBody = z.object({
    * sealing keys, and no owner is invented. Never sent for an install, whose missing record stays a 409.
    */
   environment: z.literal(true).optional(),
+  /**
+   * D-83: with `environment`, the most the scope's declared peers are seated with, by peer app: the
+   * keys the app's install holds live for each (kernel `peerSeatCapOf`). A peer it does not name seats
+   * nothing. Ignored without `environment`: an install seats what its version declares.
+   */
+  peerCap: z.record(z.string().min(1).max(200), z.array(z.string().min(1).max(200)).max(256)).optional(),
 });
 
 /**
@@ -3833,6 +3845,8 @@ export function mountPlatformSurface<Env extends object>(
           ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
           // D-83: what the environment's own connection seals with. An install's keys stay as they are.
           ...(body.environment && body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
+          // D-83: and its peers no more than its install holds.
+          ...(body.environment && body.peerCap ? { peerCap: body.peerCap } : {}),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         return c.json({
@@ -3843,6 +3857,7 @@ export function mountPlatformSurface<Env extends object>(
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
           ...contractBindingsAnswer(seated?.contractBindings),
           ...(seated?.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
+          ...(seated?.peerCapped ? { peerCapped: true } : {}),
         });
       }
       if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
