@@ -180,3 +180,45 @@ export function allowed(allowlist: readonly string[], address: string): boolean 
   const a = address.toLowerCase();
   return allowlist.some((e) => (e.startsWith('@') ? domainOf(a) === e.slice(1) : a === e));
 }
+
+/**
+ * The address without a `+tag` on its local part: `me+caf_=…@gmail.com` → `me@gmail.com`.
+ *
+ * Gmail's automatic forward keeps the original `From:` and rewrites the envelope sender to the
+ * forwarder's own subaddress (#3563), so an allowlist naming `me@gmail.com` must admit it. Read only
+ * for the envelope, whose proof is SPF — a proof of the domain alone — so dropping the tag admits
+ * nothing that domain could not already send as.
+ */
+export function withoutSubaddress(address: string): string {
+  const at = address.lastIndexOf('@');
+  if (at <= 0) return address;
+  const plus = address.indexOf('+');
+  return plus > 0 && plus < at ? `${address.slice(0, plus)}${address.slice(at)}` : address;
+}
+
+/** The sender of Gmail's forwarding confirmation. */
+export const GMAIL_FORWARDING_SENDER = 'forwarding-noreply@google.com';
+
+/** What a proven forwarding confirmation carries for the address's owner. Never its link. */
+export interface ForwardingConfirmation {
+  code: string;
+  requestedBy: string | null;
+}
+
+/**
+ * Gmail's forwarding confirmation, when this message is one and is PROVEN to be (#3563): `From:`
+ * is {@link GMAIL_FORWARDING_SENDER} and the trusted receiver's DMARC or an aligned DKIM signature
+ * says google.com sent it. The code is read from the subject, `(#123456789) …` in every language
+ * Gmail writes it in; the asking address is the last address the subject names. Anything else —
+ * a look-alike, a forged stamp under the receiver's own, a subject with no code — is null, and the
+ * message is judged as any other.
+ */
+export function forwardingConfirmationOf(fields: readonly HeaderField[], verdict: AuthVerdict, headerFrom: string | null): ForwardingConfirmation | null {
+  if (headerFrom !== GMAIL_FORWARDING_SENDER || !headerFromProven(verdict, headerFrom)) return null;
+  const subject = firstHeader(fields, 'subject') ?? '';
+  const code = /^\s*\(#(\d{6,12})\)/.exec(subject)?.[1];
+  if (!code) return null;
+  const named = subject.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi);
+  const requestedBy = named?.[named.length - 1]?.toLowerCase().slice(0, 254) ?? null;
+  return { code, requestedBy };
+}

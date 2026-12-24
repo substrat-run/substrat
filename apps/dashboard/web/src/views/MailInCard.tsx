@@ -216,6 +216,20 @@ export function MailInCard({ teamId, app }: { teamId: string; app: AppRow }) {
   );
 }
 
+/**
+ * Gmail's forwarding confirmation (#3563), held by the platform instead of landing in the app: the
+ * code to type into Gmail. The message's link is never shown — the platform keeps only the code.
+ */
+function ForwardingConfirmation({ confirmation }: { confirmation: NonNullable<Address['forwardingConfirmation']> }) {
+  return (
+    <div role="status" style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+      Gmail asked to confirm forwarding
+      {confirmation.requestedBy ? ` from ${confirmation.requestedBy}` : ''} {relativeTime(confirmation.receivedAt)}. Enter code{' '}
+      <MonoTag>{confirmation.code}</MonoTag> in Gmail under Settings → Forwarding and POP/IMAP.
+    </div>
+  );
+}
+
 function AddressBody({ address, copied, onCopy }: { address: Address; copied: boolean; onCopy: () => void }) {
   const s = address.stats;
   const counts: [string, number][] = [
@@ -249,6 +263,7 @@ function AddressBody({ address, copied, onCopy }: { address: Address; copied: bo
           {s.lastRejectReason ? `: ${REJECT_REASON[s.lastRejectReason] ?? s.lastRejectReason}` : ''}
         </div>
       )}
+      {address.forwardingConfirmation && <ForwardingConfirmation confirmation={address.forwardingConfirmation} />}
       <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
         {address.allowlist.length === 0
           ? 'Anyone may send, as long as their mail passes its domain’s checks.'

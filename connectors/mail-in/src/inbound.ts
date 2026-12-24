@@ -13,6 +13,7 @@ import {
 import { bytesStream, connectorUploadBody, ulid, type ByteBody } from '@substrat-run/kernel';
 import type { MailInConnection, MailInRecipients, MailInState } from './connection.js';
 import {
+  FORWARDING_KEY,
   MESSAGE_PREFIX,
   QUOTA_KEY,
   bumpStats,
@@ -29,8 +30,10 @@ import {
   envelopeFromProven,
   firstAddress,
   firstHeader,
+  forwardingConfirmationOf,
   headerFields,
   headerFromProven,
+  withoutSubaddress,
   type AuthVerdict,
 } from './headers.js';
 import type { MailInStore } from './store.js';
@@ -167,7 +170,17 @@ export interface InboundMessage {
 }
 
 export type AcceptOutcome =
-  | { accepted: true; connectionId: ConnectionId; messageId: string; duplicate: boolean }
+  | {
+      accepted: true;
+      connectionId: ConnectionId;
+      messageId: string;
+      duplicate: boolean;
+      /**
+       * Accepted and kept on the address rather than stored for delivery: Gmail's proven forwarding
+       * confirmation (#3563). There is nothing to deliver.
+       */
+      held?: 'forwarding-confirmation';
+    }
   | { accepted: false; smtp: string; reason: string; connectionId?: ConnectionId };
 
 const nowOf = (deps: { now?: () => Date }) => (deps.now ?? (() => new Date()))();
@@ -202,7 +215,9 @@ export function senderAdmitted(binding: Pick<MailInBinding, 'allowlist'>, verdic
   if (binding.allowlist.length === 0) return true;
   if (headerFrom && allowed(binding.allowlist, headerFrom) && headerFromProven(verdict, headerFrom)) return true;
   const envelope = envelopeFrom.toLowerCase();
-  return envelope.includes('@') && allowed(binding.allowlist, envelope) && envelopeFromProven(verdict, envelope);
+  // A Gmail automatic forward's envelope is the forwarder's subaddress (#3563): `me+caf_=…@gmail.com`.
+  const listed = allowed(binding.allowlist, envelope) || allowed(binding.allowlist, withoutSubaddress(envelope));
+  return envelope.includes('@') && listed && envelopeFromProven(verdict, envelope);
 }
 
 /**
@@ -275,16 +290,30 @@ export async function acceptInboundMail(recipients: MailInRecipients, deps: Mail
   if (!fields) return refuse(SMTP_REFUSALS.malformed, 'malformed');
   const verdict = authVerdict(fields, deps.authservId);
   const headerFrom = firstAddress(firstHeader(fields, 'from'));
+  const headerMessageId = firstHeader(fields, 'message-id')?.trim().toLowerCase();
+  const messageId = await sha256Hex(headerMessageId ? new TextEncoder().encode(headerMessageId) : raw);
+  const limits = { ...DEFAULT_MAIL_IN_LIMITS, ...deps.limits };
+
+  // Gmail's forwarding confirmation, proven to be Google's (#3563): admitted whatever the allowlist
+  // says, since without it no automatic forward can start, and kept on the address for whoever
+  // manages it rather than landed in the app. Only the code and the asking address are kept; the
+  // message, and the link in it, are not stored at all. A look-alike falls through to the checks
+  // every other message meets.
+  const confirmation = forwardingConfirmationOf(fields, verdict, headerFrom);
+  if (confirmation) {
+    const quota = await takeQuota(state, connection.id, messageId, raw.byteLength, limits, nowOf(deps));
+    if (quota !== 'ok') return refuse(SMTP_REFUSALS.overLimit, quota);
+    await state.put(FORWARDING_KEY, { ...confirmation, receivedAt: instant.parse(nowOf(deps).toISOString()) });
+    return { accepted: true, connectionId: connection.id, messageId, duplicate: false, held: 'forwarding-confirmation' };
+  }
+
   if (!senderAdmitted(binding, verdict, headerFrom, message.envelopeFrom)) {
     return refuse(SMTP_REFUSALS.notAllowed, verdict.stamped ? 'sender-not-allowed' : 'sender-unverified');
   }
 
-  const headerMessageId = firstHeader(fields, 'message-id')?.trim().toLowerCase();
-  const messageId = await sha256Hex(headerMessageId ? new TextEncoder().encode(headerMessageId) : raw);
   const key = `${MESSAGE_PREFIX}${messageId}`;
   const duplicate = { accepted: true, connectionId: connection.id, messageId, duplicate: true } as const;
   if (await state.get(key)) return duplicate;
-  const limits = { ...DEFAULT_MAIL_IN_LIMITS, ...deps.limits };
   const quota = await takeQuota(state, connection.id, messageId, raw.byteLength, limits, nowOf(deps));
   if (quota !== 'ok') return refuse(SMTP_REFUSALS.overLimit, quota);
   const objectKey = objectKeyOf(binding, connection.id, messageId);

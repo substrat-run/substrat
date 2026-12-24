@@ -193,8 +193,9 @@ export async function handleInboundEmail(
     message.setReject(outcome.smtp);
     return;
   }
-  console.log('mail-in: received', { connectionId: outcome.connectionId, messageId: outcome.messageId, duplicate: outcome.duplicate });
-  if (outcome.duplicate) return;
+  console.log('mail-in: received', { connectionId: outcome.connectionId, messageId: outcome.messageId, duplicate: outcome.duplicate, ...(outcome.held ? { held: outcome.held } : {}) });
+  // A held message (Gmail's forwarding confirmation, #3563) is kept on the address and has nothing to deliver.
+  if (outcome.duplicate || outcome.held) return;
   const { connectionId, messageId } = outcome;
   // D-88: a tenant whose background work is paused at its allowance gets its mail all the same: the
   // message is already durable and the sender was told so. Only the delivery into its app waits. It

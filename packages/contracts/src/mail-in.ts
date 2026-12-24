@@ -176,6 +176,20 @@ export const mailInAddress = z.object({
     lastRejectedAt: instant.nullable(),
     lastRejectReason: z.string().nullable(),
   }),
+  /**
+   * The last forwarding confirmation Gmail sent this address (#3563), held for whoever manages it
+   * instead of landing in the app: the code to enter in Gmail's forwarding settings, and the Gmail
+   * address that asked. Only one proven to come from Google is held. Its link is never carried.
+   * Absent from a control plane older than this field.
+   */
+  forwardingConfirmation: z
+    .object({
+      code: z.string().regex(/^\d{6,12}$/),
+      requestedBy: z.string().nullable(),
+      receivedAt: instant,
+    })
+    .nullable()
+    .optional(),
 });
 export type MailInAddress = z.infer<typeof mailInAddress>;
 

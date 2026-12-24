@@ -141,12 +141,43 @@ An **allowlist** narrows it to named senders — whole addresses, or `@domain` f
 Then a name in the `From:` line is not enough, since anyone can write one: the sender must be
 **proven**, by DMARC (or an aligned DKIM signature) for the `From:` address, or by SPF for the
 envelope sender. For the "forward my own invoices" case, put your own addresses on the list, and
-a leaked address becomes close to useless.
+a leaked address becomes close to useless; [Forward from Gmail](#forward-from-gmail) says how that
+works for an automatic forward.
 
 Everything refused is refused while the sending server waits, so the sender gets a bounce and
 nothing is stored: an address that does not exist, one that was revoked, a message over 25 MiB,
 a sender the allowlist does not admit, and mail past the address's limits (below). An unknown and
 a revoked address get the same answer.
+
+## Forward from Gmail
+
+Gmail can forward new mail to the address on its own, with a filter, and no Google sign-in or
+token is involved. Only mail that arrives after the filter is set is forwarded; nothing already in
+the mailbox is.
+
+1. **Get the address** on the app's Inbound email card, and copy it.
+2. **Add it in Gmail** under Settings → Forwarding and POP/IMAP → *Add a forwarding address*.
+   Gmail sends a confirmation to the address with a code.
+3. **Read the code on the card.** The platform recognises Gmail's confirmation and keeps it on the
+   address instead of delivering it into your app: the card shows the code and the Gmail address
+   that asked, and an app reading [`mailInAddress`](/reference/vertical-host#mailinaddress-request)
+   finds them as `forwardingConfirmation`. Type the code into Gmail. The link in the message is
+   never shown or followed; only the code is kept.
+4. **Make a filter** (Settings → Filters and blocked addresses → *Create a new filter*), for example
+   `has:attachment from:(@supplier.example) OR subject:invoice`, and choose *Forward it to* the address.
+
+The confirmation is recognised only when it is **proven** to come from Google: its `From:` is
+`forwarding-noreply@google.com` and Cloudflare found google.com's DMARC or a DKIM signature by
+google.com. That is how it gets past an allowlist that does not name Google. A message that only
+looks like one is judged like any other mail: refused by an allowlist, or delivered into your app as
+an ordinary message when the address has none.
+
+**The allowlist with a forward.** An automatic forward keeps the original sender in the `From:`
+line, so listing the supplier works when its own DKIM signature survives the forward, as it does
+when Gmail forwards the message unchanged. To admit everything your own mailbox forwards, list your
+own address, `me@gmail.com`: Gmail sends a forward from your subaddress (`me+caf_=…@gmail.com`),
+proven by SPF, and an entry for a whole address also admits its `+` subaddresses on the envelope
+sender. The same holds for a Google Workspace mailbox on your own domain.
 
 ## Abuse limits
 
