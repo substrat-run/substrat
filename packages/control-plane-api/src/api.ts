@@ -8,7 +8,7 @@ import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } fr
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
-import type { BuilderTurnsService } from './builder-turns.js';
+import { builderSenderErasureInput, type BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
@@ -22430,6 +22430,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.builderTurns) return refuseStatus(c, 501, 'the builder studio is not configured');
     const turn = await options.builderTurns.get(c.req.param('turnId'));
     return turn ? c.json(turn) : refuse(c, 'not_found', 'no such turn');
+  });
+
+  // -- erasing one person's messages from the builder studio's record (#4379) ----
+  // Staff only, like the turns: a dry run (counts per project, nothing changed) unless the body
+  // says `apply`. The builder erases a bounded share per call and answers `more` while some are
+  // left, so staff run it again. The staff actor is sent along: the builder's audit names who
+  // asked, and never whom.
+  app.post('/builder-erasures', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.builderTurns) return refuseStatus(c, 501, 'the builder studio is not configured');
+    const input = builderSenderErasureInput.parse(await c.req.json());
+    const run = await options.builderTurns.eraseSender(input, c.get('actor'));
+    // The admin log keeps every run, the dry run included: who asked, and how much. Never whom.
+    const sum = (k: 'threads' | 'messages' | 'historyEntries' | 'titles') => (run.dryRun ? run.projects.reduce((n, p) => n + p[k], 0) : run.erased[k]);
+    await c.var.admin.recordBuilderSenderErasure(c.get('actor'), {
+      runId: run.runId,
+      dryRun: run.dryRun,
+      projects: run.projects.length,
+      threads: sum('threads'),
+      messages: sum('messages'),
+      historyEntries: sum('historyEntries'),
+      titles: sum('titles'),
+      unattributed: run.unattributed,
+      agents: run.agents,
+      more: run.more,
+    });
+    return c.json(run);
   });
 
   // -- source build records (#2931): how far one build got, and what stopped it ---

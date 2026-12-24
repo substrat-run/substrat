@@ -842,7 +842,14 @@ export type {
 
 export { gh, appJwt, installationToken, githubConfig, installUrl, GithubAppError, rateLimited, type GithubConfig } from './github-app.js';
 export { SourceBuildInterrupted, sourceBuildService } from './source-builds.js';
-export { builderTurnsService, type BuilderTurnsService } from './builder-turns.js';
+export {
+  builderSenderErasure,
+  builderSenderErasureInput,
+  builderTurnsService,
+  type BuilderSenderErasure,
+  type BuilderSenderErasureInput,
+  type BuilderTurnsService,
+} from './builder-turns.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
