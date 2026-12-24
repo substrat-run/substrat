@@ -70,6 +70,37 @@ describe('source submission', () => {
     ]);
   });
 
+  describe('an app inside a pnpm workspace that does not list it (#4433)', () => {
+    /** `extra/app` matches no `packages` glob; the root declares `rootDeps`. */
+    const unlisted = (rootDeps: Record<string, string>) => {
+      const dir = workspace();
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'acme', devDependencies: rootDeps }));
+      mkdirSync(join(dir, 'extra/app'), { recursive: true });
+      writeFileSync(join(dir, 'extra/app/package.json'), JSON.stringify({ name: 'stray', dependencies: { vite: '^5.0.0' }, devDependencies: { typescript: '^5.0.0' } }));
+      return { dir, app: join(dir, 'extra/app') };
+    };
+
+    it('is refused when the root does not declare what the app depends on, naming both ways out', () => {
+      const { app } = unlisted({ vite: '^5.0.0' });
+      expect(() => collectSourceSnapshot(app)).toThrow(/not a member of it[\s\S]*typescript[\s\S]*packages[\s\S]*pnpm-workspace\.yaml[\s\S]*its own/);
+    });
+
+    it('still packs, with a note, when the root declares every dependency of the app', () => {
+      const { app } = unlisted({ vite: '^5.0.0', typescript: '^5.0.0' });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      expect(collectSourceSnapshot(app).directory).toBe('extra/app');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('not a member'));
+    });
+
+    it('packs only itself when it has a pnpm-workspace.yaml of its own', () => {
+      const { app } = unlisted({});
+      writeFileSync(join(app, 'pnpm-workspace.yaml'), 'packages: []\n');
+      const snapshot = collectSourceSnapshot(app);
+      expect(snapshot.directory).toBe('.');
+      expect(snapshot.files.map((f) => f.path).sort()).toEqual(['package.json', 'pnpm-workspace.yaml']);
+    });
+  });
+
   it('uploads a workspace member whose pnpm lockfile sits at the workspace root', async () => {
     const dir = workspace();
     writeFileSync(join(dir, 'pnpm-lock.yaml'), '');

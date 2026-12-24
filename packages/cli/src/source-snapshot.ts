@@ -11,6 +11,35 @@ export class SourceOverUploadLimit extends Error {
   }
 }
 
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
+
+function declaredNames(directory: string): Set<string> {
+  const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+  return new Set(DEPENDENCY_FIELDS.flatMap((field) => Object.keys(pkg[field] ?? {})));
+}
+
+/**
+ * An app inside a pnpm workspace that does not list it (#4433). The platform runs
+ * `pnpm install --frozen-lockfile` at the workspace root, which installs nothing for a directory
+ * that is not a member, so the build resolves the app's dependencies from the root's
+ * `package.json` alone. When the root declares every one of them that still builds, so it only
+ * gets a note; when it misses one, the build would fail after the upload, naming the wrong cause.
+ */
+function refuseUnlistedApp(root: string, dir: string): void {
+  const app = relative(root, dir).split(sep).join('/');
+  const rootDeclares = declaredNames(root);
+  const missing = [...declaredNames(dir)].filter((name) => !rootDeclares.has(name)).sort();
+  if (missing.length === 0) {
+    console.warn(`note: ${app} is inside the pnpm workspace at ${root} but is not a member of it. It builds only because the root package.json declares its dependencies; list it in packages in pnpm-workspace.yaml.`);
+    return;
+  }
+  throw new Error([
+    `${app} is inside the pnpm workspace at ${root} but is not a member of it, so the platform would install the workspace and not this app.`,
+    `The root package.json does not declare: ${missing.join(', ')}.`,
+    `Add it to \`packages\` in ${join(root, 'pnpm-workspace.yaml')}, or give the app its own pnpm-workspace.yaml and pnpm-lock.yaml.`,
+  ].join('\n'));
+}
+
 /**
  * Include workspace manifests and local packages when pushing a monorepo member. With `held`, the
  * contents the platform's builder holds (#4196), a file it holds is named by its SHA-256 instead of
@@ -39,6 +68,7 @@ export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet
     // Resolve Windows short-name aliases as well as separators before comparing paths.
     for (const member of members) member.path = realpathSync.native(resolve(member.path));
     const byName = new Map(members.filter((m) => m.name).map((m) => [m.name!, m]));
+    if (!members.some((m) => m.path === dir)) refuseUnlistedApp(root, dir);
     const selected = new Set(members.filter((m) => {
       const child = relative(dir, m.path);
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`));
