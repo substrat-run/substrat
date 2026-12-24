@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { judgeReadAnswers, pageSignalSchema, READ_SIGNAL_LIMITS, readTableSchema, shapeReadInput } from '../src/index.js';
+import { Allowance } from '../src/read-signal-session.js';
 
 describe('shapeReadInput', () => {
   it('runs a read as the batch runs it: pinned fields win, the page trio parsed, rowCursors gone', () => {
@@ -49,5 +50,20 @@ describe('what a run costs a person (#4580)', () => {
       late: { rows: 0, shown: 0 },
       obj: { rows: 903, shown: 2 },
     });
+  });
+});
+
+describe('the person\'s allowance (#4580)', () => {
+  it('closes on either ceiling and opens again after a minute', () => {
+    const a = new Allowance(() => 100, () => 1_000);
+    expect(a.open('p', 0)).toBe(true);
+    a.charge('p', 5, 900, 0); // shows little, looks at much: still under both
+    expect(a.open('p', 1)).toBe(true);
+    a.charge('p', 5, 100, 1); // 10 shown, 1 000 looked at
+    expect(a.open('p', 2)).toBe(false);
+    expect(a.open('q', 2)).toBe(true);
+    expect(a.open('p', 60_000)).toBe(true);
+    a.charge('p', 100, 0, 60_000);
+    expect(a.open('p', 60_001)).toBe(false);
   });
 });

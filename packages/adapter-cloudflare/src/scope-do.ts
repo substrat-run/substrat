@@ -5139,7 +5139,7 @@ function scopeClass(
             if (checkedAt) {
               const checked = await this.judgeAnswers(reads, answers, ran.records, ran.rows, ran.at, checkedAt);
               for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
-              this.signals.charge(principal, checked.reduce((sum, c) => sum + c.shown, 0));
+              this.signals.charge(principal, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
               if (own) this.signals.rememberGiven(principal, reads, checked);
             }
             // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
