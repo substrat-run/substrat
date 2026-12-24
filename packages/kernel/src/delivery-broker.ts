@@ -703,23 +703,10 @@ export class BrokerStore {
     // went, is dropped, so its message is pruned as settled, or held as owed nothing. One statement per
     // open state, each over its partial index, so a store with none left reads no more than those.
     if (!this.policies.has(RETIRED_SHADOW_RECEIVER)) {
-      sql.transaction(() => {
-        // Literal states: a partial index serves only a term that names its own.
-        const ids = [
-          ...sql.all<{ message_id: string }>("SELECT message_id FROM broker_deliveries WHERE state = 'pending' AND receiver = ?", RETIRED_SHADOW_RECEIVER),
-          ...sql.all<{ message_id: string }>("SELECT message_id FROM broker_deliveries WHERE state = 'dead' AND receiver = ?", RETIRED_SHADOW_RECEIVER),
-        ].map((r) => r.message_id);
-        if (!ids.length) return;
-        sql.run("DELETE FROM broker_deliveries WHERE state = 'pending' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
-        sql.run("DELETE FROM broker_deliveries WHERE state = 'dead' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
-        // What it was the last delivery of is now held, or settled.
-        sql.run(
-          `UPDATE broker_messages SET held = 1
-            WHERE id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id)`,
-          JSON.stringify(ids),
-        );
-        this.settleIfDone(ids);
-      });
+      // Literal states: a partial index serves only a term that names its own. What a dropped delivery
+      // was the last open one of is stamped held or settled by the schema's trigger.
+      sql.run("DELETE FROM broker_deliveries WHERE state = 'pending' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
+      sql.run("DELETE FROM broker_deliveries WHERE state = 'dead' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
     }
     // A store opened with receivers over rows held while it had none: those still inside their bound
     // become due, from when they arrived, at every receiver it has now. One past it is dropped first,
@@ -743,9 +730,8 @@ export class BrokerStore {
         // from before) never reaches one.
         for (const m of held) {
           const owed = this.owedTo(m.kind, m.type, receiversFor(m.handoff_mode, m.kind, m.type));
-          if (!owed.length) continue;
+          // Owed now: the schema's trigger clears `held` with the first delivery.
           this.owe(m.id, owed, m.ordering_key, m.tenant_id, m.received_at);
-          sql.run('UPDATE broker_messages SET held = NULL WHERE id = ?', m.id);
         }
       });
     }
@@ -754,7 +740,7 @@ export class BrokerStore {
   /**
    * The receivers a new message is owed: each this store has (of `only`, when given). A receiver that
    * carries only some event types (`eventTypes`) is owed only an event of one of them. None: the
-   * message is held, and stored so (`held`).
+   * message is held, and stored so (`held`); one owed a delivery is stored `held = 0`.
    */
   private owedTo(kind: BrokerMessageKind, type: string, only?: readonly string[]): string[] {
     // D-90: an intent owed the broker's own peer delivery, at a broker built without it (a bundle whose
@@ -810,7 +796,7 @@ export class BrokerStore {
           expires_at, repeat_safe, held)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)`,
       m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, `${RELAYED_MODE_PREFIX}${receiver}`,
-      owed.length ? null : 1,
+      owed.length ? 0 : 1,
     );
     this.owe(m.id, owed, m.key ?? null, m.tenantId, now);
   }
@@ -862,7 +848,7 @@ export class BrokerStore {
             m.traceId ?? null, m.invocationId ?? null,
             typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
             m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
-            owed.length ? null : 1,
+            owed.length ? 0 : 1,
           );
           this.owe(m.id, owed, m.key ?? null, m.tenantId, now);
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
@@ -967,7 +953,6 @@ export class BrokerStore {
       );
       if (!rows.length) return 0;
       addBrokerCounts(this.sql, rows.map((r) => ({ tenantId, scopeId: r.scope_id, channel: r.kind, receiver, outcome: 'delivered', n: Number(r.n) })), now);
-      const ids = this.sql.all<{ message_id: string }>(`SELECT d.message_id ${where}`, receiver, tenantId).map((r) => r.message_id);
       this.sql.run(
         `UPDATE broker_deliveries SET state = 'delivered', next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
           WHERE receiver = ? AND state = 'pending' AND attempt_started = 0
@@ -976,7 +961,6 @@ export class BrokerStore {
         receiver,
         tenantId,
       );
-      this.settleIfDone(ids);
       return rows.reduce((n, r) => n + Number(r.n), 0);
     });
   }
@@ -1096,25 +1080,8 @@ export class BrokerStore {
         id,
         receiver,
       );
-      this.settleIfDone([id]);
       this.sql.run('DELETE FROM broker_receivers WHERE receiver = ?', receiver);
     });
-  }
-
-  /**
-   * Record when each of `ids` settled, once none of its deliveries is pending or dead: the greatest
-   * of their settle times, which the prune and the wake read (`broker_messages.settled_at`). Writes
-   * only a message whose last open delivery just settled.
-   */
-  private settleIfDone(ids: readonly string[]): void {
-    if (!ids.length) return;
-    this.sql.run(
-      `UPDATE broker_messages SET settled_at = (SELECT MAX(d.settled_at) FROM broker_deliveries d WHERE d.message_id = broker_messages.id)
-        WHERE id IN (SELECT value FROM json_each(?)) AND settled_at IS NULL
-          AND EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id)
-          AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id AND d.state IN ${OPEN})`,
-      JSON.stringify([...new Set(ids)]),
-    );
   }
 
   /** A delivery failed, as `classifyFailure` read it. Says what follows for that delivery. */
@@ -1342,8 +1309,6 @@ export class BrokerStore {
         );
       }
       this.sql.run(`${update} ${where}`, now, ...args);
-      // A discard can settle the message's last open delivery.
-      if (moved.length) this.settleIfDone([id]);
       if (also) for (const m of moved) also(m.receiver);
       return moved.length;
     });
@@ -1490,17 +1455,11 @@ export class BrokerStore {
       }
       // Bounded whether or not this broker records: one whose delivery lake was unbound keeps no rows forever.
       pruneBrokerDeliveryEvents(this.sql, now);
-      const expired = this.sql.all<{ message_id: string }>(
-        "SELECT message_id FROM broker_deliveries WHERE state = 'dead' AND dead_at <= ?",
+      this.sql.run(
+        "UPDATE broker_deliveries SET state = 'expired', settled_at = dead_at WHERE state = 'dead' AND dead_at <= ?",
         now - this.timing.deadLetterRetentionMs,
       );
-      if (expired.length) {
-        this.sql.run(
-          "UPDATE broker_deliveries SET state = 'expired', settled_at = dead_at WHERE state = 'dead' AND dead_at <= ?",
-          now - this.timing.deadLetterRetentionMs,
-        );
-        this.settleIfDone(expired.map((r) => r.message_id));
-      }
+      // Each message is stamped settled by the schema's trigger as its last open delivery settles.
       // Oldest settled first, by its own index: the read is what it deletes, whatever the history.
       const settled = this.sql.all<{ message_id: string }>(
         `SELECT id AS message_id FROM broker_messages WHERE settled_at IS NOT NULL AND settled_at <= ? ORDER BY settled_at LIMIT ?`,

@@ -78,10 +78,10 @@ describe('the stamps a wake reads, on a broker opened before them', () => {
         ),
       );
     expect(stamps()).toEqual({
-      'A-old': { held: null, settledAt: NOW - 2 * DAY + 5 },
-      'B-open': { held: null, settledAt: null },
-      'C-dead': { held: null, settledAt: null },
-      'D-recent': { held: null, settledAt: NOW - HOUR },
+      'A-old': { held: 0, settledAt: NOW - 2 * DAY + 5 },
+      'B-open': { held: 0, settledAt: null },
+      'C-dead': { held: 0, settledAt: null },
+      'D-recent': { held: 0, settledAt: NOW - HOUR },
       'E-held': { held: 1, settledAt: null },
     });
     // The next wake is the oldest settled message's bound, and the prune at it takes that one only.
@@ -90,17 +90,63 @@ describe('the stamps a wake reads, on a broker opened before them', () => {
     expect(Object.keys(stamps())).toEqual(['B-open', 'C-dead', 'D-recent', 'E-held']);
     expect(db.prepare("SELECT COUNT(*) AS n FROM broker_deliveries WHERE message_id = 'A-old'").get()).toEqual({ n: 0 });
 
-    // A message's last open delivery settling stamps it, at that settle; one still open elsewhere does not.
+    // A message's last open delivery settling stamps it, at that settle (the schema's trigger).
     store.delivered('B-open', 'lake', NOW + 10);
     store.discard('C-dead', 'lake', NOW + 20);
-    expect(stamps()['B-open']).toEqual({ held: null, settledAt: NOW + 10 });
-    expect(stamps()['C-dead']).toEqual({ held: null, settledAt: NOW + 20 });
+    expect(stamps()['B-open']).toEqual({ held: 0, settledAt: NOW + 10 });
+    expect(stamps()['C-dead']).toEqual({ held: 0, settledAt: NOW + 20 });
     expect(store.pending()).toBe(1);
 
     // Opened again with receivers, the held message is owed to each and is no longer held.
     const owing = new BrokerStore(sql, { subscriptions: [{ name: 'live' }, { name: 'lake' }], now: () => NOW });
-    expect(stamps()['E-held']).toEqual({ held: null, settledAt: null });
+    expect(stamps()['E-held']).toEqual({ held: 0, settledAt: null });
     expect(owing.pending()).toBe(1);
     expect(owing.stats()).toMatchObject({ depth: 1, oldestAt: NOW - HOUR });
+  });
+
+  /**
+   * An app's broker keeps its storage across versions (one stable serving script), and a backout
+   * runs an older kernel over a store this step already ran in. That kernel runs no step and knows
+   * neither stamp: these are the statements it runs, verbatim, for a handoff, a delivery and a
+   * reopen. What it writes must still be found when the newer kernel runs again.
+   */
+  it('what a kernel from before the step writes after it ran is stamped all the same: new, old, new again', () => {
+    const { db, sql } = open();
+    new BrokerStore(sql, { subscriptions: [{ name: 'live' }], now: () => NOW });
+
+    const oldAccept = (id: string, mode: string | null, receivers: string[]) => {
+      sql.run(
+        `INSERT INTO broker_messages
+           (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id,
+            expires_at, repeat_safe)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, 'event', 't', 's', 'thing.done', '{}', '2026-11-28T09:00:00Z', NOW, null, mode, null, null, null, null,
+      );
+      for (const receiver of receivers) {
+        sql.run(`INSERT OR IGNORE INTO broker_deliveries (message_id, receiver, lane, state, next_at) VALUES (?, ?, ?, 'pending', ?)`, id, receiver, null, NOW);
+      }
+    };
+    const oldDelivered = (id: string, receiver: string, at: number) =>
+      sql.run(
+        `UPDATE broker_deliveries SET state = 'delivered', attempt_started = 0, next_at = NULL, settled_at = ?, last_error = NULL, last_status = NULL
+          WHERE message_id = ? AND receiver = ? AND state = 'pending'`,
+        at, id, receiver,
+      );
+    // Under the old kernel: one delivered, one handed off in shadow (owed nothing: held), one handed
+    // off while it had no receiver for it (held, owed when one appears).
+    oldAccept('O-settled', null, ['live']);
+    oldDelivered('O-settled', 'live', NOW + 1);
+    oldAccept('O-shadow', 'shadow', []);
+    oldAccept('O-later', null, []);
+
+    // The newer kernel again: the held one it can owe is owed, and the rest are judged by their bounds.
+    const store = new BrokerStore(sql, { subscriptions: [{ name: 'live' }], now: () => NOW });
+    expect(db.prepare("SELECT receiver, state FROM broker_deliveries WHERE message_id = 'O-later'").all()).toEqual([{ receiver: 'live', state: 'pending' }]);
+    expect(store.nextWakeAt()).toBe(NOW);
+    store.prune(NOW + 1 + BROKER_TIMING.deliveredRetentionMs);
+    const ids = () => (db.prepare('SELECT id FROM broker_messages ORDER BY id').all() as { id: string }[]).map((r) => r.id);
+    expect(ids()).toEqual(['O-later', 'O-shadow']);
+    store.prune(NOW + BROKER_TIMING.heldRetentionMs);
+    expect(ids()).toEqual(['O-later']);
   });
 });
