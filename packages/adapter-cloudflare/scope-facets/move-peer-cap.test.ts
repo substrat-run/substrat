@@ -13,6 +13,7 @@ import { CloudflareScopeHost } from '../src/host.js';
 import { unwrapReply } from '../src/do-reply.js';
 import {
   copyAndSeal,
+  definiteMoveFailure,
   FACET_MOVE_KEY,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
@@ -90,7 +91,7 @@ describe("a named environment's peer cap moves with the scope (D-83, Track B)", 
     let copy: FacetMoveCopyProgress | undefined;
     const evicting: FacetMoveSide = {
       ...Object.fromEntries(
-        (['exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges', 'commitStagedDumpChecked',
+        (['exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
           'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy', 'loadMarker', 'moveCheck', 'scopeWorkState',
           'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply', 'noteFacetCopy'] as const).map((n) => [
           n,
@@ -136,5 +137,46 @@ describe("a named environment's peer cap moves with the scope (D-83, Track B)", 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null });
     expect(await capIn(e.SCOPE, s)).toEqual(NARROW);
+  });
+
+  it('a rollback continued after a transient error takes the cap the facet holds at its final check, not the one its load began with', async () => {
+    const { t, s } = await environment();
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await capIn(e.SCOPE, s)).toEqual(WIDE);
+    // A rollback whose claim lapsed, as the next run after a lost request finds it.
+    const objectForm = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
+      claimScopeTransition(id: string, to: 'object', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
+      setScopeClassHere(to: 'object', fence?: number): Promise<unknown>;
+    };
+    const claimed = await objectForm.claimScopeTransition(ulid(), 'object', 1);
+    if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+    const to = side(e.OBJECT_SCOPE, s);
+    let steps = 0;
+    // The third step of the load in pieces is lost on the wire, after the first has read the cap.
+    const flaky = new Proxy(to, {
+      get: (target, name: keyof FacetMoveSide) =>
+        name === 'loadStagedStep'
+          ? async (...args: Parameters<FacetMoveSide['loadStagedStep']>) => {
+              if (++steps === 3) throw new Error('Network connection lost.');
+              return target.loadStagedStep(...args);
+            }
+          : (...args: unknown[]) => (target[name] as (...a: unknown[]) => unknown)(...args),
+    });
+    let copy: FacetMoveCopyProgress | undefined;
+    const run = (into: FacetMoveSide) =>
+      copyAndSeal({
+        scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: into, toClass: 'object', fence: claimed.fence, loadPieceRows: 3,
+        keepOnError: (err) => !definiteMoveFailure(err),
+        onProgress: async (p) => void (copy = p), ...(copy ? { resume: copy } : {}),
+      });
+    await expect(run(flaky)).rejects.toThrow('Network connection lost');
+    expect(copy?.loading).toBeGreaterThan(0);
+
+    // Before the next run, while the facet still serves the scope, the install lost `write`.
+    await seat(t, s, NARROW);
+    expect(await capIn(e.SCOPE, s)).toEqual(NARROW);
+    await run(to);
+    expect(await objectForm.setScopeClassHere('object', claimed.fence)).toEqual({ class: 'object' });
+    expect(await capIn(e.OBJECT_SCOPE, s)).toEqual(NARROW);
   });
 });
