@@ -14,6 +14,7 @@ import {
   STORE_VERIFIER_MODULE,
   withPythonStoreEntry,
   withStoreEntry,
+  withSupervisedStoreEntry,
 } from '../src/store-entry.js';
 
 /**
@@ -77,8 +78,15 @@ describe('withStoreEntry', async () => {
     );
   });
 
-  it('reserves the Python entry and its verifier beside the JavaScript entry', () => {
-    expect(STORE_RESERVED_MODULES).toEqual([STORE_ENTRY_MODULE, 'substrat_store_entry.py', STORE_VERIFIER_MODULE]);
+  it('reserves the Python entry, its verifier and the supervised entry\'s modules (D-70) beside the JavaScript entry', () => {
+    expect(STORE_RESERVED_MODULES).toEqual([
+      STORE_ENTRY_MODULE,
+      'substrat_store_entry.py',
+      STORE_VERIFIER_MODULE,
+      'substrat-store-supervisor.js',
+      'substrat-store-driver-code.js',
+      'substrat_store_driver_main.py',
+    ]);
     expect(() => withStoreEntry(driverBundle({ entry: STORE_VERIFIER_MODULE, modules: [module(STORE_VERIFIER_MODULE)] }), options)).toThrow(
       /not a module name/,
     );
@@ -203,5 +211,42 @@ describe('withPythonStoreEntry', async () => {
     expect(digest).not.toBe(await storeDriverReleaseDigest(base));
     expect(digest).not.toBe(await storeDriverReleaseDigest(changed));
     expect(await storeDriverReleaseDigest({ ...withVendor, modules: [...withVendor.modules].reverse() })).toBe(digest);
+  });
+});
+
+describe('withSupervisedStoreEntry (D-70)', async () => {
+  const caller = await generateScopeStoreKeyPair();
+  const platform = await generateScopeStoreKeyPair();
+  const options = { className: 'Driver', script: 'substrat-store-counter-docs', callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
+  const js = (patch: Record<string, unknown> = {}) => ({
+    language: 'js' as const,
+    entry: 'driver.js',
+    modules: [{ name: 'driver.js', content: new TextEncoder().encode('export class Driver {}') }],
+    ...patch,
+  });
+
+  it('never imports the driver: its bytes go up as data, named in a module of their own', () => {
+    const built = withSupervisedStoreEntry(js({ compatibilityFlags: ['nodejs_compat'] }), options);
+    expect(built.modules.map((m) => [m.name, m.contentType])).toEqual([
+      ['substrat-store-supervisor.js', 'application/javascript+module'],
+      ['substrat-store-driver-code.js', 'application/javascript+module'],
+      ['driver.js', 'application/octet-stream'],
+    ]);
+    const supervisor = new TextDecoder().decode(built.modules[0]!.content);
+    expect(supervisor).toContain('"./substrat-store-driver-code.js"');
+    expect(supervisor).not.toContain('driver.js"');
+    const code = new TextDecoder().decode(built.modules[1]!.content);
+    expect(code).toContain('import m0 from "./driver.js";');
+    expect(code).toContain('compatibilityFlags: ["nodejs_compat"]');
+    expect(built.compatibilityFlags).toEqual(['disallow_importable_env', 'disable_ctx_exports']);
+  });
+
+  it.each([
+    ['a flag that gives the isolate the script env back', js({ compatibilityFlags: ['allow_importable_env'] }), /allow_importable_env/],
+    ['a module named like the supervisor', js({ modules: [...js().modules, { name: 'substrat-store-driver-code.js', content: new Uint8Array() }] }), /may not ship a module/],
+    ['a module name that climbs', js({ modules: [...js().modules, { name: 'a/../../b.js', content: new Uint8Array() }] }), /may not climb/],
+    ['an entry that is not one of the modules', js({ entry: 'other.js' }), /not one of the release's JavaScript modules/],
+  ] as const)('refuses %s', (_, release, error) => {
+    expect(() => withSupervisedStoreEntry(release, options)).toThrow(error);
   });
 });

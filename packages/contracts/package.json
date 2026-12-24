@@ -50,6 +50,10 @@
       "types": "./dist/store-actor.d.ts",
       "default": "./dist/store-actor.js"
     },
+    "./store-release-digest": {
+      "types": "./dist/store-release-digest.d.ts",
+      "default": "./dist/store-release-digest.js"
+    },
     "./wire-headers": {
       "types": "./dist/wire-headers.d.ts",
       "default": "./dist/wire-headers.js"

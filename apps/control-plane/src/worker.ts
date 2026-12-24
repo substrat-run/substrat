@@ -1161,6 +1161,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SCOPE_FACETS?: string;
   /**
+   * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
+   * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
+   * object. A script that exists keeps the entry it has, and a supervised script stays supervised.
+   * Unset, or anything else, is today's entry for every new script. Set in no environment: a driver's
+   * alarm, the canary and rollouts under the supervisor are not built yet, nor run on a real namespace.
+   */
+  STORE_LOADED_ISOLATES?: string;
+  /**
    * 25d A (scope-facets.md §9): `on` serves an app's routes facet: a push whose bundle carries one, and
    * whose scopes are supervised, is uploaded with the platform's routes module in front of its entry, and
    * the plane lists `routes-facet`. Unset, or anything else, refuses such a push. Its own switch, set in
@@ -2644,6 +2652,8 @@ function storeEnsurerOptionsOf(env: Env) {
       apiToken,
       callerPublicKeys: keys.caller,
       platformPublicKeys: keys.platform,
+      // D-70 (#4596): a new store script runs its driver in a loaded isolate. Off unless set to `on`.
+      ...(env.STORE_LOADED_ISOLATES === 'on' ? { loadedIsolates: true } : {}),
     };
   };
 }
