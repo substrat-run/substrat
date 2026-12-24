@@ -11295,6 +11295,17 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** Load a connection or fail loudly — update/revoke must not silently no-op. */
+  /**
+   * #4828: a revoked connection's state takes no more writes. The revoke deleted it, and a sweep that
+   * read the connection before the revoke would otherwise land state for a connection nobody can use
+   * (a fence on a lease row the revoke deleted reads as free). Refused rather than dropped, so the
+   * sweep ends saying why. A connection the directory has no row for is left as before.
+   */
+  private refuseRevokedConnectorState(id: string): void {
+    const row = this.directory.prepare('SELECT revoked_at FROM _substrat_connections WHERE id = ?').get(id) as { revoked_at: string | null } | undefined;
+    if (row?.revoked_at) throw new Error(`connection ${id} is revoked: its connector state takes no more writes`);
+  }
+
   private connectionRow(id: string): ConnectionRow {
     const row = this.directory
       .prepare('SELECT * FROM _substrat_connections WHERE id = ?')
@@ -17041,6 +17052,7 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       putConnectorState: async (id: ConnectionId, key: string, value: unknown) => {
+        this.refuseRevokedConnectorState(id);
         this.directory
           .prepare(
             `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
@@ -17052,6 +17064,7 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       swapConnectorState: async (id: ConnectionId, key: string, expected: unknown, value: unknown) => {
+        this.refuseRevokedConnectorState(id);
         const at = new Date().toISOString();
         const next = JSON.stringify(value ?? null);
         const result =
@@ -17089,6 +17102,7 @@ export class SqliteScopeHost implements ScopeHost {
         // One directory transaction: the fence read and every write commit together, and a write
         // that throws rolls back the ones before it.
         return this.directory.transaction(() => {
+          this.refuseRevokedConnectorState(id);
           const held = read.get(id, fence.key) as { value: string } | undefined;
           const holds = fence.expected === undefined ? held === undefined : held?.value === JSON.stringify(fence.expected);
           if (!holds) return false;

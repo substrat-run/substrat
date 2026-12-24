@@ -41,6 +41,7 @@ export {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  relayConnectionRevoke,
   removeConnectionBinding,
   SYNC_OPERATION_PREFIX,
   type ConnectionBindingRelayOptions,

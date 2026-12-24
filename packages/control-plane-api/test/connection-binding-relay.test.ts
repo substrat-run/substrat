@@ -26,6 +26,7 @@ import {
   relayConnectionBind,
   relayConnectionBindings,
   relayConnectionCheckout,
+  relayConnectionRevoke,
   relayConnectionSync,
   relayConnectionUnbind,
   relayConnectionUpsert,
@@ -577,5 +578,145 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(await refusal(upsert(a, 'x', { ownable: false }))).toBe(409);
     await runs('every-install');
     expect(await refusal(upsert(a, 'x'))).toBe(409);
+  });
+
+  /**
+   * #4828: a scope ends its own connection. The relay unbinds it first (the landing key, then the
+   * binding), then revokes it, which deletes the sealed credential and the connector's state.
+   */
+  describe('a scope revokes its own connection (#4828)', () => {
+    const revokeBody = (s: ScopeId, conn: ConnectionId) => ({ tenantId: t, scopeId: s, connectionId: conn, revokedBy: person });
+    /** The sealed credential's row, read where the adapter keeps it. */
+    const sealed = (conn: ConnectionId) =>
+      (host as unknown as { directory: { prepare(sql: string): { all(...a: unknown[]): unknown[] } } }).directory
+        .prepare('SELECT connection_id FROM _substrat_connection_secrets WHERE connection_id = ?')
+        .all(conn);
+    const statusOf = async (conn: ConnectionId) =>
+      (await host.admin.listConnections(relayActor, { tenantId: t, includeRevoked: true })).find((c) => c.id === conn)?.status;
+    const revokesAudited = async (conn: ConnectionId) =>
+      (await host.admin.auditLog(relayActor, { tenantId: t })).filter((e) => e.action === 'revokeConnection' && (e.after as { id?: string } | null)?.id === conn);
+    /** The host as the relay sees it, with some of its admin's methods replaced. */
+    const withAdmin = (over: Partial<Record<keyof typeof host.admin, (...args: never[]) => unknown>>) =>
+      new Proxy(host, {
+        get(target, prop) {
+          if (prop === 'admin') {
+            return new Proxy(target.admin, {
+              get(admin, key) {
+                const replaced = (over as Record<PropertyKey, unknown>)[key];
+                if (replaced) return replaced;
+                const v = Reflect.get(admin, key);
+                return typeof v === 'function' ? v.bind(admin) : v;
+              },
+            });
+          }
+          const v = Reflect.get(target, prop);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+
+    it('unbinds, then deletes the credential and the connector state; the row and its audit entry stay without the secret', async () => {
+      await runs('on-request');
+      const { connectionId: made } = await relayConnectionUpsert(
+        host,
+        relayActor,
+        { tenantId: t, scopeId: a, provider: 'planima', secret: { token: 'secret-canary-a' }, grants: [INGEST], createdBy: person, owner: 'scope' },
+        { scopeOwned: { proven: true, scopeOwnable: () => true, readLandings: (slug, versionId) => host.versionConnectionLandings(slug, versionId) } },
+      );
+      const conn = connectionId.parse(made);
+      await relayConnectionBind(host, relayActor, bindBody(a, conn), landings());
+      expect([sealed(conn).length, await holds(a, conn)]).toEqual([1, true]);
+
+      expect(await relayConnectionRevoke(host, relayActor, revokeBody(a, conn), landings())).toEqual({ connectionId: conn, scopeId: a, revoked: true });
+
+      expect(await statusOf(conn)).toBe('revoked');
+      expect(sealed(conn)).toEqual([]);
+      // The binding was the connector's state, and the landing key went before it.
+      expect(await host.admin.listConnectorState(conn)).toEqual([]);
+      // Nothing the connection held stays in the scope: neither the landing key nor a standing grant.
+      expect((await host.connectionGrantsInScope(t, a)).filter((g) => g.connectionId === conn)).toEqual([]);
+      expect(await host.admin.openConnection(t, SLUG, 'planima', undefined, a)).toBeUndefined();
+      // The revoke is audited, and no audit row holds the credential.
+      expect(await revokesAudited(conn)).toEqual([expect.objectContaining({ after: expect.objectContaining({ id: conn, status: 'revoked' }) })]);
+      expect(JSON.stringify(await host.admin.auditLog(relayActor, { tenantId: t }))).not.toContain('secret-canary-a');
+    });
+
+    it("refuses an unproven caller, a preview, and another scope's, the tenant's or an unknown connection alike, and changes nothing", async () => {
+      await runs('on-request');
+      const ofA = await own(a);
+      const revokedTenants = connectionId.parse(ulid());
+      await host.admin.createConnection(relayActor, { id: revokedTenants, tenantId: t, vertical: SLUG, provider: 'planima', label: 'gone', secret: { token: 'tok' } });
+      await host.admin.revokeConnection(relayActor, revokedTenants);
+      const tenants = connectionId.parse(ulid());
+      await host.admin.createConnection(relayActor, { id: tenants, tenantId: t, vertical: SLUG, provider: 'planima', label: 'tenant', secret: { token: 'tok' } });
+      const asPreview = withAdmin({
+        getScopeRecord: (async (...args: Parameters<typeof host.admin.getScopeRecord>) => {
+          const record = await host.admin.getScopeRecord(...args);
+          return record && { ...record, kind: 'preview' };
+        }) as never,
+      });
+      const refused = (p: Promise<unknown>) => p.then(() => 'revoked', (e: unknown) => (e instanceof ConnectionRelayError ? [e.status, e.message] : e));
+      const unknown = [404, 'unknown connection'];
+
+      expect(await refused(relayConnectionRevoke(host, relayActor, revokeBody(a, ofA), landings(false)))).toEqual([403, expect.any(String)]);
+      expect(await refused(relayConnectionRevoke(asPreview, relayActor, revokeBody(a, ofA), landings()))).toEqual([403, expect.any(String)]);
+      // Another scope's, the tenant's (live or revoked) and one that does not exist answer the same, so
+      // a scope learns nothing about which ids exist.
+      expect(await refused(relayConnectionRevoke(host, relayActor, revokeBody(b, ofA), landings()))).toEqual(unknown);
+      expect(await refused(relayConnectionRevoke(host, relayActor, revokeBody(a, tenants), landings()))).toEqual(unknown);
+      expect(await refused(relayConnectionRevoke(host, relayActor, revokeBody(a, revokedTenants), landings()))).toEqual(unknown);
+      expect(await refused(relayConnectionRevoke(host, relayActor, revokeBody(a, connectionId.parse(ulid())), landings()))).toEqual(unknown);
+      // A body that does not parse is refused before anything is read.
+      expect(await refused(relayConnectionRevoke(host, relayActor, { ...revokeBody(a, ofA), revokedBy: '' }, landings()))).toEqual([400, expect.any(String)]);
+
+      expect([await statusOf(ofA), await statusOf(tenants), sealed(ofA).length, sealed(tenants).length]).toEqual(['active', 'active', 1, 1]);
+    });
+
+    it('answers revoked again for a repeat, and audits the revoke once', async () => {
+      await runs('on-request');
+      const conn = await own(a);
+      await relayConnectionBind(host, relayActor, bindBody(a, conn), landings());
+      await relayConnectionRevoke(host, relayActor, revokeBody(a, conn), landings());
+      expect(await relayConnectionRevoke(host, relayActor, revokeBody(a, conn), landings())).toEqual({ connectionId: conn, scopeId: a, revoked: true });
+      expect(await revokesAudited(conn)).toHaveLength(1);
+    });
+
+    it('reports a failure as one, never as revoked, and a repeat finishes what a failure left', async () => {
+      await runs('on-request');
+      const conn = await own(a);
+      await relayConnectionBind(host, relayActor, bindBody(a, conn), landings());
+
+      // The revoke throws after the unbind: the call fails, the credential stays, and a repeat
+      // (with nothing left to unbind) finishes it.
+      const throwing = withAdmin({ revokeConnection: (async () => { throw new Error('the directory did not answer'); }) as never });
+      await expect(relayConnectionRevoke(throwing, relayActor, revokeBody(a, conn), landings())).rejects.toThrow('the directory did not answer');
+      expect([await statusOf(conn), sealed(conn).length, await holds(a, conn)]).toEqual(['active', 1, false]);
+
+      // A revoke that answers but leaves the connection live is not taken at its word.
+      const silent = withAdmin({ revokeConnection: (async () => undefined) as never });
+      expect(await relayConnectionRevoke(silent, relayActor, revokeBody(a, conn), landings()).catch((e: unknown) => e)).toMatchObject({ status: 503 });
+      expect(sealed(conn)).toHaveLength(1);
+
+      expect(await relayConnectionRevoke(host, relayActor, revokeBody(a, conn), landings())).toMatchObject({ revoked: true });
+      expect(sealed(conn)).toEqual([]);
+    });
+
+    it('connecting the same account again makes a new connection that binds and works', async () => {
+      await runs('on-request');
+      const upsert = () =>
+        relayConnectionUpsert(host, relayActor, { tenantId: t, scopeId: a, provider: 'planima', secret: { token: 'same-account' }, createdBy: person, owner: 'scope' }, {
+          scopeOwned: { proven: true, scopeOwnable: () => true, readLandings: (slug, versionId) => host.versionConnectionLandings(slug, versionId) },
+        });
+      const first = connectionId.parse((await upsert()).connectionId);
+      await relayConnectionBind(host, relayActor, bindBody(a, first), landings());
+      await relayConnectionRevoke(host, relayActor, revokeBody(a, first), landings());
+
+      const again = await upsert();
+      expect(again).toMatchObject({ created: true });
+      expect(again.connectionId).not.toBe(first);
+      const second = connectionId.parse(again.connectionId);
+      await relayConnectionBind(host, relayActor, bindBody(a, second), landings());
+      expect(await holds(a, second)).toBe(true);
+      expect((await host.admin.openConnection(t, SLUG, 'planima', undefined, a))?.secret).toEqual({ token: 'same-account' });
+    });
   });
 });

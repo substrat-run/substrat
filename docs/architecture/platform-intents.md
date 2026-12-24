@@ -118,7 +118,7 @@ does not determine the path, and a pending retry records the path only once a de
 A sent `send-email` intent, a landed `sweep-runs` intent, a recorded `model-usage` intent, a
 delivered `peer-invoke` intent, a settled intent of the provisioning family (`provision-sibling`,
 `provision-child`, `archive-scope`, `provision-tenant`, `set-entitlements`) and an applied relay write
-(`connection-bind`, `connection-unbind`, `connect-link-revoke`, `mail-in-address`) record it the same way,
+(`connection-bind`, `connection-unbind`, `connection-revoke`, `connect-link-revoke`, `mail-in-address`) record it the same way,
 from the drain's own context: an intent that waits for a retry records none until it is settled
 `done`. A `connect-provider` intent records none: the platform's consent page settles it when a
 person redeems it, and a drain only leaves a fresh one alone or settles an expired one `failed`.
@@ -466,6 +466,7 @@ now. Module code writes each after its own `ctx.check`, with a helper from `@sub
 |---|---|---|---|
 | `requestConnectionBind` | `connection-bind` | `/internal/connections/bind` | `connection.binding-applied`, `connection.binding-refused` |
 | `requestConnectionUnbind` | `connection-unbind` | `/internal/connections/unbind` | the same two, with `action: 'unbind'` |
+| `requestConnectionRevoke` | `connection-revoke` | nothing (#4828: no relay ended a scope's own connection) | `connection.revoked`, `connection.revoke-refused` |
 | `requestConnectLinkRevoke` | `connect-link-revoke` | `/internal/connections/connect-links/revoke` | `connect-link.revoked`, `connect-link.revoke-refused` |
 | `requestMailInAddressChange` | `mail-in-address` | `/internal/mail-in/address` (`request`, `rotate`, `revoke`) | `mail-in.address-applied`, `mail-in.address-refused` |
 
@@ -475,9 +476,9 @@ core. Two inputs the relay took on the caller's word are read from where they ca
 - **The scope** is the one the drain read the row from. The relay needed a caller the egress hop
   proved. A row in the scope's own journal is the stronger proof, so each core is handed a proven
   caller.
-- **The principal** is the kernel's `requestedBy` stamp. A bind, an unbind and a mail-in act record
-  a person (`boundBy`, `createdBy`), so a requester who is not a principal (a schedule, a consumer)
-  is refused. A link's revoke only takes something away and records nobody, so any requester may
+- **The principal** is the kernel's `requestedBy` stamp. A bind, an unbind, a connection's revoke and
+  a mail-in act record a person (`boundBy`, `revokedBy`, `createdBy`), so a requester who is not a
+  principal (a schedule, a consumer) is refused. A link's revoke only takes something away and records nobody, so any requester may
   ask for it.
 
 **What the journal keeps.** No payload or result carries a credential. The mail-in address is a
@@ -492,6 +493,18 @@ writers that clear a mail that asked (#3568, above: `settlePlatformRequestIn`, t
 Object's event-less settle verb, `settleCopiedWork`) replace it with the `_substratCleared` marker,
 keeping `action`, and a broker handoff passes it on already cleared. A request with no allowlist is
 left as written. A cleared payload fails `mailInAddressIntent`, so no drain can run it again.
+
+**A connection's revoke** (#4828) reaches only the scope's own connection (`owner: 'scope'`); the
+tenant's, another scope's and an unknown one are refused alike, as `not_found`. It takes the
+binding's landing key back and drops the binding, takes back every other key the connection holds in
+the scope, then revokes it, which deletes the sealed credential and the connector's state; the row
+and its audit entry stay, without the credential. A part-way failure leaves a live connection that a
+repeat finishes, and the scope's own connection already revoked answers revoked again.
+`connection.revoked` is written only once the directory reads the connection revoked. A connector
+sweep still running on it is refused its next state write, so it lands no state afterwards. The
+sealed credential still exists in the directory's backups until they age out: the daily copies and
+point-in-time recovery. An app that tells a person the login is deleted is right about the live
+directory, not those copies.
 
 **Outcomes.** The event payloads carry the request id, the attempts, and on a refusal the taxonomy
 code and the relay's status, never its prose (that stays in `last_error`). A relay's refusal (a 4xx,
