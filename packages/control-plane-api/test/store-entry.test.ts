@@ -86,6 +86,7 @@ describe('withStoreEntry', async () => {
       'substrat-store-supervisor.js',
       'substrat-store-driver-code.js',
       'substrat_store_driver_main.py',
+      'substrat-store-driver-main.js',
     ]);
     expect(() => withStoreEntry(driverBundle({ entry: STORE_VERIFIER_MODULE, modules: [module(STORE_VERIFIER_MODULE)] }), options)).toThrow(
       /not a module name/,
