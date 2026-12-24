@@ -7381,6 +7381,14 @@ function scopeClass(
           this.#purgeAlarmRunning = false;
           this.#alarmByCadence = false;
         }
+        // K-69: the gate again, now the run is over. A run takes awaits, and a carry, a copy mark or a
+        // reap can land inside it: the scope is then not this deployment's to wake, and a record written
+        // here would arm one more alarm for the gate to drop. Nothing is armed and no record is kept.
+        if (this.ownPathHeld()) {
+          this.#firstAttemptsAsked = null;
+          await this.ctx.storage.delete(PURGE_ALARM_KEY);
+          return;
+        }
         // K-69, K-74: a drain that ran through is what the host registers now, so an executor the app
         // removed stops arming the alarm; one that did not keeps what the pass said.
         const asked = this.#firstAttemptsAsked;
