@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type Deployment, type DeploymentVersion } from '../src/lib/api';
+import { api, teamApi, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type Deployment, type DeploymentVersion } from '../src/lib/api';
 import { requestFailed, requestOk } from '@substrat-run/ui/wa';
 import { waitingText, waitingVersionOf, waitingVersions } from '../src/lib/waiting-versions';
 import { fleetRows } from '../src/lib/fleet-rows';
@@ -9,6 +9,8 @@ import { actionWords, attentionRows, errorWords, filterApps, integrationRows, st
 import { Overview } from '../src/views/Overview';
 import { AppCard } from '../src/components/AppCard';
 import { buttons, choose } from './wa';
+import { goLive } from '../src/lib/live';
+import { settle } from './settle';
 
 const app = (id: string, status: AppRow['status'] = 'active') =>
   ({ id, app_scope_id: id, name: `App ${id}`, vertical_slug: 'todo', status, hostname: null, created_by: 'a@acme.com', created_at: new Date().toISOString() }) as AppRow;
@@ -266,6 +268,7 @@ describe('waitingVersionOf — production moves to releases alone', () => {
 describe('Overview page', () => {
   let container: HTMLDivElement, root: Root;
   beforeEach(() => {
+    goLive(teamApi('team-a') as never, { retryAfterMs: 1 });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement('div');
     document.body.append(container);
@@ -278,13 +281,15 @@ describe('Overview page', () => {
   });
 
   const entry = (id: string, action: string): AuditEntry => ({ id, actor: 'dana@acme.com', action, tenantId: null, scopeId: 'a', vertical: null, before: null, after: null, causedBy: null, at: new Date().toISOString() });
-  const render = () =>
-    act(async () => root.render(<Overview teamId="team-a" apps={[app('a'), app('b')]} teamName="Acme" onCreate={() => {}} onOpen={() => {}} onRetry={() => {}} />));
+  const render = async () => {
+    await act(async () => root.render(<Overview teamId="team-a" apps={[app('a'), app('b')]} teamName="Acme" onCreate={() => {}} onOpen={() => {}} onRetry={() => {}} />));
+    await settle();
+  };
   const section = (label: string) => container.querySelector(`[aria-label="${label}"]`)!.textContent!;
   const cards = () => [...container.querySelectorAll('a[href*="/observability?app="]')].filter((a) => a.textContent === 'Observe →').map((a) => a.getAttribute('href'));
 
   it('keeps every section standing when one read fails', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
     vi.spyOn(api, 'integrations').mockRejectedValue(new Error('down'));
     vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [entry('1', 'assignRole')], nextCursor: null });
     await render();
@@ -297,7 +302,7 @@ describe('Overview page', () => {
   });
 
   it('says nothing needs attention, rather than hiding the section', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
     vi.spyOn(api, 'integrations').mockResolvedValue({ providers: [] });
     vi.spyOn(api, 'auditLogAll').mockRejectedValue(new Error('down'));
     await render();
@@ -307,13 +312,14 @@ describe('Overview page', () => {
   });
 
   it('ends the walk when an older page fails, composes from what it has, and retries', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
     vi.spyOn(api, 'integrations').mockResolvedValue({ providers: [] });
     vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [], nextCursor: null });
     const onLoadMore = vi.fn().mockRejectedValue(new Error('page 2 failed'));
     await act(async () =>
       root.render(<Overview teamId="team-a" apps={[app('a'), app('b')]} teamName="Acme" hasMore onLoadMore={onLoadMore} onCreate={() => {}} onOpen={() => {}} onRetry={() => {}} />),
     );
+    await settle();
     const status = () => container.querySelector('[role="status"]')!.textContent!;
     expect(onLoadMore).toHaveBeenCalledTimes(1);
     expect(status()).not.toContain('Reading');
@@ -326,11 +332,13 @@ describe('Overview page', () => {
   });
 
   it('lists the apps waiting for production, and says so when their versions cannot be read', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'ok'), health('b', 'ok')] });
     vi.spyOn(api, 'integrations').mockResolvedValue({ providers: [] });
     vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [], nextCursor: null });
-    const overview = (versions: Parameters<typeof Overview>[0]['versions']) =>
-      act(async () => root.render(<Overview teamId="team-a" apps={[app('a'), app('b')]} teamName="Acme" onCreate={() => {}} onOpen={() => {}} onRetry={() => {}} versions={versions} />));
+    const overview = async (versions: Parameters<typeof Overview>[0]['versions']) => {
+      await act(async () => root.render(<Overview teamId="team-a" apps={[app('a'), app('b')]} teamName="Acme" onCreate={() => {}} onOpen={() => {}} onRetry={() => {}} versions={versions} />));
+      await settle();
+    };
     await overview(requestOk([deployment('todo', [v('2', 'admitted', true), v('1', 'admitted')], '1'), deployment('crm', [v('1', 'admitted')], '1')]));
     expect(section('Waiting for production')).toContain('1 app has a newer version than production serves.');
     expect(section('Waiting for production')).toContain('Vertical todo');
@@ -345,7 +353,7 @@ describe('Overview page', () => {
   });
 
   it('filters the cards by status', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
     vi.spyOn(api, 'integrations').mockResolvedValue({ providers: [] });
     vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [], nextCursor: null });
     await render();
@@ -360,6 +368,7 @@ describe('Overview page', () => {
 describe('AppCard links (#1815)', () => {
   let container: HTMLDivElement, root: Root;
   beforeEach(() => {
+    goLive(teamApi('team-a') as never, { retryAfterMs: 1 });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement('div');
     document.body.append(container);
