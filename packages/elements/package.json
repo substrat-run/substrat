@@ -33,6 +33,10 @@
       "types": "./dist/user-menu.d.ts",
       "default": "./dist/user-menu.js"
     },
+    "./auth-gate": {
+      "types": "./dist/auth-gate.d.ts",
+      "default": "./dist/auth-gate.js"
+    },
     "./entity-table": {
       "types": "./dist/entity-table.d.ts",
       "default": "./dist/entity-table.js"

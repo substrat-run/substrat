@@ -174,7 +174,7 @@ written from the declarations the rest of the project is emitted from.
 | `document` | a module exporting `API_DOCUMENT`, served at `/api/openapi.json` and rendered at `/api/docs` beside the app's event contract |
 | `attachments` | `true`: the door serves and removes files at `/api/attachments/:id` |
 | `routes` | a module exporting `mountRoutes`, the project's own HTTP routes, mounted after sign-in and before the operations. They are outside the generated client, the OpenAPI document and every gate that reads the model |
-| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section |
+| `door` | a module exporting `DOOR`, the door's own options: member `invites`, `inviteLinks`, `members` for the dashboard's Members section, `unbound: true` for an `/api/me` that tells signed out from signed in without a seat |
 | `host` | a module exporting `configureHost(host)`, called on every host the entry builds, for a declaration the host itself must carry, such as a connector the app declares |
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
@@ -248,6 +248,8 @@ is and where the file goes:
 | `out` | the file to write, a `*.generated.ts` inside the project |
 | `name` | the interface becomes `<name>Client` |
 | `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds. `{ "unbound": true }`: the route is mounted with `mountSession`'s `unbound`, so `me()` answers `SignedOut` (also on a 401) or `NoAccess` (signed in, no seat here) instead of `null`. `me<Extra, Unbound>()` types the fields your route adds to each |
+
+| `authRoutes` | the export, or exports, holding routes declared with `defineAuthRoutes` (`@substrat-run/contracts`): routes that are not operations, such as a sign-up for a caller with no principal yet. Each gets a typed method named after the route (`claim-owner` → `claimOwner`). None is batched with the reads |
 
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 

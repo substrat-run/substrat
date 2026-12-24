@@ -181,6 +181,7 @@ export * from './subject-erasure.js';
 export * from './subject-access.js';
 export * from './model.js';
 export * from './operations.js';
+export * from './auth-routes.js';
 export * from './lifecycle.js';
 export * from './client-context.js';
 export * from './routed-geo.js';

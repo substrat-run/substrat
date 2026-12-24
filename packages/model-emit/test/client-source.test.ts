@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { defineAuthRoutes } from '@substrat-run/contracts';
 import { ClientEmitError, clientConfigs, isModelFile, renderClientFrom, type ClientConfig } from '../src/index.js';
 
 /**
@@ -108,4 +109,26 @@ describe('clientConfigs', () => {
 it('tells a file of the app from a package', () => {
   expect(['spec/model.ts', './model', 'src/a.mts'].every(isModelFile)).toBe(true);
   expect(['@substrat-run/engine-booking', 'zod'].some(isModelFile)).toBe(false);
+});
+
+describe('substrat.client.authRoutes (#4651)', () => {
+  const routes = defineAuthRoutes({ 'claim-owner': { method: 'POST', path: '/claim-owner', summary: 'Claim', input: z.object({ token: z.string() }), output: z.object({ ok: z.literal(true) }) } });
+  const withRoutes = { label: 'src/auth.ts', exports: { deskAuthRoutes: routes, deskOperations: operations.exports.deskOperations } };
+
+  it('is read from the modules, and counts no route as an operation', () => {
+    const { content, operations: count } = renderClientFrom('acme-desk', { ...config, authRoutes: 'deskAuthRoutes' }, [entities, operations, engine, withRoutes]);
+    expect(content).toContain('claimOwner(input: { token: string }): Promise<{ ok: true }>;');
+    expect(count).toBe(2);
+  });
+
+  it.each([
+    ['a value that is not a declared auth route', { label: 'src/auth.ts', exports: { deskAuthRoutes: { 'claim-owner': read('/claim-owner', receipt) } } }, /deskAuthRoutes\.claim-owner is not a route defineAuthRoutes declared/],
+  ])('refuses %s', (_what, module, message) => {
+    expect(() => renderClientFrom('acme-desk', { ...config, authRoutes: 'deskAuthRoutes' }, [entities, operations, engine, module])).toThrow(message);
+  });
+
+  it('takes a string or a list in package.json, and refuses anything else', () => {
+    expect(clientConfigs('acme', { ...config, authRoutes: ['a', 'b'] })).toHaveLength(1);
+    expect(() => clientConfigs('acme', { ...config, authRoutes: 7 })).toThrow(/substrat.client.authRoutes is 7; it has to be a string or a list of them/);
+  });
 });
