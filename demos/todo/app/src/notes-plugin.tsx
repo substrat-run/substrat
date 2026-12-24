@@ -8,6 +8,11 @@
  * browser talks to this app only, with this app's session, and Notes lets the person in by asking
  * Todo who they are. A note on an item is read only on a list the person can read here.
  *
+ * Nothing here asks on a clock. Todo's own pages stay current through its socket (K-78), and what
+ * Notes keeps is another app's data, which that socket does not signal. So each read here is made
+ * when its page opens, when the tab is looked at again (which is also how a page recovers after
+ * the socket was down), and when a Todo read the page shows has changed.
+ *
  * It appears for exactly the people the plugin lets in. An admin switches a member on under
  * Plugins, and the next time the plugin asks Todo about them (within five minutes, thirty seconds
  * on the dev server) its features turn up here. Someone not switched on, or a workspace where the
@@ -17,11 +22,27 @@
  * `delegations`), because a write would name a list nobody asked Todo about. A note on an item is
  * written at Notes' own door.
  */
-import { useCallback, useEffect, useState } from 'react';
-import { useAutoRefresh } from '@substrat-run/ui';
-import { api, walk } from './api.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, reads, useLive, walk } from './api.js';
 
 const BASE = '/api/plugins/notes';
+
+/** Run `refresh` when the tab comes back into view, and never on a timer. */
+function useWhenLooked(refresh: () => unknown): void {
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState === 'visible') void Promise.resolve(latest.current()).catch(() => {});
+    };
+    window.addEventListener('focus', look);
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      window.removeEventListener('focus', look);
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, []);
+}
 
 export interface Note {
   id: string;
@@ -35,8 +56,9 @@ export interface ItemNote extends Note {
 }
 
 /**
- * Whether the plugin lets this person in, asked by reading one note. Re-asked on focus and on
- * the slow poll, so switching someone on shows up without a reload. Any failure, a plugin that
+ * Whether the plugin lets this person in, asked by reading one note. Re-asked when the tab is
+ * looked at again, so switching someone on shows up without a reload, and never on a timer: an
+ * idle page makes no request. Any failure, a plugin that
  * is not running included, is "off": nothing of it is drawn.
  */
 export function useNotesPlugin(): boolean {
@@ -50,7 +72,7 @@ export function useNotesPlugin(): boolean {
     }
   }, []);
   useEffect(() => void probe(), [probe]);
-  useAutoRefresh(probe);
+  useWhenLooked(probe);
   return on;
 }
 
@@ -61,7 +83,7 @@ async function refusal(res: Response): Promise<string> {
 }
 
 /** One list's item notes, grouped by item. `null` until read, and when the plugin will not say. */
-export function useItemNotes(listId: string, on: boolean) {
+export function useItemNotes(listId: string, on: boolean, changed?: unknown) {
   const [byItem, setByItem] = useState<Map<string, ItemNote[]> | null>(null);
   const load = useCallback(async () => {
     if (!on) return setByItem(null);
@@ -76,8 +98,10 @@ export function useItemNotes(listId: string, on: boolean) {
       setByItem(null);
     }
   }, [listId, on]);
-  useEffect(() => void load(), [load]);
-  useAutoRefresh(load);
+  // `changed` is what the page shows of Todo's own data (the items of this list): when its socket
+  // reports a new answer, the notes on those items are read again.
+  useEffect(() => void load(), [load, changed]);
+  useWhenLooked(load);
   return { byItem };
 }
 
@@ -126,6 +150,9 @@ type ItemState = { text: string; done: boolean } | 'deleted';
  * Todo no longer has, and bin the list and Todo stops vouching for it, so its notes leave here.
  */
 export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: string }[]>; me: string }) {
+  // Todo's own answer this page rests on, kept current by its socket: when the person's lists move
+  // (a share revoked, a list binned), the notes are read again and Todo's vouching is asked afresh.
+  const changed = useLive(reads.myLists({})).data;
   type Group = { listId: string; name: string; items: { itemId: string; state: ItemState; notes: ItemNote[] }[] };
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -160,9 +187,9 @@ export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: 
       setError('the Notes plugin is not running');
     }
   }, [lists]);
-  useEffect(() => void load(), [load]);
   // A share revoked or a list binned elsewhere: the next read leaves its notes out (Todo stops vouching).
-  useAutoRefresh(load);
+  useEffect(() => void load(), [load, changed]);
+  useWhenLooked(load);
 
   return (
     <section>
