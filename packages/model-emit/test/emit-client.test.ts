@@ -14,7 +14,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { defineEntities, defineOperations } from '@substrat-run/contracts';
+import { defineAuthRoutes, defineEntities, defineOperations } from '@substrat-run/contracts';
 import { ClientEmitError, methodName, renderClient, tsTypeOf } from '../src/index.js';
 
 describe('printing a schema', () => {
@@ -522,6 +522,65 @@ describe('the session read, substrat.client.session (RFC live-client §11)', () 
     const session = defineEntities({ session: { table: 'demo_sessions', fields: z.object({ id: z.string() }) } });
     expect(() => renderClient('demos/demo', { ...config, session: true }, 'model.ts', { ...entities, ...session }, operations, {})).toThrow(
       /substrat.client.session names the type `Session`, and entity session has that name too/,
+    );
+  });
+});
+
+describe('declared auth routes, substrat.client.authRoutes (#4651)', () => {
+  const authRoutes = defineAuthRoutes({
+    'claim-owner': {
+      method: 'POST',
+      path: '/claim-owner',
+      summary: 'Claim the owner seat',
+      input: z.object({ token: z.string() }),
+      output: z.object({ ok: z.literal(true), principal: z.string() }),
+    },
+    'signup-state': {
+      method: 'GET',
+      path: '/signup/{site}',
+      summary: 'Where a sign-up stands',
+      input: z.object({ site: z.string(), step: z.string().optional() }),
+      output: z.object({ state: z.enum(['open', 'closed']) }),
+    },
+  });
+  const rendered = renderClient('demos/demo', { ...config, authRoutes: 'authRoutes' }, 'model.ts', entities, operations, {}, authRoutes);
+  const load = async (respond: () => Response) => {
+    const { stripTypeScriptTypes } = await import('node:module');
+    const url = `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(rendered, { mode: 'transform' })).toString('base64')}`;
+    const { createClient } = (await import(url)) as {
+      createClient(o: { fetch: typeof fetch }): Record<string, (input: unknown) => Promise<unknown>>;
+    };
+    const asked: [string, string, string | undefined][] = [];
+    const client = createClient({
+      fetch: async (input, init) => (asked.push([String(input), init?.method ?? 'GET', init?.body as string | undefined]), respond()),
+    });
+    return { client, asked };
+  };
+
+  it('types a call to each, as the route declares it', () => {
+    expect(rendered).toContain('claimOwner(input: { token: string }): Promise<{ ok: true; principal: string }>;');
+    expect(rendered).toContain('signupState(input: { site: string; step?: string }): Promise<{ state: "open" | "closed" }>;');
+    expect(rendered).toContain('`POST /claim-owner` — auth route `claim-owner`');
+  });
+
+  it('sends a write as a body and a read as its path and query, and is never batched as an operation', async () => {
+    const write = await load(() => Response.json({ ok: true, principal: 'p1' }));
+    expect(await write.client.claimOwner!({ token: 't0' })).toEqual({ ok: true, principal: 'p1' });
+    expect(write.asked).toEqual([['/api/claim-owner', 'POST', JSON.stringify({ token: 't0' })]]);
+    const read = await load(() => Response.json({ state: 'open' }));
+    await read.client.signupState!({ site: 'a b', step: '2' });
+    expect(read.asked[0]![0]).toBe('/api/signup/a%20b?step=2');
+    expect(rendered).not.toMatch(/signupState: read\(/);
+    await expect((await load(() => Response.json({ detail: 'dead link' }, { status: 400 }))).client.claimOwner!({ token: 'x' })).rejects.toMatchObject({
+      status: 400,
+      message: 'dead link',
+    });
+  });
+
+  it('refuses a route whose method name an operation already takes', () => {
+    const clash = defineAuthRoutes({ 'create-note': { method: 'POST', path: '/notes2', summary: 's', output: z.object({}) } });
+    expect(() => renderClient('demos/demo', { ...config, authRoutes: 'authRoutes' }, 'model.ts', entities, operations, {}, clash)).toThrow(
+      /'demo\/create-note' and 'auth route create-note' both name the client method `createNote`/,
     );
   });
 });
