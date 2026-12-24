@@ -87,7 +87,13 @@ export interface ScopeIssuer {
  * The auth-server an active scope signs in at (see "Which issuer" above): the studio is a client there,
  * and so is a plugin the studio installs for the scope. A 404 for anything else.
  */
-export async function scopeIssuerOf(deps: Omit<StudioSignInDeps, 'studioHostname'>, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeIssuer> {
+export async function scopeIssuerOf(
+  deps: Omit<StudioSignInDeps, 'studioHostname'>,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  /** Admit only an auth-server of the tenant ITSELF, never its manager's (an app's machine client, #3134). */
+  opts: { ownTenantOnly?: boolean } = {},
+): Promise<ScopeIssuer> {
   const { admin, actor } = deps;
   if (!admin.scopeSignIn) throw new ControlPlaneError(501, 'this platform records no sign-in per scope, so it cannot find the issuer a scope signs in at');
   const tenant = await admin.getTenant(actor, tenantId);
@@ -97,13 +103,15 @@ export async function scopeIssuerOf(deps: Omit<StudioSignInDeps, 'studioHostname
   const recorded = await recordedIssuerOf(admin, actor, named);
   const hostname = recorded ? new URL(recorded).hostname : null;
   const target = hostname ? await admin.resolveHostname(hostname) : undefined;
-  const owners = new Set<string>([tenantId, ...(tenant.provisionedByTenant ? [tenant.provisionedByTenant] : [])]);
+  const owners = new Set<string>([tenantId, ...(tenant.provisionedByTenant && !opts.ownTenantOnly ? [tenant.provisionedByTenant] : [])]);
   const issuerSlugs = new Set((await admin.listVerticals(actor)).filter((v) => v.provides?.includes('oidc-issuer')).map((v) => v.slug));
   const issuerScope = target && owners.has(target.tenantId) && target.verticalSlug && issuerSlugs.has(target.verticalSlug)
     ? await admin.getScopeRecord(actor, target.tenantId, target.scopeId)
     : undefined;
   if (!hostname || !issuerScope || issuerScope.status !== 'active') {
-    throw new ControlPlaneError(404, `scope ${scopeId} does not sign in at an auth-server of its tenant or of its tenant's manager`);
+    throw new ControlPlaneError(404, opts.ownTenantOnly
+      ? `scope ${scopeId} does not sign in at an auth-server of its own tenant`
+      : `scope ${scopeId} does not sign in at an auth-server of its tenant or of its tenant's manager`);
   }
   const client = await deps.resolveVerticalForScope(issuerScope);
   if (!client) throw new ControlPlaneError(503, `the auth-server scope ${scopeId} signs in at has no deployment bound`);

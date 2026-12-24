@@ -139,3 +139,69 @@ export function issuerScopesOfManifestJson(manifestJson: string | null | undefin
     return [];
   }
 }
+
+/**
+ * ## The app's end (#3134, part 2)
+ *
+ * The control plane, not the dashboard, holds the whole exchange: it reads the declaration off
+ * the version the app RUNS, finds the issuer the platform recorded for the app's sign-in (K-67),
+ * ensures the client there, and delivers the credentials to the app through its own
+ * `/internal/configure`, under {@link MACHINE_CLIENT_CONFIG_KEY}. The secret goes to the app and
+ * nowhere else: no answer of the control plane carries it, and no log line quotes it.
+ *
+ * Its own key beside `substrat:auth`, so that re-asserting one never re-delivers the other's
+ * secret. Written only when the issuer answered a secret (a registration or a rotation), so an
+ * ensure that changed nothing leaves the secret the app holds alone. `""` clears it.
+ */
+export const MACHINE_CLIENT_CONFIG_KEY = 'substrat:machine';
+
+/** The value delivered under {@link MACHINE_CLIENT_CONFIG_KEY}, as JSON. */
+export const machineClientDelivery = z.object({
+  /** The issuer, `https://<hostname>`: where the app asks for a `client_credentials` token. */
+  issuer: z.string().url(),
+  clientId: z.string().min(1),
+  clientSecret: z.string().min(1),
+  /** The scopes the client holds at delivery. The issuer re-checks them on every request. */
+  scopes: z.array(z.string()),
+});
+export type MachineClientDelivery = z.infer<typeof machineClientDelivery>;
+
+/**
+ * `POST /tenants/:tenantId/scopes/:scopeId/machine-client` — converge the app's machine client
+ * on what its running version declares. `rotate` gives the client a new secret and delivers it.
+ */
+export const appMachineClientSettle = z.object({ rotate: z.boolean().optional() }).strict();
+export type AppMachineClientSettle = z.infer<typeof appMachineClientSettle>;
+
+/**
+ * `DELETE /tenants/:tenantId/scopes/:scopeId/machine-client` — remove the app's machine client
+ * at one of the tenant's own auth-servers: the one an app left on an Identity change, or the one
+ * it signed in at when it is deleted. Named, because by then the recorded sign-in may name
+ * another issuer, or none.
+ */
+export const appMachineClientRemove = z.object({ issuerScopeId: scopeId }).strict();
+export type AppMachineClientRemove = z.infer<typeof appMachineClientRemove>;
+
+/**
+ * What a settle did. Never a secret.
+ *
+ *   - `ensured`: the client exists at `issuerScopeId` holding `scopes`; `withheld` are the declared
+ *     scopes outside the issuer's ceiling, by name. `delivered` says whether a NEW secret went to
+ *     the app in this call.
+ *   - `removed`: the app declares no scopes, so its client was removed there (`clientId`, or null
+ *     when it had none).
+ *   - `none`: the app signs in at no auth-server of its own team, so there is nowhere to register.
+ */
+export const appMachineClientOutcome = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('ensured'),
+    issuerScopeId: scopeId,
+    clientId: z.string().min(1),
+    scopes: z.array(z.string()),
+    withheld: z.array(z.string()),
+    delivered: z.boolean(),
+  }),
+  z.object({ status: z.literal('removed'), issuerScopeId: scopeId, clientId: z.string().nullable() }),
+  z.object({ status: z.literal('none'), reason: z.string() }),
+]);
+export type AppMachineClientOutcome = z.infer<typeof appMachineClientOutcome>;

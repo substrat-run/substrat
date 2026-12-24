@@ -273,6 +273,20 @@ for my users to log in" has a stock answer; it stops being special the moment yo
   result is refused. So **removing a scope stops it being minted from the next token
   request** — for every machine application that held it — but does not revoke a token
   already issued, which stays valid until it expires.
+- **An app's own machine client.** An app that calls the issuer's machine APIs (SCIM at
+  `/scim/v2`, the Management API at `/api/v2`) declares the scopes it needs in its
+  `package.json`, as `substrat.issuerScopes`. The platform then registers one machine
+  application for it at the team auth server it signs in with, named after the app: at
+  install, again when its Identity changes, and for an app installed earlier, the next time
+  someone on the team opens the Apps list, which is also how a new version's changed
+  declaration reaches the client. The client holds the declared scopes that `MACHINE_SCOPES`
+  allows, and nothing else: the scopes are read from the version the app runs, and the
+  dashboard cannot name any. A declared scope outside the ceiling is not granted, and the
+  dashboard's log names it. The client id and secret are delivered to the app as the
+  `substrat:machine` setting, beside `substrat:auth`, and to nowhere else; installing again
+  keeps the same client and secret. Removing the app, or moving its Identity to another
+  issuer, removes the client and every token it holds. Only an auth server of the app's own
+  team is used, never another team's, and an external issuer gets no machine client.
 - **Your places.** Every signed-in account, administrator or not, has a **Your account**
   page on the issuer that lists the apps it is a member of, across every team whose apps
   sign in here, each with a link into it. No app can answer "where else am I": a login is a

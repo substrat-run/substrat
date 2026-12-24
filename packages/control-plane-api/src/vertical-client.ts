@@ -117,6 +117,13 @@ import {
   removedManagedClient,
   STUDIO_CLIENT_PATH,
   removedStudioClient,
+  MACHINE_CLIENT_PATH,
+  ensuredMachineClient,
+  removedMachineClient,
+  type MachineClientEnsure,
+  type EnsuredMachineClient,
+  type MachineClientRemove,
+  type RemovedMachineClient,
   attachmentRecord,
   projectedConnectionGrant,
   denialFilterParams,
@@ -2205,6 +2212,21 @@ export class VerticalClient {
 
   async removeStudioClient(input: StudioClientRemove): Promise<RemovedStudioClient> {
     return this.previewClientCall('DELETE', STUDIO_CLIENT_PATH, input, removedStudioClient, 'studio-client remove', input.scopeId, 'studio clients (D-94)');
+  }
+
+  /**
+   * An APP's machine client at the team auth-server it signs in at (#3134, `@substrat-run/contracts`'
+   * `machine-client.ts`): ensure it, or remove it. Addressed to the issuer's deployment under the same
+   * skew rule as the verbs above: a deployment built before them is a 501 saying to redeploy the auth
+   * server. An ensure's answer may carry the client's SECRET; it is returned to the caller and nothing
+   * here keeps, logs or quotes it.
+   */
+  async ensureMachineClient(input: MachineClientEnsure): Promise<EnsuredMachineClient> {
+    return this.previewClientCall('POST', MACHINE_CLIENT_PATH, input, ensuredMachineClient, 'machine-client ensure', input.scopeId, 'machine clients (#3134)');
+  }
+
+  async removeMachineClient(input: MachineClientRemove): Promise<RemovedMachineClient> {
+    return this.previewClientCall('DELETE', MACHINE_CLIENT_PATH, input, removedMachineClient, 'machine-client remove', input.scopeId, 'machine clients (#3134)');
   }
 
   private async previewClientCall<T>(

@@ -358,6 +358,8 @@ import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js'
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
+import { removeAppMachineClient, settleAppMachineClient, type AppMachineClientDeps } from './app-machine-client.js';
+import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
 import {
   COPY_JOB_MAX_MS, copyJobAt, copyJobHeld, copyJobId, copyJobLive, copyTagId, versionIdOfOrder, versionOrderOf,
   type CopyJobRecord, type CopyJobs,
@@ -3257,6 +3259,11 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // #3221: which of the tenant's connections an install's checkouts go through.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/connections\/[^/]+\/choice$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/connections\/[^/]+\/choice$/, pin: 'path' },
+  // #3134: one app's machine client at its own team auth-server. The handler takes the scopes from
+  // the app's running version and the issuer from the platform's record, never from the request, and
+  // admits only an auth-server of the path's tenant.
+  { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/machine-client$/, pin: 'path' },
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/machine-client$/, pin: 'path' },
   // #2611: one app's mail-in address — read it, and request, rotate or revoke it.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/mail-in$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/mail-in$/, pin: 'path' },
@@ -7316,6 +7323,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     resolveVerticalForScope: (scope) => verticalForScope(c, scope),
   });
 
+  /** What `app-machine-client.ts` needs, for this request (#3134). */
+  const appMachineClientDeps = (c: ReqCtx): AppMachineClientDeps => ({
+    admin: c.var.admin,
+    actor: c.get('actor'),
+    resolveVerticalForScope: (scope) => verticalForScope(c, scope),
+  });
+
   /** The refusal of a reap whose managed sign-in could not be removed (#3261): nothing was wiped. */
   const notReapedForSignIn = (e: ManagedSignInIncomplete) =>
     ["not reaped — the managed tenant's sign-in could not be removed at its manager's auth-server, and nothing more was wiped; retry", { reason: e.message }] as const;
@@ -10759,6 +10773,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw e;
     }
     return c.json({ applied: input.entries.length });
+  });
+
+  // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):
+  // converge it on what the app's RUNNING version declares (registered, re-scoped, or removed when it
+  // declares none), or remove it at an auth-server of the tenant the caller names (an Identity change,
+  // a delete). Nothing in the body says which scopes or which issuer it is registered at: those come
+  // from the registry and the platform's K-67 record. The answer never carries the client's secret,
+  // which goes to the app's own `/internal/configure` alone.
+  app.post('/tenants/:tenantId/scopes/:scopeId/machine-client', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const body = appMachineClientSettle.parse(await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await settleAppMachineClient(appMachineClientDeps(c), tenantId, scopeId, body));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  });
+
+  app.delete('/tenants/:tenantId/scopes/:scopeId/machine-client', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const body = appMachineClientRemove.parse(await c.req.json());
+    try {
+      return c.json(await removeAppMachineClient(appMachineClientDeps(c), tenantId, scopeId, body.issuerScopeId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
   });
 
   // The four lifecycle transitions, one route each — mirroring the four audited

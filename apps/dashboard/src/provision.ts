@@ -51,6 +51,7 @@ import {
 export { installEntitlements, slugify, type UpdateAppResult };
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice, type RegisterOidcClientFn } from './auth-wiring.js';
 import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type TeamIssuer } from './mcp-resources.js';
+import { removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { clearAppDelegations } from './delegations.js';
 import { settleClientRedirects } from './client-redirects.js';
 import { appByScopeId } from './walk-all.js';
@@ -468,6 +469,10 @@ export async function createApp(
         clientId: config!.clientId ?? null,
       });
     }
+    // Its MACHINE client, from what its version declares (#3134), now that its sign-in is recorded:
+    // the control plane registers it at the app's own team auth-server and delivers the secret to
+    // the app. Best-effort for the same reason; the Apps list's pass settles what this did not.
+    await settleMachineClient(input.controlPlane, input.appScopeId);
   }
 
   // 3.5. Bind a dependent to its master (K-63), once its version is bound and served.
@@ -680,6 +685,8 @@ export async function deprovisionApp(
       issuerScopeId: input.mcpIssuerScopeId,
       clientId: null,
     });
+    // And its machine client there (#3134), with what it holds: nothing acts as the app any more.
+    await removeMachineClientAt(input.controlPlane, input.appScopeId, input.mcpIssuerScopeId);
   }
 
   // 2. Take the app scope offline in the caller's own tenant (ambient, never a request arg).
