@@ -26,6 +26,7 @@
  * the stored one or the public plane, and several workspaces with no --workspace leave the
  * session saved with no new default and a hint printed.
  */
+import { spawnSync } from 'node:child_process';
 import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
@@ -81,7 +82,7 @@ import { formatPromoteReview, readPromoteReview, refusedReview } from './promote
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
 import { cloneProject, requestClone } from './clone.js';
-import { formatRepoAccess, gitCredential, repoAccess } from './repo-access.js';
+import { formatRepoAccess, gitCredential, repoAccess, setupGit, undoSetupGit, type GitRunner } from './repo-access.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -352,6 +353,10 @@ Usage:
   substrat repo access <slug> [--tenant <workspace>] [--json]
                                               a ten-minute read credential for the app's own
                                               repository; the token is printed only with --json
+  substrat repo setup-git <slug> [--tenant <workspace>] | --undo
+                                              make substrat git-credential git's only
+                                              helper for the app's hosted repository host
+                                              (global git config), or remove it again
   substrat git-credential <get|store|erase>   git's credential helper for a hosted project's
                                               repository: a fresh read token on each get,
                                               nothing kept on disk
@@ -1274,16 +1279,51 @@ async function cmdClone(): Promise<void> {
   if (result.error) process.exitCode = 1;
 }
 
-/** `substrat repo access <slug>` — a read credential for the app's own repository (#4607). */
+const REPO_USAGE = `usage: substrat repo access <slug> [--tenant <workspace>] [--json]
+       substrat repo setup-git <slug> [--tenant <workspace>]
+       substrat repo setup-git --undo`;
+
+/** `git` with each value one argument and no shell, so an empty value reaches git as one (#4607). */
+const runGit: GitRunner = (args) => {
+  const r = spawnSync('git', [...args], { encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  return { status: r.error ? null : r.status, stdout: r.stdout ?? '' };
+};
+
+/**
+ * `substrat repo access <slug>` — a read credential for the app's own repository — and
+ * `substrat repo setup-git` — `substrat git-credential` made git's helper for its host (#4607).
+ */
 async function cmdRepo(): Promise<void> {
-  const sub = positional(0, ['json']);
-  const valid = sub === 'access' && !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
-  if (sub !== 'access') {
-    console.error('usage: substrat repo access <slug> [--tenant <workspace>] [--json]');
+  const sub = positional(0, ['json', 'undo']);
+  if (sub === 'setup-git' && argv.includes('--undo')) {
+    if (positional(1, ['undo'])) throw new Error('substrat repo setup-git --undo takes no app: it undoes every host it set up');
+    const hosts = undoSetupGit(runGit);
+    console.log(hosts.length
+      ? `Removed substrat git-credential from your global git config for ${hosts.map((h) => `https://${h}`).join(', ')}.`
+      : 'Your global git config has no substrat git-credential setup to remove.');
+    return;
+  }
+  if (sub !== 'access' && sub !== 'setup-git') {
+    console.error(REPO_USAGE);
     process.exit(1);
   }
+  const valid = !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
   const result = await repoAccess(valid ? positional(1, ['json']) : undefined,
     async (slug) => requestClone(await dashboardTeam(dashboardLogin()), slug));
+  if (sub === 'setup-git') {
+    if ('error' in result) {
+      console.error(result.error);
+      process.exitCode = 1;
+    } else if (result.kind === 'github') {
+      console.error(`${result.slug} builds from ${result.remote}: git uses your own GitHub access there, and nothing is set up.`);
+      process.exitCode = 1;
+    } else {
+      const set = setupGit(new URL(result.remote).host, runGit);
+      console.log(['Set in your global git config:', ...set.map((line) => `  ${line}`),
+        `Clone with: git clone ${result.remote}`, 'Undo with: substrat repo setup-git --undo'].join('\n'));
+    }
+    return;
+  }
   // The token goes only to a tool that asked for JSON; a person reads where the source is.
   if (argv.includes('--json')) console.log(JSON.stringify(result));
   else if ('error' in result) console.error(result.error);
@@ -1293,8 +1333,8 @@ async function cmdRepo(): Promise<void> {
 
 /**
  * `substrat git-credential <get|store|erase>` — git's credential helper for a project's hosted
- * repository, set up once per host with the lines `helperSetup` prints (repo-access.ts): an empty
- * helper first, so no other helper (a keychain) is asked to store the token, then this one.
+ * repository, set up once per host with `substrat repo setup-git <slug>` (`setupGit`, repo-access.ts):
+ * an empty helper first, so no other helper (a keychain) is asked to store the token, then this one.
  * Prints nothing but the credential, and nothing at all (exit 0) when it has none to give.
  */
 async function cmdGitCredential(): Promise<void> {

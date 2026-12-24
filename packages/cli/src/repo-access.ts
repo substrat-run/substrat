@@ -76,25 +76,66 @@ export function formatRepoAccess(result: RepoAccess): string {
   return [
     `${result.slug} is hosted at ${where}.`,
     `A read token${result.expiresAt ? ` until ${result.expiresAt}` : ''} was issued; it is printed only with --json.`,
-    'For plain git, set up the credential helper instead:',
-    ...helperSetup(new URL(result.remote).host).map((line) => `  ${line}`),
+    `For plain git, run \`substrat repo setup-git ${result.slug}\` once: it makes \`substrat git-credential\` git's helper for this host.`,
   ].join('\n');
 }
 
+/** Runs `git` with these arguments, as one argument each and through no shell. */
+export type GitRunner = (args: readonly string[]) => { status: number | null; stdout: string };
+
+export const HELPER = '!substrat git-credential';
+const ARTIFACTS_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.artifacts\.cloudflare\.net$/;
+
 /**
- * The git configuration that makes `substrat git-credential` the one helper for `host`. The empty
- * value comes first: it clears the helpers git collected before it (a system `osxkeychain`, Git for
- * Windows' manager), which git would otherwise ask to `store` the token once it worked, so the token
- * would be kept on disk and an expired copy handed back on a later fetch. A helper configured later
- * in the same file is still added after it; that one is the person's own to remove.
+ * Make `substrat git-credential` the one helper git uses for `host`, in the global git config, and
+ * say what was set. The empty helper comes first: it clears the helpers git collected before it (a
+ * system `osxkeychain`, Git for Windows' Credential Manager), which git would otherwise ask to
+ * `store` the token once it worked, so the token would be kept on disk and an expired copy handed
+ * back later. The CLI sets it itself, with every value one argument to `git` and no shell between:
+ * cmd.exe reads `''` as two characters and Windows PowerShell 5.1 drops an empty argument, so a
+ * printed line would reset nothing there. `--replace-all` makes a second run leave the same list.
+ * A helper configured later in the same file is still added after it; that one is the person's own.
  */
-export function helperSetup(host: string): string[] {
+export function setupGit(host: string, git: GitRunner): string[] {
+  if (!ARTIFACTS_HOST.test(host)) throw new Error(`not a hosted repository's host: ${host}`);
   const key = `credential.https://${host}`;
-  return [
-    `git config --global ${key}.helper ''`,
-    `git config --global --add ${key}.helper '!substrat git-credential'`,
-    `git config --global ${key}.useHttpPath true`,
+  const steps: Array<[readonly string[], string]> = [
+    [['config', '--global', '--replace-all', `${key}.helper`, ''], `${key}.helper = (empty: clears git's other helpers for this host)`],
+    [['config', '--global', '--add', `${key}.helper`, HELPER], `${key}.helper = ${HELPER}`],
+    [['config', '--global', `${key}.useHttpPath`, 'true'], `${key}.useHttpPath = true`],
   ];
+  const set: string[] = [];
+  for (const [args, said] of steps) {
+    if (git(args).status !== 0) throw new Error(`git config failed after setting ${set.length} of 3 values; undo with \`substrat repo setup-git --undo\``);
+    set.push(said);
+  }
+  return set;
+}
+
+/**
+ * Undo `setupGit` for every hosted-repository host it was run for: the hosts whose helper list in
+ * the global git config names `substrat git-credential`. Only those keys are unset. Needs no login,
+ * so it works after access is gone. Answers the hosts it cleared.
+ */
+export function undoSetupGit(git: GitRunner): string[] {
+  const listed = git(['config', '--global', '--get-regexp', '^credential\\..*\\.helper$']);
+  // 1: no such key at all, which is nothing to undo.
+  if (listed.status === 1) return [];
+  if (listed.status !== 0) throw new Error('could not read the global git config');
+  const hosts = new Set<string>();
+  for (const line of listed.stdout.split(/\r?\n/)) {
+    const m = /^credential\.https:\/\/([^ ]+)\.helper (.*)$/i.exec(line);
+    if (m && m[2] === HELPER && ARTIFACTS_HOST.test(m[1]!)) hosts.add(m[1]!);
+  }
+  for (const host of hosts) {
+    const key = `credential.https://${host}`;
+    // 5: the key is not set, which leaves it as undone as it should be.
+    for (const args of [['config', '--global', '--unset-all', `${key}.helper`], ['config', '--global', '--unset-all', `${key}.useHttpPath`]]) {
+      const { status } = git(args);
+      if (status !== 0 && status !== 5) throw new Error(`could not unset ${args[3]} in the global git config`);
+    }
+  }
+  return [...hosts];
 }
 
 /** The repository name the builder gives a project (`project-<id>`), from the path git asks about. */

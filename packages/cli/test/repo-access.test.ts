@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { formatRepoAccess, gitCredential, helperSetup, repoAccess } from '../src/repo-access.js';
+import { formatRepoAccess, gitCredential, repoAccess, setupGit, undoSetupGit, type GitRunner } from '../src/repo-access.js';
 
 const SECRET = 'art_v1_fixturesecret';
 const EXPIRES = 1765552200;
@@ -116,53 +116,123 @@ describe('substrat git-credential', () => {
   });
 });
 
-describe('the printed helper setup', () => {
-  it('clears the helpers git already has before adding this one', async () => {
-    const lines = formatRepoAccess(await repoAccess('todo', answer(artifacts))).split('\n').map((l) => l.trim());
-    const reset = lines.indexOf(`git config --global credential.https://${HOST}.helper ''`);
-    const helper = lines.findIndex((l) => l.endsWith(".helper '!substrat git-credential'"));
-    expect(reset).toBeGreaterThan(-1);
-    expect(helper).toBeGreaterThan(reset);
+describe('substrat repo setup-git', () => {
+  const recorder = (status: (args: readonly string[]) => number = () => 0, stdout = '') => {
+    const calls: string[][] = [];
+    const git: GitRunner = (args) => { calls.push([...args]); return { status: status(args), stdout }; };
+    return { calls, git };
+  };
+  const key = `credential.https://${HOST}`;
+
+  it('passes the empty helper to git as an argument of its own, then this helper, then useHttpPath', () => {
+    const { calls, git } = recorder();
+    const said = setupGit(HOST, git);
+    expect(calls).toEqual([
+      ['config', '--global', '--replace-all', `${key}.helper`, ''],
+      ['config', '--global', '--add', `${key}.helper`, '!substrat git-credential'],
+      ['config', '--global', `${key}.useHttpPath`, 'true'],
+    ]);
+    expect(said).toHaveLength(3);
+    expect(said[0]).toContain('empty');
   });
 
-  // Real git, the printed lines run as printed, after a helper the person already had (as Apple's
-  // git lists osxkeychain): git asks every listed helper to store a credential that worked. No system
-  // config is read, so the machine's own keychain is never asked.
-  function storedElsewhere(setup: string[]): { answered: boolean; stored: string } {
-    const root = mkdtempSync(join(tmpdir(), 'git-credential-'));
-    try {
-      mkdirSync(join(root, 'bin'));
-      writeFileSync(join(root, 'bin/substrat'), `#!/bin/sh\ncat >/dev/null\n[ "$2" = get ] && printf 'username=x\\npassword=${SECRET}\\n'\nexit 0\n`);
-      writeFileSync(join(root, 'keychain'), `#!/bin/sh\ncat >> "${join(root, 'stored')}"\n`);
-      writeFileSync(join(root, 'stored'), '');
-      chmodSync(join(root, 'bin/substrat'), 0o755);
-      chmodSync(join(root, 'keychain'), 0o755);
-      const env = {
-        PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, GIT_TERMINAL_PROMPT: '0',
-        GIT_CONFIG_GLOBAL: join(root, 'global'), GIT_CONFIG_NOSYSTEM: '1',
-      };
-      execFileSync('git', ['config', '--global', 'credential.helper', join(root, 'keychain')], { env });
-      for (const line of setup) execFileSync('sh', ['-c', line], { env });
-      const asked = `protocol=https\nhost=${HOST}\npath=git/ns/project-x.git\n`;
-      const filled = execFileSync('git', ['credential', 'fill'], { env, input: `${asked}\n`, encoding: 'utf8' });
-      execFileSync('git', ['credential', 'approve'], { env, input: filled });
-      return { answered: filled.includes(`password=${SECRET}`), stored: readFileSync(join(root, 'stored'), 'utf8') };
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
+  it('refuses a host that is no hosted repository’s, before running git', () => {
+    const { calls, git } = recorder();
+    expect(() => setupGit('github.com', git)).toThrow();
+    expect(() => setupGit(`evil.com/x.${HOST}`, git)).toThrow();
+    expect(calls).toEqual([]);
+  });
 
-  // The fixture's helpers are sh scripts on a POSIX PATH, which Git for Windows does not run from a drive-letter
-  // path (the control below then records nothing). The lines are git config, the same everywhere.
+  it('stops at the first failed step and names the undo', () => {
+    const { calls, git } = recorder((args) => args.includes('--add') ? 1 : 0);
+    expect(() => setupGit(HOST, git)).toThrow('substrat repo setup-git --undo');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('undoes only the hosts set up for substrat git-credential', () => {
+    const other = 'other.artifacts.cloudflare.net';
+    const listed = [
+      `credential.https://${HOST}.helper `, `credential.https://${HOST}.helper !substrat git-credential`,
+      `credential.https://${other}.helper osxkeychain`,
+      'credential.https://github.com.helper !substrat git-credential',
+      'credential.helper osxkeychain',
+    ].join('\n');
+    const { calls, git } = recorder((args) => args.includes('--unset-all') && args[3]!.endsWith('useHttpPath') ? 5 : 0, listed);
+    expect(undoSetupGit(git)).toEqual([HOST]);
+    expect(calls.slice(1)).toEqual([
+      ['config', '--global', '--unset-all', `${key}.helper`],
+      ['config', '--global', '--unset-all', `${key}.useHttpPath`],
+    ]);
+  });
+
+  it('has nothing to undo in a config with no helpers', () => {
+    expect(undoSetupGit(recorder(() => 1).git)).toEqual([]);
+  });
+
+  it('points a person to setup-git rather than printing shell lines', async () => {
+    const text = formatRepoAccess(await repoAccess('todo', answer(artifacts)));
+    expect(text).toContain('substrat repo setup-git acme/todo');
+    expect(text).not.toContain('git config');
+  });
+
+  // Real git, run the way the CLI runs it (no shell), after a helper the person already had (as
+  // Apple's git lists osxkeychain): git asks every listed helper to store a credential that worked.
+  // No system config is read, so the machine's own keychain is never asked. The fixture's helpers
+  // are sh scripts on a POSIX PATH, which Git for Windows does not run from a drive-letter path.
   const posix = process.platform !== 'win32';
 
-  it.runIf(posix)('keeps the token out of every other helper, with a real git', () => {
-    const { answered, stored } = storedElsewhere(helperSetup(HOST));
-    expect(answered).toBe(true);
-    expect(stored).not.toContain(SECRET);
+  function realGit(skip?: (args: readonly string[]) => boolean) {
+    const root = mkdtempSync(join(tmpdir(), 'git-credential-'));
+    mkdirSync(join(root, 'bin'));
+    writeFileSync(join(root, 'bin/substrat'), `#!/bin/sh\ncat >/dev/null\n[ "$2" = get ] && printf 'username=x\\npassword=${SECRET}\\n'\nexit 0\n`);
+    writeFileSync(join(root, 'keychain'), `#!/bin/sh\ncat >> "${join(root, 'stored')}"\n`);
+    writeFileSync(join(root, 'stored'), '');
+    chmodSync(join(root, 'bin/substrat'), 0o755);
+    chmodSync(join(root, 'keychain'), 0o755);
+    const env = {
+      PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_GLOBAL: join(root, 'global'), GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const git: GitRunner = (args) => {
+      if (skip?.(args)) return { status: 0, stdout: '' };
+      const r = spawnSync('git', [...args], { env, encoding: 'utf8', shell: false });
+      return { status: r.status, stdout: r.stdout };
+    };
+    git(['config', '--global', 'credential.helper', join(root, 'keychain')]);
+    const use = () => {
+      const asked = `protocol=https\nhost=${HOST}\npath=git/ns/project-x.git\n\n`;
+      const filled = execFileSync('git', ['credential', 'fill'], { env, input: asked, encoding: 'utf8' });
+      execFileSync('git', ['credential', 'approve'], { env, input: filled });
+      return { answered: filled.includes(`password=${SECRET}`), stored: readFileSync(join(root, 'stored'), 'utf8') };
+    };
+    const helpers = (k: string) => git(['config', '--global', '--get-all', k]).stdout.split('\n').filter((l, i, a) => i < a.length - 1);
+    return { git, use, helpers, done: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  it.runIf(posix)('keeps the token out of every other helper, is the same list when run twice, and undoes cleanly', () => {
+    const g = realGit();
+    try {
+      setupGit(HOST, g.git);
+      setupGit(HOST, g.git);
+      expect(g.helpers(`${key}.helper`)).toEqual(['', '!substrat git-credential']);
+      const { answered, stored } = g.use();
+      expect(answered).toBe(true);
+      expect(stored).not.toContain(SECRET);
+      expect(undoSetupGit(g.git)).toEqual([HOST]);
+      expect(g.helpers(`${key}.helper`)).toEqual([]);
+      expect(g.helpers('credential.helper')).toHaveLength(1);
+    } finally {
+      g.done();
+    }
   });
 
-  it.runIf(posix)('would hand the token to the other helper without the reset line', () => {
-    expect(storedElsewhere(helperSetup(HOST).slice(1)).stored).toContain(SECRET);
+  it.runIf(posix)('would hand the token to the other helper without the empty helper', () => {
+    const g = realGit((args) => args.includes('--replace-all'));
+    try {
+      setupGit(HOST, g.git);
+      expect(g.use().stored).toContain(SECRET);
+    } finally {
+      g.done();
+    }
   });
 });
