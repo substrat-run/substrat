@@ -379,8 +379,12 @@ import {
   installProjectionConfigOf,
   scopeTypesHeldIn,
   scopesBetweenIn,
+  unionProvisionedVersions,
+  unionScopePages,
+  unionScopeTypes,
   type AppInstallIndexDO,
   type InstallIndexComparison,
+  type InstallReadUnion,
   type InstallIndexStatus,
   type InstallProjectionState,
 } from './app-install-index.js';
@@ -5724,28 +5728,42 @@ export class ControlPlaneDO extends DurableObject {
     // K-68 step 3f, part B: one app's installs across tenants are its install index's.
     if (!filter.tenantId && filter.vertical) {
       const vertical = filter.vertical;
-      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(filter) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, filter));
+      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(filter) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, filter),
+        (copy, index) => unionScopePages(copy, index, filter));
     }
     return listScopesIn(this.sql, filter);
   }
 
   /**
-   * K-68 step 3f, part B: read one app's installs from its install index where
-   * `DIRECTORY_INSTALL_INDEX_READS` is on, else from this directory's copy. An index that cannot be
-   * reached is answered from the copy, logged, while the copy is still kept.
+   * K-68 step 3f, part B: read one app's installs from its install index too where
+   * `DIRECTORY_INSTALL_INDEX_READS` is on, else from this directory's copy alone. While the copy is kept
+   * the index never answers alone: it is fed up to an interval late, so it can lack an install the copy
+   * holds, and a promote's gate or a walk reading it alone would not see that install. The answer is
+   * what either holds (`union`), and a difference is logged as counts only, naming no install, tenant
+   * or app. An index that cannot be reached is answered from the copy, logged.
    */
   private fromInstallIndex<T>(
     what: string,
     vertical: string,
     fromIndex: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<T>,
     fromCopy: () => T,
+    union: (copy: T, index: T) => InstallReadUnion<T>,
   ): T | Promise<T> {
     const ns = installIndexReadsOf(this.env);
     if (!ns) return fromCopy();
-    return fromIndex(appInstallIndexStub(ns, vertical)).catch((err: unknown) => {
-      console.error(`install index: ${what} of '${vertical}' failed, answered from the directory's copy`, err);
-      return fromCopy();
-    });
+    return fromIndex(appInstallIndexStub(ns, vertical)).then(
+      (index) => {
+        // The copy is read after the index answered, in one synchronous step: a row the copy took
+        // meanwhile is in the answer, never lost between the two.
+        const { answer, copyOnly, indexOnly } = union(fromCopy(), index);
+        if (copyOnly > 0 || indexOnly > 0) console.warn(`install index: ${what} differs from the directory's copy, answered with both`, { copyOnly, indexOnly });
+        return answer;
+      },
+      (err: unknown) => {
+        console.error(`install index: ${what} of '${vertical}' failed, answered from the directory's copy`, err);
+        return fromCopy();
+      },
+    );
   }
 
   /**
@@ -5801,17 +5819,18 @@ export class ControlPlaneDO extends DurableObject {
     // major reaches. A DO from before ignores it and judges every scope, which only refuses more.
     // K-68 step 3f, part B: the app's install index, where its reads are on.
     return this.fromInstallIndex('scopeTypesHeldBy', vertical, (index) => index.scopeTypesHeldBy(vertical, servingRef) as Promise<string[]>,
-      () => scopeTypesHeldIn(this.sql, vertical, servingRef));
+      () => scopeTypesHeldIn(this.sql, vertical, servingRef), unionScopeTypes);
   }
 
   /**
    * #2178: `PROVISIONED_VERSIONS_SQL` over the directory — one row per version, however many scopes.
-   * K-68 step 3f, part B: over the app's install index, where its reads are on (K-69's count).
+   * K-68 step 3f, part B: over the app's install index and this copy, where its reads are on (K-69's count).
    */
   provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): InstallsReconciled[] | Promise<InstallsReconciled[]> {
     return this.fromInstallIndex('provisionedVersionsOf', vertical,
       (index) => index.provisionedVersionsOf(vertical, serving, ownerTenant) as Promise<InstallsReconciled[]>,
-      () => installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray()));
+      () => installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray()),
+      unionProvisionedVersions);
   }
 
   /**

@@ -19,8 +19,11 @@
  *
  * Two switches, both off unless the deployment sets them:
  * - `DIRECTORY_INSTALL_INDEX=on` (with `APP_INSTALL_INDEX` bound): the tenant objects project.
- * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory answers one app's fleet reads from its index.
- *   Turned on only once a comparison (`compareInstallIndexPage`) has found the index level with the copy.
+ * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory reads one app's fleet reads from its index too.
+ *   While the copy is kept the index never answers alone: each read answers what the index or the copy
+ *   holds (`unionScopePages` and its two siblings), and logs only how many each lacked, so a late or
+ *   missing index row cannot hide an install from a promote's gates or a walk over the app's installs.
+ *   Turned on only once a comparison (`compareInstallIndex`) has found the index level with the copy.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { PROVISIONED_VERSIONS_SQL, installsReconciledOf, provisionedVersionsParams, type InstallsReconciled, type ServingPointer } from '@substrat-run/kernel';
@@ -288,6 +291,89 @@ export function scopesBetweenIn(
   }
   params.push(limit);
   return sql.exec(`SELECT * FROM scopes${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY scope_id LIMIT ?`, ...params).toArray() as Record<string, unknown>[];
+}
+
+// ── the reads, while the copy is kept ───────────────────────────────────────────────────────────
+
+/**
+ * One read of an app's installs answered from its index and the directory's copy together: what
+ * either holds is in the answer. The index is fed from each tenant object's alarm, up to an interval
+ * late and later after a failed send, and a tenant at rest since the switch was turned on has sent
+ * nothing until the backfill asks it. So the index alone can lack an install the copy holds, and a
+ * promote's gate or a walk reading it would not see that install. While the copy is kept, the index
+ * never answers alone. `copyOnly` and `indexOnly` count what one held and the other did not.
+ */
+export interface InstallReadUnion<T> {
+  answer: T;
+  copyOnly: number;
+  indexOnly: number;
+}
+
+/**
+ * Two pages of one keyset read (`listScopesIn`, by scope id, same filter, cursor and limit), one from
+ * the copy and one from the index, as the page the union of the two would give: merged in the page's
+ * order, the copy's row where both hold a scope, cut to the limit. A side counts as lacking a row only
+ * inside the range its own page covered (all of it after the cursor when the page was not full).
+ */
+export function unionScopePages<R extends { scope_id: string }>(
+  copy: readonly R[],
+  index: readonly R[],
+  page: { limit?: number; order?: 'asc' | 'desc' },
+): InstallReadUnion<R[]> {
+  const desc = page.order === 'desc';
+  const before = (a: string, b: string) => (desc ? a > b : a < b);
+  const byId = new Map<string, R>();
+  for (const r of index) byId.set(r.scope_id, r);
+  for (const r of copy) byId.set(r.scope_id, r);
+  const merged = [...byId.values()].sort((a, b) => (a.scope_id === b.scope_id ? 0 : before(a.scope_id, b.scope_id) ? -1 : 1));
+  const answer = page.limit === undefined ? merged : merged.slice(0, page.limit);
+  // The last id a full page reached; past it, that side simply was not read.
+  const reach = (rows: readonly R[]) => (page.limit !== undefined && rows.length >= page.limit ? rows[rows.length - 1]!.scope_id : null);
+  const within = (id: string, last: string | null) => last === null || id === last || before(id, last);
+  const [copyIds, indexIds] = [new Set(copy.map((r) => r.scope_id)), new Set(index.map((r) => r.scope_id))];
+  const [copyReach, indexReach] = [reach(copy), reach(index)];
+  let copyOnly = 0;
+  let indexOnly = 0;
+  for (const { scope_id: id } of answer) {
+    if (copyIds.has(id) && !indexIds.has(id) && within(id, indexReach)) copyOnly++;
+    if (indexIds.has(id) && !copyIds.has(id) && within(id, copyReach)) indexOnly++;
+  }
+  return { answer, copyOnly, indexOnly };
+}
+
+/** The scope types held (`scopeTypesHeldIn`) in either, sorted as the statement sorts them. */
+export function unionScopeTypes(copy: readonly string[], index: readonly string[]): InstallReadUnion<string[]> {
+  const [c, i] = [new Set(copy), new Set(index)];
+  return {
+    answer: [...new Set([...copy, ...index])].sort(),
+    copyOnly: copy.filter((t) => !i.has(t)).length,
+    indexOnly: index.filter((t) => !c.has(t)).length,
+  };
+}
+
+/**
+ * `PROVISIONED_VERSIONS_SQL`'s groups in either. A group both hold keeps the larger count and the
+ * smaller example. A group only one holds is kept: a promote's #2178 gate judges every group, so one
+ * the index lacks must still refuse, and one only the index holds (a copy lagging a cut-over tenant's
+ * object) only refuses more.
+ */
+export function unionProvisionedVersions(copy: readonly InstallsReconciled[], index: readonly InstallsReconciled[]): InstallReadUnion<InstallsReconciled[]> {
+  const keyOf = (g: InstallsReconciled) => JSON.stringify([g.versionId, g.runningVersionId, g.retirementsFinished, g.boundShapes]);
+  const out = new Map<string, InstallsReconciled>(copy.map((g) => [keyOf(g), g]));
+  const copyKeys = new Set(out.keys());
+  let indexOnly = 0;
+  for (const g of index) {
+    const key = keyOf(g);
+    const held = out.get(key);
+    if (!held) {
+      indexOnly++;
+      out.set(key, g);
+      continue;
+    }
+    out.set(key, { ...held, installs: Math.max(held.installs, g.installs), example: held.example < g.example ? held.example : g.example });
+  }
+  const indexKeys = new Set(index.map(keyOf));
+  return { answer: [...out.values()], copyOnly: [...copyKeys].filter((k) => !indexKeys.has(k)).length, indexOnly };
 }
 
 // ── the comparison ──────────────────────────────────────────────────────────────────────────────

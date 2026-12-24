@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { tenantDirectoryStub, type TenantDirectoryDO } from '../src/directory-objects.js';
 import { exportedTables } from '../src/directory-object-export.js';
@@ -275,7 +275,7 @@ describe('app install index (K-68 step 3f, part B)', () => {
     })).rejects.toThrow(/another tenant or app/);
   });
 
-  it('the directory answers one app from its index where reads are on, and compares the two', async () => {
+  it('the directory reads one app from its index and its copy where reads are on, never hides an install either lacks, and compares the two', async () => {
     const vertical = app();
     const [tenantA, tenantB] = [`t-${ulid()}`, `t-${ulid()}`];
     const [same, onlyCopy, onlyIndex, differs] = [`s-${ulid()}`, `s-${ulid()}`, `s-${ulid()}`, `s-${ulid()}`].sort();
@@ -288,19 +288,44 @@ describe('app install index (K-68 step 3f, part B)', () => {
     const cp = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`install-index-${ulid()}`)) as DurableObjectStub<ControlPlaneDO>;
     await runInDurableObject(cp, async (instance, state) => {
       const sql = state.storage.sql;
-      for (const [id, t, status] of [[same, tenantA, 'active'], [onlyCopy, tenantA, 'active'], [differs, tenantB, 'suspended']] as const) {
-        sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, status, created_at, provisioned_version_id) VALUES (?, ?, ?, ?, ?, 'v1')`, id!, t, vertical, status, at);
+      // `onlyCopy` is an install the index has not heard of yet (its tenant's projection is up to an
+      // interval late, or never ran for a tenant at rest): typed, and last reconciled to an older version.
+      for (const [id, t, status, version, type] of [
+        [same, tenantA, 'active', 'v1', null], [onlyCopy, tenantA, 'active', 'v0', 'site'], [differs, tenantB, 'suspended', 'v1', null],
+      ] as const) {
+        sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, status, created_at, provisioned_version_id, scope_type) VALUES (?, ?, ?, ?, ?, ?, ?)`, id!, t, vertical, status, at, version, type);
       }
       // Reads off: the copy.
       expect(scopeIds(await instance.listScopes({ vertical }))).toEqual([same, onlyCopy, differs].sort());
 
       Object.assign(instance, { env: { ...env, DIRECTORY_INSTALL_INDEX_READS: 'on' } });
-      expect(scopeIds(await instance.listScopes({ vertical }))).toEqual([same, onlyIndex, differs].sort());
-      // A tenant named is still that tenant's read, not the index's.
-      expect(scopeIds(await instance.listScopes({ tenantId: tenantA, vertical }))).toEqual([same, onlyCopy].sort());
-      // K-69's count reads the index: three installs on v1, owned by A or B.
-      const counted = await instance.provisionedVersionsOf(vertical, null, tenantA);
-      expect(counted).toEqual([expect.objectContaining({ versionId: 'v1', installs: 2 })]);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        // An install in either is listed, the copy's row where both hold one, paged as one list.
+        const listed = await instance.listScopes({ vertical });
+        expect(scopeIds(listed)).toEqual([same, onlyCopy, onlyIndex, differs].sort());
+        expect(listed.find((r) => r.scope_id === differs)?.status).toBe('suspended');
+        const [first, second] = [await instance.listScopes({ vertical, limit: 2 }), await instance.listScopes({ vertical, limit: 2, cursor: [same, onlyCopy, onlyIndex, differs].sort()[1]! })];
+        expect([...scopeIds(first), ...scopeIds(second)]).toEqual([same, onlyCopy, onlyIndex, differs].sort());
+        // A tenant named is still that tenant's read, not the index's.
+        expect(scopeIds(await instance.listScopes({ tenantId: tenantA, vertical }))).toEqual([same, onlyCopy].sort());
+        // A promote's #2993 gate sees the type only the copy's install holds.
+        expect(await instance.scopeTypesHeldBy(vertical)).toEqual(['site']);
+        // And its #2178 gate the version only the copy's install last reconciled.
+        const counted = await instance.provisionedVersionsOf(vertical, null, tenantA);
+        expect(counted).toEqual(expect.arrayContaining([
+          expect.objectContaining({ versionId: 'v1', installs: 2 }),
+          expect.objectContaining({ versionId: 'v0', installs: 1, example: onlyCopy }),
+        ]));
+        expect(counted).toHaveLength(2);
+        // The difference is logged as counts, naming no install and no tenant.
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/install index: listScopes/), { copyOnly: 1, indexOnly: 1 });
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/install index: scopeTypesHeldBy/), { copyOnly: 1, indexOnly: 0 });
+        const logged = JSON.stringify(warn.mock.calls);
+        for (const id of [same, onlyCopy, onlyIndex, differs, tenantA, tenantB]) expect(logged).not.toContain(id);
+      } finally {
+        warn.mockRestore();
+      }
 
       const page = await instance.compareInstallIndex(vertical, { limit: 10 });
       expect(page).toMatchObject({
