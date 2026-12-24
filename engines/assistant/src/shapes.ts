@@ -101,8 +101,9 @@ export const sendMessageInput = z.object({
   attachmentIds: z.array(z.string().min(1).max(64)).min(1).max(ASSISTANT_MESSAGE_FILES_MAX).optional(),
   /**
    * Who typed it, when the owner writes on someone else's behalf — one principal keeping a
-   * team's record. A data subject id, the id an erasure takes: erasing it deletes the rows this
-   * message writes. Omitted, the message is the owner's alone, as before.
+   * team's record. A data subject id, the id an erasure takes: erasing it deletes this message's
+   * `user-message` row (the files it lists are the host's to remove first, with
+   * `purgeAssistantSenderFiles`). Omitted, the message is the owner's alone, as before.
    */
   sender: dataSubjectId.optional(),
 }).superRefine((input, ctx) => {

@@ -66,7 +66,10 @@ export interface AssistantThreadClosedPayload {
   threadId: string;
 }
 
-/** The thread was deleted whole, by its owner: a retention purge (#4379). Nothing of it is left. */
+/**
+ * The thread was deleted whole, by its owner: a retention purge (#4379). None of the engine's
+ * rows for it are left; the kernel's outbox keeps the thread's earlier events, which carry ids only.
+ */
 export interface AssistantThreadDeletedPayload {
   threadId: string;
 }

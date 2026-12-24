@@ -12,7 +12,8 @@
  *      from 1, never updated or removed one by one. `seq` is the cursor a client resumes
  *      after. A thread leaves only WHOLE: `deleteThread`, by its owner under
  *      `assistant:delete` (a retention purge, #4379), or an erasure of its owner — or, for
- *      the rows a message wrote on someone's behalf, an erasure of that message's `sender`.
+ *      the `user-message` a message wrote on someone's behalf, an erasure of its `sender`
+ *      (never the `turn-start` above it, so the newest `seq` is never a sender's).
  *   2. **Only the lease holder writes the assistant's side.** `acquireRun` takes a
  *      single-writer lease; `appendEvents` is fenced by it, so a holder that was replaced
  *      while still running (a zombie) cannot write. A holder that stopped beating can be
@@ -589,9 +590,11 @@ export function sendMessage(ctx: OperationContext, rawInput: SendMessageInput): 
     if (!file) throw substratError('not_found', `file not found in thread: ${id}`);
     return returns(assistantMessageFile, `message file ${id}`, file);
   });
-  const sender = input.sender ?? null;
-  const first = insertEvent(ctx, row, { t: 'user-message', text: input.text, ...(files ? { files } : {}) }, sender);
-  const second = insertEvent(ctx, row, { t: 'turn-start', v: ASSISTANT_STREAM_VERSION }, sender);
+  // The sender is on the message alone. The `turn-start` holds no words and is the thread's own,
+  // so it is always above the message: an erasure of the sender never takes the newest `seq`
+  // (which the next one is counted from), and every turn keeps its start.
+  const first = insertEvent(ctx, row, { t: 'user-message', text: input.text, ...(files ? { files } : {}) }, input.sender ?? null);
+  const second = insertEvent(ctx, row, { t: 'turn-start', v: ASSISTANT_STREAM_VERSION });
   emitAssistantEvent(ctx, row.subject_id, {
     type: 'assistant.turn-started',
     entity: threadRef(row.id),
@@ -711,7 +714,8 @@ export function closeThread(ctx: OperationContext, rawInput: ThreadIdInput): Thr
 
 /**
  * Delete one of the caller's threads whole: its events, tool calls and lease, then the thread.
- * As the owner — anyone else is told the thread does not exist. What a retention purge runs
+ * As the owner: somebody else's thread reads as one that is not there (`{ deleted: false }`),
+ * so a holder of the key cannot tell another person's thread from none. What a retention purge runs
  * (#4379); the record is otherwise append-only, and no event is ever removed alone.
  *
  * It runs on a thread in any state, a turn left open by a host that died included: a purge
@@ -726,7 +730,7 @@ export function deleteThread(ctx: OperationContext, rawInput: ThreadIdInput): De
   const raw = ctx.sql.query<ThreadRow>(`SELECT ${THREAD_COLUMNS} FROM assistant_threads WHERE id = ?`, [input.threadId])[0];
   if (!raw) return { deleted: false };
   const row = storedThread(raw);
-  if (row.subject_id !== String(ctx.principal)) throw substratError('not_found', `thread not found: ${input.threadId}`);
+  if (row.subject_id !== String(ctx.principal)) return { deleted: false };
   const files = ctx.sql.query<{ n: number }>(
     `SELECT COUNT(*) AS n FROM _substrat_attachments WHERE entity_type = 'assistant-thread' AND entity_id = ?`,
     [row.id],

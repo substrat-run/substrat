@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { engineHarness, type EngineHarness } from '@substrat-run/engine-test-kit';
 import type { AssistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 import { ASSISTANT_PERM, assistantModule, type Thread } from '../src/index.js';
-import { ASSISTANT_FILE_MAX_BYTES, assistantFiles, purgeAssistantThreadFiles } from '../src/files.js';
+import { dataSubjectId, platformActorId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { ASSISTANT_FILE_MAX_BYTES, assistantFiles, purgeAssistantSenderFiles, purgeAssistantThreadFiles } from '../src/files.js';
 
 describe('assistant files through the host broker and real attachment storage', () => {
   let h: EngineHarness;
@@ -98,5 +100,26 @@ describe('assistant files through the host broker and real attachment storage', 
     expect(await storage.open(sent.id)).toBeNull();
     expect(await storage.open(staged.id)).toBeNull();
     expect(await files.list(thread.id)).toEqual([]);
+  });
+
+  it("the host can purge a sender's files before erasing them, and leaves everyone else's", async () => {
+    const { owner, runner, storage, files, thread } = await world();
+    const ada = ulid();
+    const bea = ulid();
+    const hers = await files.upload({ threadId: thread.id, ...csv });
+    const his = await files.upload({ threadId: thread.id, ...csv });
+    await owner.stub.invoke('assistant/send-message', { threadId: thread.id, attachmentIds: [hers.id], sender: ada });
+    await runner.stub.invoke('assistant/acquire-run', { threadId: thread.id, runId: 'r1' });
+    await runner.stub.invoke('assistant/append-events', { threadId: thread.id, runId: 'r1', events: [{ t: 'turn-finish', reason: 'done' }] });
+    await runner.stub.invoke('assistant/release-run', { threadId: thread.id, runId: 'r1' });
+    await owner.stub.invoke('assistant/send-message', { threadId: thread.id, attachmentIds: [his.id], sender: bea });
+
+    const staff = platformActorId.parse(ulid());
+    const read = (cursor?: string) =>
+      h.host.admin.readSubject(staff, h.tenant, h.scope, dataSubjectId.parse(ada), cursor ? { cursor } : undefined);
+    expect(await purgeAssistantSenderFiles(storage, read, ada)).toEqual({ removed: 1 });
+    expect(await purgeAssistantSenderFiles(storage, read, ada)).toEqual({ removed: 0 });
+    expect(await storage.open(hers.id)).toBeNull();
+    expect(await storage.open(his.id)).not.toBeNull();
   });
 });

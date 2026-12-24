@@ -64,13 +64,14 @@ describe('engine-assistant: a sender, and deleting a thread', () => {
     const staff = platformActorId.parse(ulid());
     const receipt = await h.host.admin.shredSubject(staff, h.tenant, h.scope, dataSubjectId.parse(ada));
     expect(receipt.verticalRows).toEqual(
-      expect.arrayContaining([expect.objectContaining({ entityType: 'assistant-event', mode: 'delete', rows: 2 })]),
+      expect.arrayContaining([expect.objectContaining({ entityType: 'assistant-event', mode: 'delete', rows: 1 })]),
     );
 
     const left = await read(t.id);
-    // Ada's user-message and the turn-start it opened are gone; the answer to it stays, as the
+    // Ada's user-message is gone; the turn it opened keeps its start and its answer, as the
     // thread's own record, and so does everyone else's turn.
     expect(left.map((e) => (e.t === 'user-message' ? `msg:${e.text}` : e.t))).toEqual([
+      'turn-start',
       'host-event',
       'turn-finish',
       'msg:from bea',
@@ -83,6 +84,20 @@ describe('engine-assistant: a sender, and deleting a thread', () => {
       'turn-finish',
     ]);
     expect(JSON.stringify(left)).not.toContain('from ada');
+  });
+
+  it('erasing the sender of the newest message leaves the next message numbered after it', async () => {
+    const t = await owner.stub.invoke<Thread>('assistant/create-thread', {});
+    const ada = ulid();
+    await turn(t.id, 'first');
+    const sent = await owner.stub.invoke<{ lastSeq: number }>('assistant/send-message', { threadId: t.id, text: 'last', sender: ada });
+    await h.host.admin.shredSubject(platformActorId.parse(ulid()), h.tenant, h.scope, dataSubjectId.parse(ada));
+    // The turn the erased message opened still closes, and the next one starts above it.
+    await host.stub.invoke('assistant/acquire-run', { threadId: t.id, runId: 'r-last' });
+    await host.stub.invoke('assistant/append-events', { threadId: t.id, runId: 'r-last', events: [{ t: 'turn-error', code: 'stopped', message: 'stopped' }] });
+    await host.stub.invoke('assistant/release-run', { threadId: t.id, runId: 'r-last' });
+    const next = await owner.stub.invoke<{ firstSeq: number }>('assistant/send-message', { threadId: t.id, text: 'after' });
+    expect(next.firstSeq).toBeGreaterThan(sent.lastSeq);
   });
 
   it('a sender is a data subject id, as an erasure takes one', async () => {
@@ -126,8 +141,9 @@ describe('engine-assistant: a sender, and deleting a thread', () => {
     const user = await h.mintPrincipal([PERM.use]);
     const mine = await user.stub.invoke<Thread>('assistant/create-thread', {});
     expect((await refusal(user.stub.invoke('assistant/delete-thread', { threadId: mine.id })))?.code).toBe('permission_denied');
-    // Somebody else's thread does not exist, for them.
-    expect((await refusal(other.stub.invoke('assistant/delete-thread', { threadId: t.id })))?.code).toBe('not_found');
+    // Somebody else's thread reads as absent, for them: nothing is deleted.
+    expect(await other.stub.invoke('assistant/delete-thread', { threadId: t.id })).toEqual({ deleted: false });
+    expect(await owner.stub.invoke<Thread>('assistant/get-thread', { threadId: t.id })).toMatchObject({ id: t.id });
 
     const storage = await h.host.attachments(host.principal, h.tenant, h.scope);
     const file = await assistantFiles(owner.stub, storage).upload({

@@ -77,6 +77,8 @@ README for composition, limits and formula/date handling.
 
 Uploaded blobs are outside subject erasure: a host must purge files for the subject's threads
 with `purgeAssistantThreadFiles` before shredding the subject, while uploads are stopped.
+Before shredding a message's `sender`, it removes the files their messages attached with
+`purgeAssistantSenderFiles`.
 The module's declared erasure covers its own rows and file references, not attachment bytes.
 
 ## Permissions
