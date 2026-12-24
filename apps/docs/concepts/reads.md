@@ -190,6 +190,25 @@ An entity that can be [archived or binned](/concepts/archive-and-trash) is found
 active. Pass `view: 'archived'` to search the archive, and use `ctx.searchTrashed` for the bin, which checks
 the entity's trash permission.
 
+**Keep rows from some readers before the limit, not after.** When an app hides some rows of a
+searchable entity from some callers, dropping them from the hits leaves a short page — or an empty one when
+the hidden rows outrank the visible. Pass a condition on the source row and the index applies it before the
+limit:
+
+```ts
+const hits = ctx.search('file', term, {
+  limit,
+  where: { sql: 'src.folder_id IN (SELECT id FROM folders WHERE open = ?)', params: [1] },
+});
+```
+
+The row is aliased **`src`**. The condition is one predicate with bare `?` placeholders and the values in
+`params` (text, numbers, `null`): it takes no quotes, comments, `;`, `?1` or `:name`, so a value from input
+can only ever be a parameter, and a condition the kernel cannot read as that is refused with
+`validation_failed`. It is wrapped in parentheses and ANDed on, so it can narrow the archive and trash view
+and never widen it. It changes neither the ranking nor the permission check, which stays yours; absent, the
+answer is what it was.
+
 Short terms are refused rather than answered by a scan — two characters for the default
 `prefix` tokenizer, three for `substring`, which is the trigram index's own floor. Enforce
 the same minimum in your operation's input schema so a caller gets a 400 that names the

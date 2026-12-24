@@ -156,6 +156,18 @@ describe('renderEntry', () => {
     expect(() => renderEntry({ ...BASE, delegations: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/delegations:/);
   });
 
+  it('hands an app that owns its people its declared delegations for MCP calls, as their own option (#4532)', () => {
+    // Undeclared, nothing in the entry changes, the door module's type included.
+    expect(renderEntry(BASE)).not.toContain('mcpDelegations');
+    expect(renderEntry({ ...BASE, door: './door.js' })).not.toContain('mcpDelegations');
+    const out = renderEntry({ ...BASE, mcpDelegations: true, door: './door.js' });
+    expect(out).toContain('  mcpDelegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),\n});');
+    // Never through `delegations`, and a door module may not name it.
+    expect(out).not.toMatch(/^\s*delegations:/m);
+    expect(out).toContain("| 'signUp' | 'mcpDelegations'>;");
+    expect(() => renderEntry({ ...BASE, mcpDelegations: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/mcpDelegations:/);
+  });
+
   it("hands the door the offers its modules declare, for a bound person use to read with (D-89)", () => {
     expect(renderEntry(BASE)).not.toContain('manifest.offers');
     expect(renderEntry({ ...BASE, offers: true })).toContain('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),\n});');

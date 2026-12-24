@@ -1,5 +1,64 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.286.0
+
+### Minor Changes
+
+- 97a2e42: vertical-host: `doorDeclarationOf` states a door module's options as JSON, each hook marked for the routes facet, and `readDoorDeclaration` reads it back for `bridgedDoorOptions` (25d A).
+  model-emit: an entry whose scopes and routes all run as facets holds the door module's options as that data and imports no door module; it refuses a host module, whose `configureHost` is code; its declared hooks and roles now typecheck.
+  cli: `substrat entry` has the app's own vertical-host make that data for such an entry.
+  adapter-cloudflare: the scope supervisor reads its facet's exit to the egress gate by the platform's name alone (`SubstratFacetEgress`); the `egressEntrypoint` option, which let an app's entry name another export, is removed.
+- f2939a1: vertical-host: `worldDeclarationOf` states a world module's cast as JSON with whether it has a `build`, `readWorldDeclaration` reads it back, and `routesWorldBuild` runs the `build` in the routes facet of the tenant being seated; `workerDoor` takes it as `worldBuild` (25d A).
+  model-emit: an entry whose scopes and routes all run as facets holds the world as that data and imports no world module, so it imports none of the app's modules; `renderRoutesFacet` serves the world's `build`.
+  cli: `substrat entry` has the app's own vertical-host make that data for such an entry, and the routes facet it packages carries the world module.
+  adapter-cloudflare: the routes facet's `RoutesHooks` entrypoint serves `worldBuild`, over a world handed as `routesWorldTarget`.
+- 744db73: adapter-cloudflare: behind `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` (off by default, bound by nothing yet), a scope's own alarm makes the executor first attempts an operation's tail missed, a grace after their event, and the sweeper's pass reads none (K-69, K-74).
+  control-plane-api: the supplied sweeper is re-emitted with the scope alarm's drain flag.
+- 1edbb2a: A host can declare its role definitions in code (`declaredRoles` on `defineScopeDO` and `SqliteScopeHost`, with a switch read at every check): inside a scope a check and a role door's bound read the declared definition instead of the stored one, a check at the tenant node keeps the stored one, and the set is refused at load if it breaks the reserved-key rule. `declaredRolesContractSuite` holds both hosts to it.
+- 5d0a3e6: adapter-cloudflare: behind `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` (off by default), a scope's own alarm acts on nothing by itself unless the platform noted the scope as served here (`noteServedLocal`), and never as a copy, a carried-away store or a reaped one; work it refuses stays with the sweeper's pass (K-69).
+  vertical-host: provision, seat and reconcile note the scope in its own storage beside the sweeper's roster (K-69).
+- 33f1325: Staff can take back one per-entity grant from the control plane (#4586): `HostAdmin.revokeEntityGrant` on both hosts, `DELETE /tenants/:tenantId/scopes/:scopeId/entity-grants` (staff and the platform service only), and the staff client's `revokeEntityGrant`. On the shared control plane the revoke is made in the app's own deployment over `/internal/entity-grants/revoke`; an app built before it is refused `unavailable` until it is pushed again. A K-21 tombstone, idempotent, and audited as `revokeEntityGrant`, which the console's review queue and the dashboard's activity now show.
+- 9605f74: A seeded preview's scope keeps the world build it began until it completes (`world_build` in `_substrat_meta`), so a seating whose answer was lost, or a push racing another's build, is refused (`WORLD_BUILD_RUNNING`, `WORLD_BUILD_FAILED`) rather than read as built. A completed build's close is tried again by the same instant, a named environment is never discarded for an open build, and a push with `keepWorld` closes one without building, keeping every record.
+
+### Patch Changes
+
+- 1dc613c: Staff can open one admin row's whole archive in the lake (`GET /directory-lake/admin-archive/:id`): the newest version's sealed copy only, or its projection with why it cannot be opened. An opening of the admin archive leaves its access row also when it throws.
+- 8ff9d9c: A tenant directory object restored from its export, or rewound, is filled again by the backfill also when the tenant was created after the backfill's run had finished.
+- 0353743: A suspended app may clear its peer binding, and still never make, move or change one (`peerBindingCallerMay`), so a team delete can release two suspended apps bound to each other. Binding an app's contracts again without a choice keeps the install it already holds instead of asking for one.
+- 24add22: A hosted app's connector delivery from a copy is routed to the platform again rather than held inert on the app's side, so a named environment given connections of its own, or answered from its recordings (D-93), reaches its own connection; the platform still holds every other copy's inert.
+- 823d9c7: A push never reaps or empties a named environment: `--refresh` on one is refused, and so is a push while an operator has it suspended or archived. Its data goes only with `substrat environment rm <name> --delete-data`. A tag named an environment while a push runs is judged again in the push's own writes: its reap claim and an expiry on an environment's preview are refused in the directory write, and naming a preview a push has claimed is refused.
+- e27eefb: #3491 (D-83): a named environment's broker relay is carried only from an environment given connections of its own. The directory's peer answer says an environment caller's connection reach (`connectionReachIn`), its subscribers read answers an environment with none as a preview, and the router refuses a relay from one, so an environment given no connections, or taken back to none with messages still owed, sends nothing. Peer calls are unchanged.
+- 1c0a7ef: A scope's move into a facet pauses at every boundary of its last stage too (after the last page, after each change batch, before the load and after it), records each boundary before it asks the budget, and copies again from the start when a wake evicted between a step and its record left the target further on. One try copies again from the start at most three times (a write landing after each final batch), counted across its pauses, then fails with that reason. Behind the move switch, which is off everywhere.
+- 3f04211: A scope's move into a facet no longer leaves an unserved copy of the scope's rows in the facet: a withdrawal, a try that gives up and the platform's failed move wipe it (only while the object form serves the scope), and an erasure or a deletion reaches any copy still left, or is refused for a retry. Behind the move switch, which is off everywhere.
+- edc0003: A scope's move into a facet loads the facet in bounded steps (at most 5000 rows a step, foreign keys checked per table before the load is done), each paused at and continued across wakes, so a scope's load no longer has to fit in one request. The facet serves nothing until the last step, and the wipe of a copy left in the facet reaches a load left part done. Behind the move switch, which is off everywhere.
+- 7f8ce67: A scope's rollback out of a facet loads the object form in bounded steps, as a move loads the facet, so a rollback's load no longer has to fit in one request. The object form serves nothing until the last step while the facet keeps serving the scope; the platform's rollback records its copy at every boundary, so the next rollback continues one whose run stopped; and a copy a rollback leaves in the object form is wiped by its failure, an erasure and a deletion. Behind the move switch, which is off everywhere.
+  Every stage call a move or a rollback makes carries its claim's token, and both wipes drop a stage the target holds, so a run whose claim was taken over leaves no stage an erasure misses; a rollback stopped by an error that refuses nothing keeps its copy for the next rollback to continue.
+- 9de6841: adapter-cloudflare: behind `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`, a first attempt the alarm's drain could not make no longer wakes the scope every minute: the wait doubles each time, from two minutes to an hour, until a drain runs through or a newer event is written (K-69, K-74).
+- 17ef104: A container pass's public read that fails names its host alone, never its address, and a HEAD is no longer refused for the length it announces.
+- f8706e1: An app's deployment now holds the platform's other scope doors to the tenant they were made for, as it does the revokes: a connection's grant (`/internal/connector-grant`) and revoke (`/internal/connector-revoke`), the schedule kill switch (`/internal/system-switch`) and the capability read (`/internal/capabilities`). A call naming a scope the deployment does not hold for that tenant, or one with no tenant on record yet, is refused with a 409 before anything is written or read. The tenant rides an optional body field (a query parameter on the read), so an app built before it drops it and answers as before, and a control plane built before it is answered as before.
+- 4d8d196: A tenant's directory object restored from its export, and a directory object rewound, answers `refill`: the tables the backfill will send again after the point, or why it will not and what a person must do (`DIRECTORY_BACKFILL` or `DIRECTORY_MIRROR` off, or the mirror stopped until staff resume it) (D-78).
+- c5c3d70: An app's deployment now holds a platform revoke to the tenant it was made for. A revoke of a per-entity grant (`/internal/entity-grants/revoke`) or of a capability (`/internal/capabilities/revoke`) naming a scope the deployment does not hold for that tenant is refused with a 409 and revokes nothing, where it used to act on the control plane's word alone. The capability revoke's tenant rides the query (`?tenantId=`), so an app built before it still revokes, and a control plane built before it is answered as before.
+- 637793c: A forced rewind of a cut-over tenant's directory object whose reply is lost no longer lets a drain answer read before it skip the object's next write: the directory drops an owed-write answer read before the rewind's hold ended, the rewound object answers no owed read, and after a lost reply the directory waits until the object is past the call and asks for the refill.
+- 9f026bd: A forced rewind of a cut-over tenant's directory object no longer lets the directory skip the writes the object makes after it: each is numbered above what the directory applied and above the ledger the rewind took back, and the rewind's answer counts the owed writes it lost.
+- 2282853: The scope supervisor's comment on a control plane's signed call says a version 1 envelope is refused finally, as `malformed`, since version 2 is the only one.
+- Updated dependencies [0353743]
+- Updated dependencies [db39f7e]
+- Updated dependencies [823d9c7]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/kernel@0.286.0
+  - @substrat-run/contracts@0.277.0
+
 ## 0.285.0
 
 ### Patch Changes

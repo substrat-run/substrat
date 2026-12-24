@@ -34,7 +34,16 @@
  * path or machine in it (D-76: an emitter's output is part of its contract).
  */
 
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS, STORE_CALL_PERSON_BINDING, STORE_CALL_PERSON_ON } from '@substrat-run/contracts';
+import {
+  DEV_NODE_SCOPE_ID,
+  DEV_NODE_TENANT_ID,
+  PEOPLE_TTL_SECONDS,
+  PLATFORM_HOST_DATA_VERSION,
+  platformHostData,
+  STORE_CALL_PERSON_BINDING,
+  STORE_CALL_PERSON_ON,
+  type PlatformHostData,
+} from '@substrat-run/contracts';
 
 /** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
 export class EntryEmitError extends Error {
@@ -124,6 +133,14 @@ export interface EntryConfig {
    * the entry is byte for byte as before. Not with `people`, whose door takes them itself.
    */
   readonly delegations?: boolean;
+  /**
+   * An app that owns its people takes a call another app makes to its MCP endpoint for one of them
+   * (#4532, D-96): the door is handed the `delegations` the registered modules declare as
+   * `mcpDelegations`, and a caller one of them names on the `mcp` channel may call the endpoint as a
+   * person this app already knows, within the keys declared for it. Set when such an entry is
+   * declared; absent, the entry is byte for byte as before. Not with `people`.
+   */
+  readonly mcpDelegations?: boolean;
   /**
    * D-89 (row 14 step 3-2): the door is handed the `offers` the registered modules declare, so an
    * install a tenant bound here for one of the contracts, whose use of it is as the person, may read
@@ -338,6 +355,7 @@ export function renderEntry(config: EntryConfig): string {
     if (config.join !== undefined) fail('people: an app that takes its people from another app owns none, so it declares no join');
   }
   if (config.delegations && people !== undefined) fail("delegations: an app that takes its people from another app hands its door the master's delegations there");
+  if (config.mcpDelegations && people !== undefined) fail('mcpDelegations: an app that takes its people from another app takes no MCP call made for one of them');
   const signUp = config.signUp;
   if (signUp !== undefined) {
     if (!signUp.role) fail('signUp: name the role a newcomer is given');
@@ -660,6 +678,8 @@ export function renderEntry(config: EntryConfig): string {
     // Who a route's store call is for follows the platform's switch, never a module (K-67).
     // And under the routes facet a module hands the door no code but its hooks, which run in the facet (25d A).
     if (config.storeCalls || routesFacet) omitted.push('storeCalls');
+    // Who may call the MCP endpoint for a person is the modules' declaration, never a door module's (#4532).
+    if (config.mcpDelegations) omitted.push('mcpDelegations');
     line('/** What this app\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
@@ -802,6 +822,12 @@ export function renderEntry(config: EntryConfig): string {
     line('  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules');
     line('  // declare it. The person is who this app\'s own directory knows, and the call only reads.');
     line('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
+  }
+  if (config.mcpDelegations) {
+    line('  // A call another app makes to this app\'s MCP endpoint for a person (#4532, D-96): who may make one,');
+    line('  // and for which keys, as the modules declare it on the `mcp` channel. Only on that endpoint, and only');
+    line('  // as a person this app\'s own directory knows.');
+    line('  mcpDelegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
   }
   if (config.offers) {
     line('  // A call an install bound here makes for a person whose use is as the person (D-89): the keys each');
@@ -1020,4 +1046,43 @@ export function renderRoutesFacet(config: RoutesFacetConfig): string {
       : 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({}));',
     '',
   ].join('\n');
+}
+
+/**
+ * The data the platform's own host serves this entry from (25d A, scope-facets.md §9, broker RFC §6.4):
+ * the same declaration {@link renderEntry} renders, for an entry whose every scope and whose routes run
+ * in their facets, as one JSON value (`platformHostData` in contracts) rather than as code. The platform
+ * host (`@substrat-run/platform-host`) reads it at run time and answers as the rendered entry does, so the
+ * script can run the platform's build alone.
+ *
+ * Checked exactly as `renderEntry` checks it (it is rendered once and thrown away), then refused unless it
+ * is such an entry: the platform host carries nothing the app wrote, so an entry that imports any of the
+ * app's code has no data form.
+ */
+export function platformHostDataOf(config: EntryConfig): PlatformHostData {
+  renderEntry(config);
+  const supervisor = config.supervisor;
+  if (supervisor === undefined || supervisor.routesFacet !== true || supervisor.newScopesOnly) {
+    fail('platform host: only an entry whose every scope and whose routes run in their facets (scopes "supervised", routesFacet) has a data form');
+  }
+  const data = {
+    v: PLATFORM_HOST_DATA_VERSION,
+    app: supervisor.app,
+    ownerRole: config.ownerRole,
+    declarations: config.declarations,
+    operations: config.operationSurface,
+    ...(config.doorDeclaration !== undefined ? { door: config.doorDeclaration } : {}),
+    ...(config.worldDeclaration !== undefined ? { world: config.worldDeclaration } : {}),
+    ...(config.join !== undefined ? { join: config.join } : {}),
+    ...(config.signUp !== undefined ? { signUp: { ...config.signUp } } : {}),
+    ...(config.services !== undefined ? { services: config.services } : {}),
+    ...(config.attachments ? { attachments: true as const } : {}),
+    ...(config.delegations ? { delegations: true as const } : {}),
+    ...(config.offers ? { offers: true as const } : {}),
+    ...(config.refreshTokens ? { refreshTokens: true as const } : {}),
+    ...(config.storeCalls ? { storeCalls: true as const } : {}),
+    ...(supervisor.broker ? { broker: true as const } : {}),
+  };
+  // Through JSON, as the host reads it: a value JSON does not carry fails here, not in the script.
+  return platformHostData.parse(JSON.parse(JSON.stringify(data)));
 }

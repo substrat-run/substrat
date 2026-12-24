@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { manyfoldEntities } from './entities.js';
-import { deliveryPayload, entryListItem } from './operations.js';
+import { deliveryPayload, entryListItem } from '../spec/model.js';
 import { rejectInput } from './schemas.js';
 
 /**

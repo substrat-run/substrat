@@ -220,8 +220,12 @@ export const REQUEST_CUBE_SHAPE = 4;
  */
 export const PATTERN_CUBE_SHAPE = 2;
 
-/** The same for the egress cube's row (D-86). */
-export const EGRESS_CUBE_SHAPE = 1;
+/**
+ * The same for the egress cube's row (D-86). Shape 1 was keyed with no suffix.
+ *
+ * - 2: #5076 — bytes were counted once per point of a bucket, so a closed block kept doubled bytes.
+ */
+export const EGRESS_CUBE_SHAPE = 2;
 
 type CubeKind = 'requests' | 'patterns' | 'async-requests' | 'egress';
 

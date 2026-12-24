@@ -103,6 +103,8 @@ declare namespace Cloudflare {
     /** #2263: peerMod narrowed / without the caller — peer-local.test.ts. */
     NARROWED_PEER_SCOPE: DurableObjectNamespace;
     REMOVED_PEER_SCOPE: DurableObjectNamespace;
+    /** D-83: ScopeDO under its own namespace, the next version an environment is carried to — environment-peer-cap.test.ts. */
+    CARRIED_SCOPE: DurableObjectNamespace;
     /** #2349: scopes held to the stored migration set digest a test sets — migration-set-check.test.ts. */
     SET_CHECK_SCOPE: DurableObjectNamespace;
     /** K-69: scopes whose version identity the test moves — reconcile-on-wake.test.ts. */
@@ -117,6 +119,8 @@ declare namespace Cloudflare {
     /** K-69: `CadenceDueScopeDO` and `CadenceDueSweeperDO` — cadence-due.test.ts. */
     CADENCE_DUE_SCOPE: DurableObjectNamespace;
     CADENCE_DUE_SWEEPER: DurableObjectNamespace;
+    /** K-69, K-74: `FirstDueScopeDO`, executor first attempts on the alarm — cadence-due.test.ts. */
+    FIRST_DUE_SCOPE: DurableObjectNamespace;
     /** #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts. */
     SCOPE_TYPES_SCOPE: DurableObjectNamespace;
     /** K-74: scopes over the recording broker, over the holding broker, and with none bound; the two brokers. */

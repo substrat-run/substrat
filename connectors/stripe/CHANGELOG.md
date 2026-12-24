@@ -1,5 +1,11 @@
 # @substrat-run/connector-stripe
 
+## 0.5.0
+
+### Minor Changes
+
+- ccd0d9e: A Stripe payment check that fails is answered with its status and who failed, rather than thrown, and its words never carry a key; a checkout Stripe no longer has is marked by the check that found it.
+
 ## 0.4.0
 
 ### Minor Changes

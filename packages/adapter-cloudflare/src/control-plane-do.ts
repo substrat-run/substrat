@@ -724,7 +724,7 @@ import {
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
-import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput } from './directory-object-restore.js';
+import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
 import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
@@ -3037,7 +3037,7 @@ export class ControlPlaneDO extends DurableObject {
     target: string,
     input: DirectoryObjectRewindInput,
     actor: string,
-  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number }) | { refused: string }> {
+  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number; refill: DirectoryRefill }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
     if (object.tenantId !== null && !input.force) {
@@ -3059,15 +3059,14 @@ export class ControlPlaneDO extends DurableObject {
       // registry can schedule the restore, and reconciles with the registry's view once it has landed.
       if (object.tenantId === null) {
         const rewound = await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage);
-        await this.refill(owner);
-        return rewound;
+        return { ...rewound, refill: await this.refill(owner) };
       }
       // K-68 step 3f, part B: the apps the object had sent, read before its record of them goes back.
       const sent = await this.installAppsSent(object.stub);
       const rewound = await this.rewindTenantObject(object.tenantId, object.stub, input, () => this.directoryObjectOf(object.tenantId!));
       if ('refused' in rewound) return rewound;
-      await this.refill(owner);
-      return { ...rewound, installs: await this.reprojectInstalls(() => this.tenantObjectStub(object.tenantId!), sent, rewound.session) };
+      const refill = await this.refill(owner);
+      return { ...rewound, refill, installs: await this.reprojectInstalls(() => this.tenantObjectStub(object.tenantId!), sent, rewound.session) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
@@ -3236,7 +3235,7 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string,
     input: DirectoryObjectRestoreInput,
     actor: string,
-  ): Promise<(DirectoryObjectRestored & { installs?: InstallReprojection }) | { refused: string }> {
+  ): Promise<(DirectoryObjectRestored & { installs?: InstallReprojection; refill: DirectoryRefill }) | { refused: string }> {
     const object = this.tenantObjectOf(tenantId);
     if ('refused' in object) return object;
     const flag = cutoverFlagIn(this.sql, tenantId);
@@ -3251,24 +3250,37 @@ export class ControlPlaneDO extends DurableObject {
       const sent = await this.installAppsSent(object.stub);
       const restored = await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
       // K-68 step 3f, part B: the restore replaced the object's rows in place; every app it held is sent again.
-      return { ...restored, installs: await this.reprojectInstalls(() => this.tenantObjectStub(tenantId), sent) };
+      const installs = await this.reprojectInstalls(() => this.tenantObjectStub(tenantId), sent);
+      this.directoryVerify?.forget(owner);
+      // The answer says whether anything will send the rows written since the export: only the backfill does.
+      return { ...restored, installs, refill: await this.refill(owner) };
     } catch (err) {
+      this.directoryVerify?.forget(owner);
+      await this.refill(owner);
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_RESTORE_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_RESTORE_REFUSED) + DIRECTORY_OBJECT_RESTORE_REFUSED.length) };
       throw err;
-    } finally {
-      this.directoryVerify?.forget(owner);
-      await this.refill(owner);
     }
   }
 
   /**
    * Have a restored or rewound object filled again, by the alarm's pass: nothing else may run one for hours.
    * Not at once, since a rewound object restarts just after it answers, and would lose a page it took before.
+   * Only the backfill refills, and the answer says whether it will: not where it is not attached
+   * (`DIRECTORY_BACKFILL` or `DIRECTORY_MIRROR` off), nor while staff have stopped the mirror, when the fill
+   * is recorded but no pass runs until the mirror is resumed.
    */
-  private async refill(owner: string): Promise<void> {
-    this.directoryBackfill?.fillAgain(owner);
+  private async refill(owner: string): Promise<DirectoryRefill> {
+    const backfill = this.directoryBackfill;
+    if (!backfill) return { asked: false, why: 'the backfill is off (DIRECTORY_BACKFILL beside DIRECTORY_MIRROR): nothing sends again what the directory wrote after this point; switch it on and do this again' };
+    const tables = [...backfill.fillAgain(owner)];
+    if (tables.length === 0) return { asked: false, why: 'DIRECTORY_BACKFILL names no table the mirror copies: nothing is sent again' };
+    const stop = this.directoryMirror?.stopped();
+    if (stop) {
+      return { asked: false, why: `the mirror is stopped (by ${stop.by} at ${stop.at}): the refill is recorded and runs only once staff resume it with POST /api/directory-split/mirror {"to": "resume"}` };
+    }
     if (this.directoryMirror?.backfillWanted()) await this.armAlarmBy(Date.now() + 1_000);
+    return { asked: true, tables };
   }
 
   private async armAlarmBy(at: number): Promise<void> {

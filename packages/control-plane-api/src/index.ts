@@ -191,6 +191,9 @@ export type { ScopeDeployment, ScopeDeploymentLadder, ScopeDeploymentVia } from 
 export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
 export {
   drainScopePlatformRequests,
+  // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.
+  allowancePauseHolds,
+  drainAllowancePause,
   MAX_PLATFORM_REQUEST_ATTEMPTS,
   WITHHELD_REFILE_MS,
   provisionSiblingScope,
@@ -210,6 +213,7 @@ export {
   type ConnectorDispatchDeps,
   type ManagedTenantDeps,
   type PlatformDrainOptions,
+  type DrainBackgroundPause,
   type ArchiveScopeDeps,
   type PlatformRequestHandler,
   type PlatformDrainContext,
@@ -238,6 +242,8 @@ export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type 
 export { studioInstallFor, type StudioInstallAnswer, type StudioInstallDeps } from './studio-install.js';
 export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
+export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
+export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
@@ -506,7 +512,7 @@ export {
   type StoreDriverRevokeResult,
   type StoreReleaseBytes,
 } from './store-releases.js';
-export type { ScopeStoreEnsurerOptions, StoreCanaryTarget, StoreDriverReleaseArtifact } from './store-script.js';
+export type { ScopeStoreEnsurerOptions, StoreCanaryEnsured, StoreCanaryTarget, StoreDriverReleaseArtifact } from './store-script.js';
 export {
   withPlatformEntry,
   platformEntrySkipReason,
@@ -523,6 +529,15 @@ export { PASS_RUNTIME_IMAGES, passRuntimeImagesIn } from './pass-runtimes.js';
 export {
   withStoreEntry,
   withPythonStoreEntry,
+  withSupervisedStoreEntry,
+  STORE_ISOLATION_BINDING,
+  STORE_ISOLATION_LOADED,
+  STORE_LOADER_BINDING,
+  STORE_SUPERVISED_KEY,
+  STORE_SUPERVISOR_COMPATIBILITY_DATE,
+  STORE_SUPERVISOR_MODULE,
+  type StoreDriverReleaseCode,
+  type SupervisedStoreScript,
   STORE_ENTRY_MODULE,
   STORE_ENTRY_PYTHON_MODULE,
   STORE_ENTRY_PYTHON_SOURCE,

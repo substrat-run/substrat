@@ -151,6 +151,18 @@ platform's version. The generated entry is the app's, at the version it pinned.
   door those declarations, and such a call reads as a person this app already knows and never writes.
   The door asks the caller which client it is, so that app must be in `substrat.calls`. An app that
   declares no such delegation gets the entry it had.
+  The same holds for the `mcp` channel, on the door's own `mcpDelegations` option (#4532): an app
+  without `people` whose registered modules delegate to another app on `mcp` (a delegation naming no
+  channel is `mcp` alone) is a target of the MCP chain. On its MCP endpoint only, a token the team
+  issuer minted for that endpoint, whose actor is the client of an app such an entry names, is taken
+  as the person this app's own directory binds the login to, never admitting, seating or joining
+  anyone, and its keys are capped to the ones this version declares for that app. Everywhere else
+  the token is refused as before. That app must be in `substrat.calls`, since the door asks it which
+  client it is. The master's half is still open (#4532): the entry cannot yet list `apps_search` and
+  `apps_call` with `mcp.apps`, so a master of the chain is still an app that writes its own entry.
+  For a target to be reached, its install must also be marked as signing in at the team's shared
+  issuer (`substrat:auth:shared-issuer`), and its delegation must name `peer` beside `mcp`, or the
+  team auth server's person exchange mints no token for it.
 - `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open
   sign-up (#3378).
   Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
@@ -213,7 +225,7 @@ declared or takes input, a `signUp` setting its `envSpec` does not declare or de
 `signUp` beside `people`, `people` without a
 `substrat.people` to take the master from, a master `substrat.calls` does not name, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, a delegation on the
-`peer` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
+`peer` or `mcp` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
 
 ## Routes of an app's own
 
@@ -479,7 +491,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | A tenant's scopes selected in-app (`x-site`, `x-scope`), sign-in kept on the routed scope, each scope recorded in the tenant's site registry at provision | manyfold | yes, with `door`'s `sites` (#3524) |
 | A scope stub carrying `kickFlags`, so a committed intent or export is drained in seconds | every entry | yes |
 | The declared operations' routes, `mountOperations`, with published module route bags beside the app's own | every entry | yes (`operations` takes a list) |
-| A generic `/api/invoke` (and `/api/op/*`) written by hand | nobody since #3524 | no: the declared routes cover what todo serves; the template's `/api/invoke`, manyfold's `/api/op/*` and meridian's `/api/invoke` and `/api/op/*` are routes of their own (`routes`), and a generic door is a follow-up if more screens need one |
+| A generic `/api/invoke` (and `/api/op/*`) written by hand | nobody since #3524 | no: the declared routes cover what todo serves; the template's `/api/invoke` and meridian's `/api/invoke` and `/api/op/*` are routes of their own (`routes`); manyfold had one too, until its operations were bound to HTTP and its pages moved to the generated client (#4571), and a generic door is a follow-up if more screens need one |
 | `/openapi.json` from `API_DOCUMENT`, `/api/docs` and `/api/mcp` | todo's server, meridian, manyfold, ticket0 | yes, with `document` |
 | A docs page of the app's own (`DOCS_HTML`) | meridian | with `routes`: meridian serves its own at `/api/docs`, registered before `mountOperations`'; manyfold serves the platform's reference since it moved |
 | `mountPlatformSurface`: the whole `/internal/*` contract, the owner seat, the door's hooks | every entry | yes |
@@ -488,7 +500,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | manyfold, meridian, the template (until #3524) | yes |
 | The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold, todo | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
-| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
+| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the app declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |

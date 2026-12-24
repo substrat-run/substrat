@@ -52,6 +52,8 @@ const SHARED_SCOPES = [
   // K-74: scopes that hand off to a delivery broker, and with none bound (delivery-broker.test.ts) — the worker's own directory.
   'BROKER_SCOPE',
   'CAUSED_BY_SCOPE',
+  // D-83: ScopeDO again, the next version a named environment is carried to (environment-peer-cap.test.ts) — the worker's own directory.
+  'CARRIED_SCOPE',
   'HOLDING_BROKER_SCOPE',
   'JOURNAL_FENCE_DROP_SCOPE',
   'JOURNAL_WRITE_SCOPE',
@@ -68,6 +70,8 @@ const SHARED_SCOPES = [
   'DECLARED_ROLES_SCOPE',
   // K-69: scopes whose ordinary schedules run from their own alarm (cadence-due.test.ts) — CP-less as well.
   'CADENCE_DUE_SCOPE',
+  // K-69, K-74: the same, with executor first attempts on the alarm too (cadence-due.test.ts) — CP-less as well.
+  'FIRST_DUE_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
   'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',

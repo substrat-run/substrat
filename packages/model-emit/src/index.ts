@@ -33,6 +33,7 @@ export {
   type RenderedClient,
 } from './client-source.js';
 export {
+  platformHostDataOf,
   renderEntry,
   PLATFORM_ONLY_HOST_OPTIONS,
   renderRoutesFacet,

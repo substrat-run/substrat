@@ -6,13 +6,18 @@
  *
  *   node scripts/directory-switch-watch.mjs --switch DIRECTORY_MIRROR --at 2026-12-22T09:20:00Z
  *   node scripts/directory-switch-watch.mjs --switch DIRECTORY_MIRROR --at 2026-12-22T09:20:00Z --env test
- *   node scripts/directory-switch-watch.mjs --at … --from-file rows.json     # offline: [{ namespace, hour, rowsRead }]
+ *   node scripts/directory-switch-watch.mjs --at … --from-file rows.json     # offline: [{ namespace, hour, rowsRead, rowsWritten?, durationGbS?, requests?, cpuTimeUs?, memoryP999? }]
  *
  * Reads only. It turns nothing off and calls nothing of ours: it asks Cloudflare's analytics, through
  * the account's GraphQL API, for `durableObjectsPeriodicGroups` summed per namespace and hour over the
  * four classes of the split (ControlPlaneDO, TenantDirectoryDO, DirectoryRegistryDO, AppInstallIndexDO),
  * for the switch's own hour up to now. Exit 0 within the rule, 3 STOP (turn off the switch just turned on),
  * 2 a usage or credential error. Run it every hour for the first day after each switch.
+ *
+ * Beside the rule it prints, per hour, the rows written, the calls (`durableObjectsInvocationsAdaptiveGroups`,
+ * sampled), rows read and CPU per call, the most memory an object held (p99.9), and the hour in US dollars,
+ * with what the switch adds a day. None of these decides the exit code. The calls, CPU and memory are read in
+ * queries of their own: one Cloudflare refuses is printed as not read, and the rule is still judged.
  *
  * Credentials, never argv: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment, else
  * `CF_API_TOKEN` and `CF_ACCOUNT_ID` in the secrets file of `--env` (default `secrets/platform.<env>.env`).
@@ -122,10 +127,46 @@ const QUERY = `query ($account: String!, $from: Time!, $to: Time!, $ids: [String
   viewer { accounts(filter: { accountTag: $account }) {
     durableObjectsPeriodicGroups(limit: 10000, filter: { datetimeHour_geq: $from, datetimeHour_leq: $to, namespaceId_in: $ids }) {
       dimensions { datetimeHour namespaceId }
-      sum { rowsRead rowsWritten }
+      sum { rowsRead rowsWritten duration }
     }
   } }
 }`;
+
+const EXTRA_QUERY = `query ($account: String!, $from: Time!, $to: Time!, $ids: [String!]) {
+  viewer { accounts(filter: { accountTag: $account }) {
+    durableObjectsPeriodicGroups(limit: 10000, filter: { datetimeHour_geq: $from, datetimeHour_leq: $to, namespaceId_in: $ids }) {
+      dimensions { datetimeHour namespaceId }
+      sum { cpuTime }
+      quantiles { memoryUsageBytesP999 }
+    }
+  } }
+}`;
+
+const CALLS_QUERY = `query ($account: String!, $from: Time!, $to: Time!, $ids: [String!]) {
+  viewer { accounts(filter: { accountTag: $account }) {
+    durableObjectsInvocationsAdaptiveGroups(limit: 10000, filter: { datetimeHour_geq: $from, datetimeHour_leq: $to, namespaceId_in: $ids }) {
+      dimensions { datetimeHour namespaceId }
+      sum { requests }
+    }
+  } }
+}`;
+
+/** A query whose answer only informs: a refusal is printed and answers nothing, never exit 2. */
+async function optional(what, token, query, variables, dataset) {
+  try {
+    const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ query, variables }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.errors?.length) throw new Error(`${res.status} ${JSON.stringify(body?.errors ?? body)?.slice(0, 200)}`);
+    return body.data?.viewer?.accounts?.[0]?.[dataset] ?? [];
+  } catch (err) {
+    console.error(`note: ${what} not read (${err instanceof Error ? err.message : String(err)}); the rule is judged without it.`);
+    return [];
+  }
+}
 
 async function fetchRows() {
   const token = secret('CLOUDFLARE_API_TOKEN') ?? secret('CF_API_TOKEN');
@@ -138,11 +179,22 @@ async function fetchRows() {
   const body = await cloudflare(token, '/graphql', { method: 'POST', body: JSON.stringify({ query: QUERY, variables: { account, from, to, ids: watched.map((n) => n.id) } }) });
   if (body.errors?.length) fail(`Cloudflare GraphQL: ${JSON.stringify(body.errors).slice(0, 300)}`);
   const classOf = new Map(watched.map((n) => [n.id, n.class]));
-  return (body.data?.viewer?.accounts?.[0]?.durableObjectsPeriodicGroups ?? []).map((g) => ({
-    namespace: classOf.get(g.dimensions.namespaceId) ?? g.dimensions.namespaceId,
-    hour: g.dimensions.datetimeHour,
-    rowsRead: g.sum.rowsRead,
-  }));
+  const nsOf = (g) => classOf.get(g.dimensions.namespaceId) ?? g.dimensions.namespaceId;
+  const variables = { account, from, to, ids: watched.map((n) => n.id) };
+  const extra = await optional('CPU and memory', token, EXTRA_QUERY, variables, 'durableObjectsPeriodicGroups');
+  const calls = await optional('calls', token, CALLS_QUERY, variables, 'durableObjectsInvocationsAdaptiveGroups');
+  // Every source in one list: the judge sums by (namespace, hour), and a figure no row carries is "not read".
+  return [
+    ...(body.data?.viewer?.accounts?.[0]?.durableObjectsPeriodicGroups ?? []).map((g) => ({
+      namespace: nsOf(g),
+      hour: g.dimensions.datetimeHour,
+      rowsRead: g.sum.rowsRead,
+      rowsWritten: g.sum.rowsWritten,
+      durationGbS: g.sum.duration,
+    })),
+    ...extra.map((g) => ({ namespace: nsOf(g), hour: g.dimensions.datetimeHour, rowsRead: 0, cpuTimeUs: g.sum?.cpuTime, memoryP999: g.quantiles?.memoryUsageBytesP999 })),
+    ...calls.map((g) => ({ namespace: nsOf(g), hour: g.dimensions.datetimeHour, rowsRead: 0, requests: g.sum?.requests })),
+  ];
 }
 
 const rows = flag('from-file') ? JSON.parse(readFileSync(resolve(flag('from-file')), 'utf8')) : await fetchRows();

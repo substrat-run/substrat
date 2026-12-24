@@ -350,6 +350,19 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   if (unasked !== undefined) {
     cannot(`${rel}: ${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call`);
   }
+  // #4532 (D-96): an app that owns its people takes a call made to its MCP endpoint for one of them from an
+  // app its modules delegate to on the `mcp` channel (absent channels are `mcp` alone). The door asks that
+  // app which client it is, which is a peer call, so it must be in substrat.calls.
+  const onMcp = people !== undefined
+    ? []
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; channels?: string[] }[] } }[])
+        .flatMap((m) => m.manifest?.delegations ?? [])
+        .filter((d) => d.actor !== undefined && (d.channels ?? ['mcp']).includes('mcp'));
+  const mcpDelegated = onMcp.length > 0;
+  const mcpUnasked = onMcp.map((d) => d.actor!).find((actor) => !calls.includes(actor));
+  if (mcpUnasked !== undefined) {
+    cannot(`${rel}: ${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.calls does not name it: asking which client it is is a peer call`);
+  }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) cannot(`${rel}: substrat.entry.refreshTokens is true or absent`);
     if (calls.length === 0) {
@@ -432,6 +445,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(delegated ? { delegations: true } : {}),
+      ...(mcpDelegated ? { mcpDelegations: true } : {}),
       ...(offered ? { offers: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.

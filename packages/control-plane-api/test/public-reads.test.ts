@@ -116,10 +116,11 @@ describe("publicReads adds a container's reads from its pass box's egress lines 
     expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 16, bytes: 4446, capped: 2, overBudget: 5 }]);
     const asked = telemetry[0]!.parameters;
     expect(asked.filters).toContainEqual({ key: 'substrat', operation: 'eq', type: 'string', value: 'egress' });
-    expect(asked.calculations).toEqual([
-      { operator: 'count', alias: 'requests' },
-      { operator: 'sum', alias: 'sum', key: 'bytes', keyType: 'number' },
-    ]);
+    // The count and the bytes are asked apart: a sum drops the lines that carry no bytes from its whole query.
+    const calculations = telemetry.map((b) => b.parameters.calculations);
+    expect(calculations).toContainEqual([{ operator: 'count', alias: 'requests' }]);
+    expect(calculations).toContainEqual([{ operator: 'sum', alias: 'sum', key: 'bytes', keyType: 'number' }]);
+    expect(calculations.every((c: unknown[]) => c.length === 1)).toBe(true);
     expect(asked.groupBys.map((g: { value: string }) => g.value)).toEqual(['tenant', 'host', 'verdict']);
     // Without the apps named, the meter alone: no line is read.
     stub([]);
@@ -256,5 +257,86 @@ describe('GET /tenants/:tenantId/public-reads (D-86)', () => {
 
   it('501s when no egress dataset is configured, rather than an empty table', async () => {
     expect((await apiWith().request(`/tenants/${acme}/public-reads`, { headers: asTenant })).status).toBe(501);
+  });
+});
+
+/**
+ * The provider's real answer to an egress cube read: a calculation over a key leaves out every
+ * line that lacks the key, and the count rides along only on the lines the sum kept; and a bucket's
+ * lines can arrive as several points. A stub that answers every calculation over every line, once
+ * per bucket, hid both.
+ */
+describe("a container's reads read the provider's answer as it really comes (D-86)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  type Line = { time: string; host: string; verdict: string; bytes?: number };
+  const stubProvider = (lines: Line[], pointsPerBucket = 1) => {
+    const asked: Array<Record<string, any>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { body?: string }) => {
+        if (!String(url).includes('/telemetry/query')) return Response.json({ data: [] });
+        const body = JSON.parse(init.body ?? '{}');
+        asked.push(body);
+        const calcs: Array<{ operator: string; alias: string; key?: string }> = body.parameters.calculations;
+        const summed = calcs.some((c) => c.key);
+        const inside = lines.filter((l) => Date.parse(l.time) >= body.timeframe.from && Date.parse(l.time) < body.timeframe.to);
+        // The provider keeps only the lines that carry the summed key, for every calculation of the query.
+        const kept = summed ? inside.filter((l) => typeof l.bytes === 'number') : inside;
+        const groupsOf = (l: Line) => [
+          { key: 'tenant', value: 'T1' },
+          { key: 'host', value: l.host },
+          { key: 'verdict', value: l.verdict },
+        ];
+        const series = (value: (l: Line[]) => number) => {
+          const byGroup = new Map<string, Line[]>();
+          for (const l of kept) byGroup.set(`${l.host}|${l.verdict}`, [...(byGroup.get(`${l.host}|${l.verdict}`) ?? []), l]);
+          const points: Array<{ time: string; data: unknown[] }> = [];
+          for (const group of byGroup.values()) {
+            // One bucket's lines split across `pointsPerBucket` points, each a point of its own at a later instant.
+            const parts = Array.from({ length: pointsPerBucket }, (_, i) => group.filter((_l, n) => n % pointsPerBucket === i)).filter((p) => p.length > 0);
+            parts.forEach((part, i) => {
+              points.push({
+                time: new Date(Date.parse(group[0]!.time) + i).toISOString(),
+                data: [{ value: value(part), count: value(part), interval: 1, sampleInterval: 1, groups: groupsOf(part[0]!) }],
+              });
+            });
+          }
+          return points;
+        };
+        return Response.json({
+          success: true,
+          result: {
+            calculations: [
+              { alias: 'requests', series: series((p) => p.length) },
+              ...(summed ? [{ alias: 'sum', series: series((p) => p.reduce((n, l) => n + (l.bytes ?? 0), 0)) }] : []),
+            ],
+          },
+        });
+      }),
+    );
+    return asked;
+  };
+  const apps = [{ app: 'meridian', service: 'meridian' }];
+  const reader = () => createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
+  const at = () => new Date(Date.now() - 30 * 60_000).toISOString();
+
+  it("counts a bucket's bytes once when its reads arrive as several points", async () => {
+    const time = at();
+    stubProvider(Array.from({ length: 5 }, () => ({ time, host: 'files.example', verdict: 'public-read', bytes: 577 })), 2);
+    const rows = await reader().publicReads!({ tenantId: 'T1', hours: 6, apps });
+    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'files.example', reads: 5, bytes: 2885, capped: 0, overBudget: 0 }]);
+  });
+
+  it('counts the budget refusals, which carry no bytes, beside reads that do', async () => {
+    const time = at();
+    stubProvider([
+      { time, host: 'files.example', verdict: 'public-read', bytes: 100 },
+      { time, host: 'files.example', verdict: 'budget' },
+      { time, host: 'files.example', verdict: 'budget' },
+      { time, host: 'files.example', verdict: 'budget' },
+    ]);
+    const rows = await reader().publicReads!({ tenantId: 'T1', hours: 6, apps });
+    expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'files.example', reads: 1, bytes: 100, capped: 0, overBudget: 3 }]);
   });
 });
