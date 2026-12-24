@@ -124,6 +124,26 @@ export {
   type ReferenceSearchResult,
   type ReferenceSource,
 } from './reference-picker-model.js';
+export { ENTITY_FORM_LABELS, SubEntityForm, registerEntityFormLabels, type EntityFormLabels } from './entity-form.js';
+export {
+  EntityFormModel,
+  checkDraft,
+  draftOf,
+  errorsByField,
+  issuesOf,
+  payloadOf,
+  problemOf,
+  type Draft,
+  type FieldKind,
+  type FieldSpec,
+  type FormOptions,
+  type FormPhase,
+  type FormState,
+  type Issue,
+  type Problem as FormProblem,
+  type FormRefusal,
+  type Values,
+} from './entity-form-model.js';
 export { SubAvatar, type AvatarShow } from './avatar.js';
 export { SubUserMenu, USER_MENU_LABELS, registerUserMenuLabels, type UserMenuLabels } from './user-menu.js';
 export {

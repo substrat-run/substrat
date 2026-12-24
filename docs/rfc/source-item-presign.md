@@ -557,8 +557,9 @@ call**: a connector role the platform calls for the connection, as it calls `swe
   holds the item id to the grammar, and calls the connector's `process` role as the connection.
 - **The connector.** It reads the item as its sweep reads, inside a dispatch for the connection, where
   D-98 already admits the typed host. It derives what the task asks for (with
-  `@substrat-run/attachment-extractors`, for text), and lands the result through the binding's own
-  operation, as the connection, as a sweep lands a change. It answers with `resolved`.
+  `@substrat-run/attachment-extractors`, for text), and answers with `resolved` and the inputs to land.
+  The platform lands them through the binding's own operation, as the connection, as it lands a
+  whole-connection sweep (§15).
 - **Judged by the same rules.** The platform judges `resolved` inside the root (§4.5). If it is not,
   the call is refused as `gone`, and the landing is refused with it.
 - **Recorded the same way.** One audit row, the proof's, with the audience `process`.
@@ -686,8 +687,8 @@ egress worker's `connection` verdict, which today counts requests only.
 
 | Cap | Per person | Per (tenant, app) |
 |---|---|---|
-| Read links | 120 a minute | 6 000 an hour |
-| `process` calls | 60 a minute | 3 000 an hour |
+| Read links | 120 a minute, 600 an hour | 6 000 an hour |
+| `process` calls | 60 a minute, 300 an hour | 3 000 an hour |
 | Open upload sessions | 5 | 50 |
 | Declared bytes of open upload sessions | 100 GiB | 1 TiB |
 
@@ -1340,11 +1341,9 @@ control plane's `/internal/connections/presign` answers 404:
 
 **Not built, and what holds meanwhile:**
 - **Header verification** (§4.9): built by the second PR (§14).
-- **`process`** (§4.11). The relay already answers a `process` audience without the header check, for
-  that step to use; **per-install caps** (§4.14);
-- **the MCP-surface mark** on a mint: an MCP call is not yet told apart, so until it is, a person's
-  call through MCP mints as their call from a page would (it still needs the key on the entity);
-- **documentation** (§12 step 7);
+- **`process`** (§4.11), **per-install caps** (§4.14), **the MCP-surface mark** on a mint and the
+  **documentation** (§12 step 7): built by the third PR (§15). The presign relay no longer answers a
+  `process` audience: it refuses one;
 - **uploads**, all of §5, in later PRs, the contract shaped to take them beside reads.
 
 ## 14. What the second build PR made (the header check)
@@ -1375,3 +1374,54 @@ column is added; and it is kept per link host, not per connection, because in vi
 bucket is its own server (review of #5193). Not done: a guard that keeps one probe per due window while
 several reads find the check due at once; the per-person cap bounds them meanwhile.
 
+## 15. What the third build PR made (`process`, the caps, the MCP mark, the documentation)
+
+Part of #4315, on top of §14, with the switch still off. **Built:**
+
+- **`process`** (§4.11). A connector's `process: { tasks, run }`, declared as `process: { tasks }`, and a
+  `process` connector role handed `fetch` and no landing. The mint takes `audience: 'process'`. The
+  control plane's `/internal/connections/process`, behind the same switch, redeems the proof, refuses a
+  proof minted for a browser and a task the connector does not declare, holds the item to the grammar,
+  calls the connector as the connection with no state, judges `resolved` inside the root, and only then
+  lands each input through the binding's operation in the scope, as the connection. It settles the row
+  `issued` with the size. `processSourceItem` in vertical-host calls it.
+- **The presign relay refuses a proof minted for `process`**, as `source_read_refused`, so no proof
+  reaches a browser without the header check.
+- **The caps** (§4.14). Per person, counted at the mint in the scope for each audience apart, from the
+  same rows: 120 read links and 60 `process` calls a minute, and 600 and 300 an hour. The hourly share is
+  a tenth of the install's line, so one member cannot close the install's hour for the others; a minute
+  cap alone allowed one person 7 200 links an hour against the install's 6 000. Per install (tenant, app) and hour, counted by the control plane before the
+  proof is redeemed: 6 000 links, 3 000 `process` calls, each a fixed window on the quota object the
+  typed-host count uses. Over a cap the answer is `rate_limited`, and no proof is spent.
+- **The MCP-surface mark** (§4.2). A mint refuses any call made with a delegation: the MCP surface's
+  person exchange, a peer's call, any app or agent acting for the person (`source_link_delegation`).
+  An agent using a person's own token reaches the scope as the person, and no mark can tell it apart
+  there. For that call the MCP mount withholds a tool answer that holds a proof's secret, whole, with
+  an error saying the operation should be `mcp: false`; the proof expires unspent. Declaring the minting
+  operation `mcp: false` stays the app's duty (the docs page says so), and the mount's guard is what holds
+  when an app forgets.
+- **Schema refusals.** A declaration with `presign` is refused when its code holds no secret to sign
+  with (`credential: 'injected'`, or every secret field injected), and one with `process` when it does
+  not bind.
+- **The documentation:** `apps/docs/concepts/files-at-source.md`.
+
+**Decided while building:**
+- the connector answers what to land and lands nothing itself, so an item judged outside the folder
+  lands nothing (§4.11 said the connector lands, and the platform refuses the landing with the call:
+  only the platform landing makes that refusal possible);
+- the MCP mark is every delegation, not the MCP surface alone, because each is another app or agent
+  the link would reach;
+- the install caps use a fixed window, which can let up to twice the line through across the hour's
+  edge. They bound a walk, they are not a meter;
+- a person's hourly share is per scope, since the scope is where the rows are: a person who mints in
+  several scopes of one install has a share in each. Ten full shares reach the install's line.
+
+**Not built, and what holds meanwhile:**
+- **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's
+  requests are counted as a sweep's are, and its bytes are not;
+- **uploads**, all of §5, built by another worker.
+
+**Before the switch goes on** (the docs page lists the same): every app that mints declares the minting
+operation `mcp: false` and its `sourceReads`; the control plane carries typed hosts; the header check has
+passed against the first install's storage; and a trial in TEST has opened a file in a browser, refused a
+cross-site open, and landed text through `process`.

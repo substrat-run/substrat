@@ -16714,9 +16714,9 @@ function scopeClass(
                 sql: doSpineSql(sql),
                 subject,
                 consumer: Boolean(systemActor),
-                // The MCP surface's mark is not carried to the context yet: such a call is refused by
-                // its operation's `mcp: false` and the open route's browser-session rule (§4.2).
-                throughAgent: false,
+                // §4.2: a call an app or an agent makes for the person (the MCP surface's person
+                // exchange, a peer's call, any delegation) mints no link, which would reach that caller.
+                throughAgent: delegation !== undefined,
                 now: instant.parse(new Date().toISOString()),
                 check: runCheck,
                 assertWrites,

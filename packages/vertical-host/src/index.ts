@@ -4647,8 +4647,8 @@ export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
 export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
 export type { ConnectLinkListRequest } from './connect-link.js';
-export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, ConnectionRequestError } from './connections.js';
-export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest, PresignSourceItemRequest } from './connections.js';
+export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, processSourceItem, ConnectionRequestError } from './connections.js';
+export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest, PresignSourceItemRequest, ProcessSourceItemRequest } from './connections.js';
 export * from './source-open.js';
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.

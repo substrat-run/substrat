@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
-import { DELEGATION_ASSERTION_AUDIENCE, SHARED_ISSUER_CONFIG_KEY, mcpResourceOf } from '@substrat-run/contracts';
+import { DELEGATION_ASSERTION_AUDIENCE, SHARED_ISSUER_CONFIG_KEY, apiResourceOf, mcpResourceOf } from '@substrat-run/contracts';
 import { oidcRpAuthProvider, type OidcRpConfig } from '../src/oidc-rp-provider.js';
 import { oidcAuthProvider } from '../src/oidc.js';
 import { AUTH_CONFIG_KEY, instanceAuthFor, type InstanceDelegation } from '../src/instance-auth.js';
@@ -27,6 +27,9 @@ const RESOURCE_A = mcpResourceOf(APP_A);
 const RESOURCE_B = mcpResourceOf(APP_B);
 const MCP_A = RESOURCE_A;
 const REST_A = `${APP_A}/api/tickets`;
+/** The API's own resource (#4395): what an outside app's token for desk A's API names. */
+const API_A = apiResourceOf(APP_A);
+const API_B = apiResourceOf(APP_B);
 const USERINFO = `${ISSUER}/oauth2/userinfo`;
 const ACTOR = 'helpdesk';
 
@@ -591,6 +594,7 @@ describe('an ordinary token is exactly what it was, opted in or not', () => {
           { aud: 'desk-a' },
           { aud: USERINFO, azp: 'desk-a', client_id: 'desk-a' },
           { aud: [RESOURCE_A, USERINFO], azp: 'mcp-client', client_id: 'mcp-client' },
+          { aud: [API_A, USERINFO], azp: 'https://portal.example/oauth-client.json' },
         ]) {
           const subject = await resolveAt(cfg, await token(claims), url);
           expect(subject?.sub).toBe('user-1');
@@ -601,6 +605,9 @@ describe('an ordinary token is exactly what it was, opted in or not', () => {
       it(`${configName}, ${routeName}: another client's id_token and another vertical's MCP token are refused`, async () => {
         expect(await resolveAt(cfg, await token({ aud: 'desk-b' }), url)).toBeNull();
         expect(await resolveAt(cfg, await token({ aud: [RESOURCE_B, USERINFO], azp: 'mcp-client' }), url)).toBeNull();
+        // Another app's API token, by an outside app and even one issued to our own client.
+        expect(await resolveAt(cfg, await token({ aud: [API_B, USERINFO], azp: 'https://portal.example/oauth-client.json' }), url)).toBeNull();
+        expect(await resolveAt(cfg, await token({ aud: [API_B, USERINFO], azp: 'desk-a', client_id: 'desk-a' }), url)).toBeNull();
       });
     }
   }
