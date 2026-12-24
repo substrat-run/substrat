@@ -3215,8 +3215,13 @@ export async function listAllDispatchScripts(opts: Parameters<typeof listDispatc
  * holds, so a ScopeDO is told from a ConfigDO, IdentityDO or SweeperDO. It is read once per reader,
  * and the sweep builds one reader per pass, so a pass that reads several days lists it once.
  *
- * The token needs Account Analytics Read (the GraphQL datasets) and Workers Scripts Read (the
- * namespace list). Every number is the account's, so the reader belongs only to the environment
+ * And R2 (#3316): `r2StorageAdaptiveGroups` per bucket, the day's peak payload and metadata bytes,
+ * and `r2OperationsAdaptiveGroups` per (bucket, action), the requests. Operations are one page:
+ * paging on the bucket alone would skip the rest of a bucket's actions at a page's edge, so a full
+ * page is refused. An R2 read that fails leaves the day without R2 and never fails the day.
+ *
+ * The token needs Account Analytics Read (the GraphQL datasets, R2's included, so R2 needs no new
+ * permission) and Workers Scripts Read (the namespace list). Every number is the account's, so the reader belongs only to the environment
  * whose directory can attribute it: one control plane per account.
  */
 export function createCloudflareUsageDayReader(opts: {
@@ -3332,6 +3337,32 @@ export function createCloudflareUsageDayReader(opts: {
   const at = (row: Record<string, unknown>, ...path: string[]): unknown =>
     path.reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), row);
 
+  // R2 (#3316): each bucket's peak bytes of the day, and its requests per action in one page.
+  const readR2 = async (day: string): Promise<NonNullable<CloudflareUsageDay['r2']>> => {
+    const storage = await pages('r2StorageAdaptiveGroups', 'bucketName', 'max { payloadSize metadataSize } dimensions { bucketName }', day);
+    const operations = await graphql(
+      `query CostRollupR2($account: String!, $day: Date!) {
+        viewer { accounts(filter: { accountTag: $account }) {
+          rows: r2OperationsAdaptiveGroups(limit: ${COST_USAGE_PAGE}, filter: { date: $day }, orderBy: [bucketName_ASC]) { sum { requests } dimensions { bucketName actionType } }
+        } }
+      }`,
+      { account: opts.accountId, day },
+    );
+    if (operations.length >= COST_USAGE_PAGE) throw new Error(`r2OperationsAdaptiveGroups for ${day} fills a page of ${COST_USAGE_PAGE}`);
+    return {
+      storage: storage.map((r) => ({
+        bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
+        payloadBytes: num(at(r, 'max', 'payloadSize') ?? 0),
+        metadataBytes: num(at(r, 'max', 'metadataSize') ?? 0),
+      })),
+      operations: operations.map((r) => ({
+        bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
+        actionType: String(at(r, 'dimensions', 'actionType') ?? ''),
+        requests: num(at(r, 'sum', 'requests')),
+      })),
+    };
+  };
+
   return async (day) => {
     if (!utcDay.safeParse(day).success) {
       throw new Error(`cost rollup: refusing a day that is not a UTC day: ${JSON.stringify(day)}`);
@@ -3387,6 +3418,10 @@ export function createCloudflareUsageDayReader(opts: {
       throw err;
     });
     const dispatchScripts = scriptsNow === null ? null : scriptsNow.length;
+    const r2 = await readR2(day).catch((err: unknown) => {
+      console.warn('cost-rollup: R2 was not read:', err instanceof Error ? err.message : String(err));
+      return null;
+    });
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
@@ -3428,6 +3463,7 @@ export function createCloudflareUsageDayReader(opts: {
       ...(scripts === null ? {} : { scripts }),
       ...(volume !== null && 'rows' in volume ? { observability: volume.rows } : {}),
       ...(dispatchScripts !== null ? { dispatchScripts } : {}),
+      ...(r2 !== null ? { r2 } : {}),
     });
   };
 }

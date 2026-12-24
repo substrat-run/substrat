@@ -119,6 +119,11 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   wfp_script_days: null,
   // The catalog's own count: compared with Cloudflare's, never priced. It keeps a script deleted outside the platform.
   wfp_catalog_script_days: null,
+  // R2 (#3316): measured and costed (`UNBILLED_LIST_RATES`), and NOT billed: no tenant's price,
+  // allowance or gate counts it until the owner decides whether and how a tenant pays for its files.
+  r2_storage_bytes: null,
+  r2_class_a_ops: null,
+  r2_class_b_ops: null,
 };
 
 /** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
@@ -136,22 +141,48 @@ export function wfpScriptFeeOf(scripts: number, day: string): string {
 }
 
 
+/** One unbilled rate: `usd` per `per` units, a MONTH when `monthly` (charged per day over the month's days, as storage is). */
+export interface UnbilledRate {
+  usd: string;
+  per: number;
+  unit: string;
+  monthly: boolean;
+}
+
 /**
  * A rollup dimension no tenant is billed on but Cloudflare charges the account for, with its list
  * rate: how the staff reading shows "cost we do not charge for" (`unbilled`). Dated like the other
- * list rates. `usd` is per `per` units a MONTH, charged per day over the month's days, as storage is.
- * The account's first 1,000 scripts are free: this per-script rate does not subtract them, the fold that
- * reads a day's count does (`unbilledOf`).
+ * list rates, per dimension: an entry names only the rates it changes, and each dimension takes the
+ * latest entry in force that names it. The account's first 1,000 scripts are free: this per-script
+ * rate does not subtract them, the fold that reads a day's count does (`unbilledOf`).
+ *
+ * R2 (#3316), Standard storage, at list price before the account's monthly free tier (10 GB-month
+ * of storage, 1 million class A and 10 million class B operations, account-wide), which is not taken
+ * off, as no allowance is (#3316's cost basis). A GB is 10^9 bytes, as for Durable Object storage.
+ * A day's storage is its peak bytes at the month's share of a GB-month (Cloudflare averages each day's
+ * peak over the billing period). Each day's cost is rounded half-up at 6 places; Cloudflare's invoice
+ * rounds the month's total up to the next whole GB-month and million operations, which this does not.
  */
-export const UNBILLED_LIST_RATES: readonly { effectiveFrom: string; rates: Readonly<Partial<Record<CostDimension, { usd: string; per: number; unit: string }>>> }[] = [
-  // Cloudflare's own count is the basis, since it is what Cloudflare bills. The catalog's (`wfp_catalog_script_days`)
-  // has no rate: it is only compared with it.
-  { effectiveFrom: '2000-01-01', rates: { wfp_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' } } },
+export const UNBILLED_LIST_RATES: readonly { effectiveFrom: string; rates: Readonly<Partial<Record<CostDimension, UnbilledRate>>> }[] = [
+  {
+    effectiveFrom: '2000-01-01',
+    rates: {
+      // Cloudflare's own count is the basis, since it is what Cloudflare bills. The catalog's
+      // (`wfp_catalog_script_days`) has no rate: it is only compared with it.
+      wfp_script_days: { usd: '0.02', per: 1, unit: 'scripts per month', monthly: true },
+      r2_storage_bytes: { usd: '0.015', per: 1_000_000_000, unit: 'R2 Standard bytes per month', monthly: true },
+      r2_class_a_ops: { usd: '4.50', per: 1_000_000, unit: 'R2 class A operations', monthly: false },
+      r2_class_b_ops: { usd: '0.36', per: 1_000_000, unit: 'R2 class B operations', monthly: false },
+    },
+  },
+  // Cloudflare's announced change for a pay-as-you-go subscription that began before 2027-01-01:
+  // R2 Standard storage from $0.015 to $0.0185 per GB-month on 2027-03-15. Operations are unchanged.
+  { effectiveFrom: '2027-03-15', rates: { r2_storage_bytes: { usd: '0.0185', per: 1_000_000_000, unit: 'R2 Standard bytes per month', monthly: true } } },
 ];
 
 /** A cost dimension's list cost where no tenant is billed on it, USD; null when it has none or no rate is in force. */
 export function unbilledListCostOf(dimension: CostDimension, quantity: string, day: string): string | null {
-  let rate: { usd: string; per: number } | undefined;
+  let rate: UnbilledRate | undefined;
   let from = '';
   for (const entry of UNBILLED_LIST_RATES) {
     const r = entry.rates[dimension];
@@ -160,7 +191,8 @@ export function unbilledListCostOf(dimension: CostDimension, quantity: string, d
       from = entry.effectiveFrom;
     }
   }
-  return rate ? mulDivDecimal(quantity, rate.usd, BigInt(rate.per) * BigInt(daysInMonth(day))) : null;
+  if (!rate) return null;
+  return mulDivDecimal(quantity, rate.usd, rate.monthly ? BigInt(rate.per) * BigInt(daysInMonth(day)) : rate.per);
 }
 
 /** A rollup quantity in its billed unit: CPU µs become ms; every other unit is kept. */
@@ -491,7 +523,8 @@ export const staffPlatformCosts = z.object({
     .optional(),
   /**
    * Cost Cloudflare charges the account that no tenant is billed on (`UNBILLED_LIST_RATES`): the
-   * dispatch namespace's scripts. List price, per dimension and per tenant (null: no tenant), the
+   * dispatch namespace's scripts, and R2 (#3316: a tenant's own file buckets under it, the rest with
+   * no tenant). List price, per dimension and per tenant (null: no tenant), the
    * reading's answer to "what do we pay and not charge". Absent from a plane from before the line.
    */
   unbilled: z

@@ -1,6 +1,8 @@
 import {
   CONNECTOR_SCRIPT_PREFIX,
   PLATFORM_SCRIPT_NAMES,
+  R2_CLASS_B_ACTIONS,
+  R2_FREE_ACTIONS,
   SCOPE_STORE_SCRIPT_PREFIX,
   SUPERVISED_SCOPE_CLASS,
   ULID_PATTERN,
@@ -239,6 +241,8 @@ export interface CostDirectory {
    * belong to several (`installation`). Optional, as `tenants` is.
    */
   installationTenantByScript?: ReadonlyMap<string, string | null>;
+  /** #3316: each tenant file bucket the ledger records (`blob_stores.ref`) → its tenant and vertical. Optional, as `tenants` is. */
+  bucketOwners?: ReadonlyMap<string, { tenantId: string; vertical: string }>;
 }
 
 /** The classes whose objects hold a scope: an object of one is attributed by its recorded id, never by its script. */
@@ -267,6 +271,12 @@ export const DISPATCH_SCRIPTS_SCRIPT = 'dispatch-namespace';
 export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
 /** The same count from the platform's own catalog (`wfp_catalog_script_days`), kept under its own pseudo script. */
 export const WFP_CATALOG_COUNT_PREFIX = 'catalog-count:';
+/** An R2 row's `script`: its bucket, which is not a Worker script. */
+const R2_SCRIPT_PREFIX = 'r2:';
+/** An R2 row's `objectClass`. */
+const R2_OBJECT_CLASS = 'R2Bucket';
+/** The name `blobStoreBucketName` gives a tenant's file bucket when it fits: `blob-…-<tenant id, lowercased>`. */
+const TENANT_BUCKET_NAME = /^blob-.+-([0-9a-hjkmnp-tv-z]{26})$/;
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -507,6 +517,30 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     add(row, o.signal === 'logs' ? 'log_events' : 'span_events', o.events);
     if (o.bytes !== null) add(row, o.signal === 'logs' ? 'log_bytes' : 'span_bytes', o.bytes);
   }
+  // R2 (#3316): a bucket is a tenant's when the platform minted it as that tenant's file store
+  // (`bucket`), and the platform's otherwise. One row per bucket and dimension; a free action, none.
+  const bucketRow = (bucket: string) => {
+    const ledgered = dir.bucketOwners?.get(bucket);
+    const named = ledgered ? undefined : TENANT_BUCKET_NAME.exec(bucket)?.[1]?.toUpperCase();
+    const tenant = ledgered?.tenantId ?? (named !== undefined && dir.tenants?.has(named) ? named : null);
+    return {
+      script: `${R2_SCRIPT_PREFIX}${bucket}`,
+      scopeId: null,
+      objectClass: R2_OBJECT_CLASS,
+      objectId: null,
+      attribution: tenant !== null ? ('bucket' as const) : bucket.startsWith('blob-') ? ('unknown' as const) : ('platform' as const),
+      tenantId: tenant as TenantId | null,
+      vertical: ledgered?.vertical ?? null,
+      kind: 'live' as const,
+      versionId: null,
+      previewTag: null,
+    };
+  };
+  for (const b of usage.r2?.storage ?? []) add(bucketRow(b.bucket), 'r2_storage_bytes', b.payloadBytes + b.metadataBytes);
+  for (const o of usage.r2?.operations ?? []) {
+    if (R2_FREE_ACTIONS.has(o.actionType)) continue;
+    add(bucketRow(o.bucket), R2_CLASS_B_ACTIONS.has(o.actionType) ? 'r2_class_b_ops' : 'r2_class_a_ops', o.requests);
+  }
   return [...byKey.values()];
 }
 
@@ -590,7 +624,11 @@ export function readCostDirectory(sql: RedactionSql, day: string): CostDirectory
   for (const r of sql(INSTALLATION_TENANTS_SQL, []) as { script: string; tenant_id: string; tenants: number }[]) {
     installationTenantByScript.set(r.script, r.tenants === 1 ? r.tenant_id : null);
   }
-  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope, tenants, installationTenantByScript };
+  const bucketOwners = new Map<string, { tenantId: string; vertical: string }>();
+  for (const r of sql('SELECT ref, tenant_id, vertical FROM blob_stores', []) as { ref: string; tenant_id: string; vertical: string }[]) {
+    bucketOwners.set(r.ref, { tenantId: r.tenant_id, vertical: r.vertical });
+  }
+  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope, tenants, installationTenantByScript, bucketOwners };
 }
 
 /**

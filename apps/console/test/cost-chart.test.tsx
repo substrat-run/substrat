@@ -36,6 +36,27 @@ describe('costChartModel (#3316)', () => {
     expect(costChartModel(reading, 'class', 'billed', name).series.map((s) => s.label)).toEqual(['DO rows written', 'Requests']);
   });
 
+  it("labels R2 by operation class and storage, and files the platform's buckets under Platform, a tenant's under it (#3316)", () => {
+    const r2 = {
+      ...reading,
+      series: {
+        ...reading.series!,
+        unbilled: [
+          { day: '2026-12-01', dimension: 'r2_storage_bytes', tenantId: null, costUsd: '0.5' },
+          { day: '2026-12-01', dimension: 'r2_class_a_ops', tenantId: 'b', costUsd: '0.2' },
+          { day: '2026-12-01', dimension: 'r2_class_b_ops', tenantId: null, costUsd: '0.1' },
+        ],
+      },
+    } as unknown as StaffPlatformCosts;
+    expect(costChartModel(r2, 'class', 'cost', name).series.map((s) => [s.label, s.total])).toEqual([
+      ['DO rows written', '3'], ['Requests', '1.5'], ['R2 storage', '0.5'], ['R2 class A operations', '0.2'], ['R2 class B operations', '0.1'],
+    ]);
+    // Platform 0.3 of residual and 0.6 of R2; b's 1 and its R2 0.2.
+    expect(costChartModel(r2, 'tenant', 'cost', name).series.map((s) => [s.label, s.total])).toEqual([
+      ['name-a', '3'], ['name-b', '1.2'], ['Platform', '0.9'], ['Unattributed', '0.2'],
+    ]);
+  });
+
   it("sets cost, billed and not billed side by side: cost less not billed is what the price was made from", () => {
     const margin = costChartModel(reading, 'margin', 'cost', name).series.map((s) => [s.label, s.values[0]]);
     // Not billed: a's own object 1, the residual 0.5, the script fee 0.25. 4.75 - 1.75 = 3 = 6 billed - 3 markup.

@@ -4,7 +4,7 @@ import { Badge, Card, Segmented, Stat, Table } from '../components';
 import type { TableColumn } from '../components';
 import type { Api } from '../lib/api';
 import { ApiError } from '../lib/api';
-import { notBilledOf, tenantDaysOf } from '../lib/cost-series';
+import { DIMENSION_LABEL, notBilledOf, tenantDaysOf } from '../lib/cost-series';
 
 /**
  * Platform cost (#3316), staff only: what each tenant's usage costs the platform at Cloudflare's
@@ -76,7 +76,8 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
 
   const nameOf = (id: string) => tenants.get(id as TenantId)?.name ?? id;
   // Cost Cloudflare charges the account that no tenant is billed on, per tenant (the scripts a tenant's
-  // versions and previews leave in the dispatch namespace): list price, no markup, charged to no one.
+  // versions and previews leave in the dispatch namespace, and its own R2 file buckets): list price, no
+  // markup, charged to no one.
   const unbilledOf = new Map((reading?.unbilled?.tenants ?? []).map((t) => [t.tenantId, t.costUsd]));
   const priced = <T extends { costUsd: string; markupUsd: string | null; priceUsd: string | null; previewCostUsd: string }>(): TableColumn<T>[] => [
     { header: 'Cost', align: 'right', render: (r) => <span style={mono}>{usd(r.costUsd)}</span> },
@@ -111,7 +112,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
       header: 'Attributed by',
       render: (r) => <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{attributedBy(r)}</span>,
     },
-    { header: 'Scripts (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(unbilledOf.get(r.tenantId) ?? '0')}</span> },
+    { header: 'Scripts and R2 (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(unbilledOf.get(r.tenantId) ?? '0')}</span> },
     {
       header: 'Top verticals',
       render: (r) => (
@@ -124,7 +125,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
   const dayColumns: TableColumn<ReturnType<typeof tenantDaysOf>[number]>[] = [
     ...priced<ReturnType<typeof tenantDaysOf>[number]>(),
     { header: 'Not billed', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(notBilledOf(r))}</span> },
-    { header: 'Scripts (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.scriptsUsd)}</span> },
+    { header: 'Scripts and R2 (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.scriptsUsd)}</span> },
   ];
   const residualColumns: TableColumn<StaffPlatformCosts['residual']['days'][number]>[] = [
     { header: 'Day', key: 'day', mono: true },
@@ -194,9 +195,9 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
             <Stat label="Unattributed" value={usd(reading.totals.residualCostUsd)} meta="cost no tenant is charged for" />
             {reading.unbilled && (
               <Stat
-                label="Dispatch scripts"
+                label="Scripts and R2"
                 value={usd(reading.unbilled.costUsd)}
-                meta={`${reading.unbilled.byDimension.map((d) => `${d.dimension === 'wfp_script_days' ? 'script fee' : d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price, charged to no tenant`}
+                meta={`${reading.unbilled.byDimension.map((d) => `${DIMENSION_LABEL[d.dimension] ?? d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price before the free tier, charged to no tenant`}
               />
             )}
           </div>
