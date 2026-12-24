@@ -19,8 +19,10 @@
  *
  * Two switches, both off unless the deployment sets them:
  * - `DIRECTORY_INSTALL_INDEX=on` (with `APP_INSTALL_INDEX` bound): the tenant objects project.
- * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory answers one app's fleet reads from its index.
- *   Turned on only once a comparison (`compareInstallIndexPage`) has found the index level with the copy.
+ * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory reads one app's index beside its copy, in shadow.
+ *   While the copy is kept the copy answers every read and the index is compared with it, by counts
+ *   only (`diffScopePages` and its two siblings): a late index row cannot hide an install, and a stale
+ *   one cannot reach a promote's gates or a walk over the app's installs.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { PROVISIONED_VERSIONS_SQL, installsReconciledOf, provisionedVersionsParams, type InstallsReconciled, type ServingPointer } from '@substrat-run/kernel';
@@ -288,6 +290,81 @@ export function scopesBetweenIn(
   }
   params.push(limit);
   return sql.exec(`SELECT * FROM scopes${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY scope_id LIMIT ?`, ...params).toArray() as Record<string, unknown>[];
+}
+
+// ── the reads, while the copy is kept ───────────────────────────────────────────────────────────
+
+/**
+ * While the copy is kept it answers every read of one app's installs, and the index is read beside it
+ * in shadow, compared by counts only. Neither direction of a union holds: the index is fed up to an
+ * interval late (never, for a tenant at rest until the backfill asks it), so alone it can lack an
+ * install; and a row it holds stale (an install moved to another version or script, suspended,
+ * removed, or a fork the copy hard-deleted) would reach a promote's gates and the walks that write,
+ * since the copy's filter cannot drop a row it does not return. The copy is what answered before the
+ * index existed, so it hides nothing and shows nothing stale. `copyOnly` and `indexOnly` count what
+ * one held and the other did not.
+ */
+export interface InstallReadDiff {
+  copyOnly: number;
+  indexOnly: number;
+}
+
+/**
+ * Two pages of one keyset read (`listScopesIn`, same filter, cursor, order and limit), one from each
+ * side, compared by scope id. A side counts as lacking a row only inside the range its own page
+ * covered (everything after the cursor when the page was not full).
+ */
+export function diffScopePages<R extends { scope_id: string }>(
+  copy: readonly R[],
+  index: readonly R[],
+  page: { limit?: number; order?: 'asc' | 'desc' },
+): InstallReadDiff {
+  const desc = page.order === 'desc';
+  const before = (a: string, b: string) => (desc ? a > b : a < b);
+  const reach = (rows: readonly R[]) => (page.limit !== undefined && rows.length >= page.limit ? rows[rows.length - 1]!.scope_id : null);
+  const within = (id: string, last: string | null) => last === null || id === last || before(id, last);
+  const [copyIds, indexIds] = [new Set(copy.map((r) => r.scope_id)), new Set(index.map((r) => r.scope_id))];
+  const [copyReach, indexReach] = [reach(copy), reach(index)];
+  return {
+    copyOnly: [...copyIds].filter((id) => !indexIds.has(id) && within(id, indexReach)).length,
+    indexOnly: [...indexIds].filter((id) => !copyIds.has(id) && within(id, copyReach)).length,
+  };
+}
+
+/** The scope types held (`scopeTypesHeldIn`), compared. */
+export function diffScopeTypes(copy: readonly string[], index: readonly string[]): InstallReadDiff {
+  const [c, i] = [new Set(copy), new Set(index)];
+  return { copyOnly: copy.filter((t) => !i.has(t)).length, indexOnly: index.filter((t) => !c.has(t)).length };
+}
+
+/** `PROVISIONED_VERSIONS_SQL`'s groups, compared by their key and count. */
+export function diffProvisionedVersions(copy: readonly InstallsReconciled[], index: readonly InstallsReconciled[]): InstallReadDiff {
+  const keyOf = (g: InstallsReconciled) => JSON.stringify([g.versionId, g.runningVersionId, g.retirementsFinished, g.boundShapes, g.installs]);
+  const [c, i] = [new Set(copy.map(keyOf)), new Set(index.map(keyOf))];
+  return { copyOnly: [...c].filter((k) => !i.has(k)).length, indexOnly: [...i].filter((k) => !c.has(k)).length };
+}
+
+/** How often one read's difference is logged per isolate: once a window, with how many were not. */
+export const INSTALL_DIFF_LOG_WINDOW_MS = 60_000;
+const diffLogged = new Map<string, { at: number; quiet: number }>();
+
+/** Log a read's difference as counts only, at most once a window per read; null where nothing differed or it was held back. */
+export function logInstallDiff(what: string, diff: InstallReadDiff, nowMs: number): { copyOnly: number; indexOnly: number; notLogged: number } | null {
+  if (diff.copyOnly === 0 && diff.indexOnly === 0) return null;
+  const last = diffLogged.get(what);
+  if (last && nowMs - last.at < INSTALL_DIFF_LOG_WINDOW_MS) {
+    last.quiet++;
+    return null;
+  }
+  const line = { ...diff, notLogged: last?.quiet ?? 0 };
+  diffLogged.set(what, { at: nowMs, quiet: 0 });
+  console.warn(`install index: ${what} differs from the directory's copy, which answered`, line);
+  return line;
+}
+
+/** For tests: forget what was logged. */
+export function resetInstallDiffLog(): void {
+  diffLogged.clear();
 }
 
 // ── the comparison ──────────────────────────────────────────────────────────────────────────────
