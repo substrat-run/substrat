@@ -35,6 +35,7 @@ export const STORE_RESERVED_MODULES = [
   'substrat-store-supervisor.js',
   'substrat-store-driver-code.js',
   'substrat_store_driver_main.py',
+  'substrat-store-driver-main.js',
 ];
 
 /** The import specifier the uploader replaces with `./<the driver module>`. */
@@ -89,6 +90,36 @@ export const STORE_DRIVER_CODE_MODULE = 'substrat-store-driver-code.js';
  * driver's class so the loader can name it. Never uploaded; a release may not ship it.
  */
 export const STORE_DRIVER_MAIN_PYTHON_MODULE = 'substrat_store_driver_main.py';
+
+/**
+ * D-70, part 2: the main module the supervisor writes for a JavaScript driver's loaded isolate. It
+ * imports the driver's class and exports it wrapped, so the driver's alarm is held by the supervisor.
+ * Never uploaded; a release may not ship it.
+ */
+export const STORE_DRIVER_MAIN_JS_MODULE = 'substrat-store-driver-main.js';
+
+/** D-70, part 2: the class that module exports, which the facet runs. */
+export const STORE_WRAPPED_DRIVER_CLASS = 'SubstratStoreDriver';
+
+/**
+ * D-70, part 2: the key in the DRIVER's own storage where its `ctx.storage.setAlarm` records the time it
+ * wants, since a facet cannot hold an alarm. Written in the driver's own commit; the supervisor holds the
+ * object's one alarm and reads the time back.
+ */
+export const STORE_DRIVER_ALARM_KEY = '_substrat_store_alarm';
+
+/**
+ * D-70, part 2: the request header with which the supervisor, and only the supervisor, asks the wrapped
+ * driver to run its alarm. A caller's headers never reach the facet: the supervisor builds the facet's
+ * request from the verified envelope alone.
+ */
+export const STORE_DRIVER_INTERNAL_HEADER = 'x-substrat-store-supervisor';
+
+/** D-70, part 2: the response header with which the wrapped driver tells the supervisor the time it wants woken, or none. */
+export const STORE_DRIVER_ALARM_HEADER = 'x-substrat-store-alarm';
+
+/** D-70, part 2: the key in the supervisor's storage naming the object it serves, which an alarm needs to load the driver. */
+export const STORE_OBJECT_NAME_KEY = '_substrat_store_object';
 
 /** D-70: the Worker Loader binding the supervised entry loads the driver through. */
 export const STORE_LOADER_BINDING = 'SUBSTRAT_STORE_LOADER';

@@ -23,19 +23,36 @@
  *
  * The D-71 fence is the same code as `entry.ts`'s, over the supervisor's storage.
  *
- * Not in this part: a facet cannot set an alarm (`spikes/scope-facet-wakeups`), so a driver that arms
- * one is refused by the runtime; the canary, rollout and backups under the supervisor; a run on a real
- * dispatch namespace. See #4596.
+ * A driver's alarm (part 2). A facet cannot hold an alarm (`spikes/scope-facet-wakeups`), so the
+ * supervisor holds the object's one alarm and the driver changes nothing: the main module it writes for
+ * the loaded isolate wraps the driver's class, and the wrapper gives the driver a `ctx.storage` whose
+ * `setAlarm`, `getAlarm` and `deleteAlarm` keep the time it wants under `STORE_DRIVER_ALARM_KEY` in the
+ * driver's own storage, in the driver's own commit. Every answer carries that time back
+ * (`STORE_DRIVER_ALARM_HEADER`, stripped before the caller sees it), and the supervisor moves its alarm
+ * to it. Before a call reaches the driver, the supervisor arms an alarm if none is set and waits for it
+ * to be durable, as the spike measured: a crash between the driver's commit and the move then makes the
+ * driver's alarm late by at most `PRE_ARM_MS`, never lost. The supervisor's `alarm()` passes the fence
+ * and asks the wrapper to run the driver's alarm if it is due. An alarm the driver throws from makes the
+ * supervisor's throw, and runs again on the runtime's retries of it, and on no others.
+ *
+ * Not in this part: the canary, rollout and backups under the supervisor; a run on a real dispatch
+ * namespace. See #4596.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { storeDriverReleaseDigest } from '@substrat-run/contracts/store-release-digest';
 import driverCode from '__SUBSTRAT_STORE_DRIVER_CODE__';
 import { callThroughFence, storeObjectFence, type StoreObjectFence } from './fence.js';
 import {
+  STORE_DRIVER_ALARM_HEADER,
+  STORE_DRIVER_ALARM_KEY,
   STORE_DRIVER_FACET,
+  STORE_DRIVER_INTERNAL_HEADER,
+  STORE_DRIVER_MAIN_JS_MODULE,
   STORE_DRIVER_MAIN_PYTHON_MODULE,
+  STORE_WRAPPED_DRIVER_CLASS,
   STORE_LOADER_BINDING,
   STORE_OBJECT_BINDING,
+  STORE_OBJECT_NAME_KEY,
   STORE_RELEASE_BINDING,
   STORE_SUPERVISED_KEY,
 } from './names.js';
@@ -103,7 +120,182 @@ function bytesArePinned(release: string | undefined): Promise<boolean> {
   return pinned.verdict;
 }
 
+/** The time the wrapped driver wants woken, off its answer: a number of milliseconds, or null for none. */
+function wantedAlarm(response: Response): number | null | undefined {
+  const value = response.headers.get(STORE_DRIVER_ALARM_HEADER);
+  if (value === null) return undefined;
+  if (value === '') return null;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 const decode = (bytes: ArrayBuffer) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+
+/**
+ * How far ahead the supervisor arms before a call reaches the driver, when no alarm is set. The most a
+ * driver's alarm can be late by, after a crash between its commit and the supervisor's move; and, for a
+ * driver that sets none, the most often an alarm wakes the object for nothing.
+ */
+const PRE_ARM_MS = 60_000;
+
+/**
+ * The main module of a JavaScript driver's loaded isolate: the driver's class, wrapped. The wrapper
+ * replaces the three alarm methods on the driver's own `ctx.storage` before the driver's constructor
+ * runs, answers the supervisor's alarm request, and stamps every answer with the time the driver wants.
+ */
+export function jsDriverMain(entry: string, className: string): string {
+  const q = JSON.stringify;
+  return `import * as driverModule from ${q(`./${entry}`)};
+const Driver = driverModule[${q(className)}];
+const KEY = ${q(STORE_DRIVER_ALARM_KEY)};
+const RETRY = ${q(`${STORE_DRIVER_ALARM_KEY}:retry`)};
+const INTERNAL = ${q(STORE_DRIVER_INTERNAL_HEADER)};
+const ALARM = ${q(STORE_DRIVER_ALARM_HEADER)};
+const at = (time) => {
+  const ms = time instanceof Date ? time.getTime() : Number(time);
+  if (!Number.isFinite(ms)) throw new TypeError('setAlarm: a Date or a number of milliseconds');
+  return ms;
+};
+function holdAlarms(storage) {
+  const kv = storage.kv;
+  Object.defineProperties(storage, {
+    setAlarm: { configurable: true, value: async (time) => void kv.put(KEY, at(time)) },
+    getAlarm: { configurable: true, value: async () => kv.get(KEY) ?? null },
+    deleteAlarm: { configurable: true, value: async () => void kv.delete(KEY) },
+  });
+}
+const stamped = (response, kv) => {
+  const headers = new Headers(response.headers);
+  headers.set(ALARM, String(kv.get(KEY) ?? ''));
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+};
+export class ${STORE_WRAPPED_DRIVER_CLASS} extends Driver {
+  #kv;
+  constructor(ctx, env) {
+    holdAlarms(ctx.storage);
+    super(ctx, env);
+    this.#kv = ctx.storage.kv;
+  }
+  async fetch(request) {
+    if (request.headers.get(INTERNAL) !== 'alarm') return stamped(await super.fetch(request), this.#kv);
+    const info = await request.json();
+    const kv = this.#kv;
+    const wanted = kv.get(KEY);
+    // A failed run is kept apart and run again only on the runtime's retry, so it is retried as often
+    // as the runtime retries an alarm, and no more.
+    const failed = info.isRetry ? kv.get(RETRY) : undefined;
+    const due = failed ?? (wanted !== undefined && wanted <= Date.now() ? wanted : undefined);
+    if (due !== undefined) {
+      if (failed === undefined) kv.delete(KEY);
+      kv.delete(RETRY);
+      try {
+        if (typeof super.alarm === 'function') await super.alarm(info);
+      } catch (err) {
+        kv.put(RETRY, due);
+        return stamped(new Response(String(err instanceof Error ? err.message : err), { status: 500 }), kv);
+      }
+    }
+    return stamped(new Response(null, { status: 204 }), kv);
+  }
+}
+`;
+}
+
+/**
+ * The main module of a Python driver's loaded isolate: the driver's class, wrapped, as `jsDriverMain`
+ * wraps a JavaScript one. Under `workers-runtime-sdk` the context is a Python object whose `.storage`
+ * reaches JavaScript as a short-lived proxy, so the alarm methods are replaced on the Python side: the
+ * driver's class is constructed with a context whose `storage` keeps the time in its own KV at once and
+ * hands back a settled promise, and passes everything else through.
+ */
+export function pyDriverMain(entry: string, className: string): string {
+  const q = JSON.stringify;
+  const dotted = entry.replace(/\.py$/, '').replaceAll('/', '.');
+  return `import json
+
+from js import Date, Headers, Object, Promise
+from js import Response as JsResponse
+from pyodide.ffi import to_js
+
+from ${dotted} import ${className} as _Driver
+
+_KEY = ${q(STORE_DRIVER_ALARM_KEY)}
+_RETRY = ${q(`${STORE_DRIVER_ALARM_KEY}:retry`)}
+_INTERNAL = ${q(STORE_DRIVER_INTERNAL_HEADER)}
+_ALARM = ${q(STORE_DRIVER_ALARM_HEADER)}
+
+
+def _ms(time):
+    ms = time.getTime() if hasattr(time, "getTime") else float(time)
+    if ms != ms or ms in (float("inf"), float("-inf")):
+        raise TypeError("setAlarm: a Date or a number of milliseconds")
+    return ms
+
+
+class _Storage:
+    def __init__(self, storage):
+        self._storage = storage
+
+    def __getattr__(self, name):
+        return getattr(self._storage, name)
+
+    def setAlarm(self, time, options=None):
+        self._storage.kv.put(_KEY, _ms(time))
+        return Promise.resolve(None)
+
+    def getAlarm(self, options=None):
+        return Promise.resolve(self._storage.kv.get(_KEY))
+
+    def deleteAlarm(self, options=None):
+        self._storage.kv.delete(_KEY)
+        return Promise.resolve(None)
+
+
+class _Context:
+    def __init__(self, ctx):
+        self._held = ctx
+        self.storage = _Storage(ctx.storage)
+
+    def __getattr__(self, name):
+        return getattr(self._held, name)
+
+
+def _stamped(response, kv):
+    js = getattr(response, "js_object", response)
+    headers = Headers.new(js.headers)
+    wanted = kv.get(_KEY)
+    headers.set(_ALARM, "" if wanted is None else str(int(wanted)))
+    init = to_js({"status": js.status, "statusText": js.statusText, "headers": headers}, dict_converter=Object.fromEntries)
+    return JsResponse.new(js.body, init)
+
+
+class ${STORE_WRAPPED_DRIVER_CLASS}(_Driver):
+    def __init__(self, ctx, env):
+        held = _Context(ctx)
+        super().__init__(held, env)
+        self._substrat_kv = held.storage.kv
+
+    async def fetch(self, request):
+        kv = self._substrat_kv
+        if request.headers.get(_INTERNAL) != "alarm":
+            return _stamped(await super().fetch(request), kv)
+        info = json.loads(await request.text())
+        wanted = kv.get(_KEY)
+        failed = kv.get(_RETRY) if info.get("isRetry") else None
+        due = failed if failed is not None else (wanted if wanted is not None and wanted <= Date.now() else None)
+        if due is not None:
+            if failed is None:
+                kv.delete(_KEY)
+            kv.delete(_RETRY)
+            try:
+                if hasattr(_Driver, "alarm"):
+                    await super().alarm(to_js(info, dict_converter=Object.fromEntries))
+            except Exception as err:
+                kv.put(_RETRY, due)
+                return _stamped(JsResponse.new(str(err), to_js({"status": 500}, dict_converter=Object.fromEntries)), kv)
+        return _stamped(JsResponse.new(None, to_js({"status": 204}, dict_converter=Object.fromEntries)), kv)
+`;
+}
 
 /** A Python identifier, as the uploader already holds the class to. */
 const PY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -117,13 +309,14 @@ export function loadedDriverCode(driver: StoreDriverCode): WorkerLoaderWorkerCod
   let mainModule = driver.entry;
   if (driver.language === 'js') {
     for (const [name, bytes] of driver.modules) modules[name] = /\.m?js$/.test(name) ? { js: decode(bytes) } : { data: bytes };
+    modules[STORE_DRIVER_MAIN_JS_MODULE] = { js: jsDriverMain(driver.entry, driver.className) };
+    mainModule = STORE_DRIVER_MAIN_JS_MODULE;
   } else {
     for (const [name, bytes] of driver.modules) {
       modules[name] = name.endsWith('.py') && !name.startsWith('python_modules/') ? { py: decode(bytes) } : { data: bytes };
     }
     if (!PY_IDENTIFIER.test(driver.className)) throw new Error(`store supervisor: '${driver.className}' is not a Python class name`);
-    const dotted = driver.entry.replace(/\.py$/, '').replaceAll('/', '.');
-    modules[STORE_DRIVER_MAIN_PYTHON_MODULE] = { py: `from ${dotted} import ${driver.className}\n` };
+    modules[STORE_DRIVER_MAIN_PYTHON_MODULE] = { py: pyDriverMain(driver.entry, driver.className) };
     mainModule = STORE_DRIVER_MAIN_PYTHON_MODULE;
   }
   return {
@@ -177,7 +370,30 @@ export class SubstratStoreObject extends DurableObject<SupervisorEnv> {
   #driver(release: string, name: string): Fetcher {
     const loader = this.env[STORE_LOADER_BINDING];
     const worker = loader.get(`${release}:${name}`, () => loadedDriverCode(code));
-    return this.ctx.facets.get(STORE_DRIVER_FACET, () => ({ class: worker.getDurableObjectClass(code.className) })) as unknown as Fetcher;
+    return this.ctx.facets.get(STORE_DRIVER_FACET, () => ({ class: worker.getDurableObjectClass(STORE_WRAPPED_DRIVER_CLASS) })) as unknown as Fetcher;
+  }
+
+  /** Arm before the driver runs, if nothing is armed, and wait until that is durable (the spike's order). */
+  async #preArm(): Promise<void> {
+    const storage = this.ctx.storage;
+    if ((await storage.getAlarm()) !== null) return;
+    await storage.setAlarm(Date.now() + PRE_ARM_MS);
+    await storage.sync();
+  }
+
+  /** Move the object's alarm to the time the driver wants. None wanted leaves what is armed: it wakes, finds nothing, and stops. */
+  async #follow(response: Response): Promise<void> {
+    const wanted = wantedAlarm(response);
+    if (wanted === undefined || wanted === null) return;
+    if ((await this.ctx.storage.getAlarm()) !== wanted) await this.ctx.storage.setAlarm(wanted);
+  }
+
+  /** The driver's answer, with the supervisor's header taken off. */
+  static #unstamped(response: Response): Response {
+    if (!response.headers.has(STORE_DRIVER_ALARM_HEADER)) return response;
+    const headers = new Headers(response.headers);
+    headers.delete(STORE_DRIVER_ALARM_HEADER);
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -186,16 +402,49 @@ export class SubstratStoreObject extends DurableObject<SupervisorEnv> {
     const ns = this.env[STORE_OBJECT_BINDING];
     if (!this.ctx.id.equals(ns.idFromName(call.envelope.name))) return new Response('unauthorized: object', { status: 401 });
     if (!this.#serves()) return refusal(LEGACY);
+    // The id check above fixes the name, so this writes once: an alarm has no envelope to read it from.
+    if (this.ctx.storage.kv.get(STORE_OBJECT_NAME_KEY) === undefined) this.ctx.storage.kv.put(STORE_OBJECT_NAME_KEY, call.envelope.name);
     if (typeof this.env[STORE_LOADER_BINDING]?.get !== 'function') return refusal(NO_LOADER);
     const release = this.env[STORE_RELEASE_BINDING];
     if (!(await bytesArePinned(release))) return refusal(MISPINNED);
     if (!spendStoreNonce(this.ctx.storage, call.envelope, Math.floor(Date.now() / 1000))) return refusal(spentNonce);
+    await this.#preArm();
     const answer = await callThroughFence(this.#fenceOf(), call, (body) =>
       this.#driver(release as string, call.envelope.name).fetch(
         new Request(request.url, { method: 'POST', headers: storeDriverHeaders(call.envelope), body }),
       ),
     );
-    return answer instanceof Response ? answer : refusal(answer);
+    if (!(answer instanceof Response)) return refusal(answer);
+    await this.#follow(answer);
+    return SubstratStoreObject.#unstamped(answer);
+  }
+
+  /**
+   * The object's one alarm. Past the fence (D-71: never on a fenced object), the wrapped driver runs its
+   * own alarm if the time it wants has come, and the supervisor moves the alarm to whatever it wants next.
+   * A driver's alarm that throws throws here, so the runtime retries it.
+   */
+  override async alarm(alarmInfo?: AlarmInvocationInfo): Promise<void> {
+    const fence = this.#fenceOf();
+    if (!(await fence.admitAlarm())) return;
+    try {
+      const name = this.ctx.storage.kv.get(STORE_OBJECT_NAME_KEY);
+      const release = this.env[STORE_RELEASE_BINDING];
+      if (typeof name !== 'string' || typeof this.env[STORE_LOADER_BINDING]?.get !== 'function') return;
+      if (!(await bytesArePinned(release))) throw new Error(MISPINNED.message);
+      const answer = await this.#driver(release as string, name).fetch(
+        new Request('https://store/alarm', {
+          method: 'POST',
+          headers: { [STORE_DRIVER_INTERNAL_HEADER]: 'alarm' },
+          body: JSON.stringify({ retryCount: alarmInfo?.retryCount ?? 0, isRetry: alarmInfo?.isRetry ?? false }),
+        }),
+      );
+      // A run that failed is the runtime's to retry: moving the alarm now would run it again at once.
+      if (!answer.ok) throw new Error(`store driver alarm: ${await answer.text()}`);
+      await this.#follow(answer);
+    } finally {
+      await fence.leave();
+    }
   }
 }
 
