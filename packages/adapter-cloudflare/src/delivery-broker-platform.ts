@@ -34,7 +34,12 @@ import {
   relayScopeEnds,
   lakeEventReceiver,
   liveIntentReceiver,
+  peerIntentReceiver,
+  platformRequestOf,
   type BrokerMessage,
+  type PeerIntentAnswer,
+  type PlatformRequestRawRow,
+  type PlatformRequestSettle,
   type DriveAnswer,
   type EventLakeState,
   type HandoffMarks,
@@ -43,7 +48,17 @@ import {
   type BrokerRelayOptions,
   type ModuleRegistration,
 } from '@substrat-run/kernel';
-import { PLATFORM_DELIVERY_BROKER_KEY, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
+import {
+  PLATFORM_DELIVERY_BROKER_KEY,
+  platformRequestId,
+  scopeId as scopeIdOf,
+  SUPERVISOR_RELAY_BINDING,
+  tenantId as tenantIdOf,
+  type PlatformRequest,
+  type PlatformRequestId,
+  type ScopeId,
+  type TenantId,
+} from '@substrat-run/contracts';
 import { defineDeliveryBrokerDO, type DeliveryBrokerDOClass } from './delivery-broker-do.js';
 // A runtime cycle (host.ts reaches scope-do.ts, which registers this broker): safe because the host
 // is only constructed inside a broker's constructor, never while the modules are evaluated.
@@ -99,6 +114,10 @@ export function platformBrokerRelay(
 /** The scope's half of A5, over RPC (`ScopeDO.intentDeliveryState`). */
 export interface ScopeDeliveryRpc {
   intentDeliveryState(id: string): Promise<IntentState>;
+  /** D-90 (§5): one pending intent, for the peer receiver (`ScopeDO.pendingPlatformRequestById`). */
+  pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null>;
+  /** D-90 (§5): the kernel's settle, with its outcome event (`ScopeDO.settlePlatformRequestWithEvent`). */
+  settlePlatformRequestWithEvent(tenantId: TenantId, scopeId: ScopeId, id: PlatformRequestId, outcome: PlatformRequestSettle): Promise<void>;
   /** A6 (#3472): whether one event is in the lake yet (`ScopeDO.eventLakeState`). */
   eventLakeState(id: string): Promise<EventLakeState>;
 }
@@ -165,16 +184,40 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
     lakeSettleWaitsMs?: readonly number[];
     /** #3491: the app's modules and permissions, for the relay's scope ends. Absent, the broker never relays. */
     relayHost?: PlatformBrokerRelayHost;
+    /**
+     * D-90 (§5): the platform's delivery of one queued peer call, for a test script. The platform has no
+     * hosted one yet, so by default the peer receiver hands every call to the live receiver
+     * (`owned: false`), and the drain runs it as before, whatever a scope was told.
+     */
+    peerDeliver?: (env: Env, m: BrokerMessage, request: PlatformRequest) => Promise<PeerIntentAnswer>;
   } = {},
 ): DeliveryBrokerDOClass<Env> {
+  const live = (env: Env) =>
+    liveIntentReceiver({
+      state: (m) => scopeOf(env, m.scopeId).intentDeliveryState(m.id),
+      drive: (m) => (overrides.drive ? overrides.drive(env, m) : askControlPlaneToDrain(env, m)),
+      ...(overrides.settleWaitsMs ? { settleWaitsMs: overrides.settleWaitsMs } : {}),
+    });
   return defineDeliveryBrokerDO<Env>({
     relay: (env) => platformBrokerRelay(env, overrides.relayHost),
-    live: {
+    live: { receiver: live },
+    // D-90 (§5): owed only what a scope hands off live with `peer`, which nothing tells a hosted scope yet.
+    peer: {
       receiver: (env) =>
-        liveIntentReceiver({
-          state: (m) => scopeOf(env, m.scopeId).intentDeliveryState(m.id),
-          drive: (m) => (overrides.drive ? overrides.drive(env, m) : askControlPlaneToDrain(env, m)),
-          ...(overrides.settleWaitsMs ? { settleWaitsMs: overrides.settleWaitsMs } : {}),
+        peerIntentReceiver({
+          read: async (m) => {
+            const row = await scopeOf(env, m.scopeId).pendingPlatformRequestById(m.id);
+            return row ? platformRequestOf(row) : null;
+          },
+          deliver: (m, request) => (overrides.peerDeliver ? overrides.peerDeliver(env, m, request) : Promise.resolve({ owned: false })),
+          settle: (m, outcome) =>
+            scopeOf(env, m.scopeId).settlePlatformRequestWithEvent(
+              tenantIdOf.parse(m.tenantId),
+              scopeIdOf.parse(m.scopeId),
+              platformRequestId.parse(m.id),
+              outcome,
+            ),
+          fallback: live(env),
         }),
     },
     // A6 (#3472): owed only what a scope hands off live with the lake on, which only a control plane

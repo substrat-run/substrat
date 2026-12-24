@@ -354,6 +354,9 @@ export const INDEX_VALUE_EXPORTS = [
   // D-80: one definition of who pays for a tenant, the root of its provisioning chain, in TS and in SQL.
   'PAYER_ANCESTORS_MAX',
   'PEER_BINDINGS_DDL',
+  // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
+  'PEER_DELIVERY_POLICY',
+  'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
   'PENDING_COPY_KEEP_ALIVE_SQL',
@@ -1315,6 +1318,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
+  'peerIntentReceiver',
   'peerSeatCapOf',
   'peerSeats',
   'peerSubjectRef',

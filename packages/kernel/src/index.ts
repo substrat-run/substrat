@@ -988,6 +988,9 @@ export type {
   IntentState,
   LiveIntentReceiverDeps,
 } from './broker-modes.js';
+// D-90 (§5): a queued peer call delivered by the broker itself, behind the handoff's `peer`.
+export { PEER_DELIVERY_POLICY, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
+export type { PeerIntentAnswer, PeerIntentReceiverDeps } from './broker-peer.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
   eventLakeStateOf,

@@ -1419,6 +1419,14 @@ export function assertUiIsServed(
   );
 }
 
+/**
+ * Whether a nested lockfile REFUSES the push (#4656). It warns for now: the scaffold and the docs
+ * once told builders to run `npm --prefix app install`, which writes exactly such a lockfile, so
+ * the first release carrying the check must not turn that advice into a refusal. Flip this to
+ * `true` in the release after, and the warning below becomes the refusal with the same text.
+ */
+const NESTED_LOCKFILE_REFUSED = false;
+
 /** The lockfiles that make the directory holding one a package manager project of its own. */
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']);
 
@@ -1432,7 +1440,7 @@ const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.loc
  * Skipped: `node_modules` (dependencies ship their own) and every dot directory (`.git`, a tool's
  * cache). Symlinks are not followed, so a linked package elsewhere is not read as part of the tree.
  */
-export function assertNoNestedLockfile(dir: string): void {
+export function assertNoNestedLockfile(dir: string, warn: (message: string) => void = console.warn): void {
   const found: string[] = [];
   const walk = (at: string, nested: boolean): void => {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
@@ -1451,16 +1459,18 @@ export function assertNoNestedLockfile(dir: string): void {
     const owner = dirname(file);
     return `  ${file} makes ${owner}/ a separate project that the app's root \`pnpm install\` does not install.`;
   });
-  throw new Error(
-    [
-      `an app is one pnpm package with one lockfile, and this one has ${found.length === 1 ? 'a second' : 'more'}:`,
-      '',
-      ...lines,
-      '',
-      "  Move its dependencies into the root package.json and build it from the root (for an app/,",
-      '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
-      '  Then delete its lockfile and run `pnpm install` at the root.',
-    ].join('\n'),
+  const message = [
+    `an app is one pnpm package with one lockfile, and this one has ${found.length === 1 ? 'a second' : 'more'}:`,
+    '',
+    ...lines,
+    '',
+    "  Move its dependencies into the root package.json and build it from the root (for an app/,",
+    '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
+    '  Then delete its lockfile and run `pnpm install` at the root.',
+  ];
+  if (NESTED_LOCKFILE_REFUSED) throw new Error(message.join('\n'));
+  warn(
+    ['warning: ' + message[0], ...message.slice(1), '', '  This only warns in this release; a later version of the CLI refuses the push.'].join('\n'),
   );
 }
 
