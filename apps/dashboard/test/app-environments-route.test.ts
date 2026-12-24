@@ -123,6 +123,18 @@ describe('the app environments route (#3648)', () => {
             return Response.json([]);
           }
           if (path.endsWith('/broker/dead-letters')) return Response.json({ entries: [], content: true });
+          if (path === `/tenants/${tenant}/connections`) {
+            const row = (id: string, provider: string, ownerScopeId: string | null, status = 'active') => ({
+              id, tenantId: tenant, vertical: owned, provider, label: `${provider} ${id}`, status, externalAccountRef: null,
+              ownerScopeId, expiresAt: null, lastOkAt: null, lastError: null, lastErrorAt: null, createdAt: '2026-12-01T10:00:00.000Z',
+            });
+            return Response.json([
+              row('team-fortnox', 'fortnox', null),
+              row('prod-own-scrive', 'scrive', ownScope),
+              row('staging-scrive', 'scrive', stagingScope),
+              row('staging-old', 'fortnox', stagingScope, 'revoked'),
+            ]);
+          }
           return Response.json({ error: `unexpected ${path}` }, { status: 500 });
         },
       },
@@ -179,6 +191,27 @@ describe('the app environments route (#3648)', () => {
     const res = await get(`/apps/${stagingScope}/observability/logs`);
     expect(res.status).toBe(200);
     expect(asks).toContain(`log scope ${stagingScope}`);
+  });
+
+  it('lists a named environment’s own connections alone: never the team’s, which are production’s, nor the install’s own (#3530)', async () => {
+    const res = await get(`/apps/${ownScope}/environments/staging/connections`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      environment: 'staging',
+      effects: 'own-connections',
+      connections: [{
+        provider: 'scrive', providerName: 'Scrive', id: 'staging-scrive', label: 'scrive staging-scrive', status: 'active',
+        externalAccountRef: null, ownerScopeId: stagingScope, expiresAt: null, lastOkAt: null, lastError: null, lastErrorAt: null,
+        createdAt: '2026-12-01T10:00:00.000Z',
+      }],
+    });
+  });
+
+  it('refuses production, an unknown name and a listed app’s environments, and asks the plane for no connections then', async () => {
+    expect((await get(`/apps/${ownScope}/environments/prod/connections`)).status).toBe(409);
+    expect((await get(`/apps/${ownScope}/environments/nightly/connections`)).status).toBe(404);
+    expect((await get(`/apps/${listedScope}/environments/staging/connections`)).status).toBe(404);
+    expect(asks.some((a) => a.includes('/connections'))).toBe(false);
   });
 
   it('saves a named environment’s own setting through the plane, in the plane’s words when it refuses (#3530)', async () => {

@@ -7007,6 +7007,32 @@ async function appEnvironmentSettingIn(ctx: TeamContext, appScopeId: string, nam
   }
 }
 
+/**
+ * A named environment's own connections (#3530 step 6), for its Settings → Integrations. The environment
+ * and its scope are read from the directory, never taken from the page, and only connections that scope
+ * owns are listed: the team's are production's, which an environment never reaches, and an install's own
+ * is that install's. Revoked ones are left out. The team must own the vertical, as for its environments.
+ */
+async function appEnvironmentConnectionsIn(ctx: TeamContext, appScopeId: string, name: string) {
+  const row = await appByScopeId(await teamScope(ctx), appScopeId);
+  if (!row) throw new HTTPException(404, { message: 'app not found' });
+  if (name === PRODUCTION_ENVIRONMENT) throw new HTTPException(409, { message: "Production's connections are the app's: see Settings → Integrations on production." });
+  const cp = teamPlane(ctx);
+  if (!(await cp.listVerticals()).some((v) => v.slug === row.vertical_slug)) throw new HTTPException(404, { message: 'environment not found' });
+  const environment = (await cp.listEnvironments(row.vertical_slug)).find((e) => !e.production && e.name === name);
+  if (!environment) throw new HTTPException(404, { message: 'environment not found' });
+  const own = environment.scopeIds[0];
+  const rows = own === undefined ? [] : await cp.listConnections({ vertical: row.vertical_slug });
+  return {
+    environment: environment.name,
+    effects: environment.effects ?? 'none',
+    connections: rows
+      .filter((r) => own !== undefined && r.ownerScopeId === own && r.status !== 'revoked')
+      .sort((a, b) => (a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : a.id < b.id ? 1 : -1))
+      .map((r) => ({ provider: r.provider, providerName: Object.hasOwn(PROVIDERS, r.provider) ? PROVIDERS[r.provider]!.name : r.provider, ...connectionView(r) })),
+  };
+}
+
 /** Data reads resolve the addressed app or secondary scope in the path team's dashboard scope. */
 async function browsableDataIn(ctx: TeamContext, asked: string) {
   const cp = teamPlane(ctx);
@@ -7441,6 +7467,7 @@ const routeHandlers = {
   'dashboard/verify-domain': async (ctx, { hostname }) => verifyDomainIn(ctx, hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),
   'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
+  'dashboard/list-app-environment-connections': async (ctx, { scopeId: app, name }) => appEnvironmentConnectionsIn(ctx, app, name),
   'dashboard/set-app-environment-setting': async (ctx, { scopeId: app, name, key, value }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, value);
     return { key: r.key, changed: r.changed, ...(r.secret ? { secret: true } : {}), delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };

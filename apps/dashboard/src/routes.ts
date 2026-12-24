@@ -2101,6 +2101,20 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ key: z.string(), changed: z.boolean(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
+  // #3530 step 6: the connections a named environment's own scope holds, read-only. Never the team's,
+  // which are production's and which an environment never reaches, and never an install's own. Only
+  // the team that owns the vertical, as the switcher lists the environments.
+  'dashboard/list-app-environment-connections': {
+    summary: "A named environment's own connections, which alone it may reach: never the team's, which are production's",
+    input: z.object({ scopeId: z.string().min(1), name: z.string().min(1) }),
+    output: z.object({
+      environment: z.string(),
+      /** What the environment may cause outside: with `none`, it reaches none of these either. */
+      effects: z.string(),
+      connections: z.array(integrationConnection.extend({ provider: z.string(), providerName: z.string() })),
+    }),
+    http: { method: 'GET', path: '/apps/{scopeId}/environments/{name}/connections' },
+  },
   'dashboard/list-app-hostnames': {
     summary: "An app's hostname bindings, the surfaces its vertical declares, and its untouchable default",
     input: z.object({ scopeId: z.string().min(1) }),
