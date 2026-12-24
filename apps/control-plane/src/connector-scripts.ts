@@ -8,6 +8,9 @@ import {
   connectorScriptDescription,
   connectorScriptName,
   connectorSendNonceDigest,
+  CONNECTOR_LANDING_DOOR_MAX_SECONDS,
+  connectorLandingVerified,
+  type ConnectorLandingAnswer,
   mintConnectorCallNonce,
   type ConnectorSendNonceAnswer,
   connectorSendResult,
@@ -46,6 +49,9 @@ import {
   closeConnectorNonce,
   connectionStateOf,
   consumeConnectorNonce,
+  closeLandingDoor,
+  landThroughDoor,
+  openLandingDoor,
   type FirstPartyConnectionState,
   openFirstPartyConnection,
   withCarriedState,
@@ -234,7 +240,7 @@ export interface InProcessCall {
  * phase 2, Planima's, whose answer this process lands). A scoped role needs a door into a scope, which
  * no hop carries yet, so it is served in this process wherever its connector's other roles are placed.
  */
-export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'send';
+export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'send' | 'reconcile';
 
 /**
  * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
@@ -472,7 +478,7 @@ function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
  * declaration naming this provider is no: no route, a router or a script that predates the question
  * (a 404 or 405), a script not deployed, an answer that does not parse.
  */
-async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Promise<boolean> {
+async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: Pick<ConnectorScriptSpec, 'provider'>): Promise<boolean> {
   const calls = env.CONNECTOR_CALLS;
   // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
   if (!calls?.describeScript) return false;
@@ -970,6 +976,149 @@ async function scriptSend(
     // The call is over: a nonce it never consumed can no longer be. Best effort: it runs out with its window.
     await closeConnectorNonce(call.state, nonce).catch(() => {});
   }
+}
+
+/** What a reconcile placed on a script may land through its door: the operations it may invoke, and how many uploads. */
+export interface ConnectorLandingAllowance {
+  readonly operations: readonly string[];
+  readonly uploads: number;
+}
+
+/**
+ * §5.1 (docs/rfc/connector-scripts.md, owner decision 2026-12-08): a first-party connector's return calls
+ * (`firstPartyReturnDoor`'s `connector`), with each `reconcile` placed on the connector's script where its
+ * registration declares one serving `reconcile` and `REMOTE_CONNECTORS` selects it. Off by default twice
+ * over: no registration declares that placement yet, and `REMOTE_CONNECTORS` is unset everywhere.
+ *
+ * Placed on the script only where the call carries its state (`carriedState`, `CONNECTOR_STATE_IN_CALL`),
+ * since a hop carries no live state, and, as for a probe or a send (D-81, B16), only where the spec can read
+ * its credential binding and the deployed script declares that it enforces a binding carried in the call,
+ * which the reconcile then carries. Everything else is served here, through the guard, as it was.
+ */
+export function placedReconcile<C extends { serve(request: ConnectorScriptCallRequest, io: never): Promise<ConnectorCallResponse>; carriedState?: unknown }>(
+  connector: C,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'hosts' | 'bindings'>,
+  io: {
+    env: ConnectorScriptEnv;
+    /** The state of the connection a call is made for, where its door is kept. */
+    state(connectionId: string, tenantId: string): FirstPartyConnectionState;
+    landings: ConnectorLandingAllowance;
+    /** How long a door lives, at most {@link CONNECTOR_LANDING_DOOR_MAX_SECONDS}. */
+    seconds?: number;
+  },
+): C {
+  const serve = connector.serve.bind(connector) as (request: ConnectorScriptCallRequest, io: { state?: unknown }) => Promise<ConnectorCallResponse>;
+  const bindingsOf = spec.bindings;
+  return {
+    ...connector,
+    serve: async (request: ConnectorScriptCallRequest, callIo: { state?: unknown }) => {
+      const placed =
+        request.role === 'reconcile' &&
+        bindingsOf !== undefined &&
+        connector.carriedState !== undefined &&
+        callIo.state === undefined &&
+        runsAsScript(io.env, spec, 'reconcile') &&
+        (await scriptEnforcesCarriedBinding(io.env, spec));
+      if (!placed) return serve(request, callIo);
+      return scriptReconcile(io.env, spec, {
+        state: io.state(request.connection.id, request.connection.tenantId),
+        // D-81, B16: the credential's binding goes with it, for the script to enforce.
+        request: { ...request, credentialBinding: bindingsOf(request.connection.secret) },
+        landings: io.landings,
+        seconds: Math.min(io.seconds ?? 60, CONNECTOR_LANDING_DOOR_MAX_SECONDS),
+      });
+    },
+  } as C;
+}
+
+/**
+ * One reconcile on the connector's script (§5.1): a door is opened in the connection's state for this call's
+ * one scope and record, the router signs it into the call, and it is closed when the call answers, fails or
+ * throws, so a landing after the answer is refused. What the call answers is handed back as a connector
+ * served here answers, for the caller to apply its writes.
+ */
+async function scriptReconcile(
+  env: ConnectorScriptEnv,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'hosts'>,
+  call: { state: FirstPartyConnectionState; request: Extract<ConnectorScriptCallRequest, { role: 'reconcile' }>; landings: ConnectorLandingAllowance; seconds: number },
+): Promise<ConnectorCallResponse> {
+  const calls = env.CONNECTOR_CALLS;
+  if (!calls?.callScript) throw new Error(`${spec.provider} reconciles as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
+  const id = mintConnectorCallNonce();
+  await openLandingDoor(call.state, {
+    id,
+    scopeId: call.request.scopeId,
+    record: call.request.record,
+    operations: call.landings.operations,
+    uploads: call.landings.uploads,
+    until: Date.now() + call.seconds * 1000,
+  });
+  try {
+    let answer: ConnectorCallTransportResult;
+    try {
+      answer = await calls.callScript(
+        { script: connectorScriptName(spec.provider), tenantId: call.request.connection.tenantId, hosts: spec.hosts(), door: { id, seconds: call.seconds } },
+        call.request,
+      );
+    } catch (e) {
+      throw new Error(`the ${spec.provider} connector script did not answer: ${message(e)}`);
+    }
+    if (answer.status !== 200) {
+      const detail = (answer.body as { error?: unknown } | null)?.error;
+      throw new Error(`the ${spec.provider} connector script answered HTTP ${answer.status}${typeof detail === 'string' ? `: ${detail}` : ''}`);
+    }
+    const parsed = connectorCallResponse.safeParse(answer.body);
+    if (!parsed.success) throw new Error(`the ${spec.provider} connector script answered something that is not a connector-call response`);
+    return parsed.data;
+  } finally {
+    // The call is over: every later landing through its door is refused `closed`. Best effort: it expires anyway.
+    await closeLandingDoor(call.state, id).catch(() => {});
+  }
+}
+
+/**
+ * The platform's door for a reconcile's landings (§5.1), behind the router, which verified the token it
+ * signed against the dispatch's policy and hands only that. The connection must still be a live one of its
+ * tenant whose provider the script serves; then the landing is judged against the door the call opened in
+ * that connection's state, and lands in the door's one scope as the connection.
+ */
+export async function landConnectorScriptLanding(
+  deps: {
+    /** The live connection `id` of `tenantId` and `provider`, or none. */
+    connection(tenantId: string, provider: string, id: string): Promise<{ id: string } | undefined>;
+    state(id: string, tenantId: string): FirstPartyConnectionState;
+    /** The scope, as the connection. */
+    invoke(connectionId: string, tenantId: string, scopeId: string, operation: string, input: unknown): Promise<unknown>;
+    /** The scope's attachment surface, as the connection. */
+    upload(
+      connectionId: string,
+      tenantId: string,
+      scopeId: string,
+      file: { entity: { entityType: string; entityId: string }; filename: string; contentType: string; visibility: 'internal' | 'customer'; body: Uint8Array },
+    ): Promise<{ id: string }>;
+    now?: () => number;
+  },
+  rawVerified: unknown,
+  landing: unknown,
+  bytes?: Uint8Array,
+): Promise<ConnectorLandingAnswer> {
+  const verified = connectorLandingVerified.safeParse(rawVerified);
+  if (!verified.success) return { outcome: 'refused', reason: 'caller' };
+  const { script, tenantId, connectionId } = verified.data;
+  const provider = scriptProviderOf(script);
+  if (provider === null) return { outcome: 'refused', reason: 'caller' };
+  const live = await deps.connection(tenantId, provider, connectionId);
+  if (live?.id !== connectionId) return { outcome: 'refused', reason: 'caller' };
+  return landThroughDoor(
+    deps.state(connectionId, tenantId),
+    verified.data,
+    landing,
+    {
+      invoke: (scopeId, operation, input) => deps.invoke(connectionId, tenantId, scopeId, operation, input),
+      upload: (scopeId, file) => deps.upload(connectionId, tenantId, scopeId, file),
+    },
+    { ...(deps.now ? { now: deps.now } : {}), ...(bytes ? { bytes } : {}) },
+  );
 }
 
 /** The first-party provider whose script `script` is, or null for a name no provider's script has. */

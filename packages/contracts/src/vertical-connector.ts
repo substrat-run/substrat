@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { connectorCallNonce } from './connector-send-nonce.js';
+import { connectorLandingDoor } from './connector-landing-door.js';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
@@ -470,7 +471,8 @@ function connectorCallRequestOf<
   D extends z.ZodRawShape,
   N extends z.ZodRawShape,
   M extends z.ZodRawShape,
->(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M) {
+  R extends z.ZodRawShape,
+>(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M, reconcileExtra: R) {
   const connection = connectorCallConnectionOf(provider, connectionExtra);
   return z
     .discriminatedUnion('role', [
@@ -528,6 +530,7 @@ function connectorCallRequestOf<
           record: z.string().min(1).max(200),
           state: connectorCallState,
           ...sweepExtra,
+          ...reconcileExtra,
         })
         .strict(),
       // #3376: the whole connection in one call. Connection-level, like a probe: the connector reads
@@ -594,7 +597,7 @@ function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
-export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {});
+export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {});
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
 
 /** The sealed cells one first-party dispatch may carry opened (`connectorCallOpened`). */
@@ -732,6 +735,10 @@ const firstPartyCallRequest = connectorCallRequestOf(
   // served in process crosses no wire and carries none.
   // D-81, B16: and the credential's binding, for the script to enforce, as a probe placed there carries it.
   { nonce: connectorCallNonce.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
+  // §5.1 (owner decision 2026-12-08): a reconcile placed on a script carries the door the router signed for
+  // it, through which it lands (`connector-landing-door.ts`), and the credential's binding, as a send does.
+  // One served in process is handed its doors.
+  { door: connectorLandingDoor.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
 );
 
 /**

@@ -3,6 +3,7 @@ import { scopeId, tenantId, verticalSlug } from './ids.js';
 import { credentialCandidateToken } from './credential-injection.js';
 import { outboundHost } from './deploy.js';
 import { CONNECTOR_SCRIPT_PREFIX } from './script-names.js';
+import { connectorLandingDoorAsk } from './connector-landing-door.js';
 
 /**
  * Where the router dispatches one connector call (vertical-connectors.md §6.3), as the control
@@ -57,6 +58,11 @@ export const connectorScriptCallTarget = z
      */
     tenantId: tenantId.nullable(),
     hosts: z.array(outboundHost).min(1).max(32),
+    /**
+     * §5.1 (owner decision 2026-12-08): on a `reconcile` only, the door the control plane opened for the
+     * call, which the router signs and hands the script in the call (`connector-landing-door.ts`).
+     */
+    door: connectorLandingDoorAsk.optional(),
   })
   .strict();
 export type ConnectorScriptCallTarget = z.infer<typeof connectorScriptCallTarget>;

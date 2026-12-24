@@ -412,6 +412,35 @@ describe('transcribe (#3321)', () => {
     };
   }
 
+  it('passes per-word timings through when the model reports them, bounded, and invents none (#4008)', async () => {
+    const w = (word: string, start: number) => ({ word, start, end: start + 0.1 });
+    const raw = {
+      text: 'a b c',
+      segments: [
+        { text: 'a b', start: 0, end: 1, words: [w('a', 0), w('b', 0.5), { word: 'bad', start: 'x', end: 1 }] },
+        { text: 'c', start: 1, end: 2 },
+        { text: 'd', start: 2, end: 3, words: [w('d', 2), w('e', 2.5)] },
+        { text: 'f', start: 3, end: 4, words: [w('f', 3)] },
+      ],
+    };
+    const host = createModelHost({ env: {}, aiBinding: { run: async () => raw }, maxTranscriptionWords: 2 });
+    const out = await host.transcribe({ spec: 'cloudflare:@cf/openai/whisper-large-v3-turbo', attribution, audio, maxRetries: 0 });
+    expect(out.segments).toEqual([
+      { text: 'a b', startSecond: 0, endSecond: 1, words: [{ text: 'a', startSecond: 0, endSecond: 0.1 }, { text: 'b', startSecond: 0.5, endSecond: 0.6 }] },
+      { text: 'c', startSecond: 1, endSecond: 2 },
+      { text: 'd', startSecond: 2, endSecond: 3 },
+      { text: 'f', startSecond: 3, endSecond: 4 },
+    ]);
+    // A raw segment whose text is not the adapter's is not trusted for its words.
+    const moved = createModelHost({ env: {}, aiBinding: { run: async () => ({ text: 'x', segments: [{ text: 'x', start: 0, end: 1, words: [w('x', 0)] }] }) } });
+    const adapterText = (await moved.transcribe({ spec: 'cloudflare:@cf/openai/whisper-large-v3-turbo', attribution, audio, maxRetries: 0 })).segments[0]!;
+    expect(adapterText.words).toHaveLength(1);
+    const mismatched = createModelHost({ env: {}, aiBinding: { run: async () => ({ text: 'x', segments: [{ text: 'x', start: 0, end: 1, words: [w('x', 0)] }, { start: 1, end: 2, words: [w('y', 1)] }] }) } });
+    const m = await mismatched.transcribe({ spec: 'cloudflare:@cf/openai/whisper-large-v3-turbo', attribution, audio, maxRetries: 0 });
+    expect(m.segments[1]).toEqual({ text: '', startSecond: 1, endSecond: 2, words: [{ text: 'y', startSecond: 1, endSecond: 1.1 }] });
+    expect('words' in out.segments[1]!).toBe(false);
+  });
+
   it('counts the bytes it sent, prices them from the unit card, and records one line through the gateway', async () => {
     const seen: unknown[] = [];
     const lines: ModelUsageLine[] = [];
