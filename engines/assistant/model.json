@@ -23,6 +23,16 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "sender_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -31,7 +41,8 @@
           "type",
           "body",
           "subject_id",
-          "created_at"
+          "created_at",
+          "sender_id"
         ],
         "additionalProperties": false
       },
@@ -45,6 +56,7 @@
       "erasure": {
         "mode": "delete",
         "subjects": [
+          "sender_id",
           "subject_id"
         ]
       }

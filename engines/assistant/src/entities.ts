@@ -13,7 +13,9 @@ import { z } from 'zod';
  * - **`assistant-event`** is one event of the thread, in the stream protocol's own shape
  *   (`assistantStreamBody`), numbered `seq` from 1 per thread. APPEND-ONLY: nothing here is
  *   updated or deleted by the engine. `seq` is the cursor a client resumes after. `body` is
- *   the event serialised, without its `seq`, and is where the person's words live.
+ *   the event serialised, without its `seq`, and is where the person's words live. `sender_id`
+ *   names who typed a message when that is not the owner (a team's record, written by one
+ *   principal for everyone), so erasing that person reaches what they wrote.
  * - **`assistant-run`** is the single-writer lease: which run may append the assistant's
  *   events to a thread right now, and when it last beat. Not an entity of the person's, but
  *   it carries `subject_id` so an erasure leaves no row naming a thread that is gone.
@@ -52,10 +54,15 @@ export const assistantEntities = defineEntities({
       body: z.string(),
       subject_id: z.string(),
       created_at: z.string(),
+      // Who typed it, when the thread's owner writes for someone else (a team's shared record,
+      // #4379). Set on what `sendMessage` writes, and null everywhere else, including every row
+      // written before the column existed: nobody is guessed.
+      sender_id: z.string().nullable(),
     }),
     primaryKey: ['thread_id', 'seq'],
     erasable: ['body'],
-    erasure: { subjects: ['subject_id'], mode: 'delete' },
+    // The owner's erasure takes the whole thread; the sender's takes the rows they wrote.
+    erasure: { subjects: ['subject_id', 'sender_id'], mode: 'delete' },
   },
   'assistant-run': {
     table: 'assistant_runs',

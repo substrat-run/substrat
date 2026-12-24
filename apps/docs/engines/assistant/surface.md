@@ -11,6 +11,7 @@
 | `assistant/send-message` | `assistant:use` | Say something in a thread, which begins a turn |
 | `assistant/resolve-approval` | `assistant:use` | Approve or deny a gated tool call, bound to the input shown |
 | `assistant/close-thread` | `assistant:use` | Close a thread; nothing more is appended |
+| `assistant/delete-thread` | `assistant:delete` | Delete one of your own threads whole — every event, tool call and lease — as a retention purge does. Refused while the thread still has stored files |
 | `assistant/authorize-file-upload` | `assistant:use` | Confirm the caller may attach a file to their own open thread, before a host stores it (owner only, even with `assistant:audit`) |
 | `assistant/acquire-run` | `assistant:run` | Take the single-writer lease on a thread (host only) |
 | `assistant/release-run` | `assistant:run` | Give the lease back when a run comes to rest (host only) |
@@ -24,7 +25,7 @@ Modules declare no HTTP paths. A composing app binds operations with
 ## In-scope functions
 
 `createThread`, `listThreads`, `getThread`, `readEvents`, `sendMessage`,
-`authorizeFileUpload`, `resolveApproval`, `closeThread`, `acquireRun`, `releaseRun`,
+`authorizeFileUpload`, `resolveApproval`, `closeThread`, `deleteThread`, `acquireRun`, `releaseRun`,
 `appendEvents`, `claimExecution` and `claimApproved` are exported for composition inside the caller's transaction.
 
 The caller checks permissions before invoking them. In particular, `getThread` and
@@ -42,3 +43,15 @@ operation returns a page, ordered by most recent activity. `readEvents` returns
   It never widens writes. An inaccessible thread returns `not_found`.
 - `assistant:run` belongs to the host's system principal. The manifest declares
   `holder: 'system'`; a person's role cannot hold it. It drives leases, appends and claims.
+- `assistant:delete` deletes one of the caller's own threads whole. It is the only way
+  anything leaves the record apart from an erasure, and no event is ever removed alone. Give
+  it to the principal that runs a retention purge, not to a person's everyday role. Purge a
+  thread's files with `purgeAssistantThreadFiles` first: a thread that still has any is
+  refused (`thread_has_files`).
+
+## Who typed a message
+
+`sendMessage` takes an optional `sender`, a data subject id, for an owner that writes one
+record for several people (a team's). The message's rows carry it, and erasing that subject
+deletes them; the rest of the thread stays. A message sent without one is the owner's alone,
+and no row written before `sender` existed has one.

@@ -7,7 +7,9 @@
  * denies what the assistant proposes, and closes a thread. Every one of those acts on the
  * caller's own threads: none takes a principal as input to act as, so holding the key never
  * reaches anybody else's conversation. `assistant:audit` adds reading another principal's
- * threads, never writing to them.
+ * threads, never writing to them. `assistant:delete` adds deleting one of the caller's own
+ * threads whole — the one way anything leaves the record — which a retention purge needs and
+ * a person's role does not get with `use`.
  *
  * **The assistant host** (`assistant:run`) takes the lease on a thread, appends what the
  * assistant said and did, and claims a gated tool's execution. This key is held by the
@@ -31,6 +33,7 @@ import {
   claimedApproved,
   claimedExecution,
   createThreadInput,
+  deletedThread,
   eventsPage,
   listThreadsInput,
   readEventsInput,
@@ -45,7 +48,7 @@ import {
 } from './shapes.js';
 
 /** The keys these operations check. Mirrors `ASSISTANT_PERM` in index.ts. */
-export const ASSISTANT_PERMISSIONS = ['assistant:use', 'assistant:audit', 'assistant:run'] as const;
+export const ASSISTANT_PERMISSIONS = ['assistant:use', 'assistant:audit', 'assistant:run', 'assistant:delete'] as const;
 
 export const assistantOperations = defineOperations(assistantEntities, ASSISTANT_PERMISSIONS)({
   'assistant/create-thread': {
@@ -107,6 +110,13 @@ export const assistantOperations = defineOperations(assistantEntities, ASSISTANT
     permission: 'assistant:use',
     input: threadIdInput,
     output: thread,
+  },
+
+  'assistant/delete-thread': {
+    summary: 'Delete one of your threads whole: every event, call and lease (retention)',
+    permission: 'assistant:delete',
+    input: threadIdInput,
+    output: deletedThread,
   },
 
   'assistant/acquire-run': {

@@ -6,7 +6,7 @@
  * Published shapes are camelCase projections; the stored rows (snake_case) are in
  * `entities.ts`. A caller never sees a row.
  */
-import { z } from '@substrat-run/contracts';
+import { dataSubjectId, z } from '@substrat-run/contracts';
 import { ASSISTANT_MESSAGE_FILES_MAX, assistantStreamBody, assistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 
 /**
@@ -99,6 +99,12 @@ export const sendMessageInput = z.object({
     .default(''),
   /** IDs of files already uploaded to THIS thread. Metadata is resolved by the engine. */
   attachmentIds: z.array(z.string().min(1).max(64)).min(1).max(ASSISTANT_MESSAGE_FILES_MAX).optional(),
+  /**
+   * Who typed it, when the owner writes on someone else's behalf — one principal keeping a
+   * team's record. A data subject id, the id an erasure takes: erasing it deletes the rows this
+   * message writes. Omitted, the message is the owner's alone, as before.
+   */
+  sender: dataSubjectId.optional(),
 }).superRefine((input, ctx) => {
   if (!input.text.length && !input.attachmentIds?.length) {
     ctx.addIssue({ code: 'custom', message: 'send text or at least one file' });
@@ -110,6 +116,10 @@ export const sendMessageInput = z.object({
 export type SendMessageInput = z.input<typeof sendMessageInput>;
 export const sentMessage = z.object({ firstSeq: z.number().int().positive(), lastSeq: z.number().int().positive() });
 export type SentMessage = z.infer<typeof sentMessage>;
+
+/** Whether `deleteThread` found a thread to delete. A repeat answers false and changes nothing. */
+export const deletedThread = z.object({ deleted: z.boolean() });
+export type DeletedThread = z.infer<typeof deletedThread>;
 
 export const resolveApprovalInput = z.object({
   threadId,
