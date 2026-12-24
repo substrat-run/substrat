@@ -1855,7 +1855,8 @@ function insertBreakdown(
       row.rule_hash, row.day, metric, e.showId ?? '', e.episodeId, e.campaignId ?? '',
       e.flightId ?? '', e.creativeId ?? '', row.id, e.count,
     ]);
-  for (const d of breakdown.downloads) insert('download', d);
+  // Pacing reads impressions, so a provisional keeps no download rows.
+  if (target === 'final') for (const d of breakdown.downloads) insert('download', d);
   for (const i of breakdown.impressions) insert('impression', i);
 }
 
@@ -1902,6 +1903,8 @@ const recordFinalMeasurementOp: OperationHandler<
     ],
   );
   if (input.breakdown) insertBreakdown(ctx, 'final', row, input.breakdown);
+  // The final supersedes every provisional count of the day: its breakdown has no reader left.
+  ctx.sql.exec('DELETE FROM tock_provisional_measurement_counts WHERE rule_hash = ? AND day = ?', [row.rule_hash, row.day]);
   ctx.emit({
     type: 'tock.final-measurement-recorded',
     schemaVersion: 1,
@@ -2073,29 +2076,33 @@ const pacingReadOp: OperationHandler<
     range,
   );
 
-  const rowsOf = (table: 'tock_final_measurement_counts' | 'tock_provisional_measurement_counts') => {
-    const grouped = ctx.sql.query<{ day: string; key: string; impressions: number; measurement_id: string }>(
-      `SELECT day, ${column} AS key, SUM(count) AS impressions, MIN(measurement_id) AS measurement_id
-         FROM ${table}
-        WHERE rule_hash = ? AND day >= ? AND day <= ? AND metric = 'impression'
-        GROUP BY day, ${column}
-        ORDER BY day, ${column}
-        LIMIT ?`,
-      [...range, MEASUREMENT_REPORT_MAX_ROWS + 1],
-    );
-    if (grouped.length > MEASUREMENT_REPORT_MAX_ROWS)
+  const tooMany = (n: number) => {
+    if (n > MEASUREMENT_REPORT_MAX_ROWS)
       throw substratError(
         'precondition_failed',
         `more than ${MEASUREMENT_REPORT_MAX_ROWS} rows by ${input.by} from ${input.from} to ${input.to}; ask for a shorter range`,
       );
-    return grouped;
   };
-
-  const finalRows = rowsOf('tock_final_measurement_counts');
-  // Rows of a day that is final are still stored but belong to no provisional read: keep only
-  // the rows of the measurement each remaining day is read from.
-  const newestId = new Map(provisionals.map((p) => [p.day, p.id]));
-  const provisionalRows = rowsOf('tock_provisional_measurement_counts').filter((r) => newestId.get(r.day) === r.measurement_id);
+  type Grouped = { day: string; key: string; impressions: number };
+  const finalRows = ctx.sql.query<Grouped>(
+    `SELECT day, ${column} AS key, SUM(count) AS impressions
+       FROM tock_final_measurement_counts
+      WHERE rule_hash = ? AND day >= ? AND day <= ? AND metric = 'impression'
+      GROUP BY day, ${column} ORDER BY day, ${column} LIMIT ?`,
+    [...range, MEASUREMENT_REPORT_MAX_ROWS + 1],
+  );
+  tooMany(finalRows.length);
+  // Only the newest count's rows are kept, and a final deletes its day's; the NOT EXISTS covers
+  // rows left by a final recorded before it did.
+  const provisionalRows = ctx.sql.query<Grouped>(
+    `SELECT c.day, c.${column} AS key, SUM(c.count) AS impressions
+       FROM tock_provisional_measurement_counts c
+      WHERE c.rule_hash = ? AND c.day >= ? AND c.day <= ? AND c.metric = 'impression'
+        AND NOT EXISTS (SELECT 1 FROM tock_final_measurements f WHERE f.rule_hash = c.rule_hash AND f.day = c.day)
+      GROUP BY c.day, c.${column} ORDER BY c.day, c.${column} LIMIT ?`,
+    [...range, MEASUREMENT_REPORT_MAX_ROWS + 1],
+  );
+  tooMany(provisionalRows.length);
   const dimensioned = new Set(provisionalRows.map((r) => r.day));
   const pick = (r: { day: string; key: string; impressions: number }) => ({
     day: r.day,

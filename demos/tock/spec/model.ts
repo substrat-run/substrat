@@ -701,7 +701,8 @@ export const tockEntities = defineEntities({
    * one's rows in the same transaction, so a day read hourly holds one breakdown, not twenty-
    * four. The provisional rows themselves are all kept; only the breakdown is of the latest.
    * A provisional recorded without one leaves the pair with none, and the read names it.
-   * Once the day is final the pair's rows are of no use and the read ignores them.
+   * Impression rows only: pacing reads nothing else. Recording the day's final deletes the pair's
+   * rows in the same transaction, so the table holds the breakdown of open days alone.
    */
   provisional_measurement_count: {
     table: 'tock_provisional_measurement_counts',

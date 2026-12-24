@@ -9,6 +9,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { manualClock } from '@substrat-run/kernel';
 import { IAB_DEFAULT_THRESHOLDS, ruleHashOf, ruleStatesOf, type CoverageRule } from '../src/measurement.js';
@@ -61,12 +62,20 @@ async function workspace(start: string) {
   const host = buildHost(dir, clock.read);
   const world = await seed(host);
   const as = (p: typeof world.tomas) => host.getScope(p.principal, world.tenant, world.scope);
-  return { clock, tomas: await as(world.tomas), wren: await as(world.wren) };
+  const left = (day: string) => {
+    const db = new Database(join(dir, `${world.tenant}__${world.scope}.sqlite`), { readonly: true });
+    try {
+      return (db.prepare('SELECT COUNT(*) AS n FROM tock_provisional_measurement_counts WHERE day = ?').get(day) as { n: number }).n;
+    } finally {
+      db.close();
+    }
+  };
+  return { clock, tomas: await as(world.tomas), wren: await as(world.wren), left };
 }
 
 describe('the pacing read', () => {
   it('reads the newest count of an open day, apart from the days that are final', async () => {
-    const { clock, tomas, wren } = await workspace('2026-12-10T08:00:00.000Z');
+    const { clock, tomas, wren, left } = await workspace('2026-12-10T08:00:00.000Z');
     const ruleHash = await ruleHashOf(rules as Parameters<typeof ruleHashOf>[0]);
     const provisional = (input: object) => tomas.invoke<{ recorded: boolean }>('tock/record-provisional-measurement', input);
     const pacing = (by: string, from = '2026-12-08', to = '2026-12-10') =>
@@ -126,6 +135,9 @@ describe('the pacing read', () => {
       totals: { impressions: 4 },
     });
     expect(settled.provisional.days.map((d) => d.day)).toEqual(['2026-12-10']);
+    // The final took its day's provisional breakdown with it; today's is untouched.
+    expect(left('2026-12-09')).toBe(0);
+    expect(left('2026-12-10')).toBeGreaterThan(0);
     expect(settled.provisional.totals).toEqual({ impressions: 5 });
 
     // A repeated read gives the same answer, later in the day and the day after.
