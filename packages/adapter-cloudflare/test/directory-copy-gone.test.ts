@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { CUTOVER_TABLES } from '../src/directory-cutover.js';
 import { tenantDirectoryStub } from '../src/directory-objects.js';
@@ -198,6 +198,63 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
     expect(await directory.beginScopeScriptReap(w.t, w.scope)).toBe('pending');
   });
+  it('the router’s miss read answers a cut-over tenant’s route from its object where switched, compared with the copy first', async () => {
+    // A scope on its app's serving script, with a recorded sign-in: the version's policy and the sign-in are in the answer.
+    const served = (d: Directory) => runInDurableObject(d, (_i, state) => {
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const [version, slug] = [ulid(), `served-${ulid().toLowerCase()}`];
+      const manifest = { outbound: ['api.example.com'], calls: ['acme'], publicRead: { operations: ['list'] } };
+      insertOf(sql, 'vertical_versions', { id: version, vertical_slug: slug, deployment_ref: `${slug}-v1`, manifest_json: JSON.stringify(manifest) });
+      insertOf(sql, 'verticals', { slug, serving_ref: `${slug}-serving`, serving_version_id: version, earlier_majors: null });
+      sql.exec(
+        `UPDATE scopes SET vertical = ?, vertical_version_id = ?, serving_ref = ?, sign_in_issuer = 'https://id.example.com', sign_in_client_id = 'c1' WHERE scope_id = ?`,
+        slug, version, `${slug}-serving`, w.scope,
+      );
+      sql.exec(`DELETE FROM directory_mirror_outbox`);
+      return w;
+    });
+    const { directory, w, dropCopy } = await cutOver(served);
+    /** `DIRECTORY_ROUTE_READS` for this directory alone: its environment is its own copy. */
+    const reads = (mode: string) =>
+      runInDurableObject(directory, (cp) => void Reflect.set((cp as unknown as { env: object }).env, 'DIRECTORY_ROUTE_READS', mode));
+    const object = tenantDirectoryStub(env.TENANT_DIRECTORY, w.t, 'global');
+    const warn = vi.spyOn(console, 'warn');
+    const differed = () => warn.mock.calls.filter(([line]) => String(line).includes('route read differs')).length;
+    try {
+      const before = await directory.readRoute(w.hostname);
+      expect(before).toMatchObject({
+        tenant_id: w.t, scope_id: w.scope, deployment_ref: expect.stringMatching(/-serving$/), outbound_json: '["api.example.com"]',
+        calls_json: '["acme"]', public_read_json: expect.stringContaining('list'), sign_in_issuer: 'https://id.example.com', scope_hostnames: [w.hostname],
+      });
+
+      // Both hold the route: the comparison finds nothing, and the copy answers.
+      await reads('compare');
+      expect(await directory.readRoute(w.hostname)).toEqual(before);
+      expect(differed()).toBe(0);
+
+      // The tenant suspended in its object alone: the copy still routes it, and the comparison says so.
+      await runInDurableObject(object, (_i, state) => void state.storage.sql.exec(`UPDATE tenants SET status = 'suspended' WHERE tenant_id = ?`, w.t));
+      expect(await directory.readRoute(w.hostname)).toEqual(before);
+      expect(differed()).toBe(1);
+      await reads('object');
+      expect(await directory.readRoute(w.hostname)).toBeUndefined();
+      await runInDurableObject(object, (_i, state) => void state.storage.sql.exec(`UPDATE tenants SET status = 'active' WHERE tenant_id = ?`, w.t));
+
+      // The copy dropped: unswitched, the name routes nowhere; switched, the object answers what the copy did.
+      expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+      await reads('off');
+      expect(await directory.readRoute(w.hostname)).toBeUndefined();
+      await reads('object');
+      expect(await directory.readRoute(w.hostname)).toEqual(before);
+      // A residency-pinned name, which the read model never publishes, is answered too, with its region.
+      await runInDurableObject(object, (_i, state) => void state.storage.sql.exec(`UPDATE hostnames SET region = 'eu' WHERE hostname = ?`, w.hostname));
+      expect(await directory.readRoute(w.hostname)).toEqual({ ...before, region: 'eu' });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('a cut-over tenant’s peers, environments, names and copy moves are judged on its object once the copy is gone', async () => {
     const { directory, w, dropCopy } = await cutOver(seeded);
     const [v1, v2] = [ulid(), ulid()];

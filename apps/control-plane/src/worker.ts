@@ -1461,6 +1461,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
+   * K-68 step 3f: who answers the router's miss read (`readRoute`) for a tenant cut over with every table
+   * the read joins (its hostnames, scopes, own row and environments). Unset or `off` (the default): the
+   * directory's copy. `compare`: the same, with a warn line (field names only) where the tenant's object
+   * answers otherwise. `object`: the tenant's object, and the copy where it cannot be asked. A tenant not
+   * cut over is answered by the copy in every mode. Read by `ControlPlaneDO` itself. Off in every environment.
+   */
+  DIRECTORY_ROUTE_READS?: string;
+  /**
    * K-68 step 3f, part B2: who decides a tenant's creation and removal. Unset or `copy` (the default): the
    * directory, on its own copy, the dual-write copying the claims afterwards. `registry`: the registry
    * leases the id and slug before the row is written and confirms them after, and tombstones the id and

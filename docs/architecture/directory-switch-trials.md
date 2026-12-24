@@ -14,8 +14,8 @@ description: The order in which the directory split's remaining switches are tri
 the first switches of [K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md).
 This page covers the switches that are on in **no** environment yet. For each one it gives the trial in the
 test environment that comes before production: what the trial must show, how to turn the switch back off,
-and whether it needs people signed in to a test team. It names only what is on `main`, plus the app delete's
-close of its install index from #5184. A switch is ready for its trial when the code it runs is deployed to the
+and whether it needs people signed in to a test team. It names only what is on `main`, and section 8's switch,
+which arrives in the same change as its section. A switch is ready for its trial when the code it runs is deployed to the
 test environment. Turning one on in production is the owner's step, and it still follows
 [directory-switch-watch.md §3](directory-switch-watch.md#3-watching-a-switch-scriptsdirectory-switch-watchmjs).
 
@@ -54,11 +54,15 @@ and `DIRECTORY_INSTALL_INDEX_READS=on`. Every trial below assumes all seven are 
 | 5 | `DIRECTORY_INSTALL_INDEX_WALKS` (`on`) | control plane | #4, and #5184 deployed | No: an app's developer or staff |
 | 6 | `DIRECTORY_FLEET_LISTS` (`registry`) | control plane | the summary's and the index's backfills run | No: staff lists |
 | 7 | `DIRECTORY_TENANT_CLAIMS` (`registry`) | control plane | the mirror | **Yes**, or staff creates |
+| 8 | `DIRECTORY_ROUTE_READS` (`compare`, then `object`) | control plane | `DIRECTORY_CUTOVER`, a test tenant cut over | No: any request to its names |
 
 The first three either only compare or move one decision for one tenant at a time. Numbers 4 and 5 go
 together: the walks' guarantee holds only with the intents on. The fleet lists read what 4 and 5 keep
 level. The tenant claims come last because they decide every new team, and a refusal there is a team
 nobody can create.
+
+Number 8 was added after the order was set. It needs only `DIRECTORY_CUTOVER` and a tenant cut over, and it
+reads nothing for any other tenant. Under `compare` it only compares, so it may take any free day.
 
 `DIRECTORY_CONNECTIONS_LAKE`, and the connection half of `DIRECTORY_FLEET_LISTS=registry`, **have no test
 trial**. The stream they need (`DIRECTORY_LAKE_STREAM`) and the lake's bucket (`LAKE_BUCKET`) are bound in
@@ -214,3 +218,38 @@ writes the row. When a team is reaped, it tombstones the id and frees the slug b
 
 **Way back.** Remove the line, and the copy decides again, with the mirror copying the claims afterwards. A
 lease left by a create that did not finish lapses after 5 minutes (`TENANT_CLAIM_LEASE_MS`).
+
+## 8. `DIRECTORY_ROUTE_READS`
+
+The router's miss read (`readRoute`), which the router makes when KV holds no entry for a hostname, and for
+every residency-pinned name, which KV never holds. The switch moves it for a tenant cut over with every table
+the read joins: its hostnames, scopes, own row and environments. The route is read in the tenant's object,
+and the version and serving policy come from the directory's registry rows. A name the copy does not hold is
+found through the registry's claim. A tenant that is not cut over is answered by the copy in every mode.
+
+**Before.** Flip a test tenant on with `POST /api/directory-split/cutover/:tenantId`, and check that its
+preflight passed. The tenant needs at least one active hostname.
+
+**Steps.**
+1. Turn on `compare`, and leave it a day.
+2. Then turn on `object` in its own PR.
+
+**Signed-in traffic.** None needed. The read is made before any sign-in, so any request to the tenant's names
+reaches it on a miss. A miss can be made by binding a new hostname to the tenant: its first requests come
+before the name is published. A pinned name, if the tenant has one, misses every time. During the day, also
+suspend the tenant and resume it.
+
+**Must show.**
+- **Under `compare`:** no warn line `directory: route read differs between the directory’s copy and the
+  tenant’s object, the copy answered`, and no error line `directory: a cut-over tenant’s object could not be
+  asked for a route, the copy answered`. A differs line can appear in the seconds after a write to that tenant,
+  because the copy can be behind by a write still owed. A line that repeats for the same tenant with no write
+  is a finding. The line names the tenant and the fields, never the hostname or a value, and repeats at most
+  once a minute with a count of the lines it held back.
+- **Under `object`:** the tenant's names still route, a new name included. While the tenant is suspended,
+  its names are refused, and they route again after it is resumed.
+- **Cost.** Each miss for a cut-over tenant is one call to its object. While any tenant is cut over, a miss
+  for a name the copy does not hold also asks the registry. The watch's request counts for the registry and
+  the tenant objects show both.
+
+**Way back.** Remove the line, or step back from `object` to `compare`. Nothing is stored by the switch.
