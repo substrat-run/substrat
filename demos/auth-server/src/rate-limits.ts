@@ -371,7 +371,7 @@ const tooMany = (retryAfter: number): Response =>
   }) as unknown as Response;
 
 /**
- * Cloudflare adds `CF-Worker` to every subrequest a Worker sends with `fetch()`. On a same-zone
+ * Cloudflare adds `CF-Worker` to every subrequest a Worker sends out. On a same-zone
  * subrequest `CF-Connecting-IP` is the `x-real-ip` that Worker may set itself (Cloudflare's HTTP
  * headers reference), so whether or not a hosted app can share a zone with its issuer, an address
  * arriving with `CF-Worker` is the Worker's choice and is read as the Worker range. A caller that
