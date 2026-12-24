@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { wireSignerOf } from '@substrat-run/contracts/wire-signing';
-import { createScopeLinkReader, RouteMemoryCache } from '@substrat-run/adapter-cloudflare/routing';
+import { createDeploymentHostReader, createScopeLinkReader, RouteMemoryCache } from '@substrat-run/adapter-cloudflare/routing';
 import { rememberedScopeLink } from './child-store-scope.js';
 import { handleStoreCall, type StoreCallCaller, type StoreCallOutcome } from './store-calls.js';
 import { routerCall } from './wire-version.js';
@@ -29,6 +29,9 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
         // deployment for the platform (K-66's platform row), beside the platform credential.
         scopeLink: rememberedScopeLink(createScopeLinkReader(env.CONTROL_PLANE), childLinks),
         PLATFORM_SECRET: env.PLATFORM_SECRET,
+        // K-64 (#4187): off unless set; the platform's record of the deployment, read per call.
+        STORE_PROOF_ATTESTED: env.STORE_PROOF_ATTESTED,
+        deploymentHost: createDeploymentHostReader(env.CONTROL_PLANE),
         signCall: (unsigned, claims) =>
           routerCall({
             signer: wireSignerOf({ sign: env.WIRE_SIGN, key: env.WIRE_ROUTER_KEY }),
