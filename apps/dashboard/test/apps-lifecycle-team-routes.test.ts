@@ -382,11 +382,17 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
           const before = await appsOf(tenant);
           const res = await send('DELETE', path + query);
           expect(res.status).toBe(412);
-          expect(await res.json()).toMatchObject({ code: 'precondition_failed', reason: 'plugin_export_not_offered' });
+          expect(await res.json()).toMatchObject({ code: 'precondition_failed', reason: 'plugin_export_not_offered', detail: expect.stringContaining('exportOffered=true') });
           expect(await appsOf(tenant)).toEqual(before);
           expect(planeCalls.filter((c) => !c.startsWith('GET ') && c !== 'POST /tenant-tokens')).toEqual([]);
         },
       );
+
+      it('asks the caller\'s own permission before it names a plugin', async () => {
+        plugin();
+        const res = await send('DELETE', await removeOf(mine.active), { sub: subs.viewer });
+        expect(res.status).toBe(403);
+      });
 
       it('goes through once the export was offered', async () => {
         plugin();

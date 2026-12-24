@@ -5201,9 +5201,17 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // D-84 (plugin-listing.md §7): a plugin's data is deleted with its scope, so its retire carries the admin's
   // confirmation that the export was offered. Judged before anything is taken down, on a plugin still in the
-  // list (one already deleted is deleted again as below); an ordinary app is never asked, nor its plane read.
-  if (live && !exportOffered && (await cp.pluginHosts()).has(live.app_scope_id)) {
-    throw substratError('precondition_failed', `${live.name} is a plugin: its data is deleted with it, so offer the export of its data first and confirm that it was offered`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
+  // list (one already deleted is deleted again as below). Whether an app is a plugin is known only to the
+  // plane, so every live app deleted without the confirmation costs one `plugin-hosts` read; that read fails
+  // the delete closed, since the delete needs the same plane anyway. The caller's own permission is asked
+  // first, so a refusal never names a plugin to someone who may not delete it.
+  // Deliberately outside this check: deleting a whole team, and a retire made on the control plane itself
+  // (staff, the console). Neither goes through this route; covering team deletion is a separate decision.
+  if (live && !exportOffered) {
+    await assertMayManageApps(host, node);
+    if ((await cp.pluginHosts()).has(live.app_scope_id)) {
+      throw substratError('precondition_failed', `${live.name} is a plugin and its data is deleted with it: offer its export first (GET /apps/${live.app_scope_id}/export), then retry this delete with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
+    }
   }
   const appRow = live ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
   // Where its MCP endpoint is registered, so the delete can un-register it (#1619).
