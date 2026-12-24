@@ -220,7 +220,11 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
       runInDurableObject(directory, (cp) => void Reflect.set((cp as unknown as { env: object }).env, 'DIRECTORY_ROUTE_READS', mode));
     const object = tenantDirectoryStub(env.TENANT_DIRECTORY, w.t, 'global');
     const warn = vi.spyOn(console, 'warn');
-    const differed = () => warn.mock.calls.filter(([line]) => String(line).includes('route read differs')).length;
+    // A comparison runs after the answer: the count is read once those running have finished.
+    const differed = async () => {
+      await runInDurableObject(directory, (cp) => Promise.all([...(cp as unknown as { routeCompares: Set<Promise<void>> }).routeCompares]));
+      return warn.mock.calls.filter(([line]) => String(line).includes('route read differs')).length;
+    };
     try {
       const before = await directory.readRoute(w.hostname);
       expect(before).toMatchObject({
@@ -231,12 +235,12 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
       // Both hold the route: the comparison finds nothing, and the copy answers.
       await reads('compare');
       expect(await directory.readRoute(w.hostname)).toEqual(before);
-      expect(differed()).toBe(0);
+      expect(await differed()).toBe(0);
 
       // The tenant suspended in its object alone: the copy still routes it, and the comparison says so.
       await runInDurableObject(object, (_i, state) => void state.storage.sql.exec(`UPDATE tenants SET status = 'suspended' WHERE tenant_id = ?`, w.t));
       expect(await directory.readRoute(w.hostname)).toEqual(before);
-      expect(differed()).toBe(1);
+      expect(await differed()).toBe(1);
       await reads('object');
       expect(await directory.readRoute(w.hostname)).toBeUndefined();
       await runInDurableObject(object, (_i, state) => void state.storage.sql.exec(`UPDATE tenants SET status = 'active' WHERE tenant_id = ?`, w.t));
@@ -251,6 +255,68 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
       await runInDurableObject(object, (_i, state) => void state.storage.sql.exec(`UPDATE hostnames SET region = 'eu' WHERE hostname = ?`, w.hostname));
       expect(await directory.readRoute(w.hostname)).toEqual({ ...before, region: 'eu' });
     } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a slow or failing tenant object neither holds nor fails the route read: the copy answers as it stands', async () => {
+    const { directory, w } = await cutOver(seeded);
+    const reads = (mode: string) =>
+      runInDurableObject(directory, (cp) => void Reflect.set((cp as unknown as { env: object }).env, 'DIRECTORY_ROUTE_READS', mode));
+    /** The tenant object's answer to the route read, as it behaves: hung, or refusing. */
+    const objectIs = (behaviour: 'hung' | 'refusing' | 'itself') => runInDurableObject(directory, (cp) => {
+      const target = cp as unknown as { tenantRouteSource: unknown };
+      if (behaviour === 'itself') return void Reflect.deleteProperty(target, 'tenantRouteSource');
+      Reflect.set(target, 'tenantRouteSource', behaviour === 'hung' ? () => new Promise(() => undefined) : () => Promise.reject(new Error('object down')));
+    });
+    const behind = (on: boolean) => runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      if (on) sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, w.t, NOW);
+      return sql.exec(`SELECT COUNT(*) AS n FROM directory_mirror_cutover_behind WHERE tenant_id = ?`, w.t).one()['n'];
+    });
+    const timed = async () => {
+      const at = Date.now();
+      const row = await directory.readRoute(w.hostname);
+      return { row, ms: Date.now() - at };
+    };
+    const error = vi.spyOn(console, 'error');
+    const warn = vi.spyOn(console, 'warn');
+    try {
+      // The production bounds; the test directory waits 200 ms and runs two comparisons at once.
+      const plain = env.MIRROR_CONTROL_PLANE.get(env.MIRROR_CONTROL_PLANE.idFromName(`limits-${ulid()}`));
+      expect(await runInDurableObject(plain, (cp) => (cp as unknown as { routeReadLimits(): unknown }).routeReadLimits()))
+        .toEqual({ timeoutMs: 500, comparesInFlight: 8 });
+      const before = await directory.readRoute(w.hostname);
+      expect(before).toMatchObject({ tenant_id: w.t, scope_id: w.scope });
+
+      // `compare` answers at once while the object hangs, and holds at most its bound of asks open.
+      await objectIs('hung');
+      await reads('compare');
+      const answers = await Promise.all([timed(), timed(), timed()]);
+      expect(answers.map((a) => a.row)).toEqual([before, before, before]);
+      expect(Math.max(...answers.map((a) => a.ms))).toBeLessThan(150);
+      expect(warn.mock.calls.filter(([l]) => String(l).includes('comparisons at their bound'))).toHaveLength(1);
+
+      // `object`: a hung object is waited for no longer than the timeout, a refusing one not at all; the copy answers.
+      await reads('object');
+      const hung = await timed();
+      expect(hung.row).toEqual(before);
+      expect(hung.ms).toBeGreaterThanOrEqual(190);
+      await objectIs('refusing');
+      expect(await directory.readRoute(w.hostname)).toEqual(before);
+      expect(error.mock.calls.filter(([l]) => String(l).includes('could not be asked for a route')).length).toBeGreaterThanOrEqual(1);
+
+      // A copy marked behind its object is not drained on the request, which would hold the whole directory
+      // behind the object that cannot answer: it answers as it stands, at once, a line says so, and the mark stays.
+      expect(await behind(true)).toBe(1);
+      const marked = await timed();
+      expect(marked.row).toEqual(before);
+      expect(marked.ms).toBeLessThan(150);
+      expect(error.mock.calls.filter(([l]) => String(l).includes('may be behind its tenant’s object'))).toHaveLength(1);
+      expect(await behind(false)).toBe(1);
+      await objectIs('itself');
+    } finally {
+      error.mockRestore();
       warn.mockRestore();
     }
   });

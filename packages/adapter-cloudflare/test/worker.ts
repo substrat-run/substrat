@@ -1227,6 +1227,10 @@ export class BackfillControlPlaneDO extends ControlPlaneDO {
   protected override directoryVerifyLimits() {
     return { pageRows: 2, pagesPerPass: 5, pauseMs: 0, intervalMs: 3_600_000 };
   }
+  /** The route read's wait for a tenant object, short so a fallback is seen at once; two comparisons at once. */
+  protected override routeReadLimits() {
+    return { timeoutMs: 200, comparesInFlight: 2 };
+  }
 }
 /** K-68 step 3e: the backfill directory above, with the registry deciding each flip (directory-cutover-authority.test.ts). */
 export class RegistryCutoverControlPlaneDO extends BackfillControlPlaneDO {

@@ -1464,7 +1464,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-68 step 3f: who answers the router's miss read (`readRoute`) for a tenant cut over with every table
    * the read joins (its hostnames, scopes, own row and environments). Unset or `off` (the default): the
    * directory's copy. `compare`: the same, with a warn line (field names only) where the tenant's object
-   * answers otherwise. `object`: the tenant's object, and the copy where it cannot be asked. A tenant not
+   * answers otherwise, compared after the answer. `object`: the tenant's object within 500 ms, else the copy as it stands. A tenant not
    * cut over is answered by the copy in every mode. Read by `ControlPlaneDO` itself. Off in every environment.
    */
   DIRECTORY_ROUTE_READS?: string;

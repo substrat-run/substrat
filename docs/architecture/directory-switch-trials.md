@@ -227,6 +227,15 @@ the read joins: its hostnames, scopes, own row and environments. The route is re
 and the version and serving policy come from the directory's registry rows. A name the copy does not hold is
 found through the registry's claim. A tenant that is not cut over is answered by the copy in every mode.
 
+- **Under `compare`** the copy answers at once. The comparison runs after the answer, off the request: at
+  most 8 at a time, each given 500 ms. A slow object can neither slow nor hold a route.
+- **Under `object`** the tenant's object is given 500 ms. Past that, or on an error, the copy answers.
+- **The fallback is not drained first**, unlike `readRegionRoute`. A drain is an exclusive step that asks the
+  same object, and the fallback is taken exactly when that object is slow or down. Draining would hold every
+  call to the directory, for every tenant, behind that one object. So where the copy may lack a write its
+  object holds, the copy answers as it stands, a line says so, and the cut-over's alarm drains it. In that
+  window a tenant suspended moments before can still route.
+
 **Before.** Flip a test tenant on with `POST /api/directory-split/cutover/:tenantId`, and check that its
 preflight passed. The tenant needs at least one active hostname.
 
@@ -241,15 +250,19 @@ suspend the tenant and resume it.
 
 **Must show.**
 - **Under `compare`:** no warn line `directory: route read differs between the directory’s copy and the
-  tenant’s object, the copy answered`, and no error line `directory: a cut-over tenant’s object could not be
-  asked for a route, the copy answered`. A differs line can appear in the seconds after a write to that tenant,
-  because the copy can be behind by a write still owed. A line that repeats for the same tenant with no write
-  is a finding. The line names the tenant and the fields, never the hostname or a value, and repeats at most
-  once a minute with a count of the lines it held back.
+  tenant’s object, the copy answered`. No error line `directory: a cut-over tenant’s object could not be asked
+  for a route, the copy answered`. No warn line `directory: route read comparisons at their bound, one skipped`.
+  - A differs line can appear in the seconds after a write to that tenant, because the comparison runs after
+    the answer. A line that repeats for the same tenant with no write is a finding.
+  - Each line names the tenant and the fields, never the hostname or a value. It repeats at most once a minute,
+    with a count of the lines it held back.
 - **Under `object`:** the tenant's names still route, a new name included. While the tenant is suspended,
-  its names are refused, and they route again after it is resumed.
+  its names are refused, and they route again after it is resumed. There must be no error line `directory: a
+  route’s copy may be behind its tenant’s object, which could not be asked; the copy answered as it stands`.
 - **Cost.** Each miss for a cut-over tenant is one call to its object. While any tenant is cut over, a miss
-  for a name the copy does not hold also asks the registry. The watch's request counts for the registry and
-  the tenant objects show both.
+  for a name the copy does not hold also asks the registry. Unknown names cost no more than that: the router
+  remembers a name with no route for a minute in each isolate (`ROUTE_NEGATIVE_TTL_MS`), so a name probed in
+  a loop reaches the directory about once a minute per isolate. The watch's request counts for the registry
+  and the tenant objects show both.
 
 **Way back.** Remove the line, or step back from `object` to `compare`. Nothing is stored by the switch.
