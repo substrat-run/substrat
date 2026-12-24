@@ -121,6 +121,14 @@ const WIRE: Record<string, [(c: ControlPlaneBuilderClient) => Promise<unknown>, 
   endNotBillable: [(c) => c.endNotBillable(T), 'DELETE', `/tenants/${T}/billing/not-billable`, undefined],
   getScope: [(c) => c.getScope(T, S), undefined, `/tenants/${T}/scopes/${S}`, undefined],
   getScopeHealth: [(c) => c.getScopeHealth(T, S), undefined, `/tenants/${T}/scopes/${S}/health`, undefined],
+  // #3721: the staff seat read and the one-seat take-back.
+  listRoleSeats: [(c) => c.listRoleSeats(T, S), undefined, `/tenants/${T}/scopes/${S}/role-seats`, undefined],
+  takeBackRoleSeat: [
+    (c) => c.takeBackRoleSeat(T, S, { principal: '01JZ0000000000000000PRN001' as never, roleKey: 'listener' }),
+    'POST',
+    `/tenants/${T}/scopes/${S}/role-seats/take-back`,
+    '{"principal":"01JZ0000000000000000PRN001","roleKey":"listener"}',
+  ],
   getScopeMigrationStatus: [(c) => c.getScopeMigrationStatus(T, S), undefined, `/tenants/${T}/scopes/${S}/migration-status`, undefined],
   exportScope: [(c) => c.exportScope(T, S, true), undefined, `/tenants/${T}/scopes/${S}/export?full=true`, undefined],
   restoreScope: [
