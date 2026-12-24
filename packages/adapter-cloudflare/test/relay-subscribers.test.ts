@@ -127,8 +127,13 @@ it("answers a named environment's caller only for a router that asks, with the a
   const staging = { tenantId: t, vertical: PRODUCER, name: 'staging' };
   await host.admin.setEnvironmentPeerPair(staff, staging, 'acme/crm', 'qa');
 
+  const nobody = { caller: { state: 'not-primary', status: 'active' }, subscribers: [], types: {} };
+  // #3491: an environment given no connections of its own runs no broker, so even a router that asks is
+  // answered as for every preview: nobody (`connectionReachIn`).
+  expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE, { environments: true })).toEqual(nobody);
+  await host.admin.setEnvironmentEffects(staff, staging, 'own-connections');
   // A router that does not ask is answered as for every preview: nobody.
-  expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE)).toEqual({ caller: { state: 'not-primary', status: 'active' }, subscribers: [], types: {} });
+  expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE)).toEqual(nobody);
   // Asked: billing's staging, and not crm, whose pair is its qa; never billing's production.
   expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE, { environments: true })).toEqual({
     caller: { state: 'ok', status: 'active' },
@@ -138,6 +143,9 @@ it("answers a named environment's caller only for a router that asks, with the a
   // Paired by name again, crm's staging is its pair, and imports.
   await host.admin.setEnvironmentPeerPair(staff, staging, 'acme/crm', null);
   expect((await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE, { environments: true })).subscribers).toEqual([{ app: 'acme/billing' }, { app: 'acme/crm' }]);
+  // Taken back to none, with whatever its broker still owes: nobody again.
+  await host.admin.setEnvironmentEffects(staff, staging, 'none');
+  expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE, { environments: true })).toEqual(nobody);
 });
 
 it('answers an install bound to the caller for a contract, which takes the type as a member it uses, with the member beside the list (D-89)', async () => {
