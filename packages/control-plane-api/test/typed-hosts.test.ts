@@ -15,6 +15,7 @@ import {
   VERTICAL_CONNECTOR_HOST_KEY,
   verticalConnectorBindingKey,
   verticalConnectorDeclaration,
+  verticalConnectorStateKey,
   type Connection,
   type ConnectorCallRequest,
   type PlatformRequest,
@@ -29,6 +30,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
+  verticalConnectorPresigner,
   verticalConnectorSweeper,
   type TypedHostDoor,
   type VerticalConnectorDeps,
@@ -56,7 +58,7 @@ describe("the address of a customer's own server", () => {
   let one: { t: TenantId; s: ScopeId };
   let two: { t: TenantId; s: ScopeId };
   let calls: { target: VerticalConnectorTarget; request: ConnectorCallRequest }[];
-  let declares: { reaches?: true; sweepsConnection?: true };
+  let declares: { reaches?: true; sweepsConnection?: true; presign?: true };
   let attempts: TenantId[];
   let left: number;
 
@@ -94,6 +96,7 @@ describe("the address of a customer's own server", () => {
       binds: true,
       dispatches: true,
       ...(declares.sweepsConnection ? { sweepsConnection: true } : {}),
+      ...(declares.presign ? { presign: { scheme: 's3-sigv4', urlStyle: 'path' } } : {}),
     });
   const deps = (over: Partial<VerticalConnectorDeps> = {}): VerticalConnectorDeps => ({
     host,
@@ -112,6 +115,7 @@ describe("the address of a customer's own server", () => {
         bind: { options: {} },
         sweep: { landed: 0, more: false },
         'sweep-connection': { scopes: [], more: false },
+        presign: { ok: false, refused: 'gone' },
       }[request.role as string];
       return { status: 200, body: { ok: true, result: result ?? null, state: [], uses: [] } };
     },
@@ -175,6 +179,41 @@ describe("the address of a customer's own server", () => {
     vi.restoreAllMocks();
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('a read link (#4315)', () => {
+    const request = { itemId: 'reports/q3.pdf', method: 'GET' as const, expiresInSeconds: 60, respond: { contentType: 'application/pdf', contentDisposition: 'attachment; filename="q3.pdf"' } };
+    const prepare = async (who: { t: TenantId; s: ScopeId }, through = deps()) => verticalConnectorPresigner(through)(await rowOf(who), who.s);
+
+    it("carries its own connection's address and binding, and no connector state, never the other team's", async () => {
+      declares = { reaches: true, presign: true };
+      await save(one, { endpoint: A, token: 'a' });
+      await save(two, { endpoint: B, token: 'b' });
+      await Promise.all([bound(one), bound(two)]);
+      await host.admin.putConnectorState((await rowOf(one)).id, verticalConnectorStateKey(one.s, 'cursor'), 'c1');
+      calls = [];
+      for (const [who, typed] of [[one, 'files-a.example.com'], [two, 'files-b.example.com']] as const) {
+        const prepared = await prepare(who);
+        expect(prepared).toMatchObject({ ok: true, typedHost: typed, presign: { scheme: 's3-sigv4', urlStyle: 'path' }, binding: { scopeId: who.s } });
+        if (!prepared.ok) throw new Error('unprepared');
+        expect(await prepared.sign(request)).toEqual({ ok: true, answer: { ok: false, refused: 'gone' } });
+      }
+      expect(calls.map((c) => [c.request.role, c.target.connectionHost])).toEqual([['presign', 'files-a.example.com'], ['presign', 'files-b.example.com']]);
+      expect(calls[0]!.request).toMatchObject({ scopeId: one.s, binding: { scopeId: one.s }, request, state: [], connection: { secret: { endpoint: A } } });
+    });
+
+    it('calls nothing for a scope with no binding, a connector that declares no presign, or a connection with no typed address', async () => {
+      declares = { reaches: true, presign: true };
+      await save(one, { endpoint: A, token: 'a' });
+      calls = [];
+      expect(await prepare(one)).toEqual({ ok: false, why: 'disconnected' });
+      await bound(one);
+      declares = { reaches: true };
+      expect(await prepare(one)).toEqual({ ok: false, why: 'unsupported' });
+      declares = { reaches: true, presign: true };
+      expect(await prepare(one, deps({ typedHosts: undefined }))).toEqual({ ok: false, why: 'unsupported' });
+      expect(calls).toEqual([]);
+    });
   });
 
   describe('a call', () => {

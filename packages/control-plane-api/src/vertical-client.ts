@@ -25,6 +25,12 @@ import {
   personLogins,
   type PersonLoginsRequest,
   platformRequestId,
+  SOURCE_READ_REDEEM_PATH,
+  SOURCE_READ_SETTLE_PATH,
+  sourceReadRedeemed,
+  type SourceReadRedeemBody,
+  type SourceReadRedeemed,
+  type SourceReadSettleBody,
 } from '@substrat-run/contracts';
 import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
@@ -3208,6 +3214,31 @@ export class VerticalClient {
     // A deployed vertical may predate the metrics fields. Its older endpoint is
     // still readable, and absence means unrecorded rather than zero.
     return rows.map((row) => ({ ...row, durationMs: row.durationMs ?? null, rowsChanged: row.rowsChanged ?? null }));
+  }
+
+  /**
+   * #4315: redeem a person's source read proof in the scope that minted it. `null` when the scope
+   * refused it (403: unknown, spent, expired, altered, or its minter lost the key); any other failure
+   * throws, so a deployment that cannot answer is never read as a refused proof's 404.
+   */
+  async sourceReadRedeem(body: SourceReadRedeemBody): Promise<SourceReadRedeemed | null> {
+    const verb = 'source-read-redeem';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const res = await this.reach(verb, () =>
+      this.options.fetch(`${base}${SOURCE_READ_REDEEM_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        body: JSON.stringify(body),
+      }),
+    );
+    if (res.status === 403) return null;
+    if (!res.ok) throw await this.refusal(verb, res);
+    return sourceReadRedeemed.parse(await res.json());
+  }
+
+  /** #4315: settle a redeemed read's audit row with what became of it. */
+  async sourceReadSettle(body: SourceReadSettleBody): Promise<void> {
+    await this.postInternal<unknown>(SOURCE_READ_SETTLE_PATH, body, 'source-read-settle');
   }
 
   /**

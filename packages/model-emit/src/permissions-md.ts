@@ -186,6 +186,8 @@ interface ModuleLike {
       writePermission?: string;
       uploadLinks?: { maxBytes: number; contentTypes?: string[] };
     }[];
+    /** #4315: which key reads a file-source provider's items, checked on which of the app's entities. */
+    sourceReads?: { provider: string; permission: string; entityType: string }[];
   };
   /** A registration's operations — present on a ModuleRegistration, absent on a bare manifest (#1835). */
   operations?: { handlers: Record<string, unknown>; checks?: Record<string, CheckLike> };
@@ -1006,6 +1008,30 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
             t.uploadLinks!.contentTypes ? sorted(t.uploadLinks!.contentTypes).map(code).join(', ') : 'any'
           } | ${code(t.module)} |`,
       ),
+      ``,
+    );
+    section += 1;
+  }
+
+  // §_. Source reads (#4315): a provider whose items stay at the customer's server is read through a
+  // link the platform signs for one item, minted by an operation after the key shown is checked on
+  // the app's entity, and checked again for the minter when the platform redeems it. Absent when
+  // nothing declares one, so a vertical without it is unchanged.
+  const sourceReads = modules
+    .flatMap((m) => (m.manifest.sourceReads ?? []).map((r) => ({ module: m.manifest.id, ...r })))
+    .sort((a, b) => a.provider.localeCompare(b.provider, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (sourceReads.length) {
+    out.push(
+      `## ${section}. Source reads — who may open a file kept at its source`,
+      ``,
+      `An operation may mint a single-use proof, good for one minute, that the platform turns into a`,
+      `link the customer's file server signed for ONE item, readable for at most five minutes. The`,
+      `minter must hold the key shown on the app's entity of the type shown when the proof is minted,`,
+      `and again when the platform redeems it. An agent, a connection or a background job cannot mint one.`,
+      ``,
+      `| Provider | Minter must hold | On entity type | Declared by |`,
+      `| --- | --- | --- | --- |`,
+      ...sourceReads.map((r) => `| ${code(r.provider)} | ${code(r.permission)} | ${code(r.entityType)} | ${code(r.module)} |`),
       ``,
     );
     section += 1;

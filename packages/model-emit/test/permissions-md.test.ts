@@ -172,4 +172,11 @@ describe('renderPermissionsMd', () => {
     );
     expect(render(['desk.ticket-closed'])).toThrow(/offer `@acme\/desk\.ticket@1` → event `desk\.ticket-closed` \(not exported\)/);
   });
+  it('renders which key reads a source provider\'s items and on which entity, and nothing when none is declared (#4315)', () => {
+    const reading = [{ ...modules[0]!, manifest: { ...modules[0]!.manifest, sourceReads: [{ provider: 'acme.files', permission: 'ticket:read', entityType: 'ticket' }] } }];
+    const md = renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: reading, roles, entityGrants } });
+    expect(md).toContain('Source reads — who may open a file kept at its source');
+    expect(md).toContain('| `acme.files` | `ticket:read` | `ticket` | `desk` |');
+    expect(renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules, roles, entityGrants } })).not.toContain('Source reads');
+  });
 });

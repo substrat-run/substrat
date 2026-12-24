@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -393,6 +393,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { sourceReadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
@@ -2624,6 +2625,10 @@ interface ScopeStubRpc {
   storeProofRedeemReply(secret: string, binding: string, operation: string, principal: string): Promise<DoReply<null>>;
   /** B5: the router's ask whether a store proof is one this scope's door spent; confirmed once, refused `forbidden` otherwise. */
   storeProofConfirmReply(secret: string, binding: string, operation: string): Promise<DoReply<null>>;
+  /** #4315: redeem a source read proof once, the minter's key checked again; refused `forbidden` otherwise. */
+  sourceReadRedeemReply(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<DoReply<SourceReadRedeemed>>;
+  /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
+  sourceReadSettleReply(input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -16685,6 +16690,28 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
     unwrapReply(await this.scopeStub(scopeId).storeProofConfirmReply(input.proof, input.binding, input.operation));
+  }
+
+  /**
+   * #4315: redeem a source read proof in `scopeId` for the platform (`redeemSourceRead`), which the
+   * deployment's `/internal/source-read/redeem` answers. Refused `forbidden` with `source_read_refused`
+   * unless the proof is live, unspent, matches, and its minter still holds the declared key.
+   */
+  async sourceReadRedeemLocal(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<SourceReadRedeemed> {
+    // The scope must be the tenant's and live, read where every person's door reads it (the
+    // directory, or a CP-less scope's own record). Any refusal there is the one refusal: a caller
+    // learns nothing about a scope it named wrongly.
+    try {
+      await this.assertLive(input.tenantId, scopeId, 'sourceReadRedeem');
+    } catch {
+      throw sourceReadRefused();
+    }
+    return unwrapReply(await this.scopeStub(scopeId).sourceReadRedeemReply(scopeId, input));
+  }
+
+  /** #4315: settle a redeemed read's audit row in `scopeId` once (`settleSourceRead`). */
+  async sourceReadSettleLocal(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean> {
+    return unwrapReply(await this.scopeStub(scopeId).sourceReadSettleReply(input));
   }
 
   /**

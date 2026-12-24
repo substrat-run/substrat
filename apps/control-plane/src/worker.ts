@@ -104,6 +104,7 @@ import {
   isUndecodablePlatformRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
+import { SOURCE_ITEM_PRESIGN_PATH, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
@@ -167,6 +168,7 @@ import {
   type KeptAccessSummary,
   type PeerIntentAnswer,
   type ScopeAttachments,
+  isActiveContentType,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -413,6 +415,8 @@ import {
   brokerPeerDelivery,
   type PeerInvokeDeps,
   type PlatformDrainOptions,
+  relaySourceItemPresign,
+  verticalConnectorPresigner,
 } from '@substrat-run/control-plane-api';
 import {
   ControlPlaneError,
@@ -2235,6 +2239,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
   SUBSTRAT_PLATFORM_DOMAINS?: string;
   CONNECTION_TYPED_HOSTS?: string;
+  /**
+   * #4315: `on` serves `/internal/connections/presign`, a read link for one item at a customer's own
+   * storage. Set in no environment: until it is, the route answers 404 and nothing is redeemed.
+   */
+  SOURCE_ITEM_PRESIGN?: string;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -8235,6 +8244,47 @@ export default {
         { read: true },
       ),
     );
+    // #4315: a read link for one item at the customer's own storage, for the person whose operation
+    // minted the proof (docs/rfc/source-item-presign.md). The binding relays' gate (a proven caller, a
+    // primary scope); the proof is redeemed in the scope's own deployment, which checks the minter's key
+    // again, and the link is judged before it is answered. Off unless SOURCE_ITEM_PRESIGN=on.
+    app.post(SOURCE_ITEM_PRESIGN_PATH, async (c) => {
+      if (c.env.SOURCE_ITEM_PRESIGN !== 'on') return refuse('not_found', 'no such route');
+      const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+      if (unauthorized) return unauthorized;
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      if (!caller.ok) return refuse('forbidden', caller.error);
+      const host = hostFor(c.env);
+      const deployment = async (at: { tenantId: TenantId; scopeId: ScopeId }) => {
+        const rec = await host.admin.getScopeRecord(CONNECTION_RELAY_ACTOR, at.tenantId, at.scopeId);
+        const client = rec?.vertical ? await resolveVerticalForScopeFor(c.env)(rec) : undefined;
+        if (!client) throw new Error(`no deployment serves scope ${at.scopeId}`);
+        return client;
+      };
+      try {
+        return c.json(
+          await relaySourceItemPresign(host, CONNECTION_RELAY_ACTOR, body, {
+            proven: caller.proven,
+            redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
+            settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
+            presigner: verticalConnectorPresigner(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
+            // §4.9's header check is not built yet: no connection has passed it, so a browser read is
+            // refused `source_presign_unsupported` even with the switch on. Its own later step.
+            headersVerified: async () => false,
+            isActive: isActiveContentType,
+            now: () => Date.now(),
+            // The connector-fault counter (§4.6): the connection and why, never the link.
+            linkRefused: (connection, why) => console.warn(JSON.stringify({ event: 'source-link-refused', connectionId: connection.id, provider: connection.provider, why })),
+          }),
+        );
+      } catch (e) {
+        if (e instanceof ConnectionRelayError) return refuseRelayed(e);
+        // A read refusal is answered with its code and reason; it names no item, path or link.
+        if (e instanceof SourceReadError) return problemForThrow(e);
+        throw e;
+      }
+    });
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
     app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
     app.post(

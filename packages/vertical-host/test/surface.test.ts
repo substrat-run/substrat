@@ -787,6 +787,36 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(older.status).toBe(501);
   });
 
+  // #4315: the platform redeems a person's read proof in the scope that minted it, then settles the
+  // row. Behind the gate; the host's refusal is a 403, a host that predates the methods answers 501.
+  it('redeems and settles a source read behind the gate, answers a refused proof 403, and 501s on an older host', async () => {
+    const proof = 'sbsr_' + 'A'.repeat(43);
+    const redeemBody = (p: string) => JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, proof: p, provider: 'acme.files', connectionId: 'conn-1', itemId: 'a/b.pdf' });
+    const post = (headers: Record<string, string>, body: string) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+    const redeemed = { readId: 'R1', mintedBy: 'P1', entity: { entityType: 'file', entityId: 'f1' }, audience: 'browser', inline: false };
+    const settled: unknown[] = [];
+    const host = fakeHost({
+      sourceReadRedeemLocal: async (s, input) => {
+        if (s !== SCOPE || input.proof !== proof) throw substratError('forbidden', 'source read refused', { reason: 'source_read_refused' });
+        return redeemed as never;
+      },
+      sourceReadSettleLocal: async (s, input) => (settled.push([s, input]), true),
+    });
+    const ok = await appWith(host).request('/internal/source-read/redeem', post(authed(), redeemBody(proof)), ENV);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual(redeemed);
+    expect((await appWith(host).request('/internal/source-read/redeem', post(authed(), redeemBody('sbsr_' + 'B'.repeat(43))), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/source-read/redeem', post({}, redeemBody(proof)), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/source-read/redeem', post(authed(), redeemBody('sbsp_' + 'A'.repeat(43))), ENV)).status).toBe(400);
+    const settle = JSON.stringify({ scopeId: SCOPE, readId: 'R1', outcome: 'issued', linkExpiresAt: '2026-12-24T12:01:00.000Z' });
+    const done = await appWith(host).request('/internal/source-read/settle', post(authed(), settle), ENV);
+    expect(await done.json()).toEqual({ settled: true });
+    expect(settled).toEqual([[SCOPE, { readId: 'R1', outcome: 'issued', linkExpiresAt: '2026-12-24T12:01:00.000Z' }]]);
+    expect((await appWith(host).request('/internal/source-read/settle', post({}, settle), ENV)).status).toBe(403);
+    expect((await appWith(fakeHost()).request('/internal/source-read/redeem', post(authed(), redeemBody(proof)), ENV)).status).toBe(501);
+    expect((await appWith(fakeHost()).request('/internal/source-read/settle', post(authed(), settle), ENV)).status).toBe(501);
+  });
+
   // #1524: the size behind the on-demand storage reading. It sits behind the same
   // platform-secret gate as every sibling, and a host that predates the method answers
   // 501 rather than 0, because a 0 would be summed into a tenant's storage as a real scope.

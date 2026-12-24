@@ -55,6 +55,7 @@ import {
   supportGrantContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
+  sourceReadContractSuite,
   findingsAtomicContractSuite,
   connectorTestFetch,
   permissionContractSuite,
@@ -902,6 +903,18 @@ scopeStoreContractSuite('adapter-cloudflare', async (scopeStores) => {
 storeProofContractSuite('adapter-cloudflare', async (scopeStores) => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, scopeStores });
   return { host, confirm: (scope, input) => host.storeProofConfirmLocal(scope, input), cleanup: async () => host.close() };
+});
+
+// #4315: presigned source reads, held by the same suite as the pure host. The default checker, so a
+// refused minter is a real refusal. No clock (#956): the expiry and the 90-day prune are the pure host's.
+sourceReadContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  return {
+    host,
+    redeem: (scope, input) => host.sourceReadRedeemLocal(scope, input),
+    settle: (scope, input) => host.sourceReadSettleLocal(scope, input),
+    cleanup: async () => host.close(),
+  };
 });
 
 findingsContractSuite('adapter-cloudflare', async () => {
