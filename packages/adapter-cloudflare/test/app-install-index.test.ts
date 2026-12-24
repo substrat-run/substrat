@@ -12,6 +12,7 @@ import {
   runInstallProjection,
   INSTALL_PROJECTION_TABLES,
   type InstallProjectionConfig,
+  resetInstallDiffLog,
   type TenantInstalls,
 } from '../src/app-install-index.js';
 
@@ -275,69 +276,85 @@ describe('app install index (K-68 step 3f, part B)', () => {
     })).rejects.toThrow(/another tenant or app/);
   });
 
-  it('the directory reads one app from its index and its copy where reads are on, never hides an install either lacks, and compares the two', async () => {
+  it('the copy answers one app while it is kept, the index compared in shadow: a missing index row hides nothing, a stale one shows nothing', async () => {
     const vertical = app();
     const [tenantA, tenantB] = [`t-${ulid()}`, `t-${ulid()}`];
-    const [same, onlyCopy, onlyIndex, differs] = [`s-${ulid()}`, `s-${ulid()}`, `s-${ulid()}`, `s-${ulid()}`].sort();
+    // same: in both. missing: the copy's, not sent yet. moved: reconciled onto v2 in the copy, the index
+    // still on v1 and an old type. removed: suspended in the copy, active in the index. deleted: a fork the
+    // copy hard-deleted, still in the index.
+    const [same, missing, moved, removed, deleted] = [ulid(), ulid(), ulid(), ulid(), ulid()].map((id) => `s-${id}`).sort();
     const at = new Date().toISOString();
     const row = (scopeId: string, tenantId: string, extra: Record<string, unknown> = {}) =>
       ({ scope_id: scopeId, tenant_id: tenantId, vertical, status: 'active', created_at: at, provisioned_version_id: 'v1', ...extra });
-    await index(vertical).applyTenantInstalls({ tenantId: tenantA, vertical, version: 1, asOf: at, scopes: [row(same!, tenantA), row(onlyIndex!, tenantA)] });
-    await index(vertical).applyTenantInstalls({ tenantId: tenantB, vertical, version: 1, asOf: at, scopes: [row(differs!, tenantB)] });
+    await index(vertical).applyTenantInstalls({
+      tenantId: tenantA, vertical, version: 1, asOf: at,
+      scopes: [row(same!, tenantA), row(moved!, tenantA, { scope_type: 'legacy' }), row(deleted!, tenantA, { scope_type: 'forked' })],
+    });
+    await index(vertical).applyTenantInstalls({ tenantId: tenantB, vertical, version: 1, asOf: at, scopes: [row(removed!, tenantB)] });
 
     const cp = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`install-index-${ulid()}`)) as DurableObjectStub<ControlPlaneDO>;
     await runInDurableObject(cp, async (instance, state) => {
       const sql = state.storage.sql;
-      // `onlyCopy` is an install the index has not heard of yet (its tenant's projection is up to an
-      // interval late, or never ran for a tenant at rest): typed, and last reconciled to an older version.
       for (const [id, t, status, version, type] of [
-        [same, tenantA, 'active', 'v1', null], [onlyCopy, tenantA, 'active', 'v0', 'site'], [differs, tenantB, 'suspended', 'v1', null],
+        [same, tenantA, 'active', 'v1', null], [missing, tenantA, 'active', 'v0', 'site'],
+        [moved, tenantA, 'active', 'v2', null], [removed, tenantB, 'suspended', 'v1', null],
       ] as const) {
         sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, status, created_at, provisioned_version_id, scope_type) VALUES (?, ?, ?, ?, ?, ?, ?)`, id!, t, vertical, status, at, version, type);
       }
-      // Reads off: the copy.
-      expect(scopeIds(await instance.listScopes({ vertical }))).toEqual([same, onlyCopy, differs].sort());
+      const copyIds = [same, missing, moved, removed].sort() as string[];
+      const answers = async () => ({
+        all: (await instance.listScopes({ vertical })).map((r) => r.scope_id),
+        active: (await instance.listScopes({ vertical, status: ['active'] })).map((r) => r.scope_id),
+        types: await instance.scopeTypesHeldBy(vertical),
+        counted: await instance.provisionedVersionsOf(vertical, null, tenantA),
+      });
+      const off = await answers();
 
       Object.assign(instance, { env: { ...env, DIRECTORY_INSTALL_INDEX_READS: 'on' } });
+      resetInstallDiffLog();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        // An install in either is listed, the copy's row where both hold one, paged as one list.
-        const listed = await instance.listScopes({ vertical });
-        expect(scopeIds(listed)).toEqual([same, onlyCopy, onlyIndex, differs].sort());
-        expect(listed.find((r) => r.scope_id === differs)?.status).toBe('suspended');
-        const [first, second] = [await instance.listScopes({ vertical, limit: 2 }), await instance.listScopes({ vertical, limit: 2, cursor: [same, onlyCopy, onlyIndex, differs].sort()[1]! })];
-        expect([...scopeIds(first), ...scopeIds(second)]).toEqual([same, onlyCopy, onlyIndex, differs].sort());
-        // A tenant named is still that tenant's read, not the index's.
-        expect(scopeIds(await instance.listScopes({ tenantId: tenantA, vertical }))).toEqual([same, onlyCopy].sort());
-        // A promote's #2993 gate sees the type only the copy's install holds.
-        expect(await instance.scopeTypesHeldBy(vertical)).toEqual(['site']);
-        // And its #2178 gate the version only the copy's install last reconciled.
-        const counted = await instance.provisionedVersionsOf(vertical, null, tenantA);
-        expect(counted).toEqual(expect.arrayContaining([
-          expect.objectContaining({ versionId: 'v1', installs: 2 }),
-          expect.objectContaining({ versionId: 'v0', installs: 1, example: onlyCopy }),
-        ]));
-        expect(counted).toHaveLength(2);
-        // The difference is logged as counts, naming no install and no tenant.
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/install index: listScopes/), { copyOnly: 1, indexOnly: 1 });
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/install index: scopeTypesHeldBy/), { copyOnly: 1, indexOnly: 0 });
+        const on = await answers();
+        // Exactly what the copy answers with the reads off.
+        expect(on).toEqual(off);
+        // The missing install is listed, and its type and older version reach the promote's gates.
+        expect(on.all).toEqual(copyIds);
+        expect(on.types).toEqual(['site']);
+        expect(on.counted).toEqual(expect.arrayContaining([expect.objectContaining({ versionId: 'v0', installs: 1, example: missing })]));
+        // The moved install counts on v2 alone, and its old type refuses nothing; the removed one is not
+        // active; the deleted fork is listed nowhere, nor is its type held.
+        expect(on.counted.map((g) => [g.versionId, g.installs]).sort()).toEqual([['v0', 1], ['v1', 1], ['v2', 1]]);
+        expect(on.active).toEqual([same, missing, moved].sort());
+        expect(on.all).not.toContain(deleted);
+
+        // Paged: in order, the next page taken from the last row of the one before.
+        const first = (await instance.listScopes({ vertical, limit: 2 })).map((r) => r.scope_id);
+        expect(first).toEqual(copyIds.slice(0, 2));
+        const second = (await instance.listScopes({ vertical, limit: 2, cursor: first.at(-1)! })).map((r) => r.scope_id);
+        expect(second).toEqual(copyIds.slice(2));
+
+        // A tenant named is still that tenant's read.
+        expect((await instance.listScopes({ tenantId: tenantA, vertical })).map((r) => r.scope_id)).toEqual([same, missing, moved].sort());
+
+        // Each read's difference is logged once a window, as counts naming no install, tenant or app.
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/install index: listScopes/), { copyOnly: 1, indexOnly: 1, notLogged: 0 });
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/install index: scopeTypesHeldBy/), { copyOnly: 1, indexOnly: 2, notLogged: 0 });
+        expect(warn.mock.calls.filter(([m]) => /install index: listScopes/.test(String(m)))).toHaveLength(1);
         const logged = JSON.stringify(warn.mock.calls);
-        for (const id of [same, onlyCopy, onlyIndex, differs, tenantA, tenantB]) expect(logged).not.toContain(id);
+        for (const id of [same, missing, moved, removed, deleted, tenantA, tenantB, vertical]) expect(logged).not.toContain(id);
       } finally {
         warn.mockRestore();
       }
 
       const page = await instance.compareInstallIndex(vertical, { limit: 10 });
       expect(page).toMatchObject({
-        compared: 3,
-        missing: [{ scopeId: onlyCopy, tenantId: tenantA }],
-        extra: [{ scopeId: onlyIndex, tenantId: tenantA }],
-        differing: [{ scopeId: differs, tenantId: tenantB, columns: ['status'] }],
-        counts: { missing: 1, extra: 1, differing: 1 },
+        compared: 4,
+        missing: [{ scopeId: missing, tenantId: tenantA }],
+        extra: [{ scopeId: deleted, tenantId: tenantA }],
+        counts: { missing: 1, extra: 1, differing: 2 },
         next: null,
-        index: { vertical, tenants: 2, installs: 3 },
+        index: { vertical, tenants: 2, installs: 4 },
       });
-      expect(('tenants' in page ? page.tenants : []).map((t) => t.tenantId).sort()).toEqual([tenantA, tenantB].sort());
     });
   });
 });
