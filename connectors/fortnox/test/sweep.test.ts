@@ -1964,6 +1964,99 @@ describe('fortnox connector — inbound sync', () => {
         }]);
         expect(receipts).toEqual([{ key: 'decision-12', status: 'failed', error: expect.stringContaining('slutattesterad') }]);
       });
+
+      // #3452: accounting data. The connector approves an invoice in the API user's name at most once,
+      // and never where Fortnox has said that someone else approves it.
+      const NEEDS_APPROVAL_ANSWER = () =>
+        ({ ok: false, status: 400, text: async () => JSON.stringify({ ErrorInformation: { error: 1, message: 'Fakturan måste vara attesterad.', code: 2001109 } }), headers: { get: () => null } }) as unknown as Awaited<ReturnType<typeof fortnox.fetch>>;
+
+      it('approves an invoice once: where booking still needs approval after it, the approvers in Fortnox finish', async () => {
+        fortnox.requireAttest = true;
+        await bindWriteback();
+        unbooked('12');
+        waiting = { hold: [{ givenNumber: '12' }], decisions: [] };
+        await sweepFortnoxLedger(host, connId, at(NOW));
+        fortnox.writes.length = 0;
+        // A routine where one approval is not the last: booking asks for approval after this one too.
+        let flowing = true;
+        const flow: typeof fortnox.fetch = (input, init) => {
+          if (flowing && String(input).endsWith('/bookkeep') && init?.method === 'PUT') {
+            fortnox.writes.push(BOOK);
+            return Promise.resolve(NEEDS_APPROVAL_ANSWER());
+          }
+          return fortnox.fetch(input, init);
+        };
+        const pass = (n: number) => sweepFortnoxLedger(host, connId, { ...at(NOW + n * 15 * 60_000), fetch: flow });
+
+        waiting = { hold: [], decisions: [decided('12')] };
+        await pass(1);
+        // The vertical writes the decision again, as a retry does.
+        const again = await pass(2);
+
+        expect(fortnox.writes).toEqual([BOOK, RELEASE, APPROVE, BOOK, BOOK]);
+        expect(receipts).toEqual([
+          { key: 'decision-12', status: 'failed', error: expect.stringContaining('Fakturan måste vara attesterad.') },
+          { key: 'decision-12', status: 'failed', error: expect.stringContaining('the connector does not approve an invoice twice') },
+        ]);
+        expect(again.failed).toEqual([{
+          scopeId: s,
+          error: expect.stringContaining('write-back of supplier invoice 12 failed at the approval:'),
+          said: 'write-back of supplier invoice 12 failed at the approval: Fortnox answered 400 (code 2001109)',
+        }]);
+
+        // Once Fortnox's own approvers are done, the same decision books.
+        flowing = false;
+        await pass(3);
+        expect(fortnox.writes.slice(5)).toEqual([BOOK, COMMENT]);
+        expect(receipts.at(-1)).toEqual({ key: 'decision-12', status: 'done', error: null });
+      });
+
+      it('never sends an approval again whose answer was lost', async () => {
+        fortnox.requireAttest = true;
+        await bindWriteback();
+        unbooked('12');
+        waiting = { hold: [], decisions: [decided('12')] };
+        const down = failing((url, method) => url.endsWith('/approvalbookkeep') && method === 'PUT', 503, 1);
+
+        await sweepFortnoxLedger(host, connId, { ...at(NOW), fetch: down });
+        expect(receipts).toEqual([]);
+        await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
+
+        expect(fortnox.writes).toEqual([BOOK, BOOK]);
+        expect(receipts).toEqual([{ key: 'decision-12', status: 'failed', error: expect.stringContaining('the connector does not approve an invoice twice') }]);
+      });
+
+      it('leaves the approval to Fortnox where Fortnox refused to let it hold the invoice', async () => {
+        fortnox.requireAttest = true;
+        await bindWriteback();
+        unbooked('12');
+        waiting = { hold: [{ givenNumber: '12' }], decisions: [] };
+        let refusing = true;
+        const flow: typeof fortnox.fetch = (input, init) =>
+          refusing && String(input).endsWith('/supplierinvoices/12') && init?.method === 'PUT'
+            ? Promise.resolve(refusedBy('Endast aktuell attestant får ändra på leverantörsfakturan.'))
+            : fortnox.fetch(input, init);
+        const pass = (n: number) => sweepFortnoxLedger(host, connId, { ...at(NOW + n * 15 * 60_000), fetch: flow });
+        await pass(0);
+
+        waiting = { hold: [], decisions: [decided('12')] };
+        const decided1 = await pass(1);
+
+        expect(fortnox.writes).toEqual([BOOK]);
+        expect(receipts).toEqual([{ key: 'decision-12', status: 'failed', error: expect.stringContaining('does not approve on their behalf') }]);
+        expect(decided1.failed).toEqual([{
+          scopeId: s,
+          error: expect.stringContaining('write-back of supplier invoice 12 failed at the approval:'),
+          said: 'write-back of supplier invoice 12 failed at the approval: Fortnox answered 400 (code 2001109)',
+        }]);
+
+        // Approved by the company's own approvers, the decision written again books and comments.
+        fortnox.attest('12');
+        refusing = false;
+        await pass(2);
+        expect(fortnox.writes).toEqual([BOOK, BOOK, COMMENT]);
+        expect(receipts.at(-1)).toEqual({ key: 'decision-12', status: 'done', error: null });
+      });
     });
 
     it('keeps ledger and invoice bindings of one connection apart', async () => {

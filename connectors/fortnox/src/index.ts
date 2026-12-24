@@ -588,6 +588,7 @@ const INVOICES_SET_ASIDE_MAX = 100;
 const INVOICE_RETRIES_PER_PASS = 10;
 const invoiceHoldKey = (givenNumber: string): string => `fortnox:invoice-hold:${givenNumber}`;
 const invoiceWriteKey = (key: string): string => `fortnox:invoice-write:${key}`;
+const invoiceApprovalKey = (givenNumber: string): string => `fortnox:invoice-approval:${givenNumber}`;
 
 /** How far back a binding's first pass reads when its declaration does not say. */
 export const INVOICE_FIRST_LOOKBACK_DAYS = 90;
@@ -1592,6 +1593,16 @@ interface InvoiceHold {
   refused?: { status: number; code: number | null; at: string };
 }
 
+/**
+ * An approval this connector gave an invoice, per connection, kept for the invoice's life: the
+ * connector approves an invoice at most once (#3452). `unconfirmed` while Fortnox has not answered,
+ * so it may or may not have been given.
+ */
+interface InvoiceApproval {
+  at: string;
+  unconfirmed?: true;
+}
+
 /** A refusal in Fortnox's own words: the request was read and not carried out. */
 const statedRefusal = (err: unknown): boolean =>
   err instanceof FortnoxApiError && err.status >= 400 && err.status < 500 && err.status !== 429;
@@ -1607,6 +1618,8 @@ const statedRefusal = (err: unknown): boolean =>
  * approved an invoice's block can no longer be lifted over the API. There the board's decision is the
  * approval: the block is lifted first, while it still can be, then the invoice is approved and booked.
  * That order leaves nothing payable unblocked, because such a company cannot pay an unbooked invoice.
+ * It approves an invoice at most once, and never one whose hold Fortnox refused in words it does not
+ * know, which is what a company whose approval flow names its approvers answers (#3452).
  *
  * Only transient failures are retried here. A refusal in Fortnox's own words is not, because the next
  * pass would get the same answer and a person has to act: a decision's goes to the vertical at once,
@@ -1747,6 +1760,43 @@ async function forgetRefusedHold(state: FortnoxConnectionState, givenNumber: str
   if (hold?.refused && !hold.cleared) await state.put(key, { ...hold, cleared: at } satisfies InvoiceHold);
 }
 
+/**
+ * Whether the connector may approve an invoice whose booking `NEEDS_APPROVAL`. Throws, in Fortnox's
+ * answer, where it may not, so the decision fails at once and the invoice stays unbooked and held.
+ *
+ * Approval is accounting data in the name of the connection's user (#3452), so it is given at most
+ * once per invoice. A booking that still needs approval after it means the company's routine wants
+ * more approvers than one, or that the approval's answer was lost and it may have gone through:
+ * either way the rest is for the company's approvers in Fortnox. And where Fortnox refused to let the
+ * connector hold the invoice in words it does not know, as a company whose approval flow names who
+ * approves does ("Endast aktuell attestant …"), approving is left to those approvers from the start.
+ */
+async function mayApprove(state: FortnoxConnectionState, givenNumber: string, err: FortnoxApiError): Promise<void> {
+  const refuse = (why: string): never => {
+    throw new FortnoxApiError(
+      `supplier invoice ${givenNumber} needs approval in Fortnox, and ${why}. Approve it in Fortnox, ` +
+        `then write the decision again: ${err.message}`,
+      err.status,
+      err.body,
+    );
+  };
+  const approval = (await state.get(invoiceApprovalKey(givenNumber))) as InvoiceApproval | null | undefined;
+  if (approval) {
+    refuse(
+      `this connection ${approval.unconfirmed ? 'asked to approve it' : 'approved it'} at ${approval.at}: ` +
+        `the connector does not approve an invoice twice`,
+    );
+  }
+  const hold = (await state.get(invoiceHoldKey(givenNumber))) as InvoiceHold | null | undefined;
+  if (hold?.refused) {
+    const code = hold.refused.code === null ? '' : ` (code ${hold.refused.code})`;
+    refuse(
+      `Fortnox refused to let this connection hold it (${hold.refused.status}${code}), as it does where ` +
+        `an approval flow names who approves: the connector does not approve on their behalf`,
+    );
+  }
+}
+
 /** Bring Fortnox to what one decision says. Safe to repeat: every step looks before it writes. */
 async function settleInvoiceDecision(
   state: FortnoxConnectionState,
@@ -1786,12 +1836,24 @@ async function settleInvoiceDecision(
       progress.step = 'the booking';
       await api.bookSupplierInvoice(givenNumber);
     } catch (err) {
-      if (fortnoxErrorCode(err) !== NEEDS_APPROVAL) throw err;
+      if (fortnoxErrorCode(err) !== NEEDS_APPROVAL || !(err instanceof FortnoxApiError)) throw err;
+      progress.step = 'the approval';
+      await mayApprove(state, givenNumber, err);
       // The decision is the approval. Lift the block before approving, because approval locks it.
       if (release) await releaseHold();
       released = true;
       progress.step = 'the approval';
-      await api.approveSupplierInvoice(givenNumber);
+      const approvalKey = invoiceApprovalKey(givenNumber);
+      // Remembered before the call: an approval whose answer is lost may have been given (#3452).
+      await state.put(approvalKey, { at, unconfirmed: true } satisfies InvoiceApproval);
+      try {
+        await api.approveSupplierInvoice(givenNumber);
+      } catch (approvalErr) {
+        // Refused in Fortnox's words, so nothing was approved, and a later decision may ask again.
+        if (statedRefusal(approvalErr)) await state.put(approvalKey, null);
+        throw approvalErr;
+      }
+      await state.put(approvalKey, { at } satisfies InvoiceApproval);
       progress.step = 'the booking after approval';
       await api.bookSupplierInvoice(givenNumber);
     }
