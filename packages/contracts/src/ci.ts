@@ -87,6 +87,18 @@ export const PREVIEW_LABEL = 'preview';
 export const PREVIEW_COMMENT_MARKER = '<!-- substrat-preview -->';
 
 /**
+ * The marker of one app's sticky comment (#2949). Two apps of one repository comment on the same
+ * PR, and under one marker each overwrites the other's. An app whose workflow file is its own
+ * (a second app joining a repo) names itself in the marker; the repo's first app keeps
+ * {@link PREVIEW_COMMENT_MARKER}, so a comment already on a PR is still found by the workflow
+ * that wrote it. The platform and the generated workflow derive it from the same fact, which
+ * file the app's workflow is, so they find each other's comment. A slug is `[a-z0-9-]`, and the
+ * closing ` -->` after it stops one marker being the prefix of another.
+ */
+export const previewCommentMarker = (app?: string): string =>
+  app ? `<!-- substrat-preview:${app} -->` : PREVIEW_COMMENT_MARKER;
+
+/**
  * The sticky comment while the preview is live.
  *
  * `build` is the per-build immutable URL and is optional: it is present only when the repo
@@ -97,24 +109,25 @@ export const PREVIEW_COMMENT_MARKER = '<!-- substrat-preview -->';
  * single-quoted `printf` format string, where one apostrophe closes the quote and takes the
  * whole preview job red on what looks like a copy-edit.
  */
-export function previewCommentBody(urls: { sticky: string; build?: string | null }): string {
+export function previewCommentBody(urls: { sticky: string; build?: string | null }, app?: string): string {
+  const marker = previewCommentMarker(app);
   if (!urls.build) {
     return (
-      `${PREVIEW_COMMENT_MARKER}\n🔎 **Substrat preview:** ${urls.sticky}\n\n` +
+      `${marker}\n🔎 **Substrat preview:** ${urls.sticky}\n\n` +
       '_Runs the code in this PR against a fork of prod, and follows the PR — every push rebinds it. ' +
       'Reaped when the PR closes._'
     );
   }
   return (
-    `${PREVIEW_COMMENT_MARKER}\n🔎 **Substrat preview:** ${urls.sticky}\n📌 **This build:** ${urls.build}\n\n` +
+    `${marker}\n🔎 **Substrat preview:** ${urls.sticky}\n📌 **This build:** ${urls.build}\n\n` +
     '_The preview URL follows the PR — every push rebinds it, so it always serves the latest code. ' +
     'The build URL is frozen to this one build and never moves. Both are reaped when the PR closes._'
   );
 }
 
 /** The sticky comment after the PR closed and the preview forks were deleted. */
-export const previewReapedBody = (): string =>
-  `${PREVIEW_COMMENT_MARKER}\n🔎 **Substrat preview:** reaped — this PR is closed and the preview forks were deleted.`;
+export const previewReapedBody = (app?: string): string =>
+  `${previewCommentMarker(app)}\n🔎 **Substrat preview:** reaped — this PR is closed and the preview forks were deleted.`;
 
 /**
  * The sticky comment on a PR in an `on-request` repo that has no preview yet. It IS the
@@ -126,8 +139,8 @@ export const previewReapedBody = (): string =>
  * Apostrophe-free like the others, though the workflow never renders this one: the
  * platform is its only writer, since only the platform knows where its page lives.
  */
-export const previewRequestBody = (buildUrl: string): string =>
-  `${PREVIEW_COMMENT_MARKER}\n🔎 **Substrat preview:** no preview yet — this repo builds previews on request.\n\n` +
+export const previewRequestBody = (buildUrl: string, app?: string): string =>
+  `${previewCommentMarker(app)}\n🔎 **Substrat preview:** no preview yet — this repo builds previews on request.\n\n` +
   `[**Build preview**](${buildUrl}) · or add the \`${PREVIEW_LABEL}\` label to this PR. ` +
   '_Once built, every push to this PR updates it, and it is reaped when the PR closes._';
 
@@ -175,6 +188,12 @@ export interface DeployWorkflowOptions {
    * PR labelled {@link PREVIEW_LABEL}; `every-pr` previews every push to every PR.
    */
   previews?: PreviewMode;
+  /**
+   * The app named in the sticky comment's marker ({@link previewCommentMarker}), for a workflow that
+   * is not the repo's first: two apps' comments on one PR then stay two. Absent, the repo-wide
+   * marker, as every workflow written before this one carries.
+   */
+  commentApp?: string;
 }
 
 /**
@@ -485,8 +504,8 @@ ${cpEnv}
 
   // The comment body comes from previewCommentBody() so the CI-written and platform-written
   // comments cannot diverge. Two formats: with and without the per-build line.
-  const stickyOnlyFmt = printfFormat(previewCommentBody({ sticky: '%s' }));
-  const withBuildFmt = printfFormat(previewCommentBody({ sticky: '%s', build: '%s' }));
+  const stickyOnlyFmt = printfFormat(previewCommentBody({ sticky: '%s' }, opts.commentApp));
+  const withBuildFmt = printfFormat(previewCommentBody({ sticky: '%s', build: '%s' }, opts.commentApp));
 
   const commentStep = `      - name: Comment the preview URLs
         env:
@@ -503,7 +522,7 @@ ${cpEnv}
           fi
           REPO=\${{ github.repository }}
           PR=\${{ github.event.number }}
-          ID=$(gh api "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.body | startswith("${PREVIEW_COMMENT_MARKER}")) | .id' | head -1)
+          ID=$(gh api "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.body | startswith("${previewCommentMarker(opts.commentApp)}")) | .id' | head -1)
           if [ -n "$ID" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$ID" -f body="$BODY" >/dev/null
           else

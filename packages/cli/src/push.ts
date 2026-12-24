@@ -109,6 +109,7 @@ import {
   formatViolations,
   maskSource,
 } from '@substrat-run/boundary-lint';
+import { boundaryLintOlderNote, bundledBoundaryLintVersion, installedBoundaryLintVersion } from './lint-version.js';
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
 import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
@@ -1582,6 +1583,8 @@ export function assertLayerRules(
         'R5 (tables private) checked nothing this push',
     );
   }
+  const olderLint = boundaryLintOlderNote(installedBoundaryLintVersion(root), bundledBoundaryLintVersion());
+  if (olderLint) log(olderLint);
   const found = lint(root, config);
   // R10 (#1746) is reported, not refused: a worker that does not mount `invocationLog` first
   // deploys fine and simply writes nothing the dashboard's logs can attribute, which is a

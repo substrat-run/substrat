@@ -127,12 +127,12 @@ import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type Li
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, hasPackageJson, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { acceptPushBuild } from './push-build-accept.js';
-import { DEPLOY_WORKFLOW_PATH, combineDeliveryOutcomes, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, workflowPathFor, writeLink } from './repo-links.js';
+import { DEPLOY_WORKFLOW_PATH, claimWorkflowPath, combineDeliveryOutcomes, commentAppOf, type PathClaim, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, writeLink } from './repo-links.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
 import { buildableProject, PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
 import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
-import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
+import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, previewCommentMarker, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
@@ -625,6 +625,7 @@ interface PrPoll {
 /** The RPC surface of GithubRepoLinkDO, for the worker-side stub cast. */
 interface RepoLinkStub {
   setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void>;
+  claimWorkflowPath(tenantId: string, slug: string): Promise<string>;
   /** Every vertical this repository deploys, by slug (#2949). */
   getLinks(): Promise<RepoLink[]>;
   setPushBuilds(tenantId: string, slug: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
@@ -657,6 +658,17 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
    */
   async setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void> {
     await writeLink<RepoLink>(this.ctx.storage, link);
+  }
+
+  /** Setups that chose a workflow file and have not written their link yet; memory only, see `claimWorkflowPath`. */
+  #claims = new Map<string, PathClaim>();
+
+  /**
+   * The workflow file `slug`'s setup commits, chosen here so that setups of one team started
+   * together get different files (#2949). Throws for a repository held by another team.
+   */
+  async claimWorkflowPath(tenantId: string, slug: string): Promise<string> {
+    return claimWorkflowPath(this.ctx.storage, this.#claims, tenantId, slug, Date.now());
   }
 
   /** Every link the repo holds, one per vertical — what the settings and the Build preview page read. */
@@ -743,8 +755,8 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
       const cfg = githubConfig(this.env);
       if (cfg && (await prReachesWorkflow(link.path, () => listPullRequestFiles(cfg, evt.installationId, link.repo, evt.prNumber)))) {
         await upsertPrComment(
-          cfg, evt.installationId, link.repo, evt.prNumber, PREVIEW_COMMENT_MARKER,
-          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber, shared ? link.slug : undefined)),
+          cfg, evt.installationId, link.repo, evt.prNumber, previewCommentMarker(commentAppOf(link)),
+          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber, shared ? link.slug : undefined), commentAppOf(link)),
         ).catch(() => {});
       }
       return;
@@ -788,8 +800,8 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
           // Done either way: `needsPermissions` needs a human re-approve of the App —
           // looping on it cannot fix it, and the CI comment step remains the fallback.
           await upsertPrComment(
-            cfg, poll.installationId, link.repo, prNumber, PREVIEW_COMMENT_MARKER,
-            previewCommentBody({ sticky: row.url, build: latestBuildPreviewUrl(previews, prNumber) }),
+            cfg, poll.installationId, link.repo, prNumber, previewCommentMarker(commentAppOf(link)),
+            previewCommentBody({ sticky: row.url, build: latestBuildPreviewUrl(previews, prNumber) }, commentAppOf(link)),
           );
           await this.ctx.storage.delete(key);
           continue;
@@ -822,7 +834,7 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
     }
     const cfg = githubConfig(this.env);
     if (deleted && cfg) {
-      await upsertPrComment(cfg, installationId, link.repo, prNumber, PREVIEW_COMMENT_MARKER, previewReapedBody()).catch(() => {});
+      await upsertPrComment(cfg, installationId, link.repo, prNumber, previewCommentMarker(commentAppOf(link)), previewReapedBody(commentAppOf(link))).catch(() => {});
     }
   }
 }
@@ -7878,7 +7890,10 @@ async function setupGithubCiIn(
   if (held.some((l) => l.tenantId !== node.tenantId)) {
     throw new HTTPException(409, { message: 'This repository is already linked to a different deployment. Configure an additional workflow and its credential manually.' });
   }
-  const workflowPath = workflowPathFor(held, slug);
+  // Chosen in the link object, which answers one setup at a time, so a second setup of this team started
+  // together with this one sees this one's claim and gets another file.
+  const workflowPath = await link.claimWorkflowPath(node.tenantId, slug);
+  const commentApp = commentAppOf({ tenantId: node.tenantId, slug, repo: body.repo, workflowPath });
   const { token, tenantSlug } = await cp.mintPushToken();
   // The link's explicit choice only: a link stored before the mode existed re-commits on request.
   const previews = resolvePreviewMode({ requested: body.previews, stored: stored?.previews });
@@ -7887,7 +7902,7 @@ async function setupGithubCiIn(
     branch: body.branch,
     slug,
     workflowPath,
-    workflowContent: deployWorkflowYaml({ branch: body.branch, slug, cpUrl, previews, ...(path ? { path } : {}) }),
+    workflowContent: deployWorkflowYaml({ branch: body.branch, slug, cpUrl, previews, ...(path ? { path } : {}), ...(commentApp ? { commentApp } : {}) }),
     secretName: 'SUBSTRAT_SERVICE_TOKEN',
     secretValue: token,
     seal: sealForGithub,
@@ -8294,11 +8309,18 @@ async function pushBuildsFrom(ctx: TeamContext, link: RepoLink): Promise<PushBui
  * commit, even while its older workflow still previews every PR.
  */
 async function githubRepoLinkIn(ctx: TeamContext, { repo, slug }: { repo: string; slug?: string }) {
-  const link = await teamRepoLink(ctx, repo, slug);
+  const own = (await repoLinkStub(ctx.c.env, repo).getLinks()).filter((l) => l.tenantId === ctx.node.tenantId);
+  const apps = own.map((l) => ({ slug: l.slug, path: l.path ?? null }));
+  const picked = pickLink(own, ctx.node.tenantId, slug);
+  // Several apps and none named: the card asks which, instead of being refused (#2949).
+  if (picked && 'ambiguous' in picked) {
+    return { linked: false, slug: null, apps, previews: resolvePreviewMode({}), pushBuilds: null, pushBuildsOn: pushBuildsOn(ctx.c.env), canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
+  }
+  const link = picked?.link ?? null;
   const previews = resolvePreviewMode({ stored: link?.previews });
   const pushBuilds = pushBuildsOn(ctx.c.env);
   // A repo this team has not linked has no setting to change yet, so nobody is asked who may.
-  if (!link) return { linked: false, slug: null, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
+  if (!link) return { linked: false, slug: null, apps, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
   const [role, from] = await Promise.all([
     teamScope(ctx).then((scope) => scope.invoke<string | null>('dashboard/my-role', {})),
     // The rest of the card does not need the plane, so one that cannot answer leaves only this unknown.
@@ -8308,7 +8330,7 @@ async function githubRepoLinkIn(ctx: TeamContext, { repo, slug }: { repo: string
     }),
   ]);
   return {
-    linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null,
+    linked: true, slug: link.slug, apps, previews, pushBuilds: link.pushBuilds ?? null,
     pushBuildsOn: pushBuilds, canSetPushBuilds: mayChangeConsent(role), pushBuildsFrom: from,
   };
 }

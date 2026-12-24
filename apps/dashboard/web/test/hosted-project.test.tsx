@@ -27,7 +27,7 @@ beforeEach(() => {
   answer = { outcome: 'repointed' };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split('?')[0];
-    if (path === '/api/teams/team-a/github/repo-link') return Response.json({ linked, slug: 'helpdesk', previews: 'on-request', pushBuilds: null, pushBuildsOn: true, canSetPushBuilds: true, pushBuildsFrom: moved ? { branch: 'main', reason: null } : { branch: null, reason: 'elsewhere' } });
+    if (path === '/api/teams/team-a/github/repo-link') return Response.json({ linked, slug: 'helpdesk', apps: [{ slug: 'helpdesk', path: null }], previews: 'on-request', pushBuilds: null, pushBuildsOn: true, canSetPushBuilds: true, pushBuildsFrom: moved ? { branch: 'main', reason: null } : { branch: null, reason: 'elsewhere' } });
     if (path === '/api/teams/team-a/github/branches') return Response.json({ branches: [{ name: 'main' }] });
     if (path === '/api/teams/team-a/github/project') {
       if (init?.method !== 'POST') return Response.json({ vertical: 'acme/helpdesk', projectId: 'P2', ...project });

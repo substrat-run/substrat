@@ -395,8 +395,9 @@ Usage:
                                               deploy is rolling out
   substrat unpublish <slug>                   remove from the public marketplace (staff)
   substrat versions <slug>                    list an app's versions + channels
-  substrat installs <slug>                    list this workspace's installs of an app
-                                              (directory status + served hostname; #424)
+  substrat installs <slug> [--active]         list this workspace's installs of an app
+                                              (directory status + served hostname; #424;
+                                              --active: only those serving now)
   substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>]
                     [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json]
                                               install an app this workspace owns at its prod
@@ -472,11 +473,13 @@ Usage:
                                               predates /internal/export — directory-only
                                               flip, then re-provision the scope)
   substrat hostnames <slug>                   list an install's hostname bindings
-  substrat hostnames bind <slug> --surface <s> [--domain <d>] [--scope <id>]
+  substrat hostnames bind <slug> --surface <s> [--domain <d>] [--scope <id>] [--canonical]
                                               give a surface a URL: no --domain mints a
                                               platform hostname (live immediately);
                                               --domain records a custom domain (pending
-                                              until DNS validation completes)
+                                              until DNS validation completes); it is an
+                                              alias unless --canonical makes it the
+                                              surface's primary address
   substrat hostnames verify <hostname>        re-poll a custom domain's DNS/cert issuance
                                               and print any records still to publish
   substrat hostnames unbind <hostname>        remove a binding (the surface's canonical
@@ -1180,7 +1183,7 @@ async function cmdVersions(): Promise<void> {
 async function cmdInstalls(): Promise<void> {
   const slug = argv[1];
   if (!slug || slug.startsWith('--')) {
-    console.error('usage: substrat installs <slug> [--tenant <id-or-slug>]');
+    console.error('usage: substrat installs <slug> [--active] [--tenant <id-or-slug>]');
     process.exit(1);
   }
   const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
@@ -1189,7 +1192,7 @@ async function cmdInstalls(): Promise<void> {
     header,
     defaultWorkspace(controlPlaneUrl),
   );
-  await printInstalls(controlPlaneUrl, header, tenantId, slug, jsonOutput);
+  await printInstalls(controlPlaneUrl, header, tenantId, slug, jsonOutput, argv.includes('--active'));
 }
 
 /** `substrat install <slug>` (#4599): install an app the workspace owns, as the person signed in. */
@@ -1924,7 +1927,7 @@ async function cmdHostnames(): Promise<void> {
   const sub = argv[1];
   const usage =
     'usage: substrat hostnames <slug> [--tenant <id-or-slug>]\n' +
-    '       substrat hostnames bind <slug> --surface <s> [--domain <d>] [--scope <id>] [--tenant <t>]\n' +
+    '       substrat hostnames bind <slug> --surface <s> [--domain <d>] [--scope <id>] [--canonical] [--tenant <t>]\n' +
     '       substrat hostnames verify <hostname> [--tenant <t>]\n' +
     '       substrat hostnames unbind <hostname> [--tenant <t>]';
   const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
@@ -1983,6 +1986,7 @@ async function cmdHostnames(): Promise<void> {
       controlPlaneUrl, header, tenantId, slug, surface,
       ...(domain ? { domain } : {}),
       ...(flag('scope') ? { scope: flag('scope')! } : {}),
+      ...(argv.includes('--canonical') ? { canonical: true } : {}),
     });
     if (jsonOutput) return printJson(hostnameJson(bound));
     if (bound.status === 'active') {

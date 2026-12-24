@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEPLOY_WORKFLOW_PATH,
+  claimWorkflowPath,
   combineDeliveryOutcomes,
+  commentAppOf,
   parsePollKey,
   pickLink,
   pollKey,
@@ -78,6 +80,43 @@ describe('a repository carries one link per vertical (#2949)', () => {
     expect(workflowPathFor([A], 'alpha')).toBe(DEPLOY_WORKFLOW_PATH);
     expect(workflowPathFor([A], 'beta')).toBe('.github/workflows/substrat-deploy-beta.yml');
     expect(workflowPathFor([A, { ...B, workflowPath: '.github/workflows/substrat-deploy-beta.yml' }], 'beta')).toBe('.github/workflows/substrat-deploy-beta.yml');
+  });
+
+  it('hands two same-team setups started together different files: the second asks after the first claimed, before any link exists', async () => {
+    const s = memory();
+    const claims = new Map();
+    const [first, second] = await Promise.all([
+      claimWorkflowPath(s, claims, 'team-a', 'alpha', 1_000),
+      claimWorkflowPath(s, claims, 'team-a', 'beta', 1_001),
+    ]);
+    expect(first).toBe(DEPLOY_WORKFLOW_PATH);
+    expect(second).toBe('.github/workflows/substrat-deploy-beta.yml');
+    // The same app asking again, a retry of its setup, gets the same file, not a third.
+    expect(await claimWorkflowPath(s, claims, 'team-a', 'alpha', 2_000)).toBe(DEPLOY_WORKFLOW_PATH);
+    // Another team is refused while the first holds the repo, as a stored link refuses it.
+    await expect(claimWorkflowPath(s, claims, 'team-b', 'gamma', 2_000)).rejects.toThrow(/another team/);
+  });
+
+  it('lets a claim lapse, so a setup that never wrote its link does not hold the shared file for good', async () => {
+    const s = memory();
+    const claims = new Map();
+    await claimWorkflowPath(s, claims, 'team-a', 'alpha', 0, 1_000);
+    expect(await claimWorkflowPath(s, claims, 'team-a', 'beta', 500, 1_000)).toBe('.github/workflows/substrat-deploy-beta.yml');
+    expect(await claimWorkflowPath(s, claims, 'team-a', 'gamma', 5_000, 1_000)).toBe(DEPLOY_WORKFLOW_PATH);
+  });
+
+  it('a stored link keeps its own file whatever else is claimed, and claims nothing', async () => {
+    const s = memory({ link: A });
+    const claims = new Map();
+    expect(await claimWorkflowPath(s, claims, 'team-a', 'alpha', 0)).toBe(DEPLOY_WORKFLOW_PATH);
+    expect(await claimWorkflowPath(s, claims, 'team-a', 'beta', 0)).toBe('.github/workflows/substrat-deploy-beta.yml');
+    expect(claims.has('alpha')).toBe(false);
+  });
+
+  it('names the app in the comment marker only for an app whose workflow file is its own', () => {
+    expect(commentAppOf(A)).toBeUndefined();
+    expect(commentAppOf({ ...A, workflowPath: DEPLOY_WORKFLOW_PATH })).toBeUndefined();
+    expect(commentAppOf({ ...B, workflowPath: '.github/workflows/substrat-deploy-beta.yml' })).toBe('beta');
   });
 
   it('answers one outcome for a delivery several links judged: a refusal or failure first, then the build, then the quiet ones', () => {

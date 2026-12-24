@@ -27,9 +27,11 @@ const mono = { fontFamily: 'var(--font-mono)' } as const;
  * While the environment starts no builds from pushes, the box cannot be ticked and says so, so
  * nobody is left believing a push builds. A consent given earlier can still be withdrawn.
  */
-export function PushBuildsSetting({ teamId, repo, state, onChange }: {
+export function PushBuildsSetting({ teamId, repo, slug, state, onChange }: {
   teamId: string;
   repo: string;
+  /** Which of the repository's apps, when this team deploys more than one from it. */
+  slug?: string;
   state: PushBuildsState;
   onChange: (consent: PushBuildsState['consent']) => void;
 }) {
@@ -45,7 +47,7 @@ export function PushBuildsSetting({ teamId, repo, state, onChange }: {
     setBusy(true);
     setError(undefined);
     try {
-      onChange((await teamApi(teamId).setGithubPushBuilds({ repo, on: next, ...(next && from.branch ? { branch: from.branch } : {}) })).pushBuilds);
+      onChange((await teamApi(teamId).setGithubPushBuilds({ repo, ...(slug ? { slug } : {}), on: next, ...(next && from.branch ? { branch: from.branch } : {}) })).pushBuilds);
     } catch (e) {
       setError((e as Error).message);
     } finally {
