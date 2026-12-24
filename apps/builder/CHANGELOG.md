@@ -1,5 +1,56 @@
 # @substrat-run/builder
 
+## 0.20.14
+
+### Patch Changes
+
+- dbd20b5: Studio merges a chat's refused commit with the chat's remote branch, or keeps it on a branch of its own and says where, instead of leaving the chat unopenable.
+- 888ec21: Studio finishes a chat switch that was interrupted, so a chat's unsaved edits, deletions and refused local commits are never discarded.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [01f927c]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [8437662]
+- Updated dependencies [d8a2234]
+- Updated dependencies [e8bc0e6]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [313a864]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [8e80dec]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [1b7cfd5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [ac3657c]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/control-plane-api@0.287.0
+  - @substrat-run/kernel@0.287.0
+  - @substrat-run/adapter-cloudflare@0.287.0
+  - @substrat-run/cli@0.104.0
+  - create-substrat@0.21.28
+  - @substrat-run/oidc-rp@0.20.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.63
+  - @substrat-run/model-providers@0.7.3
+  - @substrat-run/builder-generator@0.12.99
+
 ## 0.20.13
 
 ### Patch Changes

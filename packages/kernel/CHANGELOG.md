@@ -1,5 +1,42 @@
 # @substrat-run/kernel
 
+## 0.287.0
+
+### Minor Changes
+
+- e2ca65c: D-90: a queued peer call can be delivered by the delivery broker instead of the platform's drain, behind a delivery mode with `peer` that no hosted scope is told yet. `peerIntentReceiver` and `PEER_RECEIVER` in the kernel, a `peer` subscription on both brokers, `brokerPeerContractSuite`, and `brokerPeerDelivery` / `runIntentStep` in the control-plane API. The drain stays the default path.
+- 26fb7ea: D-83: a named environment's scope is seated as an environment's when its name is defined, on every serve and by `substrat scope provision` (no longer refused 409 for having no owner of record), so a clean-room environment's declared peers hold grants and a call from the same-named environment of a peer app is answered. Its peers are seated no further than the app's install holds them: `peerSeats` takes a cap (`peerSeatCapOf`), a peer status row carries the keys it holds (`held`), and the seat is a route of its own, `/internal/environment-seat`, which a host answers only when it can apply the cap (`appliesPeerCap`), so a deployment whose packages predate it is refused with nothing seated. The cap is stored in the scope and bounds what its peers hold, so the next seat takes back a key the install lost and gives back one it regained (`capPeerDeclarations`). A move into a facet and back carries the source's cap with the scope.
+- 70a4df5: R2 joins the platform's Cloudflare costs (#3316): each bucket's peak stored bytes and its class A and B operations per day, a tenant's own file bucket charged to that tenant and every other bucket to the platform, at list price before the free tier, with R2 Standard storage at $0.015 a GB-month until 2027-03-14 and $0.0185 from 2027-03-15. Measured only: no tenant's price, allowance or gate counts it. A day whose R2 read failed, or was read before R2 was, shows R2 as not read, never as $0, and the daily pass reads its R2 again while Cloudflare still answers for it (31 days). The console shows it in the cost chart by dimension and beside the script fee.
+- 9ba20da: A host can hold its entitlements as a constant of its code (`declaredEntitlements` on `CloudflareScopeHost`, `defineScopeDO` and `SqliteScopeHost`, with a switch read at every gate): while on, the entitlement gate answers from the declared keys alone, a key they do not name is refused though a grant is stored, and no stored grant is read. `declaredEntitlementsContractSuite` holds both hosts to it.
+- 1c28bc4: A scope can end its own connection (#4828): `requestConnectionRevoke(ctx, { connectionId })` in `@substrat-run/kernel` asks for it after the operation's own check. The drain takes the binding's landing key back, drops the binding, takes back every other key the connection holds on the scope, and revokes it, which deletes the sealed credential and the connector's state; the row and its audit entry stay without the credential. The revoke's audit row names the person who asked (`revokedBy`, a new optional argument of `HostAdmin.revokeConnection`) beside the relay actor. A binder that cannot unbind does not hold the revoke back: its key is taken back and the binding left is recorded as a failed binding change. Only a connection the scope owns is reached: the tenant's, another scope's and an unknown one are refused alike. A repeat answers revoked again. The app hears `connection.revoked` only once the directory reads the connection revoked, and `connection.revoke-refused` otherwise. Both adapters now refuse a connector-state write for a revoked connection, so a sweep still running when it was revoked leaves no state behind.
+- 9e30a6f: `ctx.search` takes `where: { sql, params }`, a bound condition on the source row (aliased `src`) applied before the limit, so rows a caller may not see never fill a ranked page.
+- 692ecdb: Staff can mark a team not billable (D-88, amended 2026-12-24). The platform-granted `not-billable` entitlement carries no plan and an optional end; the reason is kept only on the admin-log row, through the new audit-only `note` on `grantEntitlement`, which no grant stores and `GET /admin-log` shows only to staff. Ending a mark is a row of its own, so who ended it is recorded beside who set it. The staff routes `/tenants/:tenantId/billing/not-billable` set and end it, and so does `substrat billing not-billable`. Every place that judges a payer asks `readPayerStanding`; a mark is not a card for the second-team limit. The console shows the mark on the tenant page, the tenant list and Meters, and the dashboard's Billing tab says the team is not billed. The mark counts in no licensing meter (`foldMeterReading`). A card granted or a mark set releases the hold and pause of every tenant the payer pays for, even when the payer's own row already reads clear.
+
+### Patch Changes
+
+- Updated dependencies [b12ef4f]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [d8a2234]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+
 ## 0.286.0
 
 ### Minor Changes

@@ -1,5 +1,57 @@
 # @substrat-run/control-plane-api
 
+## 0.287.0
+
+### Minor Changes
+
+- b12ef4f: An app that declares `substrat.issuerScopes` gets its machine client at its own team auth-server, registered the way its sign-in client is: at install, on an Identity change and from the Apps list for installs that came before. The control plane reads the scopes from the version the app runs and the issuer from the app's recorded sign-in (an auth-server of the app's own team only), and delivers the client id and secret to the app alone, as `substrat:machine`. No answer carries the secret. A repeat keeps the same client and secret, a declaration that is dropped removes the client, and deleting the app or moving its Identity removes it at the issuer it leaves. New tenant routes: `POST` and `DELETE /tenants/:tenantId/scopes/:scopeId/machine-client`.
+- e2ca65c: D-90: a queued peer call can be delivered by the delivery broker instead of the platform's drain, behind a delivery mode with `peer` that no hosted scope is told yet. `peerIntentReceiver` and `PEER_RECEIVER` in the kernel, a `peer` subscription on both brokers, `brokerPeerContractSuite`, and `brokerPeerDelivery` / `runIntentStep` in the control-plane API. The drain stays the default path.
+- 1e4ce35: D-90 (§5): the hosted transport for a queued peer call the broker delivers itself. The platform broker's peer receiver asks the control plane to deliver one call (`peerIntent` on the drain door, `brokerPeerAsk` / `brokerPeerAnswer` in contracts), which runs the drain's own step for it, behind the control plane's `DELIVERY_BROKER_PEER`, off by default. A call the broker delivered records `deliveryPath: 'broker'` on its receipt, and the readiness read counts it.
+- 544ca3a: connector-scripts.md §5.1: a `reconcile` placed on a connector's script lands through a door the router signs (K-58) for the call's script, tenant, scope, connection and record, kept in the connection's own state and closed when the call answers. Each landing carries its own nonce and lands once (`connectorLandingDoorClient`, `landThroughDoor`). As for a probe or a send (D-81), a reconcile reaches a script only where the script declares it enforces a binding carried in the call, which the reconcile carries. Off everywhere: no registration declares the placement and the door's bindings are set in no environment.
+- e033bb3: connector-scripts.md §5.2: a `send` placed on a connector's script carries a nonce the platform claims in the connection's own state, bound to the digest of the call's canonical body (`connectorScriptCallBody`), and the script's door consumes it once before it sends (`ConnectorSendNonceGate`, through the egress worker's `connector.substrat.internal` line). A replay, an expired nonce, another body, another connection and a consume after the call answered are refused. The router admits a send to a script only with a nonce and frames its attachments. As for a probe (D-81), a send reaches a script only where the script declares it enforces a binding carried in the call, which the send carries (`credentialBinding`). Off everywhere: no send is placed on a script until a registration declares one and `REMOTE_CONNECTORS` names it, and the egress worker's door is bound in no environment.
+- 01f927c: A routed event to a vertical-defined connector goes through the scope's own connection bound to it, so an own connection left unbound (after an account change) no longer shadows it, and an event may name one of several bound connections by a top-level `connectionId` in its payload; naming one the scope has not bound is refused in the same words whatever it is. An event that names none from a scope with several of its own bound is dispatched exactly as before, with a warning naming the app and the count.
+- 26fb7ea: D-83: a named environment's scope is seated as an environment's when its name is defined, on every serve and by `substrat scope provision` (no longer refused 409 for having no owner of record), so a clean-room environment's declared peers hold grants and a call from the same-named environment of a peer app is answered. Its peers are seated no further than the app's install holds them: `peerSeats` takes a cap (`peerSeatCapOf`), a peer status row carries the keys it holds (`held`), and the seat is a route of its own, `/internal/environment-seat`, which a host answers only when it can apply the cap (`appliesPeerCap`), so a deployment whose packages predate it is refused with nothing seated. The cap is stored in the scope and bounds what its peers hold, so the next seat takes back a key the install lost and gives back one it regained (`capPeerDeclarations`). A move into a facet and back carries the source's cap with the scope.
+- d8a2234: D-91: the platform's exits name the scope that calls (`x-substrat-egress-caller`, replacing whatever the app wrote), the uploader marks the egress gate binding `isolated` only for a release whose main module is a trusted platform host build, and the fence re-reads that build's state and asks the directory (`gatedCaller`) for the caller's app and kind before it passes a call or injects a credential: a revoked build is refused, an unknown one is inert. All behind `PLATFORM_HOST` and `GATED_FENCE`, off by default.
+- f52b6a2: D-89, Q5: a push that still writes `substrat.calls`, `substrat.people` or an import naming its sender is warned with the exact `dependencies` that replaces it, on both push routes. `refuseOldSpellings` refuses such a push instead; it is off by default, and no stored version stops. `GET /old-spellings` (staff, bounded) lists which running versions still write one, reading calls, people, imports by sender and delegations by app, and saying what it cannot read. `oldSpellingsOf` and `replacementDependenciesOf` in contracts are the one reading.
+- 1890afb: `substrat.entry.platformHost`: `substrat push` ships the platform's own host the app pins as its main module, with the app's declarations as data and no script of its own, to a plane that lists `platform-host`; the uploader takes it behind its own switch, off by default (RFC §6.4).
+- 70a4df5: R2 joins the platform's Cloudflare costs (#3316): each bucket's peak stored bytes and its class A and B operations per day, a tenant's own file bucket charged to that tenant and every other bucket to the platform, at list price before the free tier, with R2 Standard storage at $0.015 a GB-month until 2027-03-14 and $0.0185 from 2027-03-15. Measured only: no tenant's price, allowance or gate counts it. A day whose R2 read failed, or was read before R2 was, shows R2 as not read, never as $0, and the daily pass reads its R2 again while Cloudflare still answers for it (31 days). The console shows it in the cost chart by dimension and beside the script fee.
+- 1c28bc4: A scope can end its own connection (#4828): `requestConnectionRevoke(ctx, { connectionId })` in `@substrat-run/kernel` asks for it after the operation's own check. The drain takes the binding's landing key back, drops the binding, takes back every other key the connection holds on the scope, and revokes it, which deletes the sealed credential and the connector's state; the row and its audit entry stay without the credential. The revoke's audit row names the person who asked (`revokedBy`, a new optional argument of `HostAdmin.revokeConnection`) beside the relay actor. A binder that cannot unbind does not hold the revoke back: its key is taken back and the binding left is recorded as a failed binding change. Only a connection the scope owns is reached: the tenant's, another scope's and an unknown one are refused alike. A repeat answers revoked again. The app hears `connection.revoked` only once the directory reads the connection revoked, and `connection.revoke-refused` otherwise. Both adapters now refuse a connector-state write for a revoked connection, so a sweep still running when it was revoked leaves no state behind.
+- 692ecdb: Staff can mark a team not billable (D-88, amended 2026-12-24). The platform-granted `not-billable` entitlement carries no plan and an optional end; the reason is kept only on the admin-log row, through the new audit-only `note` on `grantEntitlement`, which no grant stores and `GET /admin-log` shows only to staff. Ending a mark is a row of its own, so who ended it is recorded beside who set it. The staff routes `/tenants/:tenantId/billing/not-billable` set and end it, and so does `substrat billing not-billable`. Every place that judges a payer asks `readPayerStanding`; a mark is not a card for the second-team limit. The console shows the mark on the tenant page, the tenant list and Meters, and the dashboard's Billing tab says the team is not billed. The mark counts in no licensing meter (`foldMeterReading`). A card granted or a mark set releases the hold and pause of every tenant the payer pays for, even when the payer's own row already reads clear.
+- d99e9f2: `syncConnections` (and `/internal/connections/sync`) takes an optional `connectionId`: only that binding is polled, and only its own last minute refuses the call, so a scope can sync one of two bindings of one provider. A connection that is not of the provider and bound to the scope answers 404 in the same words whatever it is.
+
+### Patch Changes
+
+- 1b7cfd5: A card or a not-billable mark releases a team's serving hold and background pause only while it is held: a `payment-method` grant whose `expiresAt` has already passed no longer releases them until the next check.
+- b629a68: The Auth Server's platform sign-in self-heal says it is made on the proven caller alone (`SOCIAL_RELAY_SELF_PROVEN_HEADER`). The control plane refuses such a call it cannot prove, and an upload no longer counts a bundle carrying the mark as making the `social-relay-self` up-call on the shared credential (K-58 step 7).
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [d8a2234]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/kernel@0.287.0
+  - @substrat-run/control-plane-client@0.24.0
+  - @substrat-run/oidc-rp@0.20.0
+
 ## 0.286.0
 
 ### Minor Changes
