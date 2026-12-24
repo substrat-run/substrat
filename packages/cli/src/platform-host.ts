@@ -15,7 +15,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 import {
   PLATFORM_HOST_DATA_MODULE,
   PLATFORM_HOST_MODULE,
@@ -24,7 +25,6 @@ import {
   type PlatformHostBuildState,
 } from '@substrat-run/contracts';
 import { emitEntry, versionAt } from './entry.js';
-import { importBundledAsData } from './push.js';
 
 export interface PlatformHostRelease {
   /** The host and its data, as the release carries them. */
@@ -49,22 +49,18 @@ export async function platformHostRelease(dirArg: string): Promise<PlatformHostR
         '  Remedy: run `substrat entry`, commit the diff, and push again.',
     );
   }
-  // Resolved as the app's own import resolves it, from its node_modules alone: never a copy NODE_PATH or a
-  // global folder would hand `require`. The specifier is spelled through `q` so `lint:deps`, which reads
-  // text, does not count it as this CLI's dependency: it is the app's.
-  const q = JSON.stringify;
-  const { url } = await importBundledAsData<{ url: string | null }>(
-    dir,
-    'platform-host',
-    `export const url = (() => { try { return import.meta.resolve(${q(`${PLATFORM_HOST_PACKAGE}/platform-host.js`)}); } catch { return null; } })();\n`,
-  );
-  if (url === null || !url.startsWith('file:')) {
+  // Resolved as the app's own import resolves it, from its node_modules alone, through the package's
+  // `exports`: never a copy NODE_PATH or a global folder would hand `require`. esbuild's resolver, because
+  // it reads `exports` alike on every platform and runs none of the app's code; `import.meta.resolve` did
+  // not, on Windows under vitest.
+  const file = await resolveFromApp(dir, `${PLATFORM_HOST_PACKAGE}/platform-host.js`);
+  if (file === null) {
     throw new Error(
       `substrat.entry.platformHost: ${PLATFORM_HOST_PACKAGE} does not resolve from ${dir}.\n` +
         `  Remedy: add ${PLATFORM_HOST_PACKAGE} to the app's dependencies, at the version of its @substrat-run/kernel, and install.`,
     );
   }
-  const file = fileURLToPath(url);
+  const url = pathToFileURL(file).href;
   const content = readFileSync(file);
   const digest = createHash('sha256').update(content).digest('hex');
   const version = versionAt(url, PLATFORM_HOST_PACKAGE);
@@ -77,6 +73,29 @@ export async function platformHostRelease(dirArg: string): Promise<PlatformHostR
     state: platformHostBuildState(digest),
     version,
   };
+}
+
+/** The file `specifier` names when imported from `dir` under the `node` and `import` conditions, or null. */
+async function resolveFromApp(dir: string, specifier: string): Promise<string | null> {
+  let found: string | null = null;
+  await build({
+    stdin: { contents: '', resolveDir: dir, loader: 'js' },
+    platform: 'node',
+    format: 'esm',
+    write: false,
+    nodePaths: [],
+    logLevel: 'silent',
+    plugins: [{
+      name: 'substrat-resolve-from-app',
+      setup(b) {
+        b.onStart(async () => {
+          const r = await b.resolve(specifier, { kind: 'import-statement', resolveDir: dir });
+          found = r.errors.length === 0 && r.path !== '' && !r.external ? r.path : null;
+        });
+      },
+    }],
+  });
+  return found;
 }
 
 /** The line `substrat push` prints for the host it packaged. */
