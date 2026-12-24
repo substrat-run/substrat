@@ -53,6 +53,15 @@
  *   relay while that is unset. Removing an entry stops owing new events to the relay; one already
  *   owed is still relayed, and the receiving scope's import door drops a repeat by event id, so the
  *   sweep carrying it as well imports it once. **Off by default.**
+ * - `DELIVERY_BROKER_PEER` (D-90 §5): the tenants or exact tenant/app pairs whose scopes owe their queued
+ *   peer calls (`peer-invoke`) to the broker's own delivery (`wake.brokerPeer`), instead of the live
+ *   receiver's ask to drain the scope. The broker then asks this control plane to deliver each call by
+ *   itself (`peerIntent` on `/internal/drain-scope`), which runs the drain's own step for it. Like the
+ *   lake, it means something only where the app is live, and only for a production install: a named
+ *   environment's queued call stays the drain's. **Off by default.** Removing an entry stops owing new
+ *   calls to it, and a call already owed it is answered `owned: false` at its next attempt, which hands
+ *   it to the live receiver and so to the drain; the call is keyed by the intent id on both paths and
+ *   settled by compare-and-set, so it runs once whichever path takes it.
  * - `ENVIRONMENT_BROKER_RELAY` (D-83, #3530): `on` lets a named environment's scope owe its events to
  *   the relay too, where `DELIVERY_BROKER_RELAY` names its app. It is the sending half of the router's
  *   switch of the same name, which carries them to the environment's pair: turn the router's on
@@ -129,6 +138,7 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_DRAIN_RETIRED?: string;
     DELIVERY_BROKER_RELAY?: string;
     ENVIRONMENT_BROKER_RELAY?: string;
+    DELIVERY_BROKER_PEER?: string;
   },
   provisional = true,
 ): {
@@ -160,6 +170,12 @@ export function deliveryBrokerSwitchesOf(
    * `ENVIRONMENT_BROKER_RELAY` as well.
    */
   relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
+  /**
+   * D-90 (§5): whether this tenant and app's scopes in `environment` (production when omitted) owe their
+   * queued peer calls to the broker's own delivery. Only ever true where `modeFor` is `live`, and only for
+   * production's scopes.
+   */
+  peerFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -177,6 +193,7 @@ export function deliveryBrokerSwitchesOf(
   );
   const retired = read(() => parseAppSwitch('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED), none);
   const relay = read(() => parseAppSwitch('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY), none);
+  const peer = read(() => parseAppSwitch('DELIVERY_BROKER_PEER', env.DELIVERY_BROKER_PEER), none);
   const listed = (s: typeof none, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (_tenantId: string, _app?: string | null): DeliveryBrokerMode => (provisional ? 'live' : 'off');
   const lakeEnvironmentsFor = (tenantId: string, app?: string | null): boolean =>
@@ -193,6 +210,8 @@ export function deliveryBrokerSwitchesOf(
     relayFor: (tenantId, app, environment) =>
       (environment === undefined || environment === PRODUCTION_ENVIRONMENT || env.ENVIRONMENT_BROKER_RELAY === 'on') &&
       modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
+    peerFor: (tenantId, app, environment) =>
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(peer, tenantId, app),
   };
 }
 

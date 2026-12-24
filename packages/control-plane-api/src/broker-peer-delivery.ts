@@ -18,6 +18,10 @@
  * - a call the target answered by starting a process (K-77): settled pending with what to follow, and
  *   followed by the drain (`follow`), which already polls a run to its end.
  *
+ * **Who delivered it is on the receipt.** The step runs with `deliveryPath: 'broker'`, which the peer
+ * handler writes into a delivered call's result, beside the drain's own `broker-kick` and `drain`; the
+ * readiness read counts it per kind, so the switch is judged on which path ran each call.
+ *
  * Off by default: nothing tells a hosted scope to hand its peer calls to the broker yet (step 2), and the
  * pure host's broker takes this only when a host wires it.
  */
@@ -46,7 +50,9 @@ export interface BrokerPeerDeliveryDeps extends PeerInvokeDeps {
 /** The platform's half of the broker's peer receiver: one queued peer call, delivered or handed back. */
 export function brokerPeerDelivery(
   deps: BrokerPeerDeliveryDeps,
-): (message: BrokerMessage, request: PlatformRequest) => Promise<PeerIntentAnswer> {
+  // Only the message's scope is read, so the control plane's ask, which carries the scope and the intent
+  // and nothing else, is a caller as much as the kernel's receiver is.
+): (message: Pick<BrokerMessage, 'tenantId' | 'scopeId'>, request: PlatformRequest) => Promise<PeerIntentAnswer> {
   const handler = peerInvokeHandler(deps);
   return async (message, request) => {
     if (request.kind !== PEER_INVOKE_KIND) return { owned: false };
@@ -57,7 +63,8 @@ export function brokerPeerDelivery(
     const primary = isPrimaryScope(ctx.scope);
     const reach: ConnectionReach = primary ? 'all' : ctx.reach === 'own' ? 'own' : 'none';
     const step = await runIntentStep(
-      { ...ctx, connections: reach },
+      // The broker's own delivery, whatever the context says of the drain's trigger.
+      { ...ctx, connections: reach, deliveryPath: 'broker' },
       request,
       // One intent, not a listing: there is nothing before it this pass to wait on.
       { primary, reach, unsettledBefore: [] },
