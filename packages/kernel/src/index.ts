@@ -453,6 +453,21 @@ export {
   type SourceReadRedeemDeps,
   type SourceReadVerbDeps,
 } from './source-read.js';
+// #4315: presigned uploads — the session, its proofs, redemption and settlement, for both adapters.
+export {
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  sourceWriteTypeAdmitted,
+  type SourceUploadMintInput,
+  type SourceUploadRedeemDeps,
+  type SourceUploadRedeemExpect,
+  type SourceUploadVerbDeps,
+  type SourceWritePolicy,
+} from './source-upload.js';
 export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,

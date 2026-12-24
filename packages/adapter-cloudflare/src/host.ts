@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -393,7 +393,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
-import { sourceReadRefused } from '@substrat-run/kernel';
+import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
@@ -2629,6 +2629,10 @@ interface ScopeStubRpc {
   sourceReadRedeemReply(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<DoReply<SourceReadRedeemed>>;
   /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
   sourceReadSettleReply(input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
+  /** #4315: redeem a source upload proof once, the minter's key checked again; refused `forbidden` otherwise. */
+  sourceUploadRedeemReply(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<DoReply<SourceUploadRedeemed>>;
+  /** #4315: move an upload session on once; false when its state does not admit the move. */
+  sourceUploadSettleReply(input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -16712,6 +16716,26 @@ export class CloudflareScopeHost implements ScopeHost {
   /** #4315: settle a redeemed read's audit row in `scopeId` once (`settleSourceRead`). */
   async sourceReadSettleLocal(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean> {
     return unwrapReply(await this.scopeStub(scopeId).sourceReadSettleReply(input));
+  }
+
+  /**
+   * #4315: redeem a source upload proof in `scopeId` for the platform (`redeemSourceUpload`), which the
+   * deployment's `/internal/source-upload/redeem` answers. Refused `forbidden` with
+   * `source_upload_refused` unless the proof is live, unspent, matches, and its minter still holds the
+   * declared write key.
+   */
+  async sourceUploadRedeemLocal(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed> {
+    try {
+      await this.assertLive(input.tenantId, scopeId, 'sourceUploadRedeem');
+    } catch {
+      throw sourceUploadRefused();
+    }
+    return unwrapReply(await this.scopeStub(scopeId).sourceUploadRedeemReply(scopeId, input));
+  }
+
+  /** #4315: move an upload session in `scopeId` on once (`settleSourceUpload`). */
+  async sourceUploadSettleLocal(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean> {
+    return unwrapReply(await this.scopeStub(scopeId).sourceUploadSettleReply(input));
   }
 
   /**

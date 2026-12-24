@@ -1,7 +1,7 @@
 ---
 status: building
 layer: plan
-description: "Scoped, synchronous presigned reads and uploads for file-source items whose bytes stay at the customer's storage (#4315). An app's operation checks its own key and mints a single-use proof; host code redeems it through the platform, which resolves the binding from its own record, runs the connector as the connection, judges the resolved item and the link itself against the bound folder, caps each link's life and settles one audit row. GET for one item; uploads as a single PUT or a multipart upload with resume, no silent overwrite, limits bound into each link, abandoned parts aborted, and the finished file landed once. Server-side work on an item runs as a call made for the connection. Reads are built first. The owner answered its five questions on 2026-12-24; the read half is built behind a switch that is off (#4315)."
+description: "Scoped, synchronous presigned reads and uploads for file-source items whose bytes stay at the customer's storage (#4315). An app's operation checks its own key and mints a single-use proof; host code redeems it through the platform, which resolves the binding from its own record, runs the connector as the connection, judges the resolved item and the link itself against the bound folder, caps each link's life and settles one audit row. GET for one item; uploads as a single PUT or a multipart upload with resume, no silent overwrite, limits bound into each link, abandoned parts aborted, and the finished file landed once. Server-side work on an item runs as a call made for the connection. Reads are built first. The owner answered its five questions on 2026-12-24; the read half is built behind a switch that is off, and the upload contracts and the scope's upload session are built with nothing calling them (#4315)."
 ---
 
 # RFC: presigned reads and uploads for file-source items whose bytes stay at the source
@@ -1330,3 +1330,48 @@ control plane's `/internal/connections/presign` answers 404:
 - **documentation** (§12 step 7);
 - **uploads**, all of §5, in later PRs, the contract shaped to take them beside reads.
 
+## 14. What the second build PR made (upload contracts and the scope's session, §12 steps 8 and 9)
+
+Part of #4315. **Built**, with nothing in the platform calling it yet: no connector role, relay path or
+route reaches an upload, so uploads stay off in every environment, as §11 Q2 requires until the
+platform signs.
+
+- **Contracts** (`source-upload.ts`): `providerUploadLimits`, refused at push when it contradicts itself
+  (a smallest part over the largest, a part or a single `PUT` over the largest object); the `upload`
+  member of a connector's declaration (`limits`, `conditionalCreate`), refused without `presign`;
+  `planSourceUpload` (one `PUT` up to 16 MiB, else equal parts of 16 MiB raised to the provider's
+  smallest part and then to the smallest size that fits its part count; 50 GiB and the declaration's
+  ceiling refuse first); the key the platform builds from grammar segments and the `rename` rule's
+  name; `judgeSourceUploadLink` for a single `PUT` and a part, on the read's SigV4 core
+  (`judgeSigV4Link`, which the read check now calls too); the headers a client must send; the upload
+  reasons and outcomes; `sourceWrites` on the manifest; the redemption and settlement wires.
+- **The binding's mode** (§5.3, §11 Q4): `read` unless the tenant chose `read-write`, kept at
+  `vc:mode:<scopeId>` beside the binding, with the `boundAt` of the binding it was chosen for.
+- **Kernel and both hosts:** `ctx.sourceItems.mintUpload` and `continueUpload`; the
+  `_substrat_source_uploads` session table (the one audit row of an upload) and
+  `_substrat_source_upload_proofs` (a single-use proof per call); redemption (spent at once, the
+  proof minter's key checked again; a start also matched on its directory, name, size, type and
+  conflict rule) and settlement (`started`, `activity`, `ended`, each once); the per-person caps of 5
+  open uploads and 100 GiB declared, per scope; 90-day pruning at mint. One contract suite runs on
+  SQLite and on the Durable Object.
+- **`PERMISSIONS.md`:** a section for `sourceWrites`, shown only when an app declares one.
+
+**Decided while building:**
+- **The mode is not a field of the binding.** The binding travels on every connector call, and an older
+  app's host parses that wire strictly, so a `mode` there would refuse every sweep of a folder set to
+  `read-write`. Keyed to the binding's `boundAt`, a choice never carries over to a folder bound again.
+- **`x-id` on an upload link** is admitted only as `PutObject` on a single `PUT` and `UploadPart` on a
+  part, as `GetObject` is on a read; every other SDK extra is refused.
+- **A signed header's value is not in a link**, so the check judges the signed set, and the platform
+  hands the client the values it chose (`sourceUploadLinkHeaders`); a link signed over other values
+  fails at the provider's own signature check.
+- **A refused redemption of a start ends its session** (`source_upload_refused`); a refused later step
+  leaves an open session open, since only the platform can abort the provider's upload.
+- **An unknown session id** is refused `source_upload_refused`, and an ended or expired one
+  `source_upload_expired`.
+
+**Not built, and what holds meanwhile:** the upload roles on `ConnectorDefinition` and the call
+contract, the relay paths, landing on completion and clean-up at expiry (§12 steps 10 to 12, the next
+PR); the tenant's door to choose `read-write` (until it exists, every folder is `read`); the abort on
+revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
+MCP mark; and platform signing, which §11 Q2 requires before uploads reach any customer.
