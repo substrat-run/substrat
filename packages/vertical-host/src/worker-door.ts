@@ -162,6 +162,7 @@ import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
 import { DelegatedTokenError, delegatedToken, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
+import { presentedPersonToken } from '@substrat-run/vertical-auth/provider';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
 import { problemResponse } from './errors.js';
@@ -323,9 +324,13 @@ export interface WorkerDoorDeps<E extends object> {
    * platform switch can decide it. `'person'` makes it as `onBehalf: 'session'` would: the
    * signed-in person's own live token, which the router verifies and strips. It also keeps each
    * session's refresh token, as `refreshTokens` does, while it answers `'person'`, and logout deletes
-   * a kept one whatever it answers. A request with no session of its own here (an API or MCP caller
-   * presenting a bearer, or a session signed in before it answered `'person'`, which keeps no refresh
-   * token) makes the app's call, as before, and so does an instance that signs nobody in at an issuer. Absent, or
+   * a kept one whatever it answers. A caller with no session here who presented a bearer (#4144) has
+   * it made with that very token, but only one the bearer door verified at this instance's issuer as
+   * issued to its own client, with no `act` (`presentedPersonToken` in vertical-auth): the router
+   * verifies it again and is the judge. Any other request with no session of its own here (a
+   * delegated bearer, one issued to another client such as an MCP client's, or a session signed in
+   * before it answered `'person'`, which keeps no refresh token) makes the app's call, as before, and
+   * so does an instance that signs nobody in at an issuer. Absent, or
    * `'app'`: the app's, as before. A generated entry writes it for an app that declares scope stores,
    * from the platform's `SUBSTRAT_STORE_CALL_PERSON`.
    */
@@ -1156,6 +1161,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       return tokenFailure(err);
     }
   };
+  /**
+   * K-67 (#4144): the bearer a caller with no session here presented, when the bearer door recorded it
+   * as issued to this instance's own client by its issuer, with no `act`. Handed to the store door as
+   * it came, never copied onto anything a route or a line can read; the router verifies it again.
+   */
+  const presentedBearerOf = (subject: AuthSubject, own: { issuer: string; clientId: string }): { token: string } | undefined => {
+    const presented = presentedPersonToken(subject);
+    if (!presented || subject.delegation || presented.issuer !== own.issuer || presented.clientId !== own.clientId) return undefined;
+    return { token: presented.token };
+  };
   /** Who a child door is asked for: the routed scope, which the host holds to be the parent, and the caller. */
   const childCaller = (node: DoorNode, principal: PrincipalId): ChildScopeCaller => ({ parentScopeId: node.scopeId, actor: { kind: 'person', principal } });
   /** The caller's stub on a child of `node`'s scope, through the host's child door (#2995). */
@@ -1170,10 +1185,14 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const { node, subject, principal, instance, scope } = await signedIn(c);
     await arrive(c.env, node, principal, subject, scope);
     // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
-    // A request with no session here (a bearer, or a session from before) or an instance with no issuer
-    // of its own has no person the door can name, so its call stays the app's, as before.
+    // A session here makes it with its own live token; a bearer caller (#4144) with the very token it
+    // presented, when the bearer door verified it as one the router takes for the person. Anyone else
+    // (a session from before, a delegated or another client's bearer) or an instance with no issuer of
+    // its own has no person the door can name, so its call stays the app's, as before.
     // Nor has a child's: the router takes no person into a child's store.
-    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && call.child === undefined && clientOf(instance) && subject.sid ? 'session' : 'app');
+    const own = storeCallsPerson(c.env) && call.child === undefined ? clientOf(instance) : null;
+    const presented = own && !subject.sid ? presentedBearerOf(subject, own) : undefined;
+    const asked = call.onBehalf ?? (own && subject.sid ? 'session' : presented ? presented : 'app');
     // The person's own token first, so a session that must sign in again mints nothing.
     const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
     // #2995: in a child of the routed scope when the route names one. The host judges the link, before the mint.
