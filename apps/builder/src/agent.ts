@@ -575,10 +575,21 @@ export class BuilderAgent extends DurableObject<Env> {
 	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<number> {
 		const root = this.#repoRoot(entry);
 		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
-		// unfinished work in its own snapshot, put back below when that chat is next opened.
-		const { fresh, from, fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant), root, chat.branch, entry.repository.branch, async (branch) => {
-			const left = entry.chats?.find((c) => c.branch === branch);
-			if (left) await this.#saveSnapshot(pair.sb, entry, left, 'work');
+		// unfinished work in its own snapshot, put back by `restore` when that chat is next opened.
+		// A switch that stopped before its restore finished is repeated whole (#4693).
+		let restored = 0;
+		const { fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant), root, chat.branch, entry.repository.branch, {
+			park: async (branch) => {
+				const left = entry.chats?.find((c) => c.branch === branch);
+				// The tree is discarded next, so work that could not be saved stops the switch here.
+				if (left && !(await this.#saveSnapshot(pair.sb, entry, left, 'work'))) {
+					throw new Error(`the unsaved work of chat "${left.title}" could not be saved, so it stays open`);
+				}
+			},
+			restore: async () => {
+				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
+				restored = work ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+			},
 		});
 		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });
 		const at = head.exitCode === 0 ? head.stdout.trim() : null;
@@ -587,8 +598,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (fromBase) chat.startRevision = at;
 			await this.#putEntry(entry);
 		}
-		const work = fresh || from !== null ? workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat))) : null;
-		return work ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+		return restored;
 	}
 
 	/** Push the chat's commit to the chat's branch — never the base (chats.ts). */
