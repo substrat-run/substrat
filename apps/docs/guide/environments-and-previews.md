@@ -474,6 +474,12 @@ until another delivery replaces it, which a serve does only for a key your app c
 A secret is shown as set or not set, with a field that replaces it and **Remove**, which stops
 delivering it.
 
+**Who may change them.** `substrat environment set`, `unset`, `pair`, `record` and
+`connector-recording` take a sign-in as a person (`substrat login`), and each change is recorded under
+your name. A push token, such as one kept in CI, is refused. They change only an environment built on
+an empty preview (`substrat preview create --tag test --empty --ttl none`): one whose preview was
+copied from production holds production's data, and is refused, as production itself is.
+
 **Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
 environment that serves from its own script keeps its name until you remove it with its data:
 `substrat environment rm test --delete-data` reaps the preview and then **deletes the environment's
