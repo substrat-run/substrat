@@ -111,6 +111,8 @@ it.each([
 	fixture.sandbox = {
 		exec: async (cmd: string) => {
 			if (cmd.startsWith('rm -f ')) credentials--;
+			// No preparation was left unfinished (repositories.ts PREPARING).
+			if (cmd.includes('substrat-preparing')) return { exitCode: 1, stdout: '', stderr: '' };
 			if (cmd.startsWith('git check-ref-format')) await fixture.hit('checkout');
 			if (['install', 'generate', 'gate', 'commit'].includes(cmd)) await fixture.hit(cmd);
 			if (cmd.includes("'push'")) { await fixture.hit('push'); pushed = true; }

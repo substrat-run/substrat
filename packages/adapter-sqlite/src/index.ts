@@ -3064,6 +3064,8 @@ export class SqliteScopeHost implements ScopeHost {
    *  (tenant, vertical, binding), physically separate from the scope DBs. */
   private readonly tenantStoreDbs = new Map<string, Database.Database>();
   private readonly operations = new Map<string, OperationHandler<never, unknown>>();
+  /** D-90: the operations declared to only read, for `servesQuery`. */
+  private readonly queries = new Set<string>();
   private readonly modules = new Map<string, RegisteredModule>();
   /** #2430: what a registered module declares `holder: 'system'` — the role doors' refusal reads it. */
   private readonly reservedKeys = new Set<string>();
@@ -4640,6 +4642,7 @@ export class SqliteScopeHost implements ScopeHost {
     };
     const checkHeld = checkHeldOperationsOf(registration.operations);
     const sharedChecks = sharedReadChecksOf(registration.operations);
+    for (const name of registration.operations?.queries ?? []) this.queries.add(name);
     for (const [name, handler] of Object.entries(registration.operations?.handlers ?? {})) {
       this.defineOperation(name, handler);
       if (checkHeld.has(name) && this.operations.has(name)) this.operationCheckHeld.add(name);
@@ -7405,6 +7408,15 @@ export class SqliteScopeHost implements ScopeHost {
       throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
     }
     return (await this.openSystemScope(offerer as ModuleId, tenantId, scopeId, false)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-90: whether `operation` is one this host declares a query (`operationQueriesOf`), or undefined
+   * for a name no registered module binds, which the scope's own door then refuses. The local broker
+   * reads it to hold a call made as another app to reads, as the hosted door does.
+   */
+  servesQuery(operation: string): boolean | undefined {
+    return this.operations.has(operation) ? this.queries.has(operation) : undefined;
   }
 
   /**

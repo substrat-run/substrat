@@ -65,6 +65,15 @@ export const PEER_CALL_HOLD_HEADER = 'x-substrat-peer-hold';
 export const PEER_CALL_HOLD_QUERY = 'query';
 
 /**
+ * What a call held to reads is told when it asks for an operation that is no query (D-90): both
+ * remedies, the caller's and the target app's. One text for every transport that holds a call: the
+ * hosted door, `substrat serve`'s and the pure host's local broker.
+ */
+export const peerCommandRefusedMessage = (operation: string): string =>
+  `'${operation}' is not declared a query, and a synchronous call from another app may only read. Nothing ran. ` +
+  `Queue the request instead (ctx.requestPlatform with a 'peer-invoke' intent), or declare \`query: true\` on the operation if it only reads.`;
+
+/**
  * Set by the router, as `one`, on a call carrying a person's token between two apps the registry
  * says one owner holds (D-96): the door then lets an admitted call write inside its delegation.
  * The router builds that request itself from the directory's answer. New routers also carry the

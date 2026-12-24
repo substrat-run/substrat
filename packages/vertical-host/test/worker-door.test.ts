@@ -920,6 +920,14 @@ describe("a vertical's own door options", () => {
   });
 
   it.each([
+    ['opts /api/me in to signed-out and no-access answers with `unbound`', { unbound: true as const }, {}],
+    ['leaves it answering 401 without', {}, undefined],
+  ])('%s (#4640)', (_label, over, unbound) => {
+    build(over).mount(new Hono());
+    expect(vi.mocked(mountSession).mock.calls.at(-1)![1].unbound).toEqual(unbound);
+  });
+
+  it.each([
     ['refuses a caller the vertical does not admit', false, 403],
     ['lists for one it does', true, 200],
   ])('invite links: %s, asking of their own scope', async (_label, admitted, status) => {

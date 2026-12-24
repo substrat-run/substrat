@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, PLATFORM_PASSES_MODULE, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, PLATFORM_PASSES_MODULE, platformActorId, SOCIAL_RELAY_SELF_PATH, SOCIAL_RELAY_SELF_PROVEN_HEADER, tenantId } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import {
@@ -475,5 +475,17 @@ describe('wireUpCallsOf: the up-calls a bundle can make with the shared credenti
 
   it('the self-heal path is the social relay’s own constant', () => {
     expect(WIRE_UP_CALLS['social-relay-self']).toEqual([SOCIAL_RELAY_SELF_PATH]);
+  });
+
+  // K-58 step 7: an Auth Server built since the self-heal is marked as made on the proven caller alone,
+  // which the control plane never lets in on the shared credential, so it is no credential up-call. One
+  // built before names the path alone, and may send the credential, so it still counts.
+  it.each([
+    ['the path alone (an install built before the mark) counts', [js('worker.js', `f('${SOCIAL_RELAY_SELF_PATH}')`)], ['social-relay-self']],
+    ['the path beside the mark does not', [js('worker.js', `f('${SOCIAL_RELAY_SELF_PATH}', { '${SOCIAL_RELAY_SELF_PROVEN_HEADER}': '1' })`)], []],
+    ['the mark in another module does not excuse the path', [js('worker.js', `f('${SOCIAL_RELAY_SELF_PATH}')`), js('b.js', `'${SOCIAL_RELAY_SELF_PROVEN_HEADER}'`)], ['social-relay-self']],
+    ['the mark excuses no other family', [js('worker.js', `f('/internal/email/send', { '${SOCIAL_RELAY_SELF_PROVEN_HEADER}': '1' })`)], ['email-relay']],
+  ])('the self-heal: %s', (_, modules, expected) => {
+    expect(wireUpCallsOf(modules)).toEqual(expected);
   });
 });

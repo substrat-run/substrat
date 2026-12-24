@@ -58,26 +58,33 @@ describe('the Bolagsverket connector script', () => {
     expect((await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'GET', null, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(405);
   });
 
-  it('observes, never refuses, a client secret the runtime carried off its bound host (D-81), and a clean probe logs nothing', async () => {
+  it('refuses, before it is sent, a client secret a call carrying no binding would follow off its declared host (D-81)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    // Durations are timing, not the answer.
-    const timeless = (answer: unknown) => JSON.parse(JSON.stringify(answer, (k, v) => (k === 'durationMs' ? 0 : v)));
     try {
+      // A clean probe carrying no binding is held to the connector's own declaration, and logs nothing.
       const clean = await serve(candidate);
+      expect(clean.body).toMatchObject({ ok: true, result: { ok: true } });
       expect(warn).not.toHaveBeenCalled();
 
-      // The token request (the client secret in its body) answered after the runtime followed a
-      // redirect to another host: what an enforcing guard would have refused to follow.
-      const fake = fakeFetch([{ status: 200, body: '' }], { status: 200, body: { ...TOKEN, scope: 'vardefulla-datamangder:read' } });
-      const base = fetchLikeOf(fake.fetch);
-      const redirecting: FetchLike = async (input, init) => {
-        const response = await base(input, init);
-        return String(input) === TOKEN_URL ? Object.assign(response, { redirected: true, url: 'https://elsewhere.invalid/oauth2/token' }) : response;
+      // The token request (the client secret in its body) answered with a redirect to another host:
+      // followed by hand, judged again, and refused before the secret leaves for it. A raw fetch, not the
+      // fixture's bound one, so the refusal can only be the script's own.
+      const sent: string[] = [];
+      const raw: FetchLike = async (input) => {
+        sent.push(String(input));
+        return new Response(null, { status: 307, headers: { location: 'https://elsewhere.invalid/oauth2/token' } });
       };
-      const answer = await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'POST', candidate, redirecting);
-
-      // Sent as before, and every call still a use: the answer is the clean probe's.
-      expect(timeless(answer)).toEqual(timeless(clean));
+      const answer = await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'POST', candidate, raw);
+      expect(sent).toEqual([TOKEN_URL]);
+      expect(answer).toEqual({
+        status: 200,
+        body: {
+          ok: true,
+          result: expect.objectContaining({ ok: false, error: expect.stringMatching(/refused before it was sent \(D-81\)/) }),
+          state: [],
+          uses: [expect.objectContaining({ ok: false })],
+        },
+      });
       expect(warn).toHaveBeenCalledTimes(1);
       const line = String(warn.mock.calls[0]![0]);
       expect(JSON.parse(line)).toEqual({
@@ -87,11 +94,11 @@ describe('the Bolagsverket connector script', () => {
         field: 'clientSecret',
         host: 'elsewhere.invalid',
         method: 'POST',
-        hop: 'redirect',
-        outcome: 'observed',
+        hop: 'request',
+        outcome: 'refused',
         admits: ['token.invalid'],
       });
-      expect(line).not.toContain(CREDENTIAL.clientSecret);
+      expect(line + JSON.stringify(answer.body)).not.toContain(CREDENTIAL.clientSecret);
     } finally {
       warn.mockRestore();
     }

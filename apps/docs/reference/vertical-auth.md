@@ -173,6 +173,15 @@ it: an app that starts sign-in by itself when nobody is signed in should show a 
 while it is set. See [the sign-in after a
 sign-out](/reference/oidc-rp#the-sign-in-after-a-sign-out).
 
+A sign-in that does not complete comes back to the page it started from, with
+`auth_error=<code>` added (and `error=auth` beside it, as before): `access_denied`,
+`login_required`, `consent_required`, `interaction_required`, `account_selection_required` or
+`temporarily_unavailable` when the issuer said so, `invalid_state` when the sign-in's own state was
+missing, expired or not this one, and `failed` for anything else. The page is the one the sign-in
+recorded in its signed state, read only when the callback's state matches, so a crafted callback
+lands on `/`. The issuer's `error_description` is never passed on: it is text another party wrote.
+`<sub-auth-gate>` puts the code in words.
+
 Local sign-out happens **first, always**. An issuer that is down, advertises no end-session
 endpoint, or refuses the redirect URI can only leave its own session standing — never keep
 somebody signed in here.

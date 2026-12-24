@@ -392,10 +392,28 @@ client decides whether that means asking first: MCP mandates no confirmation, so
 still run it without one.
 
 Both describe a write, so a `GET` declares neither, and `destructive: false` on a `DELETE` is
-refused: it would take away the hint the method earns. Read-only is the method's
-alone, so no declaration can make a write look like a read. `defineOperations` refuses these
+refused: it would take away the hint the method earns. A write method that only reads, such as a
+search whose input is too long for a query string, says `mcp: { readOnly: true }` and is hinted
+read-only and not destructive; it is refused beside `destructive: true` and on a `DELETE`, and
+the platform does not check the promise, as it checks none of the hints. `defineOperations` refuses these
 when the module loads, and `defineEngineRoutes` when an app binds a published module's operation to
 a method.
+
+## Who is calling, and which session
+
+A client says its name and version in `initialize`, and never again. The endpoint keeps no state,
+so it hands the client a session id that carries what it said: `initialize` answers with an
+`Mcp-Session-Id` header, and a client that echoes it on later calls (the transport asks it to) lets
+the app read it, in `resolveStub`, with `mcpClientOf(c)`:
+
+```ts
+const client = mcpClientOf(c);   // { sessionId?, clientInfo?: { name, version }, protocolVersion? } | null
+```
+
+A `2026-07-28` client has no handshake and names itself in every request, which `mcpClientOf` reads
+the same way. **This is the client's own word**, not checked and anyone's to forge, so use it to log
+and to tell versions apart, and never to decide what a caller may do. Each field is bounded and
+stripped of control characters; a session id that is not this endpoint's is not read.
 
 ## Answering with a picture
 

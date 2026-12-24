@@ -46,17 +46,17 @@
     "push": "substrat entry && substrat push"
   },
   "dependencies": {
-    "@substrat-run/adapter-cloudflare": "^0.259.0",
-    "@substrat-run/attachment-extractors": "^0.2.120",
-    "@substrat-run/contracts": "^0.253.0",
-    "@substrat-run/kernel": "^0.259.0",
-    "@substrat-run/vertical-host": "^0.259.0",
+    "@substrat-run/adapter-cloudflare": "^0.286.0",
+    "@substrat-run/attachment-extractors": "^0.2.147",
+    "@substrat-run/contracts": "^0.277.0",
+    "@substrat-run/kernel": "^0.286.0",
+    "@substrat-run/vertical-host": "^0.286.0",
     "hono": "^4.12.30"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261023.1",
-    "@substrat-run/cli": "^0.88.0",
-    "@substrat-run/model-emit": "^0.26.0",
+    "@substrat-run/cli": "^0.103.0",
+    "@substrat-run/model-emit": "^0.35.0",
     "@types/node": "^22.0.0",
     "typescript": "^7.0.0",
     "wrangler": "^4.151.0"

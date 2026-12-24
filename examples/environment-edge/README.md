@@ -18,6 +18,8 @@ workspace gate reads them.
 - [`recordings/edge-answer.json`](recordings/edge-answer.json) is a recording for an environment with
   no pair. It answers the text `recorded` and nothing else.
 
+Both keep the by-name spelling on purpose (`consumes[].from` and `peers`, not a contract). The last row below proves that a named environment's event relay is keyed on the sender's name, and a contract's events are delivered to the install a tenant bound, which an environment does not have; written as a contract the fixture would no longer prove the row. It moves when an environment can bind a contract (D-83, D-89).
+
 In each directory: `pnpm install`, `pnpm typecheck`, `pnpm run push`. Each has a `pnpm-workspace.yaml`, so a push packs that app and not this repo. Push and install `answer` first.
 Then, in both apps, `substrat preview create --tag edge --ttl none` and `substrat environment add edge`.
 

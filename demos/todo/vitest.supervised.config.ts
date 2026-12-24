@@ -38,7 +38,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
-import { appDeclarationsFor, operationSurfaceFor, worldDeclarationFor } from '@substrat-run/cli/dist/entry.js';
+import { appDeclarationsFor, doorDeclarationFor, operationSurfaceFor, worldDeclarationFor } from '@substrat-run/cli/dist/entry.js';
 import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { platformHostDataOf, renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
@@ -58,6 +58,7 @@ interface Declaration {
   world?: string;
   document?: string;
   routes?: string;
+  door?: string;
   refreshTokens?: boolean;
   signUp?: { role: string; admits?: string; record?: string; setting?: string };
 }
@@ -67,7 +68,7 @@ const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
 const { slug, name, permissions, entry: decl } = pkg.substrat;
 // A field this config does not map would be dropped silently, and the guard below would say why
 // only by a diff: name it instead.
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens', 'signUp']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'door', 'refreshTokens', 'signUp']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -101,6 +102,7 @@ const configAt = (dir: string, { envSpec, delegations, offers }: ModuleFacts): E
   ...(decl.world !== undefined ? { world: specifier(dir, decl.world) } : {}),
   ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
   ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
+  ...(decl.door !== undefined ? { door: specifier(dir, decl.door) } : {}),
   ...(delegations ? { delegations: true } : {}),
   ...(offers ? { offers: true } : {}),
   ...(decl.refreshTokens ? { refreshTokens: true } : {}),
@@ -136,6 +138,8 @@ const routesConfig: EntryConfig = {
   declarations,
   operationSurface,
   ...(worldDeclaration !== undefined ? { worldDeclaration } : {}),
+  // Its door options as data (25d A), as `substrat entry` makes them: the door module is not imported.
+  ...(decl.door !== undefined ? { doorDeclaration: await doorDeclarationFor(here, decl.door) } : {}),
 };
 const routesEntry = renderEntry(routesConfig);
 // The platform's own host over the same declaration (25d A, RFC §6.4): the entry above as data, read at run

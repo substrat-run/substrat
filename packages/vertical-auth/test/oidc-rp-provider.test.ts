@@ -132,8 +132,44 @@ describe('oidcRpAuthProvider', () => {
       }),
     );
     expect(cb.status).toBe(302);
-    expect(cb.headers.get('location')).toBe('/?error=auth');
+    // A forged state names no flow of ours, so its `returnTo` is not trusted: the page is `/`.
+    expect(cb.headers.get('location')).toBe('/?error=auth&auth_error=invalid_state');
     expect(cookieValue(setCookies(cb), SESSION_COOKIE)).toBeUndefined();
+  });
+
+  /**
+   * #4640: a sign-in the issuer refused comes back to the page it started from, marked with a code
+   * the page can put in words. The code is one of ours: an issuer's own error text never reaches
+   * the page, and a code we do not know is `failed`. The page is the flow's own signed `returnTo`,
+   * read only when the state matches, so a crafted callback cannot pick it.
+   */
+  it.each([
+    ['access_denied', '/lists?x=1#/list/5', '/lists?x=1&error=auth&auth_error=access_denied#/list/5'],
+    ['login_required', '/admin', '/admin?error=auth&auth_error=login_required'],
+    ['<b>x</b>', '/admin', '/admin?error=auth&auth_error=failed'],
+  ])('callback with error=%s returns to the flow’s page with auth_error', async (error, returnTo, location) => {
+    const provider = oidcRpAuthProvider(cfg);
+    const login = await provider.handle(new Request(`${APP}/api/auth/login?returnTo=${encodeURIComponent(returnTo)}`));
+    const state = new URL(login.headers.get('location')!).searchParams.get('state')!;
+    const flow = cookieValue(setCookies(login), FLOW_COOKIE)!;
+    const q = new URLSearchParams({ error, error_description: '<img src=x onerror=alert(1)>', state });
+    const cb = await provider.handle(
+      new Request(`${APP}/api/auth/callback?${q}`, { headers: { cookie: `${FLOW_COOKIE}=${encodeURIComponent(flow)}` } }),
+    );
+    expect(cb.headers.get('location')).toBe(location);
+    expect(cookieValue(setCookies(cb), SESSION_COOKIE)).toBeUndefined();
+  });
+
+  it('callback with an issuer error and a state that is not the flow’s lands on `/`', async () => {
+    const provider = oidcRpAuthProvider(cfg);
+    const login = await provider.handle(new Request(`${APP}/api/auth/login?returnTo=/admin`));
+    const flow = cookieValue(setCookies(login), FLOW_COOKIE)!;
+    const cb = await provider.handle(
+      new Request(`${APP}/api/auth/callback?error=access_denied&state=forged`, {
+        headers: { cookie: `${FLOW_COOKIE}=${encodeURIComponent(flow)}` },
+      }),
+    );
+    expect(cb.headers.get('location')).toBe('/?error=auth&auth_error=access_denied');
   });
 
   it('resolve rejects a session signed with a DIFFERENT instance secret (no cross-instance reuse)', async () => {
