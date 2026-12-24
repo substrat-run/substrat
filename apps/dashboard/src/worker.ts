@@ -60,7 +60,7 @@ import { deriveFlowFindings } from './flow-findings.js';
 import { deriveFlowGraph } from './flow-graph.js';
 import { declaredProcesses, isProcessPeriod, processWindows, type ProcessMapAnswer, type ProcessPeriod } from './process-map.js';
 import { createModelHost, type ModelHost, type ModelTool } from '@substrat-run/vertical-host/model';
-import { answeredTurn, cleanText, endedTurn, fitToolOutput, shapeForModel } from '@substrat-run/contracts/assistant-turn';
+import { answeredTurn, cleanText, endedTurn, fitToolOutput, readFailed, rowsOf, shapeForModel, type AskRead } from '@substrat-run/contracts/assistant-turn';
 import { ASK_MAX_STEPS, ASK_SYSTEM, READ_FAILED, REFUSED, askSummary, exposedReads, toolNameOf } from './ask.js';
 import { conceptPage } from './concept.js';
 import {
@@ -6283,10 +6283,17 @@ async function askIn(ctx: TeamContext, input: { messages: Array<{ role: 'user' |
    * upstream URL): it is logged here and the model, and through it the person, is told only that
    * the read failed on the platform's side.
    */
+  const timed: AskRead[] = [];
   const asCaller = async (tool: string, read: () => Promise<unknown>): Promise<unknown> => {
+    const started = Date.now();
+    const note = (output: unknown) => {
+      timed.push({ tool, rows: rowsOf(output), ms: Date.now() - started, ok: !readFailed(output) });
+      return output;
+    };
     try {
-      return fitToolOutput(shapeForModel(await read()));
+      return note(fitToolOutput(shapeForModel(await read())));
     } catch (e) {
+      note({ error: 'failed' });
       if (errorCodeOf(e) === 'permission_denied' || (e instanceof HTTPException && e.status === 403)) return REFUSED;
       if (e instanceof HTTPException && e.status >= 400 && e.status < 500) return { error: e.message };
       const status = isSubstratError(e) ? e.status : 0;
@@ -6370,7 +6377,12 @@ async function askIn(ctx: TeamContext, input: { messages: Array<{ role: 'user' |
   });
   const budget = (await dash.invoke('dashboard/explanation-budget', {})) as ExplanationBudget;
   const exhausted = budget.person.used >= budget.person.limit || budget.team.used >= budget.team.limit;
-  return { events: answeredTurn({ question, steps: run.steps, text, producedAt: writtenAt, model: run.label, budgetExhausted: exhausted }) };
+  // #1749: the "query it ran" is hidden from the team's owner and admin, and withheld here, so a
+  // page that never draws it is not the only thing keeping it from them. Fails closed: a caller
+  // with no roster row (null) is not known to be a member, and is not sent it.
+  const role = await dash.invoke<string | null>('dashboard/my-role', {});
+  const queryRan = role !== 'member' && role !== 'viewer' ? undefined : { reads: timed, elapsedMs: run.line.elapsedMs, listUsd: run.line.listUsd };
+  return { events: answeredTurn({ question, steps: run.steps, text, producedAt: writtenAt, model: run.label, budgetExhausted: exhausted, ...(queryRan ? { queryRan } : {}) }) };
 }
 
 /** Whether this deployment writes AI text, and the caller's budget: one read for a whole page. */

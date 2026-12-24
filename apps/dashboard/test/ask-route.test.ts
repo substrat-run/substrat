@@ -334,6 +334,48 @@ describe('AI-written text in the dashboard (#1749)', () => {
       expect((await ok(as('viewer', 'GET', '/explanations'))).budget!.person.used).toBe(1);
     });
 
+    it('#1749: the query it ran goes to a viewer and is withheld from the owner, in the host', async () => {
+      const f = await myFinding();
+      const reads = [
+        { response: '', tool_calls: [{ id: 'call_1', name: 'list_findings', arguments: { status: 'open' } }] },
+        { response: '', tool_calls: [{ id: 'call_2', name: 'finding_evidence', arguments: { id: f.id } }] },
+        { response: 'Uploads keep failing.' },
+      ] as const;
+      const owner = await host.getScope(people.owner, tenant, dashScope);
+      const org = orgId.parse(ulid());
+      await host.admin.createOrg(staff, { id: org, tenantId: tenant, slug: 'explain-org', name: 'Explain' });
+      await owner.invoke('dashboard/init-team', { orgId: org, ownerEmail: 'owner@acme.test' });
+
+      // A viewer's row is not in this harness's roster, so the role the host reads is stood in.
+      const asRole = (role: string) => {
+        const real = host.getScope.bind(host);
+        return vi.spyOn(host, 'getScope').mockImplementation(async (...args: Parameters<typeof host.getScope>) => {
+          const stub = await real(...args);
+          return { ...stub, invoke: async (op: string, input?: unknown) => (op === 'dashboard/my-role' ? role : stub.invoke(op, input)) } as typeof stub;
+        });
+      };
+      const spy = asRole('viewer');
+      script(...reads);
+      const shown = (await events(ask('viewer', [{ role: 'user', text: 'Why?' }]))).find((e) => e.t === 'host-event') as
+        | { kind: string; text: string; data: { reads: string[] } }
+        | undefined;
+      spy.mockRestore();
+      expect(shown).toMatchObject({ kind: 'query-ran', text: expect.stringMatching(/^2 steps · .+ · 1 row read$/) });
+      expect(shown!.data.reads).toEqual([expect.stringMatching(/^1\. list_findings · 1 row · \d+ ms$/), expect.stringMatching(/^2\. finding_evidence · answered · \d+ ms$/)]);
+      // The model host reports no priced usage here, so there is no figure to show: no cost is said.
+      expect(shown!.text).not.toContain('$');
+
+      // The owner (a real roster row) and an admin get nothing.
+      for (const role of [null, 'admin'] as const) {
+        const hide = role ? asRole(role) : null;
+        script(...reads);
+        const hidden = await events(ask('owner', [{ role: 'user', text: 'Why?' }]));
+        hide?.mockRestore();
+        expect(hidden.some((e) => e.t === 'host-event')).toBe(false);
+        expect(JSON.stringify(hidden)).not.toContain('list_findings ·');
+      }
+    });
+
     it('every declared read is a tool, and nothing that writes is', async () => {
       script({ response: 'Ok.' });
       await events(ask('viewer', [{ role: 'user', text: 'What can you read?' }]));
