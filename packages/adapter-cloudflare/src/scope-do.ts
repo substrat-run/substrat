@@ -464,6 +464,7 @@ import {
 } from './scope-facets.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import {
+  FACET_COPY_KEY,
   FACET_MOVE_KEY,
   SCOPE_CLASS_KEY,
   SCOPE_TRANSITION_KEY,
@@ -14114,6 +14115,8 @@ function scopeClass(
         } satisfies ScopeClassRecord);
         await this.ctx.storage.delete(FACET_MOVE_KEY);
       }
+      // The facet serves the scope now: its rows are the scope's, no copy left behind.
+      this.ctx.storage.kv.delete(FACET_COPY_KEY);
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(1012, 'the scope moved; reconnect');
@@ -14290,15 +14293,90 @@ function scopeClass(
       if (held) await this.ctx.storage.delete(FACET_MOVE_KEY);
       // A paused copy holds a capture here, which logs every write, and a stage on the facet, which
       // would refuse another copy's until it aged out: both end with the move.
-      if (held?.copy) {
-        await this.endDumpCapture(held.copy.copyId);
-        const target = this.env.SCOPE_SUPERVISED;
-        if (target) {
-          const facet = target.get(target.idFromName(held.scopeId)) as unknown as FacetMoveSide;
-          await facet.discardStagedDump(held.copy.stageId).catch(() => undefined);
-        }
+      if (held?.copy) await this.endPausedCopy(held.scopeId, held.copy);
+      // And a copy it loaded into the facet, which serves nothing and holds the scope's rows. Asked
+      // again, a withdrawal finds the registration gone and wipes what is still marked.
+      const wipe = await this.wipeFacetCopy();
+      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+        throw new Error(`the move was withdrawn, and its copy in the facet was not wiped (${wipe.reason}); withdraw again`);
       }
       return { withdrawn: held !== undefined, class: await this.scopeClassHere() };
+    }
+
+    /** End a paused copy: its capture here and its stage on the facet. */
+    private async endPausedCopy(scopeId: string, copy: NonNullable<FacetMoveRegistration['copy']>): Promise<void> {
+      await this.endDumpCapture(copy.copyId);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (target) {
+        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+        await facet.discardStagedDump(copy.stageId).catch(() => undefined);
+      }
+    }
+
+    /** Before a load into the facet (`copyAndSeal`): the facet may hold a copy of this scope it does not serve. */
+    noteFacetCopy(scopeId: string): void {
+      this.assertObjectForm('noteFacetCopy');
+      this.ctx.storage.kv.put(FACET_COPY_KEY, scopeId);
+    }
+
+    /**
+     * Wipe the copy a move left in the facet, which serves nothing (`FACET_COPY_KEY`): under the scope's
+     * transition claim, only while this object serves the scope (neither the record nor a move's seal
+     * names the facet), and fenced on the facet's load marker read under that claim and on the claim's
+     * token, so a facet that serves, or that a later move loaded, is never wiped. The facet is left a
+     * tombstone naming this class, which the next move's load replaces. Answers why nothing was wiped:
+     * `none` (no copy marked), `serving` (the facet serves the scope), `held` (a move or a rollback holds
+     * the scope, and will either route to its copy or leave it marked), `changed` (the facet moved while
+     * it was read). The mark stays on everything but a wipe and the route.
+     */
+    async wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
+      this.assertObjectForm('wipeFacetCopy');
+      const scopeId = this.ctx.storage.kv.get<string>(FACET_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return { wiped: false, reason: 'none' };
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
+      try {
+        if ((await this.scopeClassHere()) !== 'object') return { wiped: false, reason: 'serving' };
+        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+        const marker = await facet.loadMarker();
+        const wiped = await facet.wipeCarried(
+          scopeId as ScopeId,
+          marker.loadStamp,
+          { to: classMoveTarget('object'), at: new Date().toISOString() },
+          { expectRevision: marker.revision, transitionFence: claimed.fence },
+        );
+        if (!wiped) return { wiped: false, reason: 'changed' };
+        this.ctx.storage.kv.delete(FACET_COPY_KEY);
+        return { wiped: true };
+      } finally {
+        await this.releaseScopeTransition(claim);
+      }
+    }
+
+    /**
+     * Erasure and deletion reach what a move left of this scope outside this object: a paused copy's
+     * capture and stage (the copy starts again) and an unserved copy in the facet. Refused while a move
+     * or a rollback holds the scope, or when the facet moved under the wipe: the caller is retried, so
+     * neither finishes with a copy it never reached.
+     */
+    private async reachFacetCopies(door: string): Promise<void> {
+      if (runtime !== 'object') return;
+      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (held?.copy) {
+        const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        if (claim && claim.until > Date.now()) {
+          throw substratError('conflict', `${door} waits for the move under way on this scope; nothing was changed, retry`);
+        }
+        await this.endPausedCopy(held.scopeId, held.copy);
+        const { copy: _ended, ...rest } = held;
+        await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
+      }
+      const wipe = await this.wipeFacetCopy();
+      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+        throw substratError('conflict', `${door} could not reach this scope's copy in its facet (${wipe.reason}); nothing was changed, retry`);
+      }
     }
 
     /** Where this scope's move stands: the class serving it, and a move registered and not yet done. */
@@ -14346,6 +14424,7 @@ function scopeClass(
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
         return false;
       }
+      let failed = false;
       // One wake copies for its budget, then pauses at the next boundary, the last stage's included; the next continues (step 4).
       const copyUntil = Date.now() + facetMoveWake.budgetMs;
       try {
@@ -14393,9 +14472,14 @@ function scopeClass(
           lastTriedAt: new Date().toISOString(),
         } satisfies FacetMoveRegistration);
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        failed = true;
         return false;
       } finally {
         await this.releaseScopeTransition(claim);
+        // A try that failed leaves no copy in the facet: the next copies from the start anyway, and an
+        // unserved copy is one erasure would otherwise have to find. A wipe that cannot run now keeps
+        // its mark, so the next load replaces the copy, and erasure and deletion still reach it.
+        if (failed) await this.wipeFacetCopy().catch(() => undefined);
       }
     }
 
@@ -14432,6 +14516,9 @@ function scopeClass(
      * the directory no longer points at.
      */
     async destroyStorage(): Promise<void> {
+      // Track B: what a move left of this scope in its facet goes first, while the mark that finds it is
+      // still here (`deleteAll` takes it); refused, nothing is deleted and the deletion is retried.
+      await this.reachFacetCopies('a deletion');
       await this.ctx.storage.deleteAll();
       this.applied.clear();
       // The tombstone is written AFTER the wipe, on purpose: `deleteAll()` takes
@@ -14487,6 +14574,13 @@ function scopeClass(
      * outranks their Article 17 right.
      */
     async redactSubject(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
+      // Track B: a copy a move left in the facet, or a paused copy's stage there, holds the subject's
+      // rows too and serves nothing: wiped first, or the erasure is refused before anything changes.
+      try {
+        await this.reachFacetCopies('an erasure');
+      } catch (err) {
+        return { failure: toWireFailure(err) };
+      }
       // #2068: the module half reaches the scope's own tables, so they have to exist.
       await this.ensureMigrations();
       // One instant for the whole erasure — the intent tombstones must not disagree with

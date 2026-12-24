@@ -397,6 +397,24 @@ failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy,
 is withdrawn: nothing stops it for good. A scope never quiet for one load, check and seal does not move,
 and costs a full copy an hour while registered; that is a condition before the switch goes on anywhere.
 
+**A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
+stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
+whole second copy of the scope's rows in an object that serves nothing, which erasure and deletion, both
+addressed to the object that serves, never reached. Before every load into the facet the object form marks
+it (`FACET_COPY_KEY`, in key-value storage, holding the scope id); the mark is cleared when the route moves
+to the facet, or when the copy is wiped. `wipeFacetCopy` wipes a marked copy under the scope's transition
+claim, only while the object form serves (neither the record nor a move's seal names the facet: a facet
+that serves is never touched, and a claim admits no move or rollback meanwhile), fenced on the facet's
+load marker read under the claim and on the claim's token. It leaves the facet a tombstone naming the
+object form, which the next move's load replaces. A withdrawal wipes it (and a withdrawal asked again
+wipes what is still marked); a wake whose try fails wipes it once its claim is released, and so does the
+platform's own move when it throws. An erasure and a deletion end a paused copy's capture and stage (the
+copy then starts again) and wipe a marked copy first, and are refused, with nothing changed, while a move
+or a rollback holds the scope or when the facet moved under the wipe, so they are retried rather than
+finish with a copy they never reached. A scope that was never moved is not asked: nothing is marked, and
+its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the
+platform's failed move, erasure, deletion, and a facet that serves, sealed or recorded, left whole.
+
 **Not built.** One step larger than a wake: a page and a change batch are bounded by their bytes, but the
 load is one transaction on the target, in the target's own request, and the check counts each table in
 one call, so a scope whose load alone exceeds one request is not moved. And the cost of the record's read
