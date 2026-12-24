@@ -158,6 +158,7 @@ import {
   PEER_CALL_QUEUED_HEADER,
   type ProcessRunStatus,
   PEER_CALL_HOLD_QUERY,
+  peerCommandRefusedMessage,
   PEER_CALL_ONE_OWNER,
   PEER_CALL_PLACED_HEADER,
   PEER_CALL_PLACED_QUEUE,
@@ -1633,11 +1634,6 @@ const verticalRunStatusBody = z
     runId: z.string().min(1).max(64),
   })
   .strict();
-
-/** What a synchronous call to an operation that is no query is told (D-90): both remedies, the caller's and this app's. */
-const peerCommandRefused = (operation: string): string =>
-  `'${operation}' is not declared a query, and a synchronous call from another app may only read. Nothing ran. ` +
-  `Queue the request instead (ctx.requestPlatform with a 'peer-invoke' intent), or declare \`query: true\` on the operation if it only reads.`;
 
 /**
  * `/internal/platform-contract` body (D-94) — one operation of a contract the platform itself calls,
@@ -3540,7 +3536,7 @@ export function mountPlatformSurface<Env extends object>(
       };
       let result: unknown;
       if (heldToQueries && host.servesQuery?.(body.operation) === false) {
-        throw substratError('forbidden', peerCommandRefused(body.operation));
+        throw substratError('forbidden', peerCommandRefusedMessage(body.operation));
       }
       if (onBehalf === undefined) {
         result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);

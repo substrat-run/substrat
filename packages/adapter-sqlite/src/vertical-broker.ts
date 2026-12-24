@@ -37,6 +37,7 @@
 import {
   namedScopeRefusedMessage,
   PEER_CLIENT_OPERATION,
+  peerCommandRefusedMessage,
   peerOnBehalf,
   platformActorId,
   scopeId as scopeIdOf,
@@ -109,6 +110,34 @@ export interface LocalVerticalTargetHooks {
   }) => Promise<LocalDelegatedAnswer>;
 }
 
+/**
+ * One call made as the calling app (D-90), as the broker reports it to `onAppCall`: the fields the
+ * hosted door writes on its line (`peerCaller`, `peerQuery`, `peerQueued`). `query` is whether the
+ * target declares the operation a query, undefined for one it does not bind.
+ */
+export interface LocalAppCall {
+  caller: string;
+  target: string;
+  operation: string;
+  query: boolean | undefined;
+  queued: boolean;
+}
+
+/** How the broker holds and reports a call made as the calling app (D-90). */
+export interface LocalVerticalBrokerOptions {
+  /**
+   * D-90: hold a synchronous call made as the calling app to the target's declared queries, as the
+   * router's `PEER_CALLS_QUERY_ONLY` and `substrat serve --peer-query-only` do. A call made for a
+   * person and a queued call are never held. Off by default, so a harness answers as before.
+   */
+  holdToQueries?: boolean;
+  /**
+   * D-90's read on the pure host: told of every call made as the calling app, held or not, before
+   * the target runs it, so a harness can see which calls the hold would refuse before turning it on.
+   */
+  onAppCall?: (call: LocalAppCall) => void;
+}
+
 export interface LocalVerticalBroker {
   /** A client that speaks as `from` — the harness's own scope, and only that. */
   clientFor(from: LocalVerticalCallerRef): LocalVerticalClient;
@@ -156,6 +185,7 @@ export function createLocalVerticalBroker(
   hosts: Readonly<Record<string, SqliteScopeHost>>,
   /** Keyed by the target's registry slug, as `hosts` is. */
   targets: Readonly<Record<string, LocalVerticalTargetHooks>> = {},
+  brokerOptions: LocalVerticalBrokerOptions = {},
 ): LocalVerticalBroker {
   const hostOf = (vertical: string): SqliteScopeHost | undefined =>
     Object.prototype.hasOwnProperty.call(hosts, vertical) ? hosts[vertical] : undefined;
@@ -293,7 +323,15 @@ export function createLocalVerticalBroker(
             });
             return stub.invoke<O, unknown>(operation, input, invokeOptions);
           }
-          // 3c. The target's peer door, as the caller — admission and every check happen there.
+          // 3c. D-90: a call made as the app reads, when the broker holds it so; a queued call may write.
+          //     Reported either way, then held before the door, as the hosted door holds it.
+          const queued = invokeOptions.queued === true;
+          const query = targetHost!.servesQuery(operation);
+          brokerOptions.onAppCall?.({ caller: caller.vertical, target: target_, operation, query, queued });
+          if (brokerOptions.holdToQueries === true && !queued && query === false) {
+            throw substratError('forbidden', peerCommandRefusedMessage(operation));
+          }
+          // 3d. The target's peer door, as the caller — admission and every check happen there.
           const stub = await targetHost!.getVerticalScope(
             { vertical: caller.vertical, scope: caller.scopeId },
             at.tenantId,
