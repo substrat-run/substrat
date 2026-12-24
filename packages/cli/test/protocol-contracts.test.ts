@@ -33,3 +33,16 @@ it.each([
 ])('refuses malformed legacy capabilities alongside a protocol contract: %j', (declaration) => {
   expect(() => checkedProtocolContracts(declaration, () => {})).toThrow(/substrat\.(requires|provides): expected a list/);
 });
+
+// D-89 Q5: the CLI and the control plane word one replacement, and neither suggests an entry that adds a call.
+import { oldDependencySpellings } from '../src/push.js';
+import { peopleOutsideCallsText } from '@substrat-run/contracts';
+
+it('words calls and people as the control plane does, and suggests no entry for a people master no call names', () => {
+  expect(oldDependencySpellings({ calls: ['todo'], people: { master: 'todo', ttlSeconds: 30 } }, ['todo'], { master: 'todo', ttlSeconds: 30 })).toContain(
+    'Write instead: "dependencies": [{"app":"todo","people":{"ttlSeconds":30}}], and drop `substrat.calls` and `substrat.people`.',
+  );
+  const outside = oldDependencySpellings({ calls: ['crm'], people: { master: 'todo' } }, ['crm'], { master: 'todo' })!;
+  expect(outside).toContain('"dependencies": [{"app":"crm"}], and drop `substrat.calls`.');
+  expect(outside).toContain(peopleOutsideCallsText('todo'));
+});

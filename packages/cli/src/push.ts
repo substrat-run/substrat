@@ -79,6 +79,9 @@ import {
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
   foldDependencies,
+  peopleOutsideCalls,
+  peopleOutsideCallsText,
+  replacementDependenciesOf,
   foldProtocolContracts,
   PLATFORM_PROTOCOL_CONTRACTS,
   type AppDependencies,
@@ -2406,21 +2409,22 @@ export function oldDependencySpellings(
     (name): name is string => name !== null,
   );
   if (old.length === 0) return null;
-  const entries = (calls ?? []).map((app) => {
-    const uses = dependencies?.find((d) => d.app === app)?.uses;
-    return {
-      app,
-      ...(people && app === people.master ? { people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} } : {}),
-      ...(uses ? { uses } : {}),
-    };
-  });
+  // The same entries the control plane's warning names (`replacementDependenciesOf`), so the two agree: a
+  // people master no call names has none, since an entry on it would add a call the app does not make today.
+  const manifest = { calls: calls as readonly string[] | undefined, people, dependencies };
+  const entries = replacementDependenciesOf(manifest);
+  const outside = peopleOutsideCalls(manifest);
   const spelled = old.map((name) => `\`${name}\``).join(' and ');
+  const fields = old.filter((name) => !(name === 'substrat.people' && outside !== undefined)).map((name) => `\`${name}\``).join(' and ');
   return (
     `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
-    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.\n` +
-    (entries.length > 0
-      ? `  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${spelled}.`
-      : `  Drop ${spelled}: an app that depends on no other app declares no dependencies.`)
+    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.` +
+    (entries.length > 0 && fields
+      ? `\n  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${fields}.`
+      : entries.length === 0 && outside === undefined
+        ? `\n  Drop ${spelled}: an app that depends on no other app declares no dependencies.`
+        : '') +
+    (outside !== undefined ? `\n  ${peopleOutsideCallsText(outside)}` : '')
   );
 }
 
