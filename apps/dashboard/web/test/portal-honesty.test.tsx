@@ -9,6 +9,7 @@ import { NotificationsPopover } from '../src/components/NotificationsPopover';
 import { Team } from '../src/views/Team';
 import { AppDetail } from '../src/views/AppDetail';
 import { buttons } from './wa';
+import { goLive } from '../src/lib/live';
 
 vi.mock('../src/lib/version', () => ({ APP_VERSION: 'test', APP_SHA: 'test' }));
 vi.mock('../src/lib/mock', async () => ({
@@ -19,6 +20,7 @@ vi.mock('../src/lib/mock', async () => ({
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  goLive({} as never, { retryAfterMs: 1 });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);

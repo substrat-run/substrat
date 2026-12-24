@@ -1,22 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Badge, Button, IconButton, RequestView, Skeleton, SkeletonRegion, Tabs, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import {
-  api,
-  isApiError,
-  teamApi,
-  type AppHealthRow,
-  type AppMetricsView,
   type AppOverlays,
   type AppRow,
   type BusinessVolumeRow,
-  type BusinessVolumesView,
-  type ConnectorCallsView,
   type OverlayMarker,
   type ReleaseMarker,
   type TeamTrafficSeries,
 } from '../lib/api';
-import { DEV_MOCK, MOCK_APP_METRICS, MOCK_APP_OVERLAYS, MOCK_BUSINESS_VOLUMES, MOCK_FLEET_HEALTH, MOCK_TEAM_TRAFFIC } from '../lib/mock';
-import { MOCK_PULSE_LIVE_AT_START, MOCK_PULSE_MARKERS } from '../lib/mock-pulse';
+import { refreshLive, reads, settledOf, useLive } from '../lib/live';
 import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
 import { liveSpans, logsPath } from '../lib/log-links';
 import { boxAt, within, type BandBox } from '../lib/version-band';
@@ -74,15 +66,7 @@ const RANGES = [
   { value: '72', label: '3 days', words: 'last 3 days' },
 ] as const;
 
-/** What the card's own read produces. The overlays are a second read that must not gate it. */
-interface ChartRead {
-  series: TeamTrafficSeries;
-  markers: ReleaseMarker[];
-  liveAtStart?: ReleaseMarkerVersion | undefined;
-  runsProdHead?: boolean | undefined;
-}
-
-type ReleaseMarkerVersion = { version: string; versionId: string };
+const NO_MARKERS: ReleaseMarker[] = [];
 
 /** Display app traffic and health with release, failure, and schedule evidence on one clock. */
 export function Pulse({
@@ -126,137 +110,56 @@ export function Pulse({
   const apps = useMemo(() => valueOr(appsReq, NO_APPS), [appsReq]);
   const oneApp = scopeId !== null;
   const app = scopeId ? apps.find((a) => a.app_scope_id === scopeId) : undefined;
-  const [series, setSeries] = useState<TeamTrafficSeries | null>(null);
-  const [markers, setMarkers] = useState<ReleaseMarker[]>([]);
-  const [liveAtStart, setLiveAtStart] = useState<ReleaseMarkerVersion | undefined>(undefined);
-  const [runsProdHead, setRunsProdHead] = useState<boolean | undefined>(undefined);
   // An instant inside the version period the reader chose.
   const [picked, setPicked] = useState<string | null>(null);
   const narrow = useNarrow();
-  const [overlays, setOverlays] = useState<AppOverlays | undefined>(undefined);
-  const [overlayError, setOverlayError] = useState(false);
-  const [chartError, setChartError] = useState(false);
-  const [health, setHealth] = useState<AppHealthRow[] | null | undefined>(undefined);
-  const [metrics, setMetrics] = useState<AppMetricsView | null | undefined>(undefined);
-  const [connectorCalls, setConnectorCalls] = useState<ConnectorCallsView | null>(null);
-  const [connectorError, setConnectorError] = useState(false);
-  const [business, setBusiness] = useState<BusinessVolumesView | null>(null);
-  const [businessError, setBusinessError] = useState(false);
   const [allMoves, setAllMoves] = useState(false);
   const prefs = useOverlayPrefs();
 
+  // Every read below is a live one (#4454): asked for again on the clock its cost earns while the tab is
+  // visible, shared with any other page that names the same read, and held back for a window that has
+  // ended. Refresh asks for all of them at once. One app is the per-app route's question, and it answers
+  // the release markers with the series; the team route cannot, because it plots several apps at once.
+  const hoursAsked = String(hours);
+  const appTraffic = useLive(scopeId ? reads.getAppTraffic({ scopeId, hours: hoursAsked, ...requestWindow }) : undefined);
+  const teamTraffic = useLive(scopeId ? undefined : reads.teamTraffic({ hours: hoursAsked, ...requestWindow }));
+  // The overlays are a second read that never gates the first: a failure costs the glyphs and nothing else.
+  const overlaysRead = useLive(scopeId ? reads.getAppOverlays({ scopeId, hours: hoursAsked, ...requestWindow }) : undefined);
+  const connectorRead = useLive(reads.connectorCalls({ hours: hoursAsked, ...requestWindow }));
+  const businessRead = useLive(reads.businessVolumes({ ...(scopeId ? { scopeId: [scopeId] } : {}), hours: hoursAsked, ...requestWindow }));
+  // Two reads, and neither gates the other: a missing verdict still leaves the traffic, and missing traffic
+  // still leaves the verdicts.
+  const healthRead = settledOf(useLive(reads.fleetHealth()));
+  const health = healthRead ? healthRead.rows : healthRead;
+  const metrics = settledOf(useLive(reads.appMetrics({ hours: hoursAsked })));
+  const asked = useRef(nonce);
   useEffect(() => {
-    let live = true;
-    // Cleared before the refetch: a card drawn for one app under a heading that now names
-    // another is the misreading the whole page exists to prevent.
-    setSeries(null);
-    setMarkers([]);
-    setLiveAtStart(undefined);
-    setRunsProdHead(undefined);
-    setPicked(null);
-    setOverlays(undefined);
-    setChartError(false);
-    setOverlayError(false);
-    if (DEV_MOCK) {
-      setSeries(scopeId ? { ...MOCK_TEAM_TRAFFIC, series: MOCK_TEAM_TRAFFIC.series.filter((s) => s.scopeId === scopeId) } : MOCK_TEAM_TRAFFIC);
-      if (scopeId) {
-        setMarkers(MOCK_PULSE_MARKERS);
-        setLiveAtStart(MOCK_PULSE_LIVE_AT_START);
-        setRunsProdHead(true);
-        setOverlays(MOCK_APP_OVERLAYS);
-      }
-      return;
-    }
-    // One app is the per-app route's question, and it answers the release markers with the
-    // series — the team route cannot, because it plots several verticals at once.
-    const read: Promise<ChartRead> = scopeId
-      ? teamApi(teamId).getAppTraffic({ scopeId, hours: String(hours), ...requestWindow }).then((t) => ({
-          series: { window: t.window, series: [{ scopeId, buckets: t.buckets }], bucketMinutes: t.bucketMinutes, available: t.available },
-          markers: t.markers,
-          liveAtStart: t.liveAtStart,
-          runsProdHead: t.runsProdHead,
-        }))
-      : api.teamTraffic(teamId, { hours, ...requestWindow }).then((s) => ({ series: s, markers: [] }));
-    // The overlays ride a second route, started beside the first and never awaited with
-    // it: the card draws the moment the series lands, and a slow overlay source must not
-    // hold it. A failure costs the glyphs and nothing else.
-    if (scopeId) {
-      teamApi(teamId)
-        .getAppOverlays({ scopeId, hours: String(hours), ...requestWindow })
-        .then((o) => live && setOverlays(o))
-        .catch(() => live && setOverlayError(true));
-    }
-    read
-      .then((r) => {
-        if (!live) return;
-        setSeries(r.series);
-        setMarkers(r.markers);
-        setLiveAtStart(r.liveAtStart);
-        setRunsProdHead(r.runsProdHead);
-      })
-      .catch((e) => {
-        if (!live) return;
-        // A 501 and a worker predating the route say the same thing: nothing can be drawn.
-        // Neither is an empty series, which would read as silence.
-        setChartError(!(isApiError(e) && e.status === 501));
-        setSeries({ series: [], bucketMinutes: 60, available: false });
-      });
-    return () => {
-      live = false;
-    };
-  }, [teamId, scopeId, hours, nonce, requestWindow?.since, requestWindow?.until]);
+    if (nonce !== asked.current) refreshLive();
+    asked.current = nonce;
+  }, [nonce]);
+  // A bar picked in one window means nothing in another.
+  useEffect(() => setPicked(null), [scopeId, hours, requestWindow?.since, requestWindow?.until]);
 
-  useEffect(() => {
-    let live = true;
-    setConnectorCalls(null);
-    setConnectorError(false);
-    if (DEV_MOCK) {
-      const sample = MOCK_TEAM_TRAFFIC.series[0]?.buckets ?? [];
-      setConnectorCalls({ available: true, buckets: sample.map((b) => ({
-        provider: 'mail', start: b.start, bucketMinutes: 60,
-        calls: Math.round(b.requests / 4), errors: b.errors, ok: Math.round(b.requests / 4) - b.errors,
-        class4xx: 0, class5xx: b.errors, timeouts: 0, failed: 0,
-        durationP50: 50, durationP95: b.durationP95 ?? 0,
-      })) });
-      return;
-    }
-    api.connectorCalls(teamId, { hours, ...requestWindow })
-      .then((v) => live && setConnectorCalls(v))
-      .catch(() => { if (live) { setConnectorError(true); setConnectorCalls({ available: false, buckets: [] }); } });
-    return () => { live = false; };
-  }, [teamId, hours, nonce, requestWindow?.since, requestWindow?.until]);
-
-  useEffect(() => {
-    let live = true;
-    setBusiness(null);
-    setBusinessError(false);
-    if (DEV_MOCK) {
-      setBusiness(scopeId ? { ...MOCK_BUSINESS_VOLUMES, rows: MOCK_BUSINESS_VOLUMES.rows.filter((r) => r.scopeId === scopeId) } : MOCK_BUSINESS_VOLUMES);
-      return;
-    }
-    api.businessVolumes(teamId, { ...(scopeId ? { scopeIds: [scopeId] } : {}), hours, ...requestWindow })
-      .then((v) => live && setBusiness(v))
-      .catch(() => live && setBusinessError(true));
-    return () => { live = false; };
-  }, [teamId, scopeId, hours, nonce, requestWindow?.since, requestWindow?.until]);
-
-  useEffect(() => {
-    let live = true;
-    setHealth(undefined);
-    setMetrics(undefined);
-    if (DEV_MOCK) {
-      setHealth(MOCK_FLEET_HEALTH);
-      setMetrics(MOCK_APP_METRICS);
-      return;
-    }
-    // Two reads, and neither gates the other: a missing verdict still leaves the traffic,
-    // and missing traffic still leaves the verdicts.
-    api.fleetHealth(teamId).then((r) => live && setHealth(r.rows)).catch(() => live && setHealth(null));
-    api.appMetrics(teamId, hours).then((m) => live && setMetrics(m)).catch(() => live && setMetrics(null));
-    return () => {
-      live = false;
-    };
-  }, [teamId, hours, nonce]);
+  const chart = scopeId ? appTraffic : teamTraffic;
+  const chartUnread = chart.status === 'failed' || chart.status === 'refused';
+  // A 501 and a worker predating the route say the same thing: nothing can be drawn. Neither is an empty
+  // series, which would read as silence.
+  const chartError = chartUnread && chart.error?.status !== 501;
+  const traffic = appTraffic.status === 'ready' ? appTraffic.data : undefined;
+  const series = useMemo<TeamTrafficSeries | null>(() => {
+    if (chartUnread) return { series: [], bucketMinutes: 60, available: false };
+    if (teamTraffic.status === 'ready') return teamTraffic.data;
+    return traffic && scopeId ? { window: traffic.window, series: [{ scopeId, buckets: traffic.buckets }], bucketMinutes: traffic.bucketMinutes, available: traffic.available } : null;
+  }, [chartUnread, teamTraffic, traffic, scopeId]);
+  const markers = traffic?.markers ?? NO_MARKERS;
+  const liveAtStart = traffic?.liveAtStart;
+  const runsProdHead = traffic?.runsProdHead;
+  const overlays = overlaysRead.status === 'ready' ? overlaysRead.data : undefined;
+  const overlayError = overlaysRead.status === 'failed' || overlaysRead.status === 'refused';
+  const connectorError = connectorRead.status === 'failed' || connectorRead.status === 'refused';
+  const connectorCalls = connectorRead.status === 'ready' ? connectorRead.data : connectorError ? { available: false, buckets: [] } : null;
+  const business = businessRead.status === 'ready' ? businessRead.data : null;
+  const businessError = businessRead.status === 'failed' || businessRead.status === 'refused';
 
   const rows = useMemo(() => {
     const all = pulseAppRows({ apps, health: health ?? null, metrics: metrics ?? null, series, custom: cursor !== null });
@@ -540,7 +443,7 @@ export function Pulse({
 
       {narrow && panel && <div style={{ border: '1px solid var(--border-default)', borderRadius: 12, background: 'var(--surface-card)', padding: '8px 12px' }}>{panel}</div>}
 
-      <PublicReadsCard teamId={teamId} hours={hours} window={requestWindow} nonce={nonce} />
+      <PublicReadsCard hours={hours} window={requestWindow} />
 
       {oneApp && !!overlays?.incompleteSources?.length && <Footnote>Partial change history: {overlays.incompleteSources.join(', ')}. Older records may be omitted.</Footnote>}
       {oneApp && overlayError && <Footnote>Change overlays are unavailable.{series?.available ? ' Traffic is still shown.' : ''}</Footnote>}

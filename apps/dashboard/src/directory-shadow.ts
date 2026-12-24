@@ -71,6 +71,16 @@ const isolateMemo = newSharedModeMemo();
 type Membership = { tenant: { id: string }; principal: string };
 type Tenantish = { status: string; name: string } | undefined | null;
 
+/**
+ * A team's status as the shadow compares it. `deleting` and `reaped` are one meaning, closed for good:
+ * the dashboard's own directory never reaps, so a deleted team stays `deleting` there while the
+ * platform's tenant ends as `reaped`, and both refuse every login and every scope. They are not a
+ * conflict. A tenant the platform still holds `active` after the dashboard closed it is one.
+ */
+function statusMeaning(status: string): string {
+  return status === 'reaped' ? 'deleting' : status;
+}
+
 /** A set comparison by key, with a value that must agree. */
 function compareKeyed(local: Map<string, string>, shared: Map<string, string>): ShadowOutcome {
   let missing = false;
@@ -110,7 +120,7 @@ export function compareShadow(read: ShadowedRead, local: unknown, shared: unknow
       const p = presence(local, shared);
       if (p) return p;
       const [l, s] = [local as NonNullable<Tenantish>, shared as NonNullable<Tenantish>];
-      return l.status === s.status && l.name === s.name ? 'same' : 'conflicting';
+      return statusMeaning(l.status) === statusMeaning(s.status) && l.name === s.name ? 'same' : 'conflicting';
     }
     case 'resolveIdentity': {
       // The landing scope is not compared: the same principal sends the person to the same place.
@@ -129,7 +139,7 @@ export function compareShadow(read: ShadowedRead, local: unknown, shared: unknow
     case 'scopeAccessRefusal': {
       const p = presence(local, shared);
       if (p) return p;
-      return (local as NonNullable<Tenantish>).status === (shared as NonNullable<Tenantish>).status ? 'same' : 'conflicting';
+      return statusMeaning((local as NonNullable<Tenantish>).status) === statusMeaning((shared as NonNullable<Tenantish>).status) ? 'same' : 'conflicting';
     }
   }
 }

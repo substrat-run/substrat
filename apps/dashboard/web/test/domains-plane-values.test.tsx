@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppRow, DomainRow } from '../src/lib/api';
 import { AppDomains } from '../src/views/AppDetail';
 import { Domains } from '../src/views/Domains';
+import { goLive } from '../src/lib/live';
+import { settle as settled } from './settle';
 
 // The team client the view reaches through `teamApi(teamId)`; the wire is the worker suite's.
 const client = vi.hoisted(() => ({
@@ -50,6 +52,7 @@ describe('Domains: values from a newer plane (#2401)', () => {
     root = createRoot(container);
     for (const fn of Object.values(client)) fn.mockReset();
     client.listApps.mockResolvedValue({ entries: [], nextCursor: null });
+    goLive(client as never, { retryAfterMs: 1 });
   });
   afterEach(() => {
     act(() => root.unmount());
@@ -163,5 +166,21 @@ describe('Domains: values from a newer plane (#2401)', () => {
       container.querySelector('wa-button[aria-label="Show DNS records"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(container.textContent).toContain('toString');
+  });
+
+  it('a domain that finishes verifying shows as active within half a minute, without a reload (#4454)', async () => {
+    vi.useFakeTimers();
+    try {
+      client.listDomains.mockResolvedValue({ entries: [domain({ status: 'verifying' })], nextCursor: null });
+      await act(async () => root.render(<Domains teamId="T" canManage />));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+      expect(container.textContent).toContain('Verifying');
+      client.listDomains.mockResolvedValue({ entries: [domain({ status: 'active' })], nextCursor: null });
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(container.textContent).toContain('Active');
+      expect(container.textContent).not.toContain('Verifying');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

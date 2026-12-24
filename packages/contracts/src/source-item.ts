@@ -287,6 +287,145 @@ export function sourceReadRespondFor(itemId: string, inline: boolean, isActive: 
   return { contentType, contentDisposition };
 }
 
+/**
+ * #4315 §4.9: what a connector's `presign-sample` role answers: one file under the binding's root for
+ * the platform's header check, or `null` when the folder holds none yet. The platform signs it with the
+ * check's own values, so the item is never shown to anyone.
+ */
+export const sourcePresignSampleAnswer = z.object({ itemId: z.string().min(1).max(2048).nullable() }).strict();
+export type SourcePresignSampleAnswer = z.infer<typeof sourcePresignSampleAnswer>;
+
+// ─── Work on the app's server: `process` (§4.11) ──────────────────────────────────────────────────
+
+/** A task a connector's `process` role understands, such as `extract-text` or `thumbnail`: a name, never a path or a URL. */
+export const sourceProcessTask = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, { message: 'a task is a lowercase name of letters, digits and dashes' });
+export type SourceProcessTask = z.infer<typeof sourceProcessTask>;
+
+/** How many rows one `process` call may land through the binding's operation. */
+export const SOURCE_PROCESS_MAX_LANDINGS = 16;
+
+/**
+ * The tasks a connector's `process` role answers (§4.11), declared so the platform asks it no other.
+ * Present only when the code supplies the hook.
+ */
+export const sourceProcessDeclaration = z
+  .object({
+    tasks: z
+      .array(sourceProcessTask)
+      .min(1)
+      .max(16)
+      .refine((ts) => new Set(ts).size === ts.length, { message: 'process tasks must be unique' }),
+  })
+  .strict();
+export type SourceProcessDeclaration = z.infer<typeof sourceProcessDeclaration>;
+
+/** What the platform asks the connector's `process` role for: one item of the scope's binding, and one declared task. */
+export const sourceProcessRequest = z.object({ itemId: z.string().min(1).max(2048), task: sourceProcessTask }).strict();
+export type SourceProcessRequest = z.infer<typeof sourceProcessRequest>;
+
+/**
+ * What the connector's `process` role answers: the item it read, and the inputs the platform lands
+ * through the binding's operation, as the connection, once it has judged `resolved` inside the root.
+ * The connector lands nothing itself, so an item outside the folder lands nothing at all.
+ */
+export const sourceProcessAnswer = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), resolved: resolvedItem, land: z.array(z.unknown()).max(SOURCE_PROCESS_MAX_LANDINGS) }).strict(),
+  z.object({ ok: z.literal(false), refused: sourcePresignRefusal }).strict(),
+]);
+export type SourceProcessAnswer = z.infer<typeof sourceProcessAnswer>;
+
+/**
+ * The host a read link names (§4.6): the typed host for a path-style link, `<bucket>.<typed host>` for a
+ * virtual-hosted one. The link judge holds every link to it, and the header check is recorded against
+ * it, so a pass is never lent to a server the check did not reach.
+ */
+export function sourceReadLinkHost(typedHost: string, urlStyle: SourcePresignDeclaration['urlStyle'], bucket: string): string {
+  const typed = typedHost.toLowerCase();
+  return urlStyle === 'path' ? typed : `${bucket.toLowerCase()}.${typed}`;
+}
+
+/**
+ * The prefix of the header check's records in a connection's connector state, outside `vc:state:`, so no
+ * connector is handed or writes one. One record per link host ({@link sourceHeaderCheckKey}): two bindings
+ * of one connection to different buckets in virtual-hosted style reach two servers, each checked apart.
+ */
+export const SOURCE_HEADER_CHECK_KEY = 'vc:source-headers';
+/** Where the header check's result for one link host is kept. */
+export const sourceHeaderCheckKey = (linkHost: string): string => `${SOURCE_HEADER_CHECK_KEY}:${linkHost.toLowerCase()}`;
+/** A passed check holds this long; after it the next read checks again (§4.9). */
+export const SOURCE_HEADER_CHECK_MAX_AGE_DAYS = 7;
+/** A check that did not pass is not tried again by a read sooner than this, so a read cannot make the platform call a server on every click. */
+export const SOURCE_HEADER_CHECK_RETRY_MINUTES = 60;
+/** The longest the check waits for the customer's server, in milliseconds. */
+export const SOURCE_HEADER_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * What the check came to. Only `verified` admits a browser link:
+ * - `ignored`: the server answered but not with the values the link bound, so it would serve a stored type;
+ * - `redirected`: it answered a redirect, which the check does not follow (D-98: a redirect is a new request);
+ * - `unreachable`: no answer, an error status, or a host the rule refuses at the fetch;
+ * - `no-file`: the folder holds no file to check against;
+ * - `refused`: the connector could not sign one, or signed a link or an item the platform refused.
+ */
+export const sourceHeaderCheckOutcome = z.enum(['verified', 'ignored', 'redirected', 'unreachable', 'no-file', 'refused']);
+export type SourceHeaderCheckOutcome = z.infer<typeof sourceHeaderCheckOutcome>;
+
+/** The stored result: the link host it was checked against ({@link sourceReadLinkHost}), when, and the outcome. No item, link or header value. */
+export const sourceHeaderCheck = z
+  .object({
+    host: z.string().min(1).max(253),
+    checkedAt: z.string().min(1).max(64),
+    outcome: sourceHeaderCheckOutcome,
+  })
+  .strict();
+export type SourceHeaderCheck = z.infer<typeof sourceHeaderCheck>;
+
+/**
+ * The values the check binds into its link: a type and a file name no stored object carries, both made
+ * of the check's nonce, so a server or a proxy cannot recognise the check and honour only its values.
+ * One sample shows that the server honours the overrides in general, which is all §4.9 claims.
+ */
+export function sourceHeaderCheckRespond(nonce: string): SourceReadRespond {
+  return {
+    contentType: `application/x-${nonce}`,
+    contentDisposition: `attachment; filename="${nonce}.bin"`,
+  };
+}
+
+/** Whether the server's answer carried exactly the bound values: the type's media type, and the disposition as bound. */
+export function sourceHeaderCheckHonoured(
+  answered: { contentType: string | null; contentDisposition: string | null },
+  respond: SourceReadRespond,
+): boolean {
+  const media = (v: string | null) => (v ?? '').split(';')[0]!.trim().toLowerCase();
+  return media(answered.contentType) === respond.contentType && (answered.contentDisposition ?? '').trim() === respond.contentDisposition;
+}
+
+/**
+ * Whether a stored check admits a browser link now: it passed, against the host the link will name
+ * ({@link sourceReadLinkHost}: an address, bucket or URL style change makes it stale), within
+ * {@link SOURCE_HEADER_CHECK_MAX_AGE_DAYS}.
+ */
+export function sourceHeadersVerified(stored: unknown, linkHost: string, now: number): boolean {
+  const check = sourceHeaderCheck.safeParse(stored);
+  if (!check.success || check.data.outcome !== 'verified' || check.data.host !== linkHost) return false;
+  const at = Date.parse(check.data.checkedAt);
+  return Number.isFinite(at) && at <= now && now - at < SOURCE_HEADER_CHECK_MAX_AGE_DAYS * 86_400_000;
+}
+
+/**
+ * Whether a read may run the check again now: never checked, checked against another host, or a pass
+ * that aged out, at once; a check that did not pass, only after {@link SOURCE_HEADER_CHECK_RETRY_MINUTES}.
+ */
+export function sourceHeaderCheckDue(stored: unknown, linkHost: string, now: number): boolean {
+  const check = sourceHeaderCheck.safeParse(stored);
+  if (!check.success || check.data.host !== linkHost) return true;
+  const at = Date.parse(check.data.checkedAt);
+  if (!Number.isFinite(at)) return true;
+  if (check.data.outcome === 'verified') return !sourceHeadersVerified(stored, linkHost, now);
+  return now - at >= SOURCE_HEADER_CHECK_RETRY_MINUTES * 60_000;
+}
+
 /** What a read link must say, from the platform's own record and choices. */
 export interface SourceReadLinkExpectation {
   /** The connection's typed host, lower case (D-98). */
@@ -396,8 +535,7 @@ export function judgeSigV4Link(url: string, expect: SigV4LinkTarget, rules: SigV
   if (!hostPort) return no('an unreadable host');
   if (hostPort[2] !== undefined && hostPort[2] !== '443') return no('a port other than 443');
   const host = hostPort[1]!.toLowerCase();
-  const typed = expect.typedHost.toLowerCase();
-  const wantHost = expect.urlStyle === 'path' ? typed : `${expect.bucket}.${typed}`;
+  const wantHost = sourceReadLinkHost(expect.typedHost, expect.urlStyle, expect.bucket);
   if (host !== wantHost) return no('another host than the connection\'s');
 
   const rawPath = m[2] ?? '';
@@ -510,6 +648,8 @@ export interface SourceReadProof {
   readonly connectionId: string;
   readonly itemId: string;
   readonly entity: z.infer<typeof entityRef>;
+  /** Who the proof is for: a person's browser (`presignSourceItem`), or the app's server (`processSourceItem`). */
+  readonly audience: SourceReadAudience;
   readonly expiresAt: string;
 }
 
@@ -531,6 +671,31 @@ export type SourceItemPresignRequest = z.infer<typeof sourceItemPresignRequest>;
 /** What the platform answers an issued link. A refusal is a problem document whose `reason` is a {@link SourceReadReason}. */
 export const sourceItemPresignResult = z.object({ url: z.string().min(1).max(8192), expiresAt: z.string().min(1) }).strict();
 export type SourceItemPresignResult = z.infer<typeof sourceItemPresignResult>;
+
+/** The relay path an app's host code asks for a `process` call on (§4.11), through the proven-caller exit. */
+export const SOURCE_ITEM_PROCESS_PATH = '/internal/connections/process';
+
+/** What `processSourceItem` sends the platform: the proof (minted with `audience: 'process'`), the item and the task. */
+export const sourceItemProcessRequest = z
+  .object({
+    tenantId,
+    scopeId,
+    proof: sourceReadProofSecret,
+    connectionId: z.string().min(1).max(64),
+    itemId: z.string().min(1).max(2048),
+    task: sourceProcessTask,
+  })
+  .strict();
+export type SourceItemProcessRequest = z.infer<typeof sourceItemProcessRequest>;
+
+/** What the platform answers a `process` call: how many rows it landed. A refusal is a problem document whose `reason` is a {@link SourceReadReason}. */
+export const sourceItemProcessResult = z.object({ landed: z.number().int().nonnegative() }).strict();
+export type SourceItemProcessResult = z.infer<typeof sourceItemProcessResult>;
+
+/** Read links one install (tenant, app) may be issued in an hour (§4.14). */
+export const SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR = 6000;
+/** `process` calls one install (tenant, app) may make in an hour (§4.14). */
+export const SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR = 3000;
 
 /** The deployment route the platform redeems a read proof on, in the scope that minted it. */
 export const SOURCE_READ_REDEEM_PATH = '/internal/source-read/redeem';

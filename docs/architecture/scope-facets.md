@@ -394,8 +394,27 @@ the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-mo
 with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
 write landed after the final batch …); the source still serves it, whole". The wake tries again after the
 failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals or the move
-is withdrawn: nothing stops it for good. A scope never quiet for one load, check and seal does not move,
-and costs a full copy an hour while registered; that is a condition before the switch goes on anywhere.
+is withdrawn: nothing stops it for good.
+
+So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
+last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
+`FACET_MOVE_CALL_HOLD_MAX_MS`, 10 s). The door is the object form's `serveCall` and `serveSigned`, which
+every call the app's route sends passes (`servingScopeStub`): a call that arrives waits there, once, and is
+never refused for it. The hold counts only once the calls already inside have answered, and it ends at the
+seal, at any other end of the attempt, or at its bound, which the source keeps with a timer of its own, so a
+run that stops holding it (evicted, its request lost) delays no call longer. A held call then runs where the
+scope is served: on the source if it did not seal, and in the facet if it did, since the source's tombstone
+answers "moved" at the door before anything runs. While the hold lasts the copy does not pause at a
+boundary, since a pause would end it; that runs a wake past its budget by at most the bound. The hold is a
+way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
+that reaches the source past the door (a caller addressing the object form directly) or after the bound
+still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
+again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
+isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
+move holds the same way; a rollback holds nothing (its source is a facet behind its supervisor). Shown in
+local workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
+attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
+stage, its next wake finishing and a rollback after; and the source reset with a write held.
 
 **A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
 stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
@@ -478,7 +497,8 @@ continued by the next run in its first attempt.
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge
 index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in
-one call on each side. A scope never quiet for one load, check and seal (above). And the cost of the
+one call on each side. A scope whose load, check and seal take longer than the call hold's bound and that is
+written within every one of them (above). And the cost of the
 record's read on every call, which a cache would have to bound without letting a route outlive a move.
 And a caller that addresses one class directly, as a release that runs the object form alone does, reads a
 whole load the other class has not yet routed to, either way.
@@ -1100,8 +1120,9 @@ line minted.
 
 A release of such an entry carries the facet as `substrat-routes-facet.txt`, only to a plane that lists
 `routes-facet` (`assertPlaneShipsRoutesFacet`). `substrat push --check` refuses it, and so does a
-platform build not told the plane ships it (`entryVerdict`'s `routesFacets`, which no build is told
-yet). The entry is generated, so every push holds it to what `renderEntry` renders from the
+platform build not told the plane ships it (`entryVerdict`'s `routesFacets`). The builder tells it so
+only where its own `ROUTES_FACETS` is on beside its `SCOPE_FACETS`, and that switch is set in no
+environment. The control plane judges the release again at upload behind its own switch of that name. The entry is generated, so every push holds it to what `renderEntry` renders from the
 declaration: an entry that imports the routes after all is a drifted entry, refused as one.
 
 Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's own declaration rendered
@@ -1311,7 +1332,11 @@ lists `platform-host`. The uploader takes such a release behind its own switch (
 environment): `platformHostDecision` refuses one whose entry is not the host, that carries any script of its own
 beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, and
 names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
-upload gives the same answer, with nothing stored. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
+`PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
+switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
+release on the host. Nothing measures such a release's startup. `buildRelease` skips the measurement it makes of
+a pushed app, since the app's build is not what ships, and `lint:worker-startup` has no row for the host. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
 app's routes.
 
@@ -1325,4 +1350,15 @@ asks the directory whose scope it is, whether it is active and whether it is the
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
 
-Still to build: the first published build in the trusted table, then TEST.
+The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
+needed:
+
+- An app on the host. No app in the repo declares `substrat.entry.platformHost`, and no fixture to push exists
+  as `examples/supervised-broker` does for the broker. Todo runs on the host in local workerd only.
+- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
+  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
+  `ROUTES_FACETS` and `PLATFORM_HOST` too. For a call out to carry the mark: the app named in the control plane's
+  `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
+  `GATED_FENCE=on`.
+- A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
+  measures it, so Cloudflare's validation 10021 would be the first to say it is too much.
