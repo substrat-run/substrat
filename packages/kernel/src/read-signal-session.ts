@@ -221,12 +221,12 @@ export class GivenAnswers {
 export class Allowance {
   private readonly spent = new Map<string, { from: number; rows: number }>();
 
-  constructor(private readonly perMinute: number) {}
+  constructor(private readonly perMinute: () => number) {}
 
   /** Whether `principal` may still ask at `now`. */
   open(principal: string, now: number): boolean {
     const held = this.spent.get(principal);
-    return held === undefined || now - held.from >= 60_000 || held.rows < this.perMinute;
+    return held === undefined || now - held.from >= 60_000 || held.rows < this.perMinute();
   }
 
   charge(principal: string, rows: number, now: number): void {
@@ -283,6 +283,19 @@ export interface WatchedCheck {
   readonly outside: boolean;
   /** Rows it read. Past a turn a commit does not run it, and its mark is `poll`. */
   readonly rows: number;
+  /**
+   * Rows the answer shows (#4580): what the person's allowance is charged, so a list that counts its
+   * `total` costs what a page holds and not the size of the list. Never below one for a read that ran.
+   */
+  readonly shown: number;
+}
+
+/** The rows an answer puts in front of a person: a page's entries (a walk's rows, or one page object), else one. A read that did not run shows none. */
+export function rowsShown(answer: { readonly result?: unknown } | { readonly later: true } | object): number {
+  if ('later' in answer) return 0;
+  const result = (answer as { result?: unknown }).result;
+  const rows = Array.isArray(result) ? result : (result as { entries?: unknown } | null)?.entries;
+  return Array.isArray(rows) ? Math.max(1, rows.length) : 1;
 }
 
 const MARK_ORDER: readonly LiveMark[] = ['full', 'partly', 'poll'];
@@ -330,7 +343,7 @@ export async function judgeReadAnswers(
   for (const answer of answers) {
     const record = records.get(answer.id) ?? emptyRecord();
     const cost = rows.get(answer.id) ?? 0;
-    const base = { id: answer.id, tables: record.tables, checkedAt, at, rows: cost };
+    const base = { id: answer.id, tables: record.tables, checkedAt, at, rows: cost, shown: rowsShown(answer) };
     if ('later' in answer) {
       checked.push({ ...base, kind: 'later', token: null, changed: false, mark: null, clock: false, outside: false });
       continue;
@@ -424,7 +437,7 @@ export class ReadSignalSession {
   /** The answers just given over HTTP, so a `have` naming one costs no run. */
   readonly givenAnswers = new GivenAnswers();
   /** Rows each person's own asks cost this minute. */
-  private readonly allowance = new Allowance(READ_SIGNAL_LIMITS.personRowsPerMinute);
+  private readonly allowance = new Allowance(() => this.host.limits().personRowsPerMinute);
   /** Commit to signal, over the last passes. */
   private readonly latency = new Latency();
   /** The shadow phase's counts (RFC §7): changes a poll found that no signal announced, and wrong notes. */
@@ -537,7 +550,7 @@ export class ReadSignalSession {
     if (run.length > 0 && this.allowance.open(state.principal, Date.now())) {
       const checked = await this.runWatches(state, table, run, { stopOutside: false });
       for (const check of checked ?? []) {
-        this.allowance.charge(state.principal, check.rows, Date.now());
+        this.allowance.charge(state.principal, check.shown, Date.now());
         this.applyCheck(run[Number(check.id)]!, check, tables, out);
       }
     }

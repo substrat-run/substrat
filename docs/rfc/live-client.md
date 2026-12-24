@@ -476,8 +476,9 @@ Done for every write, 138 ms would be 1.4 seconds of work every second. So:
 - **A pass works in turns of about 20 ms**, counted in rows and statements. One read is never split, so one that
   costs more than a turn is not run on a commit. A writer then waits for one turn at most. The scope's queue has
   no priorities, so this bound is the writers' protection.
-- **Runs a person asks for are charged to an allowance**, in rows and statements a minute: every read in a batch,
-  every new watch, and a `have` that needs a run. Messages on a socket never pass the router, where requests are limited. Past it a batch answers
+- **Runs a person asks for are charged to an allowance**, in the rows the answers show (#4580) a minute: every read in a batch,
+  every new watch, and a `have` that needs a run. A list that counts its `total` costs the page it shows, not the
+  size of the list; the cost to the scope (rows looked at) still bounds a turn and a batch (above). Messages on a socket never pass the router, where requests are limited. Past it a batch answers
   `429`, and a watch waits for the next pass.
 - **Cost is counted, not timed.** In a deployed Worker the clock stands still during synchronous work, so code
   that times itself measures zero. It works locally, which is why it is written down here.
