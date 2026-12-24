@@ -86,6 +86,7 @@ import { HTTPException } from 'hono/http-exception';
 import {
   PEER_CLIENT_OPERATION,
   SIGN_IN_UNAVAILABLE_DETAIL,
+  channelsOf,
   entityRef,
   errorCodeOf,
   isStoreProofShape,
@@ -162,9 +163,12 @@ import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
 import { DelegatedTokenError, delegatedToken, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
+import { presentedPersonToken } from '@substrat-run/vertical-auth/provider';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
 import { problemResponse } from './errors.js';
+import { mcpChannelOf, mcpScopeOptions, type McpChannel } from './mcp.js';
+import { carriesAct } from './mcp-guard.js';
 import { peerClient } from './peer-client.js';
 import type { MembersHook, PlatformSurfaceDeps, SeedWorldHook } from './index.js';
 
@@ -302,6 +306,20 @@ export interface WorkerDoorDeps<E extends object> {
    */
   delegations?: DoorPeople['delegations'];
   /**
+   * Take a call another app makes to this app's MCP endpoint for a person (#4532, D-96): this
+   * vertical's declared `delegations`, every registered module's, of which the door reads only the
+   * entries naming an app with `mcp` among their channels (absent channels are `mcp` alone). Its own
+   * option, never `delegations`: naming that one for the `peer` channel opens nothing here.
+   *
+   * Admitted only on the MCP endpoint's channel (`mcpChannelOf`), with a token the issuer minted for
+   * that endpoint whose actor is the client of an app an entry names (asked of the app itself, so it
+   * must be in `substrat.calls`), for a login this directory already binds: nobody is admitted,
+   * seated or joined by it. The token's keys are capped to the ones this version declares for that
+   * app, and the call is held to them by the endpoint's per-tool check and by the kernel
+   * (`mcpScopeOptions`). Everywhere else such a token is refused, as without it. Not with `people`.
+   */
+  mcpDelegations?: DoorPeople['delegations'];
+  /**
    * D-89 (row 14 step 3-2): this vertical's `offers`, every registered module's: `MODULES.flatMap((m) =>
    * m.manifest.offers ?? [])`. An install a tenant bound here for one of the contracts may act for the
    * person signed in to it with the keys the offer opens, on the `peer` channel, as a `delegations`
@@ -323,9 +341,13 @@ export interface WorkerDoorDeps<E extends object> {
    * platform switch can decide it. `'person'` makes it as `onBehalf: 'session'` would: the
    * signed-in person's own live token, which the router verifies and strips. It also keeps each
    * session's refresh token, as `refreshTokens` does, while it answers `'person'`, and logout deletes
-   * a kept one whatever it answers. A request with no session of its own here (an API or MCP caller
-   * presenting a bearer, or a session signed in before it answered `'person'`, which keeps no refresh
-   * token) makes the app's call, as before, and so does an instance that signs nobody in at an issuer. Absent, or
+   * a kept one whatever it answers. A caller with no session here who presented a bearer (#4144) has
+   * it made with that very token, but only one the bearer door verified at this instance's issuer as
+   * issued to its own client, with no `act` (`presentedPersonToken` in vertical-auth): the router
+   * verifies it again and is the judge. Any other request with no session of its own here (a
+   * delegated bearer, one issued to another client such as an MCP client's, or a session signed in
+   * before it answered `'person'`, which keeps no refresh token) makes the app's call, as before, and
+   * so does an instance that signs nobody in at an issuer. Absent, or
    * `'app'`: the app's, as before. A generated entry writes it for an app that declares scope stores,
    * from the platform's `SUBSTRAT_STORE_CALL_PERSON`.
    */
@@ -836,6 +858,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.people && deps.delegations) {
     throw new Error("workerDoor: an app that takes its people from another app (`people`) declares the master's delegations there, so it names no `delegations` of its own");
   }
+  if (deps.people && deps.mcpDelegations) {
+    throw new Error('workerDoor: an app that takes its people from another app (`people`) takes no MCP call made for one of them, so it names no `mcpDelegations`');
+  }
   if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
     throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);
   }
@@ -851,10 +876,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   const keepsRefresh = (env: E): boolean => deps.refreshTokens === true || storeCallsPerson(env);
 
   /**
-   * `delegation` admits a delegated token on the `peer` channel only: the dependent's call door.
+   * `delegation` admits a delegated token on the one channel it names: the `peer` channel for the
+   * peer call door, the `mcp` channel for an MCP call made for a person (#4532).
    * `headers` are the request's, where its session is what is being asked about.
    */
-  const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] }, headers?: Headers): Promise<InstanceAuth> => {
+  const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] | ['mcp'] }, headers?: Headers): Promise<InstanceAuth> => {
     const directory = deps.directory(env, node);
     return instanceAuthFor({
       directory,
@@ -1156,6 +1182,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       return tokenFailure(err);
     }
   };
+  /**
+   * K-67 (#4144): the bearer a caller with no session here presented, when the bearer door recorded it
+   * as issued to this instance's own client by its issuer, with no `act`. Handed to the store door as
+   * it came, never copied onto anything a route or a line can read; the router verifies it again.
+   */
+  const presentedBearerOf = (subject: AuthSubject, own: { issuer: string; clientId: string }): { token: string } | undefined => {
+    const presented = presentedPersonToken(subject);
+    if (!presented || subject.delegation || presented.issuer !== own.issuer || presented.clientId !== own.clientId) return undefined;
+    return { token: presented.token };
+  };
   /** Who a child door is asked for: the routed scope, which the host holds to be the parent, and the caller. */
   const childCaller = (node: DoorNode, principal: PrincipalId): ChildScopeCaller => ({ parentScopeId: node.scopeId, actor: { kind: 'person', principal } });
   /** The caller's stub on a child of `node`'s scope, through the host's child door (#2995). */
@@ -1170,10 +1206,14 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const { node, subject, principal, instance, scope } = await signedIn(c);
     await arrive(c.env, node, principal, subject, scope);
     // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
-    // A request with no session here (a bearer, or a session from before) or an instance with no issuer
-    // of its own has no person the door can name, so its call stays the app's, as before.
+    // A session here makes it with its own live token; a bearer caller (#4144) with the very token it
+    // presented, when the bearer door verified it as one the router takes for the person. Anyone else
+    // (a session from before, a delegated or another client's bearer) or an instance with no issuer of
+    // its own has no person the door can name, so its call stays the app's, as before.
     // Nor has a child's: the router takes no person into a child's store.
-    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && call.child === undefined && clientOf(instance) && subject.sid ? 'session' : 'app');
+    const own = storeCallsPerson(c.env) && call.child === undefined ? clientOf(instance) : null;
+    const presented = own && !subject.sid ? presentedBearerOf(subject, own) : undefined;
+    const asked = call.onBehalf ?? (own && subject.sid ? 'session' : presented ? presented : 'app');
     // The person's own token first, so a session that must sign in again mints nothing.
     const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
     // #2995: in a child of the routed scope when the route names one. The host judges the link, before the mint.
@@ -1323,6 +1363,63 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         ...(facts?.oneOwner === true ? {} : { readOnly: true as const }),
       };
     };
+
+  /**
+   * #4532 (D-96): the entries naming an app that may call this app's MCP endpoint for a person, as
+   * this version declares them. Absent channels are `mcp` alone (contracts' `channelsOf`).
+   */
+  const mcpEntries = (deps.mcpDelegations ?? []).filter(
+    (d): d is typeof d & { actor: string } => d.actor !== undefined && channelsOf({ channels: d.channels as never }).includes('mcp'),
+  );
+
+  /**
+   * A call another app makes to this app's MCP endpoint for a person (#4532), on the endpoint's
+   * channel. Each declared app is asked which client it is; the token must have been minted by this
+   * install's issuer for this endpoint with one of those clients as its actor (the verifier's whole
+   * delegated-token check). The person is the one this directory already binds the login to, and the
+   * keys are the token's within what this version declares for that app. Anything else is 401, or 403
+   * for a person this app does not know; nothing is admitted, seated, joined or written.
+   */
+  const mcpDelegatedScope = async (c: Context<{ Bindings: E }>, channel: McpChannel, options?: ScopeStubOptions): Promise<ScopeStub> => {
+    const env = c.env;
+    const req = c.req.raw;
+    // The routed scope alone: the token's audience is this endpoint, so no header selects another (`sites`).
+    const node = deps.nodeFor(req, env);
+    const appOfClient = new Map<string, string | null>();
+    for (const app of new Set(mcpEntries.map((d) => d.actor))) {
+      const asked = await actorsOf(node, app, 'door-mcp-actor-client-unavailable', { actor: app });
+      if ('refused' in asked) continue;
+      // Two apps answering one client cannot be told apart, so that client acts for neither.
+      for (const id of asked.actors) appOfClient.set(id, appOfClient.has(id) && appOfClient.get(id) !== app ? null : app);
+    }
+    const actors = [...appOfClient].flatMap(([id, app]) => (app === null ? [] : [id]));
+    const instance = await wiring(env, node, { actors, channels: ['mcp'] }, req.headers);
+    const subject = await providerOf(instance, node).resolve(req.headers, c.req.url, { delegated: channel });
+    const app = subject?.delegation ? appOfClient.get(subject.delegation.actor) : undefined;
+    if (!subject?.delegation || typeof app !== 'string') throw new HTTPException(401, { message: 'unauthorized' });
+    const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
+    if (principal === null) {
+      console.log(JSON.stringify({ host: 'door-mcp-delegated-unknown', ...node, actor: app }));
+      throw substratError('forbidden', 'this person is not known to this app, so no app may call it for them');
+    }
+    // This version's declaration caps the call (D-96), whatever the token's scope says.
+    const declared = mcpEntries.filter((d) => d.actor === app);
+    const given = subject.delegation;
+    const delegation = declared.some((d) => d.permissions === 'own')
+      ? given
+      : (() => {
+          const keys = new Set(declared.flatMap((d) => (d.permissions === 'own' ? [] : d.permissions)));
+          return {
+            actor: given.actor,
+            scope: given.ownKeys ? [...keys] : given.scope.filter((k) => keys.has(k)),
+            ...(given.client === undefined ? {} : { client: given.client }),
+          };
+        })();
+    return scopeFor(env, node, principalId.parse(principal), subject, {
+      ...options,
+      ...mcpScopeOptions(c, { delegation, ...(subject.client === undefined ? {} : { client: subject.client }) }),
+    });
+  };
 
   /**
    * Seat the world in a seeded preview (#3108). A persona is linked in this tenant's identity
@@ -1694,6 +1791,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     },
 
     async scope(c, options) {
+      // #4532: a bearer naming an actor, on this app's MCP endpoint, is a call another app makes for a person.
+      // Read without the signature to pick the path only: that path verifies everything, and every other
+      // path refuses such a token, as without `mcpDelegations`.
+      const channel = mcpEntries.length > 0 ? mcpChannelOf(c) : null;
+      if (channel && carriesAct(c.req.header('authorization'))) return mcpDelegatedScope(c, channel, options);
       const { node, subject, principal, scope } = await signedIn(c, options);
       // Before the operation, so a client that never asks `/api/me` (MCP, a script) has arrived too.
       await arrive(c.env, node, principal, subject, scope);

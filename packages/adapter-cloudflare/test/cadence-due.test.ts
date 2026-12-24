@@ -366,6 +366,8 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
       ownerRoleKey: 'boss',
     });
+    // K-69: the platform's word that the scope is served here, which the switch's roster gate reads (roster-gate.test.ts).
+    await fdHost.noteServedLocal(tenant, s);
     await runInDurableObject(fdDo(s), async (_i, state) => {
       await state.storage.deleteAlarm();
       const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);

@@ -233,6 +233,13 @@ export const ALLOWED = [
   },
   {
     area: 'scope-store driver wire',
+    path: 'packages/control-plane-api/store-entry/supervisor.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: 'the supervised store entry (D-70) refusing a call addressed to another object, as the store entry does: store wire, read by the router, never by an API client',
+  },
+  {
+    area: 'scope-store driver wire',
     path: 'packages/control-plane-api/store-entry/counter.ts',
     sites: 3,
     kind: 'protocol',
@@ -286,6 +293,13 @@ export const ALLOWED = [
     sites: 1,
     kind: 'protocol',
     reason: "Auth0's `POST /oauth/token` (#3107): an RFC 6749 §5.2 error body an OAuth client parses",
+  },
+  {
+    area: 'demo: auth-server',
+    path: 'demos/auth-server/src/rate-limits.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: "the 429 of `/oauth2/token`, `/introspect` and `/revoke` (K-83 Q9): an RFC 6749 §5.2 error body an OAuth client parses",
   },
   {
     area: 'demo: auth-server',

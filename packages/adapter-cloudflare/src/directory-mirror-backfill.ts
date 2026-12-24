@@ -366,11 +366,13 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
    * it needs the fill as much as any other's. A walk that reaches it later fills it once. A page out for
    * it now is not acknowledged (`started_at`): it may have landed before the object changed. A row the
    * directory removed since stays in the object, which no backfill can see; the comparison counts it as
-   * extra.
+   * extra. Answers the tables the fill covers, the ones `DIRECTORY_BACKFILL` names that the mirror copies:
+   * a table outside them is not sent again.
    */
-  fillAgain(owner: string): void {
+  fillAgain(owner: string): readonly string[] {
     const run = this.runRow();
-    if (!run) return;
+    // No run yet: the first one walks every owner, this one included, over the tables it is started with.
+    if (!run) return this.target().tables;
     this.sql.exec(
       `INSERT INTO ${FILL} (owner, run, ord, after, rows, pages, parked, failures, error, retry_at, started_at, filled_at)
          VALUES (?, ?, 0, NULL, 0, 0, 0, 0, NULL, NULL, ?, NULL)
@@ -379,6 +381,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
       owner, run.run, this.iso(),
     );
     if (run.phase === 'done') this.sql.exec(`UPDATE ${RUN} SET phase = 'retry', finished_at = NULL WHERE id = 1`);
+    return JSON.parse(run.tables) as string[];
   }
 
   /** The tables of the run an owner of `kind` takes, in the run's order. */

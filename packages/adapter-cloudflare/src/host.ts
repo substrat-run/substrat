@@ -2573,6 +2573,8 @@ interface ScopeStubRpc {
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: withdraw a move registered on the scope and not yet run. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
+  /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
+  wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -5935,6 +5937,18 @@ export class CloudflareScopeHost implements ScopeHost {
    * the repair of a copy that predates the marker, which a CP-less coordinator reads for primacy.
    * The control plane decides which scopes (its directory says they are not primary) and audits.
    */
+  /**
+   * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
+   * itself (`ScopeDO.noteServed`), so its own alarm needs no sweeper's roster to tell (`ownPathHeld`).
+   * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
+   * and reconcile. Made on the scope's object, whose alarm it gates; where a facet serves the scope,
+   * the object refuses it and its supervisor keeps asking the sweeper.
+   */
+  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
+    const stub = this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as { noteServed(tenantId: TenantId): Promise<{ noted: boolean }> };
+    return stub.noteServed(tenantId);
+  }
+
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
     assertCopyLineage(lineage);
     return { marked: await this.scopeStub(scopeId).markCopy() };
@@ -15265,6 +15279,23 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
+    try {
+      return await this.moveUnderTransition(scopeId, from, to, opts);
+    } catch (err) {
+      // A move that did not finish leaves no copy in the facet: wiped once the claim is released, and
+      // only while the object form serves. One that cannot be wiped now stays marked for the next try,
+      // an erasure or a deletion to reach.
+      await from.wipeFacetCopy().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async moveUnderTransition(
+    scopeId: ScopeId,
+    from: ScopeStubRpc,
+    to: ScopeStubRpc,
+    opts: { tenantId?: TenantId; maxBytes?: number },
+  ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);

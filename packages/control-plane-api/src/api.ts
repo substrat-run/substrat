@@ -386,7 +386,7 @@ import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
-import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
+import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
@@ -1228,8 +1228,13 @@ export interface ControlPlaneApiOptions {
    */
   storeReleases?: {
     bytes: StoreReleaseBytes;
-    ensureCanary(input: StoreCanaryTarget & { loadRelease: ScopeStoreEnsurerOptions['loadRelease']; approvals: StoreDriverApprovals }): Promise<{ scriptName: string; uploaded: boolean; fixture?: Uint8Array }>;
+    ensureCanary(input: StoreCanaryTarget & { loadRelease: ScopeStoreEnsurerOptions['loadRelease']; approvals: StoreDriverApprovals }): Promise<StoreCanaryEnsured>;
     callCanary: CanaryCall;
+    /**
+     * D-70, part 3: the loaded-isolate switch is on, so `ensureCanary` also keeps the driver's
+     * supervised canary script, and a guarded revoke reads it too. Absent ⇒ today's: neither reads it.
+     */
+    loadedCanaries?: boolean;
     /** The same script settings release read the ensurer uses; required for a guarded revoke. */
     readScriptRelease?: (scriptName: string) => Promise<{ exists: boolean; release?: string }>;
     /**
@@ -22857,6 +22862,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       reason: body.reason,
       emergency: body.emergency === true,
       readScriptRelease: flow?.readScriptRelease ?? (async () => ({ exists: false })),
+      ...(flow?.loadedCanaries === true ? { loadedCanary: true } : {}),
       ensureCanary: async (to) => {
         if (!flow) throw new ControlPlaneError(501, 'this control plane cannot move the store canary');
         const loadRelease = storedReleaseLoader({ admin: c.var.admin, actor, bytes: flow.bytes });

@@ -472,6 +472,13 @@ export interface VerticalScopeHost {
   /** #2005: mark one scope a copy in its own storage, given the directory's classification of it,
    *  which must be non-primary — the repair of a copy that predates the marker. */
   markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }>;
+  /**
+   * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
+   * itself, so its own alarm can tell without a sweeper's roster. Called where the scope is noted on
+   * that roster (provision, seat, reconcile), and never after a load. Optional: a host built before it
+   * has none, and its scopes keep asking the sweeper.
+   */
+  noteServedLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }>;
   /** #2005: remove a mistaken copy marker, given the directory's classification, which must be
    *  primary. */
   clearCopyMarkLocal(scopeId: ScopeId, lineage: ScopeLineage, expect?: LoadMarker): Promise<{ cleared: boolean }>;
@@ -3801,6 +3808,8 @@ export function mountPlatformSurface<Env extends object>(
     // only a scope whose provision got this far — the vertical's hook included — is swept; the
     // platform retries a failed provision, and the note is idempotent like the rest of it.
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+    // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
+    await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
     return c.json(
       {
         tenantId: body.tenantId,
@@ -3897,6 +3906,8 @@ export function mountPlatformSurface<Env extends object>(
           ...(body.environment && body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+        // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
+        await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
         return c.json({
           tenantId: body.tenantId,
           scopeId: body.scopeId,
@@ -3969,6 +3980,8 @@ export function mountPlatformSurface<Env extends object>(
       ...(body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
     });
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+    // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
+    await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
     return c.json({
       tenantId: body.tenantId,
       scopeId: body.scopeId,

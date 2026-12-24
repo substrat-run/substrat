@@ -115,6 +115,16 @@ export function scopeStoreCanaryScriptName(driver: string): string {
 }
 
 /**
+ * D-70, part 3: the script a driver's release is canaried in under the supervised store entry, beside
+ * {@link scopeStoreCanaryScriptName}, while the control plane's loaded-isolate switch is on:
+ * `substrat-store-<driver>--canary-loaded`. Like the canary's, its part after the driver starts with
+ * `-`, which no app's encoded slug does, so no app's store script is named with it.
+ */
+export function scopeStoreLoadedCanaryScriptName(driver: string): string {
+  return `${scopeStoreCanaryScriptName(driver)}-loaded`;
+}
+
+/**
  * The platform script name a vertical with this slug would deploy under, or `null`. Checks the
  * stable script and its jurisdictional variants. A per-version script ends in a 26-character
  * ULID, which no platform name does. A stem inside the scope-store or the connector-script name

@@ -3,7 +3,7 @@ import type { DelegationChannel } from '@substrat-run/contracts';
 import { refusedAt, verificationReason } from './auth-diagnostics.js';
 import { jwtVerify, createRemoteJWKSet, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { discoverIssuer, isAllowedEndpoint, issuerRefusal } from '@substrat-run/oidc-rp/discovery';
-import type { AuthProvider, AuthSubject, ResolveOptions } from './provider.js';
+import { recordPresentedPersonToken, type AuthProvider, type AuthSubject, type ResolveOptions } from './provider.js';
 import { mcpDiscovery } from './mcp-discovery.js';
 
 /**
@@ -48,6 +48,13 @@ export interface OidcConfig {
    * needs `clientId` and admits one only through `resolveOnBehalf` — see `peerDelegationOf`.
    */
   delegation?: DelegationOption;
+  /**
+   * K-67 (#4144): this app's own client at the issuer, for `presentedPersonToken` alone. A bearer
+   * issued to it, by the router's rule, is recorded against the subject it resolves to, so the door
+   * can make a store call as that person. It changes nothing about what is admitted: that is still
+   * `audience` and `clientId`. Absent, nothing is recorded.
+   */
+  ownClient?: string;
   /** Override the JWKS URI (skip discovery) — e.g. a self-hosted issuer. */
   jwksUri?: string;
   /** Inject the key resolver directly — tests / a static JWKS. Defaults to the issuer's remote JWKS. */
@@ -316,6 +323,21 @@ function actorOf(payload: JWTPayload, delegation: DelegationOption): string | nu
   return actor;
 }
 
+/**
+ * K-67 (#4144): whether a verified bearer is one the router takes as the person for a store call
+ * (`verifiedPersonActor` in apps/router): it has an `exp`, it is no delegation (no `act`, no exchange
+ * assertion), and it was issued to `clientId`: every authorized party (`azp`, `client_id`) is the
+ * client, or, naming none, its one audience is. Kept to the router's rule, so the door never presents
+ * a token the router refuses only because the two read it differently.
+ */
+function isPersonTokenFor(payload: JWTPayload, clientId: string): boolean {
+  if (typeof payload.exp !== 'number' || payload['act'] !== undefined || payload['substrat_delegation'] !== undefined) return false;
+  const parties = [payload['azp'], payload['client_id']].filter((v): v is string => typeof v === 'string');
+  if (parties.length > 0) return parties.every((p) => p === clientId);
+  const aud = typeof payload.aud === 'string' ? [payload.aud] : Array.isArray(payload.aud) ? payload.aud : [];
+  return aud.length === 1 && aud[0] === clientId;
+}
+
 /** `aud` when it is exactly one value, else null. */
 function singleAudience(payload: JWTPayload): string | null {
   return typeof payload.aud === 'string' ? payload.aud : Array.isArray(payload.aud) && payload.aud.length === 1 ? payload.aud[0]! : null;
@@ -540,6 +562,10 @@ export function oidcAuthProvider(cfg: OidcConfig): AuthProvider & Required<Pick<
         ...(delegation ? { delegation } : {}),
         ...(client === undefined ? {} : { client }),
       };
+      // K-67: the bearer a person's store call may present, when the router would take it as theirs.
+      if (!onBehalf && !delegation && cfg.ownClient && isPersonTokenFor(payload, cfg.ownClient)) {
+        recordPresentedPersonToken(subject, { token, issuer: cfg.issuer, clientId: cfg.ownClient });
+      }
       recordAuthCheck({ stage, outcome: 'accepted', reason: 'verified' });
       return subject;
     } catch (error) {

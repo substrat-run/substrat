@@ -397,10 +397,54 @@ failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy,
 is withdrawn: nothing stops it for good. A scope never quiet for one load, check and seal does not move,
 and costs a full copy an hour while registered; that is a condition before the switch goes on anywhere.
 
-**Not built.** One step larger than a wake: a page and a change batch are bounded by their bytes, but the
-load is one transaction on the target, in the target's own request, and the check counts each table in
-one call, so a scope whose load alone exceeds one request is not moved. And the cost of the record's read
-on every call, which a cache would have to bound without letting a route outlive a move.
+**A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
+stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
+whole second copy of the scope's rows in an object that serves nothing, which erasure and deletion, both
+addressed to the object that serves, never reached. Before every load into the facet the object form marks
+it (`FACET_COPY_KEY`, in key-value storage, holding the scope id); the mark is cleared when the route moves
+to the facet, or when the copy is wiped. `wipeFacetCopy` wipes a marked copy under the scope's transition
+claim, only while the object form serves (neither the record nor a move's seal names the facet: a facet
+that serves is never touched, and a claim admits no move or rollback meanwhile), fenced on the facet's
+load marker read under the claim and on the claim's token. It leaves the facet a tombstone naming the
+object form, which the next move's load replaces. A withdrawal wipes it (and a withdrawal asked again
+wipes what is still marked); a wake whose try fails wipes it once its claim is released, and so does the
+platform's own move when it throws. An erasure and a deletion end a paused copy's capture and stage (the
+copy then starts again) and wipe a marked copy first, and are refused, with nothing changed, while a move
+or a rollback holds the scope or when the facet moved under the wipe, so they are retried rather than
+finish with a copy they never reached. A scope that was never moved is not asked: nothing is marked, and
+its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the
+platform's failed move, erasure, deletion, and a facet that serves, sealed or recorded, left whole.
+
+**A load in pieces.** A forward move's load runs on the facet in bounded steps (`loadStagedStep`), each
+one transaction in a request of its own and each followed by a boundary the wake records and pauses at,
+so a load need not fit in one request. The first step runs every refusal a whole load runs (the transition
+fence, the stage, the target's load marker, the tenant receipt, a kept copy, a condemned attachment),
+drops the facet's tables, builds the schema with its indexes (the dump's, and the kernel's list and search
+indexes, which each insert then keeps, so no index is built over a whole table at the end), and moves the
+facet's write revision on at once. Each next step inserts at most `STAGED_LOAD_PIECE_ROWS` (5000) staged
+rows, in stage rowid order; foreign keys are off for the piece alone, since a child table may load before
+its parent's. Then each table's foreign keys are checked, a table a step, and a row naming a parent the
+dump does not hold refuses the load. The last step writes what a whole load writes after its rows: the
+facet's own meta, the copied work settled, the grants re-pointed, the dump's guards and the kernel's state
+triggers. The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
+the step's transaction, so a step asked again after an eviction goes on from there and doubles nothing;
+the wake records only how many steps it has seen (`loading`). From the first step to the last the facet
+serves nothing: every call that reaches its store is refused, and the supervisor sends a caller that
+addressed it on to the object form, which serves the scope whole. A whole load replaces the part done,
+and a first step for another stage begins again over it. A stage lost from under a paused load refuses the
+next step, and the copy starts again from the first page. The facet's copy is marked before the first
+step, so the wipe a withdrawal, a failed or abandoned try, an erasure or a deletion runs reaches a load
+left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts`): pauses between pieces
+with the facet refusing, evictions after the first step, after a piece and after the last, a part-done load
+wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
+parent, with a dangling row refused by the check and the part done wiped by the platform's failed move. A rollback's load is still one request: its target is the object form, which holds
+the scope's route.
+
+**Not built.** A rollback larger than one request of the object form's. What the last step and the check
+still do over a whole table: the last step reads each table that holds trash once, to build its purge
+index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in
+one call on each side. A scope never quiet for one load, check and seal (above). And the cost of the
+record's read on every call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 
@@ -652,11 +696,12 @@ on every call, which a cache would have to bound without letting a route outlive
   so without that it could spend a proof it saw first on arguments of its own. A platform call names
   no app; the audience, which is the deployment's own, binds it to this one. Every refusal is made
   before the nonce is spent, in the supervisor's storage. A delete through a door view destroys the
-  scope before it wipes the app's declared stores, so a refused delete leaves both whole. With no signature, or only a version 1 one, a held
-  method is refused for now; one signed for another instance, route or body is refused finally. Both
+  scope before it wipes the app's declared stores, so a refused delete leaves both whole. With no signature, a held method is refused for now;
+  a version 1 envelope (`malformed` since version 2 became the only one, #4347), or one signed for
+  another instance, route or body, is refused finally. Both
   are a throw, which the control plane sees as its call failing: unlike a relay, nothing retries it.
-  So this switch is turned on for a deployment only once the control plane signs version 2 for it
-  (`WIRE_SIGN_VERSION`), or every export, restore and delete of its supervised scopes fails. A
+  So this switch is turned on for a deployment only once the control plane signs for it
+  (`WIRE_SIGN`, always version 2), or every export, restore and delete of its supervised scopes fails. A
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
@@ -1191,6 +1236,17 @@ write it: `ctx.sql` refuses a write to `_substrat_*`, so only the door's three v
   past the bound an unnamed preview is discarded, and a named environment refuses pushes until one carries
   `keepWorld`. The builder studio sends none: its `studio` preview is unnamed and expiring, so a build that
   did not finish there is discarded and its next push starts empty. A push racing a build fails and is made again.
+
+**The host as data.** `@substrat-run/platform-host`'s `definePlatformHost` is that entry as one function: it reads
+the app's declarations, operations, door options and world, with the entry declaration's facts, as one JSON value
+(contracts' `platformHostData`, made by model-emit's `platformHostDataOf` from the same declaration `renderEntry`
+renders, and refused for any entry that is not such a one), and builds the scope supervisor, the sweeper, the
+identity directory, the routes handles and the app at run time. Shown with Todo in local workerd
+(`demos/todo/test/workerd/supervised.test.ts`, at `https://host.test`): provisioned through the host's own platform
+surface, every operation route, the reads batch, the reference, the MCP tools, `/api/me`, Todo's own route through
+the host's door handle, an unmatched, an unrouted and a forged request and an unimplemented platform verb answer
+exactly as the rendered entry does, and Todo's world is seated and built through the host's handles. Nothing calls
+it yet: no upload carries it.
 
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;

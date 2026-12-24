@@ -79,7 +79,7 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the sixteen', () => {
+  it('the kernel has the two the platform entry reaches, contracts the seventeen', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
@@ -101,6 +101,8 @@ describe('zero-import subpaths (#1998)', () => {
       './scope-store-envelope',
       // K-67: the person actor and the session rule, which a store driver bundles alone.
       './store-actor',
+      // D-70: the release digest, which the supervised store entry bundles to re-hash a driver's bytes.
+      './store-release-digest',
       './trace-sink',
       './wire-auth',
       './wire-headers',
