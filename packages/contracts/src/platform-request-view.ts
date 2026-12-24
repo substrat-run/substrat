@@ -16,7 +16,7 @@ import {
   type PlatformRequestEntry,
 } from './platform-request.js';
 import { PROVISION_RECONCILE_KIND } from './provision-reconcile.js';
-import { CONNECTION_BIND_KIND, CONNECTION_UNBIND_KIND, CONNECT_LINK_REVOKE_KIND, MAIL_IN_ADDRESS_KIND } from './relay-intents.js';
+import { CONNECTION_BIND_KIND, CONNECTION_REVOKE_KIND, CONNECTION_UNBIND_KIND, CONNECT_LINK_REVOKE_KIND, MAIL_IN_ADDRESS_KIND } from './relay-intents.js';
 import { tokenizeSql } from './sql-tokens.js';
 
 /**
@@ -67,6 +67,8 @@ function shownOf(kind: unknown): Shown {
     case CONNECTION_BIND_KIND:
     case CONNECTION_UNBIND_KIND:
       return shows(['connectionId']);
+    case CONNECTION_REVOKE_KIND:
+      return shows(['connectionId'], ['connectionId', 'revoked']);
     case CONNECT_LINK_REVOKE_KIND:
       return shows(['linkId'], ['linkId', 'status']);
     case MAIL_IN_ADDRESS_KIND:

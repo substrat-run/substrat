@@ -440,7 +440,19 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
   return row ? { tenantId: row.tenant_id, vertical: row.vertical, provider: row.provider } : null;
 }
 
+/**
+ * #4828: a revoked connection's state takes no more writes. The revoke deleted it, and a sweep that
+ * read the connection before the revoke would otherwise land state for a connection nobody can use
+ * (a fence on a lease row the revoke deleted reads as free). Refused rather than dropped, so the sweep
+ * ends saying why. A connection this store has no row for is left as before.
+ */
+function refuseRevokedConnectorState(store: ConnectionStore, id: string): void {
+  const row = store.sql.exec(`SELECT revoked_at FROM _substrat_connections WHERE id = ?`, id).toArray()[0] as { revoked_at: string | null } | undefined;
+  if (row?.revoked_at) throw new Error(`connection ${id} is revoked: its connector state takes no more writes`);
+}
+
 export function putConnectorStateIn(store: ConnectionStore, id: string, key: string, value: string, at: string): void {
+  refuseRevokedConnectorState(store, id);
   store.sql.exec(
     `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT (connection_id, state_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
@@ -454,6 +466,7 @@ export function putConnectorStateIn(store: ConnectionStore, id: string, key: str
 
 /** Compare-and-set, atomic because the unit runs with no other call between its read and its write. `expected` null: only if absent. */
 export function swapConnectorStateIn(store: ConnectionStore, id: string, key: string, expected: string | null, value: string, at: string): boolean {
+  refuseRevokedConnectorState(store, id);
   const cursor =
     expected === null
       ? store.sql.exec(
@@ -486,6 +499,7 @@ export function putConnectorStateFencedIn(
   writes: readonly { key: string; value: string }[],
   at: string,
 ): boolean {
+  refuseRevokedConnectorState(store, id);
   const held = getConnectorStateIn(store.sql, id, fenceKey);
   if (expected === null ? held !== undefined : held !== expected) return false;
   for (const w of writes) putConnectorStateIn(store, id, w.key, w.value, at);

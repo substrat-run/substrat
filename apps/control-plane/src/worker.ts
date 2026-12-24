@@ -336,6 +336,7 @@ import {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  relayConnectionRevoke,
   ConnectionRelayError,
   relayConnectUrl,
   redeemConnectRequest,
@@ -3381,6 +3382,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
   return {
     bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     unbind: (input) => relayConnectionUnbind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    revoke: (input) => relayConnectionRevoke(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revokeLink: (input) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, input),
     mailIn: async ({ tenantId, scopeId, action, createdBy, allowlist }) => {
       const book = mailInAddressBook(host, tenantId);

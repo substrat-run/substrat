@@ -1575,6 +1575,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3374 (d)(1): the relay writes, asked for by writing.
   'requestConnectLinkRevoke',
   'requestConnectionBind',
+  'requestConnectionRevoke',
   'requestConnectionUnbind',
   'requestDayOfRow',
   'requestEmail',
