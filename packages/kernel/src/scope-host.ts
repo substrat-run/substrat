@@ -779,6 +779,11 @@ export interface OperationContext {
    * assertAllowed(await ctx.check(FOLDER_WRITE, to));   // may put it in there
    * ctx.relink(doc, from, to);
    * ```
+   *
+   * **One thing it does check: a mark (K-85).** Moving `child` off a `from` that is on or beneath
+   * a mark the caller does not pass is refused (`PermissionDenied`), whatever the operation
+   * checked, since it would take that mark away from everything moved, as `releaseKey` does.
+   * Moving into a marked part asks nothing more: it only adds a requirement.
    */
   relink(child: EntityRef, from: EntityRef, to: EntityRef): void;
   /**

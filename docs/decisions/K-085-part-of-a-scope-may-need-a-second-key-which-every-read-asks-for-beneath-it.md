@@ -26,8 +26,20 @@ refused, never treated as having no mark.
 **A mark adds a requirement. It does not deny.** K-2 holds: there is no negative grant, and a key
 nobody holds is still refused because nobody holds it. A mark cannot take away a key from a person
 who holds the second key as well. A caller who does not hold the second key sees the entity as one
-they cannot read. The refusal names the missing key and the marked entity (`requires` on the
-decision), so a screen can say what is missing.
+they cannot read. The refusal names the missing key (`requires` on the decision), so a screen can say
+what is missing. It names the marked entity only when that is the entity the caller checked: a mark
+above it is on an entity the caller is fenced from, and its id would tell them it exists. The
+message a 403 carries names the key alone.
+
+**Moving something off a marked part needs the mark's key, as releasing the mark does.** A move takes
+the mark away from everything moved, so `ctx.relink` refuses a caller who does not pass every mark on
+or above `from`, whatever the operation checked; that includes moving a folder above a marked file.
+A caller who passes them moves as before. Moving something INTO a marked part (`ctx.link`, or
+`relink`'s `to`) asks nothing more of the kernel: it only adds a requirement, so it can narrow who
+reads the entity and never widen it, and the operation checks what writing there needs, as for any
+move. `link` and `relink` are the only ways a `parent` edge changes; module SQL cannot write the
+tuple table. After either, the invocation judges its fence again at its next check, and until then
+every mark fences.
 
 **Only a caller who holds the marked key on the entity may mark or release it.** A key reserved to a
 system principal cannot be a mark. Marking writes no event. A mark is a tuple in the scope's own
@@ -65,8 +77,17 @@ indexed lookup tells the evaluator there is none, and it asks nothing more.
   module checks the entity, or reads through `ctx.page` and `ctx.search`.
 - A capability link is judged through its minter's check, so a link reaches no further than its
   minter does.
-- Moving an entity out from under a mark (`ctx.relink`) takes it out of the mark's reach. Moving it
-  in brings it under.
+- What an event's payload carries is the module's. The scope-wide walks leave out an event by the
+  entity it is about. An event about an open entity whose payload copies fields of a marked one still
+  shows, so a module does not put a marked entity's data in another entity's event.
+- A consumer runs as a system principal, which no mark fences. A consumer that projects a marked
+  entity's rows into a module table of its own makes them as readable as that table is. The module
+  keys that table to the marked entity and reads it through a check, or leaves the rows out.
+- `ctx.grantedEntities` answers `incomplete` for every entity type the caller is fenced for once any
+  mark fences them, including a type never beneath a mark. That is safe, and the module then checks
+  each row. Narrowing it to the types a mark can be above can come later.
+- In a scope with marks, each check with an entity walks its ancestors (up to 1 000), not cached
+  between checks of one invocation. That is cheap for a folder tree; a large scope is measured first.
 
 ## Why
 

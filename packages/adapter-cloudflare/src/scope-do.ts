@@ -16801,6 +16801,11 @@ function scopeClass(
           emit: (event) => writeEvent(event, 'kernel'),
           assertWrites,
           isUnreachableParent: (entity) => isUnreachableParent(doSpineSql(sql), statePlans, entity),
+          // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
+          fence: () => ({ roots: fencedNow(), now: fenceAt }),
+          edgesChanged: () => {
+            fenced = undefined;
+          },
         }),
         // #119: archive and trash — the pure adapter's wiring, over the raw spine seam.
         ...createEntityStateVerbs({

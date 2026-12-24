@@ -552,7 +552,7 @@ export function createTupleEvaluator(reader: PermissionTupleReader): PermissionC
    * K-85 (#4855): the check, and then every mark above the entity. A mark ADDS a requirement:
    * an allow by any rule still needs, for each marked entity on or above the checked one, the
    * marked key on the marked entity by the same algebra (`checkBase`). A refusal names the key
-   * and the entity it was missing on. An allow carries the marks' proofs FIRST and its own
+   * it was missing, and the marked entity only when that is the checked one. An allow carries the marks' proofs FIRST and its own
    * last, so K-34's `grantRefFromProof` still names the grant the check itself rested on.
    *
    * A check with no entity, a scope with no mark, and an entity with none above it are exactly
@@ -570,13 +570,18 @@ export function createTupleEvaluator(reader: PermissionTupleReader): PermissionC
     const scope = reader.scopeFor(node);
     if (!scope || !(await scope.hasRequirements())) return decision;
     const deny: Decision = { allowed: false, checked: permission, node };
-    const marks = await requirementsAbove(scope, `${entity.entityType}:${entity.entityId}`, reader.now());
+    const checkedRef = `${entity.entityType}:${entity.entityId}`;
+    const marks = await requirementsAbove(scope, checkedRef, reader.now());
     if (!marks) return deny;
     const proofs: RelationTuple[] = [];
     for (const mark of marks) {
       const held = await checkBase(subject, mark.permission, node, entityOfRef(mark.entity));
       if (!held.allowed) {
-        return { ...deny, requires: { permission: mark.permission, entity: entityOfRef(mark.entity) } };
+        // The marked entity is named only when it IS the checked one, an id the caller gave. A mark
+        // above it stays unnamed: the caller is fenced from it, and its id would tell them it exists.
+        return mark.entity === checkedRef
+          ? { ...deny, requires: { permission: mark.permission, entity: entityOfRef(mark.entity) } }
+          : { ...deny, requires: { permission: mark.permission } };
       }
       proofs.push(t(mark.entity, `requires:${mark.permission}`, mark.entity), ...held.proof);
     }

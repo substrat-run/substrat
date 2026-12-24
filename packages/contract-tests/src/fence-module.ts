@@ -68,8 +68,11 @@ export const fenceMod: ModuleRegistration = {
       const { child, parent } = input as { child: EntityRef; parent: EntityRef };
       ctx.link(child, parent);
     }) as OperationHandler<never, unknown>,
-    'fence/relink': ((ctx, input) => {
+    // Checks the destination only, a common shape for "move to folder": the kernel, not this
+    // operation, is what keeps a fenced caller from moving something off a marked part (K-85).
+    'fence/relink': (async (ctx, input) => {
       const { child, from, to } = input as Move;
+      assertAllowed(await ctx.check(FENCE_READ, to));
       ctx.relink(child, from, to);
     }) as OperationHandler<never, unknown>,
     'fence/mark': (async (ctx, input) => {

@@ -312,10 +312,9 @@ describe('#2263 boundToPeerDeclarations', () => {
       const inner = createTupleEvaluator({ now: () => '2026-01-01T00:00:00Z', tenantTuples: () => [], getRole: () => undefined, scopeFor: () => scope });
       // Declared for both keys, so only the tuples decide: it holds the read, not the second key.
       const bounded = boundToPeerDeclarations(inner, () => declaredFor(['item:read', 'item:secret']));
-      expect(await bounded.check(peer, permission, node, { entityType: 'item', entityId: 'i1' })).toMatchObject({
-        allowed: false,
-        requires: { permission: secret, entity: { entityType: 'folder', entityId: 'f1' } },
-      });
+      const refused = await bounded.check(peer, permission, node, { entityType: 'item', entityId: 'i1' });
+      // The key is named; the marked folder above the item is not.
+      expect(refused.allowed === false && refused.requires).toEqual({ permission: secret });
       expect((await bounded.check(peer, permission, node, { entityType: 'item', entityId: 'i2' })).allowed).toBe(true);
       const fenced = await grantedEntitiesForContext(
         bounded, peer, permission, node, 'item', undefined, (key, entity) => bounded.check(peer, key, node, entity),

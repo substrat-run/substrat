@@ -67,8 +67,8 @@ export function entityRequirementContractSuite(
       invoke(who, 'fence/mark', { entity, permission: FENCE_SECRET });
     const release = (who: PrincipalId, entity: EntityRef = folder('secret')) =>
       invoke(who, 'fence/release', { entity, permission: FENCE_SECRET });
-    const move = (child: EntityRef, from: EntityRef, to: EntityRef) =>
-      invoke(owner, 'fence/relink', { child, from, to });
+    const move = (child: EntityRef, from: EntityRef, to: EntityRef, who: PrincipalId = owner) =>
+      invoke(who, 'fence/relink', { child, from, to });
 
     const ALL = ['a', 'b', 'c'];
 
@@ -126,14 +126,15 @@ export function entityRequirementContractSuite(
     });
 
     describe('ctx.check — every operation, and every surface that asks it', () => {
-      it('refuses the read key beneath the mark, at any depth, and names the key it needs', async () => {
+      it('refuses the read key beneath the mark, at any depth, and names the key — the marked entity only when it is the one asked', async () => {
         for (const entity of [folder('secret'), file('c'), file('b')]) {
           const d = await probe(member, entity);
           expect(d).toEqual({
             allowed: false,
             checked: FENCE_READ,
             node: { tenantId: t1, scopeId: s1 },
-            requires: { permission: FENCE_SECRET, entity: folder('secret') },
+            // A mark above the checked entity is on one the caller is fenced from: its id is not told.
+            requires: entity.entityId === 'secret' ? { permission: FENCE_SECRET, entity: folder('secret') } : { permission: FENCE_SECRET },
           });
         }
       });
@@ -229,6 +230,15 @@ export function entityRequirementContractSuite(
         expect(await pageIds(member)).toEqual({ ids: ['a', 'b'], total: 2 });
         await move(file('b'), folder('open'), folder('d5'));
         expect(await probe(member, file('b'))).toMatchObject({ allowed: false });
+      });
+
+      it('a caller fenced from a mark cannot move a file, or a folder above it, off the marked part', async () => {
+        // The operation checks only the destination, which the member may read.
+        for (const [child, from] of [[file('b'), folder('d5')], [folder('d1'), folder('secret')]] as const) {
+          expect(errorCodeOf(await refusal(move(child, from, folder('open'), member)))).toBe('permission_denied');
+        }
+        expect(await probe(member, file('b'))).toMatchObject({ allowed: false });
+        expect(await pageIds(member)).toEqual({ ids: ['a'], total: 1 });
       });
 
       it('only a holder of the key may place or release a mark', async () => {

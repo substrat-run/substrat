@@ -19708,6 +19708,11 @@ export class SqliteScopeHost implements ScopeHost {
         emit: (event) => writeEvent(event, 'kernel'),
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         isUnreachableParent: (entity) => isUnreachableParent(spineSql(rt.db), statePlans, entity),
+        // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
+        fence: () => ({ roots: fencedNow(), now: fenceAt }),
+        edgesChanged: () => {
+          fenced = undefined;
+        },
       }),
       // #119: archive and trash, written once in the kernel. The raw seam, because the guarded
       // `ctx.sql` refuses the very columns these write; the operation's own check, so the
