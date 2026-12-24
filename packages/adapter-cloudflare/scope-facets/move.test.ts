@@ -13,10 +13,13 @@ import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type Ten
 import { brokerName, ulid, webCryptoSecretBox, type BrokerCountDay, type BrokerMessage } from '@substrat-run/kernel';
 import { platformBrokerRelay } from '../src/delivery-broker-platform.js';
 import { CloudflareScopeHost } from '../src/host.js';
+import { unwrapReply } from '../src/do-reply.js';
 import { shipLakeFromScript } from '../src/lake-writer.js';
 import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import {
   copyAndSeal,
+  definiteMoveFailure,
+  FACET_COPY_KEY,
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_RESTARTS,
   FacetMoveError,
@@ -62,6 +65,9 @@ const objectStub = (s: ScopeId) =>
     requestFacetMove(scopeId: string): Promise<unknown>;
     claimScopeTransition(id: string, to: 'object' | 'supervised', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
     releaseScopeTransition(id: string): Promise<{ released: boolean }>;
+    wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: string }>;
+    wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: string }>;
+    noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }>;
   };
 
 /** An object-form scope with two notes and one pending platform intent: a scope as it runs today. */
@@ -137,13 +143,17 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     let releaseB!: () => void;
     const released = new Promise<void>((resolve) => (releaseB = resolve));
     let second: Promise<CopyAndSealAnswer> | undefined;
-    // Move B stages its whole copy after move A's load, then pauses before its commit.
+    // Move B stages its whole copy after move A's load, then pauses before its load's first step.
+    let paused = false;
     const pausedTo: FacetMoveSide = {
       ...bound(to),
-      async commitStagedDumpChecked(...args) {
-        bStaged();
-        await released;
-        return to.commitStagedDumpChecked(...args);
+      async loadStagedStep(...args) {
+        if (!paused) {
+          paused = true;
+          bStaged();
+          await released;
+        }
+        return to.loadStagedStep(...args);
       },
     };
     // Move A has loaded the facet; just before it seals the source, B starts and gets as far as its commit.
@@ -252,8 +262,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         await invoke(routed, t, s, 'facets/touch', { noteId: 'after-r-copied' });
       },
     });
-    // A resumes, reads the restored object as an unsealed source and the live facet's marker: its load is refused.
-    await expect(stale).rejects.toThrow('the target refused the load (lapsed)');
+    // A resumes, reads the restored object as an unsealed source and the live facet's marker: its first
+    // page is refused (every stage call carries its token), so it stages nothing, let alone loads.
+    await expect(stale).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
     expect(await count(facetOnly, t, s)).toBe(4);
     expect(await routed.scopeClassLocal(s)).toBe('supervised');
     // Its tombstone and its route are refused too, and the object is left as R loaded it.
@@ -423,8 +434,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     const to = side(e.SCOPE, s);
     const loaded: FacetMoveSide = {
       ...bound(to),
-      commitStagedDumpChecked: async (...args) => {
-        const out = await to.commitStagedDumpChecked(...args);
+      loadStagedStep: async (...args) => {
+        const out = await to.loadStagedStep(...args);
+        if (!out.done) return out;
         await invoke(remembering, t, s, 'facets/touch', { noteId: 'between-load-and-seal' });
         throw new Error(`stopped after the load (refused: ${String(out.refused)})`);
       },
@@ -557,12 +569,51 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       } catch (err) {
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
-        phases.push(progress.loaded ? 'loaded' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging');
+        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging');
         // Until the route moves, the scope reads whole where it is served.
         expect(await count(routed, t, s)).toBe(2);
       }
     }
-    expect(phases).toEqual(['paged', 'drained', 'loaded']);
+    // The load's steps (its first, its rows, its check, its last) pause in between too.
+    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
+    expect(phases.slice(2, -1).every((p) => p === 'loading') && phases.length > 3).toBe(true);
+    expect(phases.at(-1)).toBe('loaded');
+    expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it('loads the target in bounded pieces, pausing between them, and serves nothing from a load not yet finished', async () => {
+    const { t, s } = await existingScope();
+    const phases: string[] = [];
+    let progress: FacetMoveCopyProgress | undefined;
+    let partial = false;
+    // Pieces of three rows: the scope's own rows and the spine's are many times that, so the load
+    // takes several wakes, each spent at its first boundary.
+    for (let run = 0; ; run++) {
+      expect(run).toBeLessThan(200);
+      try {
+        await copyAndSeal({
+          scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised',
+          keepCopying: () => false, loadPieceRows: 3, ...(progress ? { resume: progress } : {}),
+        });
+        break;
+      } catch (err) {
+        if (!(err instanceof FacetMovePaused)) throw err;
+        progress = err.progress;
+        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : 'paged');
+        expect(await count(routed, t, s)).toBe(2);
+        // A load begun and not finished serves nothing: a caller addressing the facet is refused, or sent
+        // on to where the scope is served, and reads it whole there; never the part the facet holds.
+        if (progress.loading) {
+          partial ||= (await facetNotes(s)) < 2;
+          expect([2, 'refused']).toContain(await count(facetOnly, t, s).catch(() => 'refused'));
+        }
+      }
+    }
+    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
+    expect(phases.at(-1)).toBe('loaded');
+    expect(phases.filter((p) => p === 'loading').length).toBeGreaterThan(3);
+    expect(partial).toBe(true);
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
     expect(await count(routed, t, s)).toBe(2);
   });
@@ -574,6 +625,11 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     c.method === 'stageDumpPage' && (c.before as { value?: { next: string | null } } | undefined)?.value?.next === null;
   const batchStaged = (final: boolean) => (c: MoveCall) =>
     c.method === 'stageDumpChanges' && (c.before as { value?: { final: boolean } } | undefined)?.value?.final === final;
+  /** The `n`th step of the load in pieces, not its last. */
+  const loadStep = (n: number) => {
+    let seen = 0;
+    return (c: MoveCall) => c.method === 'loadStagedStep' && !(c.out as { done?: true }).done && ++seen === n;
+  };
   const crashPoints: [string, (c: MoveCall) => boolean, boolean][] = [
     ['after the last page is staged, before it is recorded', lastPageStaged, false],
     ['after the last page is staged and recorded', lastPageStaged, true],
@@ -581,8 +637,12 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     ['after a change batch that is not the last, recorded', batchStaged(false), true],
     ['after the final change batch, before it is recorded', batchStaged(true), false],
     ['after the final change batch, recorded', batchStaged(true), true],
-    ['after the load commits, before it is recorded', (c) => c.method === 'commitStagedDumpChecked' && (c.out as { refused: unknown }).refused === false, false],
-    ['after the load commits, recorded', (c) => c.method === 'commitStagedDumpChecked' && (c.out as { refused: unknown }).refused === false, true],
+    ['after the load begins, before it is recorded', loadStep(1), false],
+    ['after the load begins, recorded', loadStep(1), true],
+    ['after a piece of rows, before it is recorded', loadStep(2), false],
+    ['after a piece of rows, recorded', loadStep(2), true],
+    ['after the load commits, before it is recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, false],
+    ['after the load commits, recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, true],
     ["after the target takes the scope's unfinished work", (c) => c.method === 'takeScopeWorkState', false],
     ['after the seal, before the route', (c) => c.method === 'wipeCarried' && c.out === true, false],
   ];
@@ -607,7 +667,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     let copy: FacetMoveCopyProgress | undefined;
     await expect(
       copyAndSeal({
-        scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'supervised', maxBytes: 512,
+        scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'supervised', maxBytes: 512, loadPieceRows: 3,
         onProgress: run.record((p) => (copy = p)),
       }),
     ).rejects.toThrow('evicted');
@@ -667,6 +727,261 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // Never moved: the source serves every note, the ones written during the tries included.
     expect(await routed.scopeClassLocal(s)).toBe('object');
     expect(await count(routed, t, s)).toBe(2 + writes);
+  });
+
+  /** The rows of the fixture's notes the facet holds, served or not: what a load left there. */
+  const facetNotes = async (s: ScopeId) =>
+    unwrapReply(await side(e.SCOPE, s).moveCheck()).tables.find((x) => x.name === 'fixture_notes')?.rows ?? 0;
+  /** A copy paused once its load committed: the facet holds the scope's rows and serves nothing. */
+  async function pausedAtLoad(t: TenantId, s: ScopeId): Promise<FacetMoveCopyProgress> {
+    let progress: FacetMoveCopyProgress | undefined;
+    for (let run = 0; run < 10 && !progress?.loaded; run++) {
+      await copyAndSeal({
+        scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised',
+        keepCopying: () => false, ...(progress ? { resume: progress } : {}),
+      }).then(
+        () => expect.unreachable('sealed before the load paused'),
+        (err: unknown) => {
+          if (!(err instanceof FacetMovePaused)) throw err;
+          progress = err.progress;
+        },
+      );
+    }
+    expect(progress?.loaded).toBeDefined();
+    return progress!;
+  }
+  const register = (s: ScopeId, extra: Partial<FacetMoveRegistration> = {}) =>
+    runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) =>
+      state.storage.put(FACET_MOVE_KEY, { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, ...extra } satisfies FacetMoveRegistration),
+    );
+
+  it("wipes the facet's unserved copy when a move paused after its load is withdrawn, and a later move still lands", async () => {
+    const { t, s } = await existingScope();
+    const copy = await pausedAtLoad(t, s);
+    await register(s, { copy });
+    expect(await facetNotes(s)).toBe(2);
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
+    // The source still serves the scope, whole; the facet holds none of its rows.
+    expect(await facetNotes(s)).toBe(0);
+    expect(await count(routed, t, s)).toBe(2);
+    // The wiped facet takes the next move's load.
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await count(routed, t, s)).toBe(2);
+    expect(await facetNotes(s)).toBe(2);
+  });
+
+  it("wipes the facet's copy when a move gives up, and leaves the source whole", async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const copy = await pausedAtLoad(t, s);
+    // A write after the final batch, on a try that has copied again as often as it may: it gives up.
+    await invoke(objectOnly, t, s, 'facets/touch', { noteId: 'late' });
+    await register(s, { copy: { ...copy, restarts: FACET_MOVE_MAX_RESTARTS } });
+    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await routed.facetMoveStateLocal(s)).toMatchObject({
+      class: 'object',
+      registration: { attempts: 1, lastError: expect.stringMatching(/copied again from the start/) },
+    });
+    expect(await facetNotes(s)).toBe(0);
+    expect(await count(routed, t, s)).toBe(3);
+  });
+
+  it("wipes the facet's copy when the platform's own move fails after its load", async () => {
+    const { t, s } = await existingScope();
+    // The check fails after the load: a facet that is not the copy (a fault), so the move throws.
+    const to = side(e.SCOPE, s);
+    let loads = 0;
+    const faulty: FacetMoveSide = {
+      ...bound(to),
+      async loadStagedStep(...args) {
+        const out = await to.loadStagedStep(...args);
+        if (out.done) loads++;
+        return out;
+      },
+      async moveCheck() {
+        const out = await to.moveCheck();
+        return loads > 0 && 'value' in out && out.value ? { ...out, value: { ...out.value, newestOutbox: 'not-the-source' } } : out;
+      },
+    };
+    const claim = await objectStub(s).claimScopeTransition('platform-move', 'supervised');
+    if (!('fence' in claim)) throw new Error('not claimed');
+    await expect(
+      copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: faulty, toClass: 'supervised', fence: claim.fence }),
+    ).rejects.toThrow(FacetMoveError);
+    await objectStub(s).releaseScopeTransition('platform-move');
+    expect(await facetNotes(s)).toBe(2);
+    // The platform's door wipes what its failed move left, as `moveScopeIntoFacetLocal` does on a throw.
+    expect(await objectStub(s).wipeFacetCopy()).toEqual({ wiped: true });
+    expect(await facetNotes(s)).toBe(0);
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it("reaches a copy left in the facet when a subject is erased, and the paused move then copies again", async () => {
+    const { t, s } = await existingScope();
+    const copy = await pausedAtLoad(t, s);
+    await register(s, { copy });
+    await routed.redactSubjectLocal(s, 'person-a');
+    expect(await facetNotes(s)).toBe(0);
+    // The paused copy and its load are gone; its next wake copies from the start and moves the scope.
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    expect(await routed.facetMoveStateLocal(s)).toMatchObject({ class: 'object', registration: { attempts: 0 } });
+    expect((await routed.facetMoveStateLocal(s)).registration?.copy).toBeUndefined();
+    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null });
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it('reaches a copy left in the facet when the scope is deleted', async () => {
+    const { t, s } = await existingScope();
+    await pausedAtLoad(t, s);
+    expect(await facetNotes(s)).toBe(2);
+    await routed.deleteScopeLocal(s, t);
+    expect(await facetNotes(s)).toBe(0);
+  });
+
+  it('never wipes a facet that serves the scope, recorded or only sealed', async () => {
+    const { t, s } = await existingScope();
+    // Sealed and not yet recorded: the seal alone routes to the facet.
+    await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' });
+    expect(await objectStub(s).wipeFacetCopy()).toEqual({ wiped: false, reason: 'serving' });
+    expect(await count(routed, t, s)).toBe(2);
+    // Recorded, with a copy mark left over from the load: still the facet's rows, served.
+    await objectStub(s).setScopeClassHere('supervised');
+    await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => state.storage.kv.put(FACET_COPY_KEY, true));
+    expect(await objectStub(s).wipeFacetCopy()).toEqual({ wiped: false, reason: 'serving' });
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: false, class: 'supervised' });
+    expect(await count(routed, t, s)).toBe(2);
+    expect(await facetNotes(s)).toBe(2);
+  });
+
+  /** A copy paused in the middle of its load in pieces, once the facet holds the scope's notes. */
+  async function pausedMidLoad(t: TenantId, s: ScopeId): Promise<FacetMoveCopyProgress> {
+    let progress: FacetMoveCopyProgress | undefined;
+    for (let run = 0; run < 200 && !(progress?.loading && (await facetNotes(s)) === 2); run++) {
+      await copyAndSeal({
+        scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised',
+        keepCopying: () => false, loadPieceRows: 3, ...(progress ? { resume: progress } : {}),
+      }).then(
+        () => expect.unreachable('sealed before the load paused'),
+        (err: unknown) => {
+          if (!(err instanceof FacetMovePaused)) throw err;
+          progress = err.progress;
+        },
+      );
+    }
+    expect(progress?.loading).toBeGreaterThan(0);
+    expect(progress?.loaded).toBeUndefined();
+    return progress!;
+  }
+
+  it.each(['withdrawn', 'erased', 'deleted'] as const)('reaches a load left part done in the facet when the move is %s', async (how) => {
+    const { t, s } = await existingScope();
+    const copy = await pausedMidLoad(t, s);
+    await register(s, { copy });
+    if (how === 'withdrawn') expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
+    if (how === 'erased') await routed.redactSubjectLocal(s, 'person-a');
+    if (how === 'deleted') await routed.deleteScopeLocal(s, t);
+    expect(await facetNotes(s)).toBe(0);
+    if (how === 'deleted') return;
+    // The source serves the scope whole, and the wiped facet takes the next move whole too.
+    expect(await count(routed, t, s)).toBe(2);
+    await routed.moveScopeIntoFacetLocal(s);
+    expect([await count(facetOnly, t, s), await count(routed, t, s)]).toEqual([2, 2]);
+  });
+
+  it('copies again over a load left part done when its stage is lost, and lands it whole', async () => {
+    const { t, s } = await existingScope();
+    const copy = await pausedMidLoad(t, s);
+    // The stage goes from under the paused load (its backstop age, say); a write lands meanwhile.
+    expect(await side(e.SCOPE, s).discardStagedDump(copy.stageId)).toEqual({ discarded: true });
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'c' });
+    const sealed = await copyAndSeal({
+      scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised',
+      loadPieceRows: 3, resume: copy,
+    });
+    expect(sealed.attempt).toBe(2);
+    expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
+    expect([await count(facetOnly, t, s), await count(routed, t, s)]).toEqual([3, 3]);
+  });
+
+  /** A parent and a child table in the source store, the child sorted (and so loaded) first. */
+  async function withParentAndChild(s: ScopeId, orphan: boolean) {
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    await runInDurableObject(stub, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`CREATE TABLE fixture_parent (id TEXT PRIMARY KEY)`);
+      sql.exec(`CREATE TABLE fixture_child (id INTEGER PRIMARY KEY, parent TEXT NOT NULL REFERENCES fixture_parent(id))`);
+      sql.exec(`INSERT INTO fixture_parent (id) VALUES ('p')`);
+      for (let i = 1; i <= 5; i++) sql.exec(`INSERT INTO fixture_child (id, parent) VALUES (?, 'p')`, i);
+    });
+    // In a call of its own: the pragma does nothing once the call has written.
+    if (orphan) {
+      await runInDurableObject(stub, (_i, state) => {
+        state.storage.sql.exec('PRAGMA foreign_keys = OFF');
+        state.storage.sql.exec(`INSERT INTO fixture_child (id, parent) VALUES (6, 'gone')`);
+        state.storage.sql.exec('PRAGMA foreign_keys = ON');
+      });
+    }
+  }
+  const facetRows = async (s: ScopeId, table: string) =>
+    unwrapReply(await side(e.SCOPE, s).moveCheck()).tables.find((x) => x.name === table)?.rows ?? 0;
+
+  it("loads a child table's pieces before its parent's, and checks every foreign key before the load is done", async () => {
+    const { t, s } = await existingScope();
+    await withParentAndChild(s, false);
+    await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised', loadPieceRows: 2 });
+    expect([await facetRows(s, 'fixture_child'), await facetRows(s, 'fixture_parent')]).toEqual([5, 1]);
+
+    // A row naming a parent the dump does not hold: the check refuses the load, and the platform's
+    // door wipes the part loaded, leaving the source to serve the scope whole.
+    const other = await existingScope();
+    await withParentAndChild(other.s, true);
+    await expect(routed.moveScopeIntoFacetLocal(other.s)).rejects.toThrow(/names a row of "fixture_parent" the dump does not hold/);
+    expect(await facetRows(other.s, 'fixture_child')).toBe(0);
+    expect(await routed.scopeClassLocal(other.s)).toBe('object');
+    expect(await count(routed, other.t, other.s)).toBe(2);
+  });
+
+  it.each([
+    ['the facet', () => e.SCOPE],
+    ["the object form (a rollback's target)", () => e.OBJECT_SCOPE],
+  ] as const)('refuses a condemned attachment row in the piece that would load it into %s, again when the load is resumed, and stages nothing into a load begun', async (_into, ns) => {
+    const { s } = await existingScope();
+    const to = side(ns(), s);
+    const at = new Date().toISOString();
+    const stageId = ulid();
+    // A dump whose own condemned list names its own attachment row: the list sorts, and loads, first.
+    const condemned = {
+      name: '_substrat_attachment_condemned',
+      ddl: 'CREATE TABLE _substrat_attachment_condemned (id TEXT PRIMARY KEY, condemned_at TEXT NOT NULL)',
+      columns: ['id', 'condemned_at'],
+      rows: [['att-x', at]],
+    };
+    const attachments = {
+      name: '_substrat_attachments',
+      ddl:
+        'CREATE TABLE _substrat_attachments (id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, filename TEXT NOT NULL, ' +
+        'content_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, visibility TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL)',
+      columns: ['id', 'entity_type', 'entity_id', 'filename', 'content_type', 'size', 'sha256', 'visibility', 'created_by', 'created_at'],
+      rows: [['att-x', 'note', 'n1', 'a.txt', 'text/plain', 1, '00', 'private', 'p', at]],
+    };
+    expect(unwrapReply(await to.stageDumpPage(stageId, 0, [condemned, attachments]))).toEqual({ staged: true });
+    const step = () => to.loadStagedStep(stageId, s, { sourceScopeId: s, pieceRows: 1 });
+    const answers: unknown[] = [];
+    for (let n = 0; n < 6 && answers.at(-1) === undefined; n++) {
+      const out = await step();
+      if (out.refused !== false) answers.push(out.refused);
+    }
+    // The piece holding the row is refused, and so is the same step asked again: the row never lands.
+    expect(answers).toEqual(['kept']);
+    expect(await step()).toMatchObject({ refused: 'kept' });
+    const facetAttachments = async () => unwrapReply(await to.moveCheck()).tables.find((x) => x.name === '_substrat_attachments')?.rows ?? 0;
+    expect(await facetAttachments()).toBe(0);
+    // The first step judged the whole stage against the target's own list: the stage takes nothing after it.
+    const staging = await to.stageDumpChanges(stageId, 1, []);
+    expect(() => unwrapReply(staging)).toThrow(/already being loaded here/);
   });
 
   it('moves a scope too large for one wake over several wakes', async () => {
@@ -810,6 +1125,239 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // And the scope can move again from the object it came back to.
     await routed.moveScopeIntoFacetLocal(s);
     expect(await count(routed, t, s)).toBe(3);
+  });
+
+  // A rollback's load into the object form, in bounded steps as a move's into the facet (#3466).
+  const objectNotes = async (s: ScopeId) =>
+    unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).tables.find((x) => x.name === 'fixture_notes')?.rows ?? 0;
+  /** A moved scope with one write in the facet, and a rollback's claim on it whose lease has already lapsed. */
+  async function movedWithLapsedClaim() {
+    const { t, s } = await existingScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    await invoke(routed, t, s, 'facets/touch', { noteId: 'in-the-facet' });
+    const claimed = await objectStub(s).claimScopeTransition(ulid(), 'object', 1);
+    if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+    return { t, s, fence: claimed.fence };
+  }
+  /** A rollback paused in the middle of its load in pieces, once the object form holds part of it, its progress recorded there. */
+  async function rollbackPausedMidLoad(t: TenantId, s: ScopeId, fence: number): Promise<FacetMoveCopyProgress> {
+    let progress: FacetMoveCopyProgress | undefined;
+    for (let run = 0; run < 200 && !(progress?.loading && (await objectNotes(s)) > 0); run++) {
+      await copyAndSeal({
+        scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence,
+        keepCopying: () => false, loadPieceRows: 3, onProgress: async (p) => void (await objectStub(s).noteFacetRollback(fence, p)),
+        ...(progress ? { resume: progress } : {}),
+      }).then(
+        () => expect.unreachable('sealed before the load paused'),
+        (err: unknown) => {
+          if (!(err instanceof FacetMovePaused)) throw err;
+          progress = err.progress;
+        },
+      );
+    }
+    expect(progress?.loading).toBeGreaterThan(0);
+    expect(progress?.loaded).toBeUndefined();
+    return progress!;
+  }
+
+  it('rolls back in bounded pieces, pausing between them, and the object form serves nothing from a load not yet finished', async () => {
+    const { t, s, fence } = await movedWithLapsedClaim();
+    const phases: string[] = [];
+    let progress: FacetMoveCopyProgress | undefined;
+    let partial = false;
+    for (let run = 0; ; run++) {
+      expect(run).toBeLessThan(200);
+      try {
+        await copyAndSeal({
+          scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence,
+          keepCopying: () => false, loadPieceRows: 3, ...(progress ? { resume: progress } : {}),
+        });
+        break;
+      } catch (err) {
+        if (!(err instanceof FacetMovePaused)) throw err;
+        progress = err.progress;
+        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : 'paged');
+        // The facet serves the scope whole until the rollback cuts over.
+        expect(await count(routed, t, s)).toBe(3);
+        // A load begun and not finished serves nothing: a caller still addressing the object form is refused
+        // (its tenant receipt is written back by the last step, so the host may refuse before the scope does).
+        if (progress.loading && !progress.loaded) {
+          partial ||= (await objectNotes(s)) < 3;
+          await expect(count(objectOnly, t, s)).rejects.toThrow(/serves nothing until the load finishes|unknown scope for tenant/);
+        }
+      }
+    }
+    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
+    expect(phases.at(-1)).toBe('loaded');
+    expect(phases.filter((p) => p === 'loading').length).toBeGreaterThan(3);
+    expect(partial).toBe(true);
+    expect(await objectStub(s).setScopeClassHere('object', fence)).toEqual({ class: 'object' });
+    expect(await count(routed, t, s)).toBe(3);
+    await expect(invoke(facetOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
+  });
+
+  // The rollback's driver (the platform's door) evicted between any two steps: nothing after the step
+  // runs, its claim is left to lapse, and the platform's next rollback continues from what the run
+  // recorded in the object form. Writes land in the facet during the copy and between the two runs.
+  const rollbackCrashPoints: [string, (c: MoveCall) => boolean, boolean][] = [
+    ['after the last page is staged, before it is recorded', lastPageStaged, false],
+    ['after the last page is staged and recorded', lastPageStaged, true],
+    ['after the final change batch, recorded', batchStaged(true), true],
+    ['after the load begins, before it is recorded', loadStep(1), false],
+    ['after the load begins, recorded', loadStep(1), true],
+    ['after a piece of rows, before it is recorded', loadStep(2), false],
+    ['after a piece of rows, recorded', loadStep(2), true],
+    ['after the load commits, before it is recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, false],
+    ['after the load commits, recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, true],
+    ["after the object form takes the scope's unfinished work", (c) => c.method === 'takeScopeWorkState', false],
+    ["after the facet's seal, before the route", (c) => c.method === 'wipeCarried' && c.out === true, false],
+  ];
+  it.each(rollbackCrashPoints)('rolls back losing and doubling nothing when its driver is evicted %s', async (label, step, recorded) => {
+    const { t, s, fence } = await movedWithLapsedClaim();
+    const sum = (h: CloudflareScopeHost) => invoke(h, t, s, 'facets/sum', {});
+    const from = side(e.SCOPE, s);
+    let written = false;
+    // Writes while the pages are read: enough that the drain needs more than one batch of 512 bytes.
+    const writing: FacetMoveSide = {
+      ...bound(from),
+      async exportDumpPage(cursor, opts) {
+        if (cursor !== null && !written) {
+          written = true;
+          for (const noteId of ['a', 'a', 'c', 'd']) await invoke(facetOnly, t, s, 'facets/touch', { noteId });
+        }
+        return from.exportDumpPage(cursor, opts);
+      },
+    };
+    const run = evictedAfter(writing, side(e.OBJECT_SCOPE, s), step, recorded);
+    await expect(
+      copyAndSeal({
+        scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'object', fence, maxBytes: 512, loadPieceRows: 3,
+        onProgress: run.record((p) => objectStub(s).noteFacetRollback(fence, p)),
+      }),
+    ).rejects.toThrow('evicted');
+    expect(run.state.reached).toBe(true);
+
+    // a 3, b 1, c 1, d 1, in-the-facet 1, read whole where the scope is served. Once the facet is sealed
+    // and before the route is back, a call is refused there rather than taken; until then the facet takes
+    // writes between the two runs.
+    const sealed = label.includes('seal');
+    if (sealed) {
+      await expect(count(routed, t, s)).rejects.toThrow(/routed before the move/);
+    } else {
+      expect([await count(routed, t, s), await sum(routed)]).toEqual([5, 7]);
+      for (const noteId of ['b', 'e']) await invoke(routed, t, s, 'facets/touch', { noteId });
+    }
+
+    // The platform's next rollback continues it, under a claim of its own, and moves the route back.
+    expect(await routed.rollbackScopeFromFacetLocal(s, { maxBytes: 512, loadPieceRows: 3 })).toMatchObject({ class: 'object' });
+    const expected = sealed ? [5, 7] : [6, 9];
+    expect([await count(objectOnly, t, s), await sum(objectOnly)]).toEqual(expected);
+    expect([await count(routed, t, s), await sum(routed)]).toEqual(expected);
+    await expect(invoke(facetOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
+  });
+
+  it.each(['wiped', 'erased', 'deleted'] as const)('reaches a rollback load left part done in the object form when it is %s', async (how) => {
+    const { t, s, fence } = await movedWithLapsedClaim();
+    await rollbackPausedMidLoad(t, s, fence);
+    if (how === 'wiped') expect(await objectStub(s).wipeObjectCopy()).toEqual({ wiped: true });
+    if (how === 'erased') await routed.redactSubjectLocal(s, 'person-a');
+    if (how === 'deleted') await routed.deleteScopeLocal(s, t);
+    // Back to the tombstone the move left: no rows, no stage, and a stale caller is refused, not served.
+    expect(await objectNotes(s)).toBe(0);
+    expect(await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) =>
+      state.storage.sql.exec(`SELECT COUNT(*) AS n FROM sqlite_master WHERE name GLOB '_substrat_stage*'`).one().n)).toBe(0);
+    await expect(invoke(objectOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
+    if (how === 'deleted') return;
+    // The facet still serves the scope whole, and the next rollback lands it whole.
+    expect(await count(routed, t, s)).toBe(3);
+    await routed.rollbackScopeFromFacetLocal(s, { loadPieceRows: 3 });
+    expect([await count(objectOnly, t, s), await count(routed, t, s)]).toEqual([3, 3]);
+  });
+
+  /** Whether `ns`'s object for `s` holds a stage: a probe's page 0 is refused while one is held, and dropped after. */
+  async function holdsStage(ns: DurableObjectNamespace, s: ScopeId): Promise<boolean> {
+    const probe = ulid();
+    const out = await side(ns, s).stageDumpPage(probe, 0, []);
+    if (out.failure) return true;
+    await side(ns, s).discardStagedDump(probe);
+    return false;
+  }
+
+  // A run whose claim lapsed, stalled between its mark and its first page, meets a wipe (here an
+  // erasure) on either side of that page: the stage is either refused or reached, never left unmarked.
+  it.each([
+    ['rollback', 'before'], ['rollback', 'after'], ['move', 'before'], ['move', 'after'],
+  ] as const)("leaves no stage an erasure misses when a lapsed %s's first page lands %s the wipe", async (way, when) => {
+    const { t, s } = await existingScope();
+    if (way === 'rollback') await routed.moveScopeIntoFacetLocal(s);
+    const claimed = await objectStub(s).claimScopeTransition(ulid(), way === 'rollback' ? 'object' : 'supervised', 1);
+    if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
+    const [fromNs, toNs] = way === 'rollback' ? [e.SCOPE, e.OBJECT_SCOPE] : [e.OBJECT_SCOPE, e.SCOPE];
+    const page = unwrapReply(await side(fromNs, s).exportDumpPage(null, { stamp: true }));
+    if (way === 'rollback') await side(e.OBJECT_SCOPE, s).noteObjectCopy(s);
+    else await side(e.OBJECT_SCOPE, s).noteFacetCopy(s);
+    const firstPage = () => side(toNs, s).stageDumpPage(ulid(), 0, page.tables, { transitionFence: claimed.fence });
+    if (when === 'before') expect(unwrapReply(await firstPage())).toEqual({ staged: true });
+    await routed.redactSubjectLocal(s, 'person-a');
+    if (when === 'after') await expect(firstPage().then(unwrapReply)).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
+    expect(await holdsStage(toNs, s)).toBe(false);
+    // The side that serves still serves the scope whole.
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it('keeps the copy a transient error stopped, so the next run continues it rather than copy again', async () => {
+    const { t, s, fence } = await movedWithLapsedClaim();
+    const to = side(e.OBJECT_SCOPE, s);
+    let steps = 0;
+    const flaky: FacetMoveSide = {
+      ...bound(to),
+      async loadStagedStep(...args) {
+        if (++steps === 3) throw new Error('Network connection lost.');
+        return to.loadStagedStep(...args);
+      },
+    };
+    let copy: FacetMoveCopyProgress | undefined;
+    const run = (into: FacetMoveSide) =>
+      copyAndSeal({
+        scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: into, toClass: 'object', fence, loadPieceRows: 3,
+        // As the platform's rollback runs it: an error that says nothing about the copy keeps it.
+        keepOnError: (err) => !definiteMoveFailure(err),
+        onProgress: async (p) => void (copy = p), ...(copy ? { resume: copy } : {}),
+      });
+    // The platform's rollback wipes its copy only on a definite failure (its catch asks the same).
+    expect([definiteMoveFailure(new Error('Network connection lost.')), definiteMoveFailure(new FacetMoveError('gave up'))]).toEqual([false, true]);
+    await expect(run(flaky)).rejects.toThrow('Network connection lost');
+    expect(copy?.loading).toBeGreaterThan(0);
+    // The stage and the part done are still there: the next run goes on from them, in its first attempt.
+    expect(await run(to)).toMatchObject({ attempt: 1 });
+    expect(await objectStub(s).setScopeClassHere('object', fence)).toEqual({ class: 'object' });
+    expect(await count(routed, t, s)).toBe(3);
+  });
+
+  it("never wipes the object form's copy once the facet is sealed toward it, and refuses a lapsed rollback's seal after a wipe", async () => {
+    // A rollback whose run stopped after the facet's seal: the object form's copy is the scope's now.
+    const one = await movedWithLapsedClaim();
+    await copyAndSeal({ scopeId: one.s, tenantId: one.t, from: side(e.SCOPE, one.s), to: side(e.OBJECT_SCOPE, one.s), toClass: 'object', fence: one.fence });
+    expect(await objectStub(one.s).wipeObjectCopy()).toEqual({ wiped: false, reason: 'serving' });
+    await routed.rollbackScopeFromFacetLocal(one.s);
+    expect(await count(routed, one.t, one.s)).toBe(3);
+
+    // A rollback whose lease lapsed reaches its seal after a wipe took its load: the seal is refused,
+    // and the facet goes on serving the scope whole.
+    const two = await movedWithLapsedClaim();
+    const facet = side(e.SCOPE, two.s);
+    const late: FacetMoveSide = {
+      ...bound(facet),
+      async wipeCarried(...args: Parameters<FacetMoveSide['wipeCarried']>) {
+        expect(await objectStub(two.s).wipeObjectCopy()).toEqual({ wiped: true });
+        return facet.wipeCarried(...args);
+      },
+    };
+    await expect(
+      copyAndSeal({ scopeId: two.s, tenantId: two.t, from: late, to: side(e.OBJECT_SCOPE, two.s), toClass: 'object', fence: two.fence }),
+    ).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
+    expect(await routed.scopeClassLocal(two.s)).toBe('supervised');
+    expect([await count(facetOnly, two.t, two.s), await count(routed, two.t, two.s), await objectNotes(two.s)]).toEqual([3, 3, 0]);
   });
 });
 
@@ -966,8 +1514,9 @@ describe('the delivery broker and the lake writer follow a moved scope', () => {
 /** A side's methods bound to it, so a test can replace one and keep the rest. */
 const SIDE_METHODS: (keyof FacetMoveSide)[] = [
   'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
-  'commitStagedDumpChecked', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
+  'loadStagedStep', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
   'loadMarker', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
+  'noteFacetCopy', 'noteObjectCopy',
 ];
 
 function bound(stub: FacetMoveSide): FacetMoveSide {
@@ -1020,10 +1569,10 @@ function evictedAfter(from: FacetMoveSide, to: FacetMoveSide, step: (call: MoveC
     from: wrap(from, 'from'),
     to: wrap(to, 'to'),
     /** The wake's record of the copy, kept until the eviction. */
-    record(save: (p: FacetMoveCopyProgress) => void) {
+    record(save: (p: FacetMoveCopyProgress) => unknown) {
       return async (p: FacetMoveCopyProgress) => {
         if (state.dead) throw new Error('evicted');
-        save(p);
+        await save(p);
         if (state.armed && recorded) throw evicted();
       };
     },

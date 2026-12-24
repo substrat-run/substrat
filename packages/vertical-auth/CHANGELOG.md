@@ -1,5 +1,32 @@
 # @substrat-run/vertical-auth
 
+## 0.53.0
+
+### Minor Changes
+
+- eb6f8e6: vertical-auth: the bearer door records a presented bearer issued to the app's own client, with an expiry and no `act`, beside the subject it resolves to (`presentedPersonToken`, `OidcConfig.ownClient`), never on it (K-67, #4144).
+  vertical-host: with the door's `storeCalls` answering `'person'`, a bearer caller's store call naming no `onBehalf` is made with that very token, for the router to verify; any other bearer stays the app's call (K-67, #4144).
+
+### Patch Changes
+
+- Updated dependencies [0353743]
+- Updated dependencies [db39f7e]
+- Updated dependencies [823d9c7]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/kernel@0.286.0
+  - @substrat-run/contracts@0.277.0
+
 ## 0.52.2
 
 ### Patch Changes

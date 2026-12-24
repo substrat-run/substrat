@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
-import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
@@ -366,6 +366,8 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
       ownerRoleKey: 'boss',
     });
+    // K-69: the platform's word that the scope is served here, which the switch's roster gate reads (roster-gate.test.ts).
+    await fdHost.noteServedLocal(tenant, s);
     await runInDurableObject(fdDo(s), async (_i, state) => {
       await state.storage.deleteAlarm();
       const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
@@ -418,6 +420,134 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     await fdSql(s, `UPDATE _substrat_outbox SET occurred_at = ? WHERE id = ?`, new Date(Date.now() - 2 * FIRST_DUE_GRACE_MS).toISOString(), fresh);
     await fireFd(s);
     expect(deliveredTimes(fresh)).toBe(1);
+  });
+
+  describe('a first attempt that stays undelivered', () => {
+    /** The vertical's host, its drain failing as long as `failing.on` (a drain that throws answers no `drained`). */
+    const failing = { on: true, inject: null as null | (() => Promise<unknown>) };
+    let real: unknown;
+    beforeAll(() => {
+      real = slot[KEY];
+      slot[KEY] = (e: typeof env) =>
+        Object.assign((real as (e: typeof env) => ReturnType<typeof cadenceDueHost>)(e), {
+          drainDue: async (...a: unknown[]) => {
+            if (failing.on) {
+              const inject = failing.inject;
+              failing.inject = null;
+              await inject?.();
+              throw new Error('the drain fails');
+            }
+            return (real as (e: typeof env) => ReturnType<typeof cadenceDueHost>)(e).drainDue(...(a as Parameters<ReturnType<typeof cadenceDueHost>['drainDue']>));
+          },
+        });
+    });
+    afterAll(() => {
+      slot[KEY] = real;
+    });
+    /** Let the back-off the last wake set lapse, as the clock would: the next wake is then a real one. */
+    const lapse = (s: ScopeId) =>
+      runInDurableObject(fdDo(s), async (_i, state) => {
+        const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        if (held.firstBackoff) await state.storage.put(PURGE_ALARM_KEY, { ...held, firstBackoff: { ...held.firstBackoff, until: 0 } } satisfies PurgeAlarmState);
+      });
+    const armedIn = async (s: ScopeId) => ((await runInDurableObject(fdDo(s), (_i, state) => state.storage.getAlarm())) ?? Infinity) - Date.now();
+    const lost = async () => {
+      failing.on = false;
+      const s = await handedOver();
+      const id = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      failing.on = true;
+      await fdHost.drainDue(tenant, s, { alarmRunsRetries: true }); // the pass leaves it to the alarm
+      return { s, id };
+    };
+
+    it('backs off, bounded: a day of it is a few dozen wakes, not one a minute', async () => {
+      const { s } = await lost();
+      const delays: number[] = [];
+      let simulated = 0;
+      while (simulated < 24 * 60 * 60_000 && delays.length < 200) {
+        await lapse(s);
+        await fireFd(s);
+        const wait = await armedIn(s);
+        delays.push(wait);
+        simulated += wait;
+      }
+      // One wake a minute would be 1 440 of them; the 200 above is only the loop's own stop.
+      expect(delays.length).toBeLessThanOrEqual(30);
+      expect(delays[0]).toBeGreaterThan(90_000);
+      delays.forEach((d, i) => i > 0 && expect(d + 2_000).toBeGreaterThanOrEqual(delays[i - 1]!));
+      expect(Math.max(...delays)).toBeLessThanOrEqual(60 * 60_000 + 5_000);
+      expect(delays.at(-1)).toBeGreaterThan(55 * 60_000);
+    });
+
+    it('a success resets it, and a delivery then is the attempt it was', async () => {
+      const { s, id } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 1 });
+      expect(deliveredTimes(id)).toBe(0);
+      failing.on = false;
+      await lapse(s);
+      await fireFd(s);
+      expect(deliveredTimes(id)).toBe(1);
+      expect((await fdState(s))?.firstBackoff).toBeUndefined();
+    });
+
+    it('an event committed while the failing drain runs is not waited on past its own grace', async () => {
+      const { s } = await lost();
+      // Its commit lands inside the alarm's own drain, where no commit arms anything (`#purgeAlarmRunning`).
+      failing.inject = () => lose(fdDo(s), 0);
+      await lapse(s);
+      await fireFd(s);
+      // The newest event is due a grace after itself: the alarm is armed for that, not for the back-off.
+      expect(await armedIn(s)).toBeLessThanOrEqual(FIRST_DUE_GRACE_MS + 2_000);
+    });
+
+    it('a newer event that fails during a back-off extends it, not the 60 s floor', async () => {
+      const { s } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      await lapse(s);
+      await fireFd(s);
+      const held = (await fdState(s))!.firstBackoff!;
+      expect(held.misses).toBe(2);
+      // A newer first attempt falls due while the back-off holds: the run it wakes makes it, and it fails too.
+      await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      await fireFd(s);
+      const after = (await fdState(s))!.firstBackoff!;
+      expect(after.misses).toBe(3);
+      expect(after.newest > held.newest).toBe(true);
+      expect(await armedIn(s)).toBeGreaterThan(7 * 60_000); // 8 minutes, not the minute's floor
+    });
+
+    it('a scope the roster gate holds counts no miss, starts no back-off, and a commit does not clear one', async () => {
+      const { s } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      const before = (await fdState(s))!.firstBackoff!;
+      expect(before.misses).toBe(1);
+      // The platform's word that the scope is served here goes missing: the alarm acts on nothing.
+      await runInDurableObject(fdDo(s), (_i, state) => state.storage.kv.delete(SCOPE_SERVED_KEY));
+      await lose(fdDo(s), 0);
+      await runInDurableObject(fdDo(s), (i) => (i as unknown as { noteFirstAttemptDue(): Promise<void> }).noteFirstAttemptDue());
+      expect((await fdState(s))?.firstBackoff).toEqual(before); // the commit's note did not clear it
+      await lapse(s);
+      await fireFd(s);
+      expect(await fdState(s)).toBeUndefined(); // the held alarm drops its record: no miss, no new back-off
+    });
+
+    it('a new intent is never made to wait: it clears the back-off and arms the grace after itself', async () => {
+      const { s } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      await lapse(s);
+      await fireFd(s);
+      expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 2 });
+      expect(await armedIn(s)).toBeGreaterThan(FIRST_DUE_GRACE_MS); // 4 minutes out, past the grace
+      await lose(fdDo(s), 0);
+      await runInDurableObject(fdDo(s), (i) => (i as unknown as { noteFirstAttemptDue(): Promise<void> }).noteFirstAttemptDue());
+      expect((await fdState(s))?.firstBackoff).toBeUndefined();
+      expect(await armedIn(s)).toBeLessThanOrEqual(FIRST_DUE_GRACE_MS + 2_000);
+    });
   });
 
   it('a copy takes nothing on its alarm, and its lost first attempt starts nothing', async () => {

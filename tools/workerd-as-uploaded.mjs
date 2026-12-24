@@ -26,7 +26,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { deriveDeclaredSurface, sweeperClassesOf } from '../packages/cli/dist/push.js';
 import { platformBrokerDecision, platformSweeperDecision, withPlatformEntry } from '../packages/control-plane-api/dist/platform-entry.js';
-import { withStoreEntry } from '../packages/control-plane-api/dist/store-entry.js';
+import { storeDriverReleaseDigest } from '../packages/contracts/dist/store-release-digest.js';
+import { withStoreEntry, withSupervisedStoreEntry } from '../packages/control-plane-api/dist/store-entry.js';
 import { bundledEntry } from './bundled-entry.mjs';
 
 /**
@@ -148,5 +149,38 @@ export async function storeScriptAsUploaded(dir, options) {
     binding: 'SUBSTRAT_STORE',
     compatibilityFlags: uploaded.compatibilityFlags,
     text,
+  };
+}
+
+/**
+ * D-70 (#4596): the store script as the supervised upload builds it, for a JavaScript test driver: the
+ * supervised entry, the driver-code module, and the bundled driver as an inert Data module. Answers each
+ * module with its type, the release sha256 the script is pinned to, and the plain-text bindings, with
+ * that pin among them as every store upload binds it.
+ */
+export async function supervisedStoreScriptAsUploaded(options) {
+  const driver = { name: 'driver.js', content: await bundledEntry(options.driverMain) };
+  const release = { language: 'js', entry: driver.name, modules: [driver], compatibilityDate: options.compatibilityDate };
+  const sha256 = await storeDriverReleaseDigest(release);
+  const built = withSupervisedStoreEntry(release, {
+    className: options.className,
+    script: options.script,
+    callerPublicKeys: options.callerPublicKeys,
+    platformPublicKeys: options.platformPublicKeys,
+  });
+  const text = Object.fromEntries(
+    built.bindings.filter((binding) => binding.type === 'plain_text').map((binding) => [binding.name, binding.text]),
+  );
+  return {
+    sha256,
+    modules: built.modules.map((module) => ({
+      type: module.contentType === 'application/javascript+module' ? 'ESModule' : 'Data',
+      path: module.name,
+      contents: module.content,
+    })),
+    compatibilityDate: built.compatibilityDate,
+    compatibilityFlags: built.compatibilityFlags,
+    loader: built.bindings.find((binding) => binding.type === 'worker_loader').name,
+    text: { ...text, SUBSTRAT_STORE_RELEASE: sha256 },
   };
 }

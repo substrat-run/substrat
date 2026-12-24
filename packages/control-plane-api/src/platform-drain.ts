@@ -31,6 +31,7 @@ import {
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
+  PEER_INVOKE_KIND,
   peerProcessFollow,
   type ProcessRunStatus,
   type PeerInvokePayload,
@@ -296,6 +297,79 @@ export interface PlatformDrainReport {
    * already holds {@link PLATFORM_REQUEST_HOLD_CEILING} pending or more. Absent when none were.
    */
   crowded?: number;
+  /**
+   * D-88 (`PlatformDrainOptions.backgroundPause`): intents of a kind the allowance pause holds, left
+   * pending unsettled because the tenant's background work was paused when the drain reached them.
+   * Counted in `pending` too. Absent when none were.
+   */
+  paused?: number;
+  /** With `paused`: when the pause that held them lapses. */
+  pausedUntil?: string;
+}
+
+/**
+ * D-88 (owner, 2026-12-21): the platform requests the allowance pause holds, which are the app's own
+ * background work that costs money or reaches outside the platform: its mail (`send-email`), its
+ * connector calls (`connector:<provider>`, a first-party, outside or vertical-defined provider's), and
+ * its queued calls into another app (`peer-invoke`). Every other kind runs as it did: metering
+ * (`model-usage`), the billing app's word on a card (`set-payment-standing`), a sign-out
+ * (`deliver-logout`), the platform's own passes and reports (`provision-reconcile`, `sweep-runs`), and
+ * the kinds D-88 says nothing about, which are the owner's to decide.
+ */
+export function allowancePauseHolds(kind: string): boolean {
+  return kind === SEND_EMAIL_KIND || kind === PEER_INVOKE_KIND || kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX);
+}
+
+/** What {@link drainScopePlatformRequests} asks about the tenant's allowance pause (D-88). */
+export interface DrainBackgroundPause {
+  /**
+   * When the drained scope's tenant's pause lapses if its background work is paused, else null. Asked
+   * before each intent of a kind {@link allowancePauseHolds} names; {@link drainAllowancePause} reads
+   * the directory on the first ask only and keeps that answer for the whole drain. A read that fails
+   * must answer null.
+   */
+  pausedUntil: () => Promise<string | null>;
+}
+
+/**
+ * The allowance pause one drain of one scope reads (D-88), or undefined when there is nothing to read:
+ * the control plane's `BILLING_ALLOWANCE_PAUSE` switch is off (`on: false`), so no pause can have been
+ * written; the host cannot say whose background work is paused; or the scope's app is one the pause
+ * never reaches (`exempt`: the sign-in issuer, whose mail is how a person signs in to read, and the
+ * billing app, through which a card lifts the pause).
+ *
+ * The tenant's OWN row is read once per drain, when the drain first reaches an intent of a kind the
+ * pause holds, and that answer, paused or not, stands for the rest of the drain: one directory read per
+ * drain, and none for a drain that meets no such intent. So a pause written after the drain asked holds
+ * from the next drain on, and one lifted after it asked releases from the next drain on; neither runs an
+ * intent twice. A read that fails, or a pause that has lapsed, answers not paused: the pause fails open,
+ * as every reader of it does.
+ */
+export function drainAllowancePause(
+  admin: Partial<Pick<ScopeHost['admin'], 'backgroundPauseOf'>>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  vertical: string,
+  opts: { on: boolean; now?: () => Date; exempt?: (vertical: string) => boolean },
+): DrainBackgroundPause | undefined {
+  const read = admin.backgroundPauseOf?.bind(admin);
+  if (!opts.on || !read || opts.exempt?.(vertical)) return undefined;
+  const now = opts.now ?? (() => new Date());
+  let answer: Promise<string | null> | undefined;
+  return {
+    pausedUntil: () =>
+      (answer ??= read(actor, tenantId).then(
+        (until) => {
+          if (until === null || until <= now().toISOString()) return null;
+          console.log(JSON.stringify({ event: 'background-pause.skipped', tenantId, pausedUntil: until, work: 'platform-requests' }));
+          return until;
+        },
+        (err: unknown) => {
+          console.warn(JSON.stringify({ event: 'background-pause.read-failed', tenantId, work: 'platform-requests', error: err instanceof Error ? err.message : String(err) }));
+          return null;
+        },
+      )),
+  };
 }
 
 /**
@@ -419,6 +493,14 @@ export interface PlatformDrainOptions {
    * nothing, the intent settles `failed` as an unknown kind, as before.
    */
   handlerFor?: (kind: string) => PlatformRequestHandler | undefined;
+  /**
+   * D-88 (owner, 2026-12-21): the scope's tenant's allowance pause ({@link drainAllowancePause}). While
+   * it lasts, an intent of a kind {@link allowancePauseHolds} names is left pending, NOT settled: a
+   * settle counts an attempt, and the ceiling would give up on an intent nobody tried. It is counted
+   * `paused` and runs, once, on the first drain after the pause ends. Unset (the default), nothing is
+   * held and nothing is asked: today's drain.
+   */
+  backgroundPause?: DrainBackgroundPause;
 }
 
 /**
@@ -608,6 +690,7 @@ export async function drainScopePlatformRequests(
     const handler = handlers[kind] ?? opts?.handlerFor?.(kind);
     let outcome: PlatformRequestOutcome;
     let inert = false;
+    let pausedUntil: string | null = null;
     if (isUndecodablePlatformRequest(request)) {
       // #1637: its identity did not decode, so it carries no content at all — refused as below.
       outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
@@ -635,6 +718,13 @@ export async function drainScopePlatformRequests(
       };
     } else if (!handler) {
       outcome = { status: 'failed', error: `no handler for platform-request kind '${kind}'` };
+    } else if (opts?.backgroundPause && allowancePauseHolds(kind) && (pausedUntil = await opts.backgroundPause.pausedUntil()) !== null) {
+      // D-88: the team's background work is paused at its allowance. Left as it is, unclaimed and
+      // unsettled, so no attempt is spent and nothing is sent; the first drain after the pause runs it.
+      report.pending++;
+      report.paused = (report.paused ?? 0) + 1;
+      report.pausedUntil = pausedUntil;
+      return;
     } else {
       try {
         // A broker kick shares the issuer's runner with ordinary drain. Older or unacknowledged

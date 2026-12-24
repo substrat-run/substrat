@@ -14,14 +14,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type StoreProof, type StoreRequest } from '@substrat-run/contracts';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { SP_CALL, STORE_PROOF_HOST, storeProofMod } from '@substrat-run/contract-tests';
-import type { AuthSubject } from '@substrat-run/vertical-auth/provider';
+import type { AuthProvider, AuthSubject } from '@substrat-run/vertical-auth/provider';
 
 let subject: AuthSubject | null = null;
+/** A real sign-in to resolve the request with, in place of `subject` (K-67's bearer caller, #4144). */
+let realProvider: (() => AuthProvider) | null = null;
 /** The instance's sign-in: none, unless a case signs people in at an issuer (K-67's `onBehalf: 'session'`). */
 let identity: { mode: 'oidc'; issuer: string; clientId: string; clientSecret: string } | null = null;
 /** Each sign-in wiring: whether a refresh store is wired (logout can forget), and whether sign-in keeps one. */
@@ -40,7 +42,7 @@ vi.mock('@substrat-run/vertical-auth', async () => {
       return {
         identity,
         settings: {},
-        provider: () => ({ resolve: async () => subject, handle: async () => new Response('login') }),
+        provider: () => realProvider?.() ?? { resolve: async () => subject, handle: async () => new Response('login') },
       };
     },
     mintOwnerClaimLink: vi.fn(),
@@ -119,6 +121,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     identity = null;
+    realProvider = null;
     keptRefresh.length = 0;
     await host.close();
     rmSync(dir, { recursive: true, force: true });
@@ -141,6 +144,8 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
     storeCalls?: 'person' | 'app';
     /** The route's own `onBehalf: 'app'`. */
     asApp?: true;
+    /** A bearer the caller presents, as an API or MCP client does. */
+    bearer?: string;
   }) => {
     const door = workerDoor<Env>({
       directory: () =>
@@ -190,6 +195,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       'x-substrat-scope': node.scopeId,
       'x-substrat-vertical': 'acme/docs',
       'x-substrat-surface': 'app',
+      ...(call.bearer ? { authorization: `Bearer ${call.bearer}` } : {}),
     };
     const res = await app.request('/api/graph', { method: 'POST', headers }, { ...ENV, ...(call.storeCalls === 'person' ? { SWITCH: 'on' } : {}) });
     const body = await res.text();
@@ -272,7 +278,7 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       ['the route asks for the app over the door', { operation: 'read', storeCalls: 'person', asApp: true }, { issuer: true, person: false }],
       ['an instance that signs nobody in at an issuer', { operation: 'read', storeCalls: 'person' }, { issuer: false, person: false }],
       ['the door asks for the app', { operation: 'read', storeCalls: 'app' }, { issuer: true, person: false }],
-      ['a request with no session here (a bearer client)', { operation: 'read', storeCalls: 'person' }, { issuer: true, person: false, bearer: true }],
+      ['a request with no session here and no bearer the router would take', { operation: 'read', storeCalls: 'person' }, { issuer: true, person: false, bearer: true }],
     ])("the door's storeCalls decides a call naming no onBehalf (K-67): %s", async (_name, call, { issuer, person, bearer }: { issuer: boolean; person: boolean; bearer?: boolean }) => {
       if (!issuer) identity = null;
       if (bearer) subject = { ...subject!, sid: undefined };
@@ -307,6 +313,96 @@ describe('the door’s store call: check, mint, call (K-64, #3378)', () => {
       expect(minted).toEqual([]);
       expect(store).not.toHaveBeenCalled();
       expect(reached).toEqual([]);
+    });
+  });
+
+  describe('a caller presenting a bearer, with no session here (K-67, #4144)', () => {
+    const ISSUER = 'https://bearer-issuer.example.test';
+    const CLIENT = 'docs-client';
+    const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+    const b64 = (o: unknown) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+    let keys: CryptoKeyPair;
+    let jwk: JsonWebKey & { kid: string };
+    /** An ES256 token from the issuer: what the bearer door verifies, as the router does after it. */
+    const sign = async (claims: Record<string, unknown>) => {
+      const head = `${b64({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${b64({ iss: ISSUER, sub: 'ada-sub', exp: Math.floor(Date.now() / 1000) + 300, ...claims })}`;
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(head));
+      return `${head}.${b64url(new Uint8Array(sig))}`;
+    };
+
+    // One key for the block: the relying party keeps its verifier, and the keys it fetched, per isolate.
+    beforeAll(async () => {
+      keys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+      jwk = { ...(await crypto.subtle.exportKey('jwk', keys.publicKey)), kid: 'k1', alg: 'ES256', use: 'sig' };
+    });
+    beforeEach(async () => {
+      identity = { mode: 'oidc', issuer: ISSUER, clientId: CLIENT, clientSecret: 'docs-secret' };
+      // The production bearer door: the instance's relying party, which verifies a presented bearer.
+      const { oidcRpAuthProvider } = await vi.importActual<typeof import('@substrat-run/vertical-auth/oidc-rp-provider')>(
+        '@substrat-run/vertical-auth/oidc-rp-provider',
+      );
+      realProvider = () => oidcRpAuthProvider({ issuer: ISSUER, clientId: CLIENT, clientSecret: 'docs-secret', sessionSecret: 's'.repeat(32) });
+      vi.stubGlobal('fetch', (async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === `${ISSUER}/.well-known/openid-configuration`) {
+          return Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`, jwks_uri: `${ISSUER}/jwks` });
+        }
+        if (url === `${ISSUER}/jwks`) return Response.json({ keys: [jwk] });
+        throw new Error(`unexpected fetch: ${url}`);
+      }) as typeof fetch);
+    });
+
+    /** The token reaches neither the answer nor any line the request printed. */
+    const neverShown = (res: { body: string }, token: string) => {
+      expect(res.body).not.toContain(token);
+      expect(printed.join('\n')).not.toContain(token);
+      // Nor its signature alone, which is the part that is the secret.
+      expect(printed.join('\n')).not.toContain(token.split('.')[2]!);
+    };
+
+    it.each<[string, Record<string, unknown>]>([
+      // An API client's access token: issued to the app's client (`azp`), for whatever audience.
+      ["an access token issued to the app's own client", { aud: 'https://docs.example.test/api', azp: CLIENT }],
+      ["the app's own id_token (no authorized party, its one audience the client)", { aud: CLIENT }],
+    ])('a listed app: the store door is handed the very bearer presented, %s, and nothing shows it', async (_name, claims) => {
+      const token = await sign(claims);
+      const store = vi.spyOn(host, 'getScopeStore');
+      const res = await request({ operation: 'read', storeCalls: 'person', bearer: token });
+      expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH', { onBehalf: { token } }]]);
+      // This host has no router to verify a person, so it refuses, unreached: the router is the judge.
+      expect(res.status).toBe(403);
+      expect(reached).toEqual([]);
+      neverShown(res, token);
+    });
+
+    it.each<[string, Record<string, unknown>, Parameters<typeof request>[0]]>([
+      ['an app the switch does not name', { azp: CLIENT }, { operation: 'read', storeCalls: 'app' }],
+      ['a door with no switch at all', { azp: CLIENT }, { operation: 'read' }],
+      ["a route that asks for the app's own call", { azp: CLIENT }, { operation: 'read', storeCalls: 'person', asApp: true }],
+      // The bearer door admits these as the person, but the router would refuse them as one, so they stay the app's.
+      ['a token issued to another client (an MCP client of this app)', { aud: 'https://docs.example.test/mcp', azp: 'mcp-client' }, { operation: 'read', storeCalls: 'person' }],
+      ['a token whose authorized parties disagree', { azp: CLIENT, client_id: 'other-client' }, { operation: 'read', storeCalls: 'person' }],
+      ['a token with two audiences and no authorized party', { aud: [CLIENT, 'other-client'] }, { operation: 'read', storeCalls: 'person' }],
+    ])("the app's call, as before, for %s", async (_name, claims, call) => {
+      const token = await sign(claims);
+      const store = vi.spyOn(host, 'getScopeStore');
+      const res = await request({ ...call, bearer: token });
+      expect(store.mock.calls).toEqual([[ada, node.tenantId, node.scopeId, 'GRAPH']]);
+      expect(res.status).toBe(200);
+      expect(reached).toHaveLength(1);
+      neverShown(res, token);
+    });
+
+    it('a delegated bearer (`act`) is the person at no route here: refused before anything is minted, and its token goes nowhere', async () => {
+      // A token another app obtained to act for the person. The route door admits no delegation, so
+      // it never reaches a store call, let alone one made as the person.
+      const token = await sign({ aud: CLIENT, azp: 'master-client', act: { iss: ISSUER, sub: 'master-client' } });
+      const store = vi.spyOn(host, 'getScopeStore');
+      const res = await request({ operation: 'read', storeCalls: 'person', bearer: token });
+      expect(res.status).toBe(401);
+      expect(minted).toEqual([]);
+      expect(store).not.toHaveBeenCalled();
+      neverShown(res, token);
     });
   });
 

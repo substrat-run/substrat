@@ -311,6 +311,7 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  drainAllowancePause,
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
   verticalConnectorScopeSync,
@@ -1160,6 +1161,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
+   * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
+   * object. A script that exists keeps the entry it has, and a supervised script stays supervised.
+   * Unset, or anything else, is today's entry for every new script. Set in no environment: a driver's
+   * alarm, the canary and rollouts under the supervisor are not built yet, nor run on a real namespace.
+   */
+  STORE_LOADED_ISOLATES?: string;
   /**
    * 25d A (scope-facets.md §9): `on` serves an app's routes facet: a push whose bundle carries one, and
    * whose scopes are supervised, is uploaded with the platform's routes module in front of its entry, and
@@ -2651,6 +2660,8 @@ function storeEnsurerOptionsOf(env: Env) {
       apiToken,
       callerPublicKeys: keys.caller,
       platformPublicKeys: keys.platform,
+      // D-70 (#4596): a new store script runs its driver in a loaded isolate. Off unless set to `on`.
+      ...(env.STORE_LOADED_ISOLATES === 'on' ? { loadedIsolates: true } : {}),
     };
   };
 }
@@ -2685,6 +2696,8 @@ function storeReleasesFor(env: Env) {
     },
     ensureCanary: async ({ loadRelease, approvals, ...input }: StoreCanaryTarget & { loadRelease: ScopeStoreEnsurerOptions['loadRelease']; approvals: StoreDriverApprovals }) =>
       createStoreCanaryEnsurer({ ...(await options()), loadRelease, approvals })(input),
+    // D-70, part 3: the same switch keeps the supervised canary, which a guarded revoke then reads too.
+    ...(env.STORE_LOADED_ISOLATES === 'on' ? { loadedCanaries: true } : {}),
     readScriptRelease: async (scriptName: string) => readStoreScriptSettings(await options(), scriptName),
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
@@ -6265,6 +6278,14 @@ async function drainOneScope(
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
+  // D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
+  // queued peer calls left waiting, on every path into this drain. Never the sign-in issuer's or the
+  // billing app's: a person signs in to read, and a card is what lifts the pause. Read only while
+  // `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause, and once per drain.
+  const backgroundPause = drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
+    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
+    exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
+  });
   const report = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
@@ -6402,6 +6423,7 @@ async function drainOneScope(
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
       ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
+      ...(backgroundPause ? { backgroundPause } : {}),
       attempted,
     },
   );
@@ -6504,9 +6526,9 @@ interface DirectorySplitDirectory {
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
   directoryObjectBookmarks(target: string): Promise<unknown>;
-  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
+  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string; refill: { asked: boolean } }>;
   directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
-  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null }>;
+  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null; refill: { asked: boolean } }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -8578,7 +8600,7 @@ export default {
         { ...(typeof bookmark === 'string' ? { bookmark } : {}), ...(typeof at === 'string' ? { at } : {}), ...(typeof force === 'boolean' ? { force } : {}) },
         actor,
       );
-      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo }) }));
+      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo, refillAsked: result.refill.asked }) }));
       if ('refused' in result) return refuse('conflict', result.refused);
       return c.json(result);
     });
@@ -8607,7 +8629,7 @@ export default {
       }
       const target = c.req.param('object');
       const result = await directorySplit(c.env).restoreDirectoryObject(target, { key, ...(typeof force === 'boolean' ? { force } : {}) }, actor);
-      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo }) }));
+      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo, refillAsked: result.refill.asked }) }));
       return 'refused' in result ? refuse('conflict', result.refused) : c.json(result);
     });
 

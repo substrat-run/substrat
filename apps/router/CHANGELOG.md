@@ -1,5 +1,50 @@
 # @substrat-run/router
 
+## 0.11.12
+
+### Patch Changes
+
+- e27eefb: #3491 (D-83): a named environment's broker relay is carried only from an environment given connections of its own. The directory's peer answer says an environment caller's connection reach (`connectionReachIn`), its subscribers read answers an environment with none as a preview, and the router refuses a relay from one, so an environment given no connections, or taken back to none with messages still owed, sends nothing. Peer calls are unchanged.
+- 3f108ef: K-58 step 7: `platformSignedFetch` takes a `withhold` answer per call; when it answers true the call goes on the envelope alone, without the shared platform credential, and one that cannot be signed is refused. The control plane's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`; off by default) answers it for the scripts of an app it names that hold a platform value of their own. On both signers, a value the setting refuses still withholds nothing, and now warns once per reason, never naming the value.
+- 7f75584: K-58 step 7: the router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`; off by default) sends an app it names every route and call on the envelope alone, with neither shared legacy value, and refuses one it cannot sign. Contracts exports the rollout setting's one reading (`wireRolloutOf`, `wireLegacyWithheldFor`), which control-plane-api's `wireKeysRolloutOf` now is.
+- Updated dependencies [1dc613c]
+- Updated dependencies [8ff9d9c]
+- Updated dependencies [0353743]
+- Updated dependencies [24add22]
+- Updated dependencies [db39f7e]
+- Updated dependencies [97a2e42]
+- Updated dependencies [f2939a1]
+- Updated dependencies [823d9c7]
+- Updated dependencies [e27eefb]
+- Updated dependencies [744db73]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [1c0a7ef]
+- Updated dependencies [3f04211]
+- Updated dependencies [edc0003]
+- Updated dependencies [7f8ce67]
+- Updated dependencies [9de6841]
+- Updated dependencies [f51e41b]
+- Updated dependencies [17ef104]
+- Updated dependencies [f8706e1]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [4d8d196]
+- Updated dependencies [c5c3d70]
+- Updated dependencies [637793c]
+- Updated dependencies [9f026bd]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [5d0a3e6]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [2282853]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/adapter-cloudflare@0.286.0
+  - @substrat-run/contracts@0.277.0
+
 ## 0.11.11
 
 ### Patch Changes
