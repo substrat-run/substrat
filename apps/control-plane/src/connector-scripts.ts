@@ -1168,6 +1168,18 @@ async function scriptSend(
   }
 }
 
+/** The first-party provider whose script `script` is, or null for a name no provider's script has. */
+function scriptProviderOf(script: string): string | null {
+  if (!script.startsWith(CONNECTOR_SCRIPT_PREFIX)) return null;
+  const provider = script.slice(CONNECTOR_SCRIPT_PREFIX.length);
+  try {
+    return connectorScriptName(provider) === script ? provider : null;
+  } catch {
+    // `connectorScriptName` refuses a provider that is not a first-party one.
+    return null;
+  }
+}
+
 /** Who asks the platform to consume a nonce: the dispatch policy the router set, as the egress worker hands it on. */
 const nonceCaller = z
   .object({
@@ -1195,8 +1207,8 @@ export async function consumeConnectorScriptNonce(
 ): Promise<ConnectorSendNonceAnswer> {
   const caller = nonceCaller.safeParse(rawCaller);
   if (!caller.success) return { ok: false, reason: 'caller' };
-  const provider = caller.data.script.slice(CONNECTOR_SCRIPT_PREFIX.length);
-  if (connectorScriptName(provider) !== caller.data.script) return { ok: false, reason: 'caller' };
+  const provider = scriptProviderOf(caller.data.script);
+  if (provider === null) return { ok: false, reason: 'caller' };
   const live = await deps.connection(caller.data.tenantId, provider, caller.data.connectionId);
   if (live?.id !== caller.data.connectionId) return { ok: false, reason: 'caller' };
   return consumeConnectorNonce(deps.state(caller.data.connectionId, caller.data.tenantId), ask, deps.now ? { now: deps.now } : {});

@@ -159,6 +159,7 @@ describe('a send over a hop carries a nonce the script spends once (§5.2)', () 
           await door({ ...caller, tenantId: other }, ask), // this connection named under another tenant
           await door({ ...caller, script: 'substrat-connector-scrive' }, ask), // another provider's script
           await door({ ...caller, script: 'acme-crm' }, ask), // a vertical's dispatch
+          await door({ ...caller, script: 'substrat-connector-acme' }, ask), // a script no first-party provider has
         ];
         return { status: 200, body: { ok: true, result: SENT, state: [], uses: [] } };
       },
@@ -168,6 +169,7 @@ describe('a send over a hop carries a nonce the script spends once (§5.2)', () 
       { ok: false, reason: 'expired' },
       { ok: false, reason: 'mismatch' },
       { ok: false, reason: 'unknown' },
+      { ok: false, reason: 'caller' },
       { ok: false, reason: 'caller' },
       { ok: false, reason: 'caller' },
       { ok: false, reason: 'caller' },

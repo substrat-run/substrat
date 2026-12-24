@@ -1036,17 +1036,6 @@ function traceContextOf(request: Request): { traceparent?: string } {
 }
 
 /**
- * Hand one scope-store call to the router (#2207). The caller is the dispatch, not the body.
- * The platform's own answers carry a code reserved to it (#2815), so the vertical can tell
- * them from its store's: the refusing rule's code (#2406), or else `substrat.refused` for a
- * 4xx and `substrat.unavailable` for a 5xx.
- *
- * Every answer here, refusals included, is the strict `storeResponse` envelope (#2209), never a
- * problem document (#113): the scope host reads this hop through the kernel's `callScopeStore`,
- * which parses it with `storeResponse` and answers anything else as `badEnvelope`. It reads the
- * envelope into a `StoreError`, which is the problem.
- */
-/**
  * A connector script's line to the platform (connector-scripts.md §5.2): consume the nonce its `send` call
  * carried, before anything is sent. Answered only for a dispatch the router made into a connector script
  * for ONE connection (`slug` a `substrat-connector-*` name, a tenant and a connection on the policy), and
@@ -1072,6 +1061,17 @@ async function connectorPlatformLine(request: Request, env: Env): Promise<Respon
   }
 }
 
+/**
+ * Hand one scope-store call to the router (#2207). The caller is the dispatch, not the body.
+ * The platform's own answers carry a code reserved to it (#2815), so the vertical can tell
+ * them from its store's: the refusing rule's code (#2406), or else `substrat.refused` for a
+ * 4xx and `substrat.unavailable` for a 5xx.
+ *
+ * Every answer here, refusals included, is the strict `storeResponse` envelope (#2209), never a
+ * problem document (#113): the scope host reads this hop through the kernel's `callScopeStore`,
+ * which parses it with `storeResponse` and answers anything else as `badEnvelope`. It reads the
+ * envelope into a `StoreError`, which is the problem.
+ */
 async function storeCall(request: Request, env: Env): Promise<Response> {
   const problem = (status: number, error: string, ruleCode?: string): Response => {
     const code = ruleCode ?? (status < 500 ? PLATFORM_STORE_CODE.refused : PLATFORM_STORE_CODE.unavailable);
