@@ -25,6 +25,7 @@ export {
   MODULES,
   ROLES,
   DECLARED_ROLES,
+  DECLARED_ENTITLEMENTS,
   VERTICAL,
   type DashboardNode,
 } from './provision.js';

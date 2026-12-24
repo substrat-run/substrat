@@ -152,6 +152,7 @@ import {
   scopeMembershipStateIn,
   withoutTenantRoles,
   declaredRoleSource,
+  declaredEntitlementSource,
   scopeMembershipTakenIn,
   byCheckedNode,
   EXECUTOR_OWED_LIMIT,
@@ -2469,6 +2470,13 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * effect as before, and a role door's bound at the scope reads the same definition. Judged at
    * definition with `defineRole`'s reserved-key rule, against the modules `permissions` lists and the
    * class registers. Absent: stored definitions, exactly as before.
+   *
+   * K-82, #1343 phase 2b: `declaredEntitlements` makes this scope's §4.3 gate answer from `keys` alone
+   * while `when` answers true (a function of the object's env, read at each gate; omitted, always): a
+   * key they name is held, any other key is NOT, and the projected `_substrat_entitlements` rows are
+   * not read. It gates whatever the scope's permission source, so it never trusts upstream for a key
+   * the set does not name. Give the coordinator the same set (`CloudflareScopeHost`'s
+   * `declaredEntitlements`). Judged at definition. Absent: the projected grants, exactly as before.
    */
   options: {
     permissions?: DeclaredPermissions;
@@ -2477,6 +2485,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
     facetMoveWake?: FacetMoveWakeOptions;
     ownRoles?: boolean | ((env: E) => boolean);
     declaredRoles?: { roles: readonly RoleDefinition[]; when?: boolean | ((env: E) => boolean) };
+    declaredEntitlements?: { keys: readonly string[]; when?: boolean | ((env: E) => boolean) };
   } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
@@ -2495,6 +2504,14 @@ export function defineScopeDO<E = ScopeDoEnv>(
             declaredRoles: {
               roles: options.declaredRoles.roles,
               when: ownRolesOf(options.declaredRoles.when ?? true),
+            },
+          }),
+      ...(options.declaredEntitlements === undefined
+        ? {}
+        : {
+            declaredEntitlements: {
+              keys: options.declaredEntitlements.keys,
+              when: ownRolesOf(options.declaredEntitlements.when ?? true),
             },
           }),
     },
@@ -2561,6 +2578,8 @@ function scopeClass(
     ownRoles?: (env: ScopeDoEnv) => boolean;
     /** #1343 2b: the declared role definitions a check inside the scope reads while `when` answers true. */
     declaredRoles?: { roles: readonly RoleDefinition[]; when: (env: ScopeDoEnv) => boolean };
+    /** #1343 2b: the declared entitlements the scope's gate answers from while `when` answers true. */
+    declaredEntitlements?: { keys: readonly string[]; when: (env: ScopeDoEnv) => boolean };
   },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
@@ -2571,6 +2590,10 @@ function scopeClass(
   // #1343 2b: judged once, at the worker's first import, as `defineRole` judges a stored definition.
   const declaredRoles = options.declaredRoles
     ? declaredRoleSource(options.declaredRoles.roles, reservedByListedAndRegistered(options.permissions, modules), () => true)
+    : undefined;
+  // #1343 2b: judged once, at the worker's first import; the switch is read from env at each gate.
+  const declaredEntitlements = options.declaredEntitlements
+    ? declaredEntitlementSource(options.declaredEntitlements.keys, () => true)
     : undefined;
   // #3488: the sender's delivery declarations by type, which every handoff reads. Two modules
   // declaring one type differently fail here, at the worker's first import.
@@ -4724,7 +4747,21 @@ function scopeClass(
       scopeId: ScopeId,
       requestId: string | undefined,
     ): void {
-      if (!requiredEntitlement || this.permissionSource() !== 'local' || !this.entitlementsEnforced()) return;
+      if (!requiredEntitlement) return;
+      // #1343 2b: while the host's declared entitlements are on, they are the whole answer, whatever
+      // this scope's permission source: no projected row is read, and no key they omit is trusted.
+      if (declaredEntitlements && options.declaredEntitlements!.when(this.env)) {
+        if (declaredEntitlements.keys.includes(requiredEntitlement)) return;
+        throw refuseEntitlement({
+          operation,
+          requiredKey: requiredEntitlement,
+          held: declaredEntitlements.keys.map((key) => ({ key, expired: false })),
+          tenantId,
+          scopeId,
+          requestId,
+        });
+      }
+      if (this.permissionSource() !== 'local' || !this.entitlementsEnforced()) return;
       const held = this.sql
         .exec(
           `SELECT 1 FROM _substrat_entitlements

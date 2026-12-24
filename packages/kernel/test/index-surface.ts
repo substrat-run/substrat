@@ -861,6 +861,10 @@ export const INDEX_VALUE_EXPORTS = [
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
   'declaredApp',
+  // #1343 2b: a host's entitlements declared in code; both adapters' gates read them with these.
+  'declaredEntitlementHeld',
+  'declaredEntitlementSource',
+  'declaredEntitlementsRefusal',
   'declaredJobsOf',
   'declaredLandingFor',
   'declaredModuleRegistration',
