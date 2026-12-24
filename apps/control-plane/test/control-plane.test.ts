@@ -934,13 +934,13 @@ describe('router kick — /internal/drain-scope', () => {
   });
 
   it('reads what the kick asks for: a legacy router means the intent drain, and only `true` runs edges', () => {
-    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
     // K-69: a scope's own wake asking for its lake shipment alone is not a legacy kick.
-    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
     // A5 (#3471): a delivery broker's ask, only on a literal `true`.
     expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ intents: true, broker: true });
     expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false, brokerEnvironments: false, lake: false });
@@ -952,6 +952,11 @@ describe('router kick — /internal/drain-scope', () => {
     expect(drainKickOf({ platformRequests: false, events: true, broker: true, lake: true })).toMatchObject({ intents: false, events: true, broker: true, lake: true });
     expect(drainKickOf({ platformRequests: false, events: true, lake: true })).toMatchObject({ broker: false, lake: false });
     expect(drainKickOf({ platformRequests: false, events: true, broker: true, lake: 'yes' })).toMatchObject({ lake: false });
+    // D-90 §5: a broker's ask may name the peer call it is retrying; nobody else's may.
+    const call = ulid();
+    expect(drainKickOf({ platformRequests: true, broker: true, peerCall: call })).toMatchObject({ peerCall: call });
+    expect(drainKickOf({ platformRequests: true, peerCall: call })).toMatchObject({ peerCall: null });
+    expect(drainKickOf({ platformRequests: true, broker: true, peerCall: 'not-an-id' })).toMatchObject({ peerCall: null });
   });
 
   it("tells a named environment's own scope its environment, only when its reach was read, and production none (#3639)", () => {
