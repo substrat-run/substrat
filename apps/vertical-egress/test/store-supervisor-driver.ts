@@ -12,7 +12,8 @@ import { DurableObject, env as ambient } from 'cloudflare:workers';
  * refuse, and here it shows which isolate answered).
  *
  * The alarm operations use `ctx.storage.setAlarm` as a driver does today, which a facet cannot hold
- * (part 2): `arm` wants a wake 300 ms out, `arm-failing` one whose first run throws, `disarm` deletes it,
+ * (part 2): `arm` wants a wake 300 ms out, `arm-far` one an hour out, `arm-and-fail` one 300 ms out from a
+ * call that then fails, `arm-failing` one whose first run throws, `disarm` deletes it,
  * `alarm-at` reads it back, and `alarms` (and `substrat.erase`, as the platform asks) counts the runs of
  * `alarm()` that completed.
  */
@@ -74,6 +75,14 @@ export class ProbeStore extends DurableObject<Record<string, unknown>> {
         case 'arm':
           await this.ctx.storage.setAlarm(Date.now() + 300);
           return await this.ctx.storage.getAlarm();
+        case 'arm-far':
+          await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
+          return null;
+        case 'arm-and-fail':
+          // The wanted time commits, and the call fails before the supervisor reads it back: the state a
+          // crash between the driver's commit and the supervisor's follow leaves.
+          await this.ctx.storage.setAlarm(Date.now() + 300);
+          throw new Error('the call fails after the alarm was set');
         case 'arm-failing':
           kv.put('fail', true);
           await this.ctx.storage.setAlarm(Date.now() + 300);

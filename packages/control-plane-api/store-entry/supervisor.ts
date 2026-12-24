@@ -29,11 +29,15 @@
  * `setAlarm`, `getAlarm` and `deleteAlarm` keep the time it wants under `STORE_DRIVER_ALARM_KEY` in the
  * driver's own storage, in the driver's own commit. Every answer carries that time back
  * (`STORE_DRIVER_ALARM_HEADER`, stripped before the caller sees it), and the supervisor moves its alarm
- * to it. Before a call reaches the driver, the supervisor arms an alarm if none is set and waits for it
- * to be durable, as the spike measured: a crash between the driver's commit and the move then makes the
- * driver's alarm late by at most `PRE_ARM_MS`, never lost. The supervisor's `alarm()` passes the fence
- * and asks the wrapper to run the driver's alarm if it is due. An alarm the driver throws from makes the
- * supervisor's throw, and runs again on the runtime's retries of it, and on no others.
+ * to it. Before a call reaches the driver, the supervisor arms `PRE_ARM_MS` ahead unless something is
+ * armed sooner, and waits for that to be durable, as the spike measured: a crash between the driver's
+ * commit and the move then makes the driver's alarm late by at most `PRE_ARM_MS`, never lost, whatever
+ * was armed before. Moving the alarm earlier is harmless: it wakes, finds nothing due, and moves on to
+ * the time the driver wants. The supervisor's `alarm()` passes the fence and asks the wrapper to run the
+ * driver's alarm if it is due. An alarm the driver throws from makes the supervisor's throw, and runs
+ * again on the runtime's retries of it, and on no others: one that throws through all of them is
+ * dropped, and a call that moves the alarm during the backoff replaces the pending retry, both as a
+ * Durable Object's own alarm behaves.
  *
  * Not in this part: the canary, rollout and backups under the supervisor; a run on a real dispatch
  * namespace. See #4596.
@@ -53,6 +57,7 @@ import {
   STORE_LOADER_BINDING,
   STORE_OBJECT_BINDING,
   STORE_OBJECT_NAME_KEY,
+  STORE_PRE_ARM_BINDING,
   STORE_RELEASE_BINDING,
   STORE_SUPERVISED_KEY,
 } from './names.js';
@@ -84,6 +89,7 @@ type SupervisorEnv = Record<string, unknown> & {
   [STORE_OBJECT_BINDING]: DurableObjectNamespace;
   [STORE_LOADER_BINDING]: WorkerLoader;
   [STORE_RELEASE_BINDING]?: string;
+  [STORE_PRE_ARM_BINDING]?: string;
 };
 
 const refusal = ({ status, message, contentType }: StoreCallRefusal) =>
@@ -373,11 +379,23 @@ export class SubstratStoreObject extends DurableObject<SupervisorEnv> {
     return this.ctx.facets.get(STORE_DRIVER_FACET, () => ({ class: worker.getDurableObjectClass(STORE_WRAPPED_DRIVER_CLASS) })) as unknown as Fetcher;
   }
 
-  /** Arm before the driver runs, if nothing is armed, and wait until that is durable (the spike's order). */
+  #preArmMs(): number {
+    const set = Number(this.env[STORE_PRE_ARM_BINDING]);
+    return Number.isFinite(set) && set > 0 ? set : PRE_ARM_MS;
+  }
+
+  /**
+   * Arm before the driver runs, unless something is armed no later than `PRE_ARM_MS` from now, and wait
+   * until that is durable (the spike's order). An alarm armed further out, for a time the driver wanted
+   * earlier, is moved in too: the driver may ask for a sooner time in this call, and a crash before the
+   * follow would otherwise leave it waiting for the old one.
+   */
   async #preArm(): Promise<void> {
     const storage = this.ctx.storage;
-    if ((await storage.getAlarm()) !== null) return;
-    await storage.setAlarm(Date.now() + PRE_ARM_MS);
+    const latest = Date.now() + this.#preArmMs();
+    const armed = await storage.getAlarm();
+    if (armed !== null && armed <= latest) return;
+    await storage.setAlarm(latest);
     await storage.sync();
   }
 
@@ -430,7 +448,11 @@ export class SubstratStoreObject extends DurableObject<SupervisorEnv> {
     try {
       const name = this.ctx.storage.kv.get(STORE_OBJECT_NAME_KEY);
       const release = this.env[STORE_RELEASE_BINDING];
-      if (typeof name !== 'string' || typeof this.env[STORE_LOADER_BINDING]?.get !== 'function') return;
+      if (typeof name !== 'string' || typeof this.env[STORE_LOADER_BINDING]?.get !== 'function') {
+        // Not after a first call on a correctly built script; said, so a misbuild is visible.
+        console.error(`store supervisor: an alarm with ${typeof name === 'string' ? 'no Worker Loader bound' : 'no object name stored'}; nothing runs`);
+        return;
+      }
       if (!(await bytesArePinned(release))) throw new Error(MISPINNED.message);
       const answer = await this.#driver(release as string, name).fetch(
         new Request('https://store/alarm', {

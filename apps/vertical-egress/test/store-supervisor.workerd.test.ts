@@ -33,6 +33,7 @@ const ALARM = name('01J00000000000000000000S06');
 const FAILING = name('01J00000000000000000000S07');
 const FENCED_ALARM = name('01J00000000000000000000S08');
 const RESTARTED = name('01J00000000000000000000S09');
+const MOVED_IN = name('01J00000000000000000000S10');
 
 const CONTROL_PLANE_API = fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href);
 const persist = mkdtempSync(join(tmpdir(), 'store-supervisor-'));
@@ -65,7 +66,8 @@ beforeAll(async () => {
         modules: loaded.modules,
         compatibilityDate: loaded.compatibilityDate,
         compatibilityFlags: loaded.compatibilityFlags,
-        bindings: loaded.text,
+        // The supervisor arms 1 s ahead before a call rather than 60 s, so a late alarm is seen in a test.
+        bindings: { ...loaded.text, SUBSTRAT_STORE_PRE_ARM_MS: '1000' },
         workerLoaders: { [loaded.loader]: {} },
         durableObjects: objects,
       },
@@ -188,6 +190,20 @@ describe("a driver's alarm behind the supervised store entry (D-70)", () => {
     await call(RESTARTED, 'arm');
     await mf.setOptions(supervised);
     await expect.poll(() => alarms(RESTARTED), { timeout: 5000, interval: 100 }).toBe(1);
+  });
+
+  // The review's case: armed far ahead, a call asks for a sooner time and the supervisor never follows
+  // (the call fails after the driver's commit), then a restart. The pre-arm moved the alarm in, so the
+  // driver's alarm is late by the pre-arm at most, not by the hour that was armed.
+  it('runs a sooner time a failed call asked for, though an hour was armed, after a restart', async () => {
+    await call(MOVED_IN, 'arm-far');
+    // The driver's throw passes up through the supervisor, past its follow; Miniflare re-throws it here.
+    await expect(call(MOVED_IN, 'arm-and-fail')).rejects.toThrow(/the call fails after the alarm was set/);
+    await mf.setOptions(supervised);
+    // No call until the pre-arm (1 s) has passed: a call's own follow would move the alarm in, and hide
+    // the case. Then one read, which the alarm has already been run before.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(await alarms(MOVED_IN)).toBe(1);
   });
 
   // Over the workerd budget on purpose: the runtime retries a failed alarm after its own backoff, which this test waits out.

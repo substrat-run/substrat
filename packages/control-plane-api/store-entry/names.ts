@@ -118,6 +118,12 @@ export const STORE_DRIVER_INTERNAL_HEADER = 'x-substrat-store-supervisor';
 /** D-70, part 2: the response header with which the wrapped driver tells the supervisor the time it wants woken, or none. */
 export const STORE_DRIVER_ALARM_HEADER = 'x-substrat-store-alarm';
 
+/**
+ * D-70, part 2: an optional plain-text binding overriding how far ahead the supervisor arms before a call
+ * (`PRE_ARM_MS`, 60 s). The uploader never sets it; a test sets it small, so it need not wait a minute.
+ */
+export const STORE_PRE_ARM_BINDING = 'SUBSTRAT_STORE_PRE_ARM_MS';
+
 /** D-70, part 2: the key in the supervisor's storage naming the object it serves, which an alarm needs to load the driver. */
 export const STORE_OBJECT_NAME_KEY = '_substrat_store_object';
 
