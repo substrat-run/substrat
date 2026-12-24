@@ -191,6 +191,9 @@ export type { ScopeDeployment, ScopeDeploymentLadder, ScopeDeploymentVia } from 
 export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
 export {
   drainScopePlatformRequests,
+  // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.
+  allowancePauseHolds,
+  drainAllowancePause,
   MAX_PLATFORM_REQUEST_ATTEMPTS,
   WITHHELD_REFILE_MS,
   provisionSiblingScope,
@@ -210,6 +213,7 @@ export {
   type ConnectorDispatchDeps,
   type ManagedTenantDeps,
   type PlatformDrainOptions,
+  type DrainBackgroundPause,
   type ArchiveScopeDeps,
   type PlatformRequestHandler,
   type PlatformDrainContext,

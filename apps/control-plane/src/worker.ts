@@ -311,6 +311,7 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  drainAllowancePause,
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
   verticalConnectorScopeSync,
@@ -6268,6 +6269,12 @@ async function drainOneScope(
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
+  // D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
+  // queued peer calls left waiting, on every path into this drain. Never the sign-in issuer's or the
+  // billing app's: a person signs in to read, and a card is what lifts the pause.
+  const backgroundPause = drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
+    exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
+  });
   const report = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
@@ -6405,6 +6412,7 @@ async function drainOneScope(
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
       ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
+      ...(backgroundPause ? { backgroundPause } : {}),
       attempted,
     },
   );
