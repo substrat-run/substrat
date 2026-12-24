@@ -4680,8 +4680,9 @@ export class CloudflareScopeHost implements ScopeHost {
     const scope = this.executorScope(tenantId, scopeId);
     // #2005: a non-primary scope (a fork, a snapshot, a preview of either kind) causes no
     // outbound effects, so its deliveries are journaled terminal with the reason and no
-    // handler runs (`isInertScope`). Asked on the first due event, once per pass: most passes
-    // have none, and the directory is one global object.
+    // handler runs (`isInertScope`). A CP-less host's connector deliveries are the exception:
+    // they are routed, and the drain decides (below). Asked on the first due event, once per
+    // pass: most passes have none, and the directory is one global object.
     let inert: Promise<boolean> | undefined;
     const isInert = (): Promise<boolean> => (inert ??= this.isInertScope(tenantId, scopeId));
     // A suspension can land after `assertLive`, or between two deliveries. A live
@@ -4736,7 +4737,12 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         report.attempted += 1;
         const startedAt = Date.now();
-        if (await isInert()) {
+        // D-93, #3530 step 6: a CP-less host's connector delivery is routed in any case, and the
+        // platform drain decides whether a copy's is inert, by the directory's `connectionReach` (the
+        // rule every connection door asks): a named environment given connections of its own, or
+        // answered from its recordings, is a copy this host cannot tell from a fork. Routing runs no
+        // handler here, so nothing leaves the scope on this host's word.
+        if (!(executor.kind === 'connector' && this.cpLess) && (await isInert())) {
           // No next attempt, like an undecodable row: a scope does not become primary.
           const attempt = await stub.recordExecutorAttempt(event.id, deliveryId, INERT_SCOPE_REASON, null, invocationId);
           report.inert = (report.inert ?? 0) + 1;

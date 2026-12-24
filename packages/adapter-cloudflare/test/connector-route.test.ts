@@ -7,9 +7,11 @@ import {
   scopeId,
   tenantId,
   isUndecodablePlatformRequest,
+  type ScopeId,
 } from '@substrat-run/contracts';
 import {
   CONNECTOR_DISPATCH_REQUESTED_BY,
+  INERT_SCOPE_REASON,
   MAX_PENDING_CONNECTOR_DISPATCHES,
   intentPayloadCarriesSubject,
   ulid,
@@ -383,6 +385,113 @@ describe('a full room for routed deliveries (#3365)', () => {
       attempts: sql.exec(`SELECT attempts FROM _substrat_deliveries WHERE consumer_module = 'executor:signer'`).toArray().map((r) => Number(r.attempts)),
     }));
     expect(rows).toEqual({ intents: 3, attempts: [1, 1, 1] });
+  });
+});
+
+/**
+ * D-93 with #2005: a CP-less host cannot tell a named environment given connections of its own (or
+ * answered from its recordings) from any other copy. Only the directory can (`connectionReach`), and
+ * the platform drain is where it is asked. So a copy's connector delivery is ROUTED, never journaled
+ * inert here: the drain settles it inert for a fork, a snapshot, a plain preview or an environment
+ * given no effects, and hands it to the own-connection dispatch for an environment that was given
+ * them, which answers from its recording or refuses. A plain executor runs here, with platform
+ * authority, so a copy's stays inert on this host as before.
+ */
+describe("CP-less connector routing in a copy: the drain decides, by the environment's declared effects", () => {
+  const t = tenantId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const USE = permissionKey.parse('perm:use');
+  const ran: string[] = [];
+
+  const hostFor = (connector = true) => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE });
+    if (connector) {
+      host.registerConnector('signer', 'perm.acted', async (_ctx, event) => void ran.push(`connector:${event.scopeId}`), { provider: 'signer' });
+    }
+    host.registerExecutor('effector', 'perm.acted', async (_admin, event) => void ran.push(`executor:${event.scopeId}`));
+    return host;
+  };
+  const seat = (s: ScopeId, host = hostFor()) =>
+    host.provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: 'office-admin', permissions: [USE], source: 'vertical' }],
+      ownerRoleKey: 'office-admin',
+    });
+  const act = async (s: ScopeId, host = hostFor()) => (await host.getScope(owner, t, s)).invoke('perm/authorized-emit', { permission: USE });
+  const routed = async (s: ScopeId) =>
+    (await hostFor().listPlatformRequests(t, s)).map((r) => {
+      if (isUndecodablePlatformRequest(r)) throw new Error(r.decodeError);
+      // The payload the drain's `connectorDispatchHandler` parses, so the two halves agree on it.
+      const payload = connectorDispatchPayload.parse(r.payload);
+      return { kind: r.kind, executorId: payload.executorId, scopeId: payload.event.scopeId };
+    });
+  const inert = async (s: ScopeId) =>
+    (await hostFor().executorDeadLetters(t, s)).filter((d) => d.error === INERT_SCOPE_REASON).map((d) => d.executorId);
+
+  let install: ScopeId;
+  beforeAll(async () => {
+    install = scopeId.parse(ulid());
+    await seat(install);
+  });
+
+  // A named environment's scope reaches its app as a preview forked from the install, flagged a copy.
+  const copies: [string, () => Promise<ScopeId>][] = [
+    ["a named environment's preview (restored from the install)", async () => {
+      const s = scopeId.parse(ulid());
+      await hostFor().restoreScopeLocal(s, await hostFor().exportScopeLocal(install), { sourceScopeId: install, markCopy: { kind: 'preview', forkedFrom: install } });
+      return s;
+    }],
+    ['a snapshot', async () => {
+      const s = scopeId.parse(ulid());
+      await hostFor().snapshotScopeLocal(install, s);
+      return s;
+    }],
+    ['a clean-room preview', async () => {
+      const s = scopeId.parse(ulid());
+      await hostFor().restoreScopeLocal(s, [], { markCopy: { kind: 'preview', forkedFrom: null } });
+      await seat(s);
+      return s;
+    }],
+  ];
+  it.each(copies)('%s: the connector delivery is routed for the drain to judge, and its plain executor stays inert', async (_name, make) => {
+    const s = await make();
+    await act(s);
+    expect(await routed(s)).toEqual([{ kind: 'connector:signer', executorId: 'signer', scopeId: s }]);
+    expect(await inert(s)).toEqual(['effector']);
+    // Nothing ran here: the connector never runs on this host, and the executor is held.
+    expect(ran.filter((r) => r.endsWith(s))).toEqual([]);
+    // Both journal rows are terminal: the next pass neither routes nor runs anything again.
+    expect((await hostFor().drainDue(t, s)).attempted).toBe(0);
+    expect(await routed(s)).toHaveLength(1);
+  });
+
+  it('a delivery a copy journaled inert before this change stays inert: it is never routed afterwards', async () => {
+    const s = scopeId.parse(ulid());
+    await hostFor().restoreScopeLocal(s, await hostFor().exportScopeLocal(install), { sourceScopeId: install, markCopy: { kind: 'preview', forkedFrom: install } });
+    // Emitted while no connector was registered, then journaled as the old pass journaled it.
+    await act(s, hostFor(false));
+    await runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(s)), (_i, state) => {
+      const [event] = state.storage.sql.exec(`SELECT id FROM _substrat_outbox WHERE type = 'perm.acted' ORDER BY id DESC LIMIT 1`).toArray();
+      state.storage.sql.exec(
+        `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, error, attempts, next_attempt_at)
+         VALUES (?, 'executor:signer', ?, ?, 1, NULL)`,
+        String(event!.id),
+        new Date().toISOString(),
+        INERT_SCOPE_REASON,
+      );
+    });
+    expect((await hostFor().drainDue(t, s)).routedToPlatform ?? 0).toBe(0);
+    expect(await routed(s)).toEqual([]);
+    expect(await inert(s)).toEqual(expect.arrayContaining(['signer']));
+  });
+
+  it('twin: an install routes its connector delivery and runs its plain executor', async () => {
+    await act(install);
+    expect(await routed(install)).toEqual([{ kind: 'connector:signer', executorId: 'signer', scopeId: install }]);
+    expect(ran).toEqual([`executor:${install}`]);
+    expect(await inert(install)).toEqual([]);
   });
 });
 
