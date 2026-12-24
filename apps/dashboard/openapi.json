@@ -3101,8 +3101,7 @@
                       ]
                     },
                     "addressReserved": {
-                      "type": "boolean",
-                      "const": true
+                      "type": "boolean"
                     },
                     "peopleFrom": {
                       "type": "string",

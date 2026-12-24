@@ -1782,7 +1782,8 @@ export const dashboardRoutes = defineRoutes({
     summary: "The owner seat of one of this team's app scopes",
     input: z.object({ scopeId: z.string().min(1) }),
     // #2401: `peopleChoice` is the plane's vocabulary (K-63), so a string here; the page reads unknown values as a choice owed.
-    output: ownerSeat.extend({ state: z.string(), peopleChoice: z.string().optional() }),
+    // `addressReserved` is the vertical's literal `true`, relayed by the plane, so a boolean here (#3723).
+    output: ownerSeat.extend({ state: z.string(), peopleChoice: z.string().optional(), addressReserved: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/owner-seat' },
   },
   'dashboard/app-owner-claim': {
