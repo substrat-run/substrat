@@ -9277,7 +9277,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checked = await this.judgeAnswers(rt, signals, reads, ran, checkedAt);
           for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
           if (person !== null) {
-            signals.session.charge(person, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+            signals.session.charge(person, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
             if (session === undefined && delegation === undefined) signals.session.rememberGiven(person, reads, checked);
           }
         }
