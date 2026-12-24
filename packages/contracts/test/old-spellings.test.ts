@@ -37,7 +37,7 @@ describe('replacementDependenciesOf', () => {
         people: { master: 'todo', ttlSeconds: 30 },
         dependencies: [{ app: 'crm', uses: ['@crm/leads@1'] }],
       }),
-    ).toEqual([{ app: 'crm', uses: ['@crm/leads@1'] }, { app: 'todo', people: { ttlSeconds: 30 } }]);
+    ).toEqual([{ app: 'todo', people: { ttlSeconds: 30 } }, { app: 'crm', uses: ['@crm/leads@1'] }]);
   });
 
   it('gives a master with no kept time an empty people entry, and the dependencies as written when they stand for everything', () => {

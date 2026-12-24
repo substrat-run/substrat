@@ -278,10 +278,11 @@ export function peopleOutsideCallsText(master: string): string {
  * it and dropping the two fields pushes the same thing, which {@link foldDependencies} folds back.
  */
 export function replacementDependenciesOf(manifest: Pick<OldSpellingInput, 'dependencies' | 'calls' | 'people'>): AppDependencies {
-  const entries = (manifest.dependencies ?? []).map((d) => ({ ...d }));
-  for (const app of manifest.calls ?? []) {
-    if (!entries.some((d) => d.app === app)) entries.push({ app });
-  }
+  // In `calls` order, as the fold gives it, each entry as the app wrote it; an entry no call names comes last.
+  const written = new Map((manifest.dependencies ?? []).map((d) => [d.app, { ...d }] as const));
+  const entries: AppDependency[] = [];
+  for (const app of manifest.calls ?? []) entries.push(written.get(app) ?? { app });
+  for (const [app, d] of written) if (!entries.some((e) => e.app === app)) entries.push(d);
   const people = manifest.people;
   if (people && peopleOutsideCalls(manifest) === undefined) {
     const entry = entries.find((d) => d.app === people.master)!;
