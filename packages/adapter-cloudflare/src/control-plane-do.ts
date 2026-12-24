@@ -7384,8 +7384,54 @@ export class ControlPlaneDO extends DurableObject {
     // optional and trailing so a caller from before it, sending (slug, audit), still closes the
     // period, on this DO's own reading of that clock; anything but an instant is refused.
     const closedAt = until === undefined ? verticalOwnerNow() : instant.parse(until);
-    if (!installIndexWalksOn(this.env)) return this.deleteVerticalNow(slug, closedAt, audit);
-    return this.installsHeldByIndex(slug).then((held) => this.deleteVerticalNow(slug, closedAt, audit, held));
+    // The deleting unit, in this method so the directory-split inventory finds its `writeAndAudit` here.
+    const deleteNow = (index?: InstallsHeld): void => {
+      let before: unknown = null;
+      this.writeAndAudit(() => {
+        const existing = this.readVertical(slug);
+        if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
+        // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
+        // refusal names reap/restore, because the app itself is already gone.
+        const bound = this.countScopesForVertical(slug);
+        if (index) {
+          logInstallDiff('app delete', {
+            copyOnly: Math.max(0, bound.live - index.live) + Math.max(0, bound.archived - index.archived),
+            indexOnly: Math.max(0, index.live - bound.live) + Math.max(0, index.archived - bound.archived),
+          }, Date.now());
+        }
+        if (bound.live > 0) {
+          throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
+        }
+        if (bound.archived > 0) {
+          throw substratError('conflict',
+            `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
+        }
+        if (index && index.live + index.archived > 0) {
+          throw substratError('conflict',
+            `app '${slug}': its install index holds ${index.live + index.archived} install(s) (${index.archived} archived) the directory's copy does not — ` +
+              'delete, rebind or reap them first');
+        }
+        if (index && index.adding > 0) {
+          throw substratError('conflict', `app '${slug}' has ${index.adding} install(s) being added — try again once they have settled`);
+        }
+        before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
+        this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
+        this.sql.exec('DELETE FROM vertical_channel_history WHERE vertical_slug = ?', slug);
+        this.sql.exec(
+          `DELETE FROM vertical_version_migrations
+            WHERE version_id IN (SELECT id FROM vertical_versions WHERE vertical_slug = ?)`,
+          slug,
+        );
+        forgetVerticalScopeStores(this.kernelSql, slug);
+        forgetVerticalWireAuth(this.kernelSql, slug);
+        this.sql.exec('DELETE FROM vertical_versions WHERE vertical_slug = ?', slug);
+        const changed = this.sql.exec('DELETE FROM verticals WHERE slug = ?', slug).rowsWritten > 0;
+        if (changed) closeVerticalOwnerRow(doRedactionSql(this.sql), slug, closedAt);
+        return changed;
+      }, audit && (() => ({ ...audit, before })));
+    };
+    if (!installIndexWalksOn(this.env)) return deleteNow();
+    return this.installsHeldByIndex(slug).then(deleteNow);
   }
 
   /**
@@ -7402,52 +7448,6 @@ export class ControlPlaneDO extends DurableObject {
       throw substratError('unavailable',
         `the install index of app '${slug}' could not be read, so the app was not deleted and nothing was written. Try again.`);
     }
-  }
-
-  private deleteVerticalNow(slug: string, closedAt: string, audit?: AdminEntryInput, index?: InstallsHeld): void {
-    let before: unknown = null;
-    this.writeAndAudit(() => {
-      const existing = this.readVertical(slug);
-      if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
-      // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
-      // refusal names reap/restore, because the app itself is already gone.
-      const bound = this.countScopesForVertical(slug);
-      if (index) {
-        logInstallDiff('app delete', {
-          copyOnly: Math.max(0, bound.live - index.live) + Math.max(0, bound.archived - index.archived),
-          indexOnly: Math.max(0, index.live - bound.live) + Math.max(0, index.archived - bound.archived),
-        }, Date.now());
-      }
-      if (bound.live > 0) {
-        throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
-      }
-      if (bound.archived > 0) {
-        throw substratError('conflict',
-          `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
-      }
-      if (index && index.live + index.archived > 0) {
-        throw substratError('conflict',
-          `app '${slug}': its install index holds ${index.live + index.archived} install(s) (${index.archived} archived) the directory's copy does not — ` +
-            'delete, rebind or reap them first');
-      }
-      if (index && index.adding > 0) {
-        throw substratError('conflict', `app '${slug}' has ${index.adding} install(s) being added — try again once they have settled`);
-      }
-      before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
-      this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
-      this.sql.exec('DELETE FROM vertical_channel_history WHERE vertical_slug = ?', slug);
-      this.sql.exec(
-        `DELETE FROM vertical_version_migrations
-          WHERE version_id IN (SELECT id FROM vertical_versions WHERE vertical_slug = ?)`,
-        slug,
-      );
-      forgetVerticalScopeStores(this.kernelSql, slug);
-      forgetVerticalWireAuth(this.kernelSql, slug);
-      this.sql.exec('DELETE FROM vertical_versions WHERE vertical_slug = ?', slug);
-      const changed = this.sql.exec('DELETE FROM verticals WHERE slug = ?', slug).rowsWritten > 0;
-      if (changed) closeVerticalOwnerRow(doRedactionSql(this.sql), slug, closedAt);
-      return changed;
-    }, audit && (() => ({ ...audit, before })));
   }
 
   /** #2501: every period of a slug's ownership, oldest first — kernel `vertical-owners.ts`. */
