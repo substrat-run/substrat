@@ -672,7 +672,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/owner-seat` — `dashboard/app-owner-seat`
    */
-  appOwnerSeat(input: { scopeId: string }): Promise<{ state: string; owner: string | null; firstSignIn: { open: boolean; until: string | null } | null; claimLink: { expiresAt: string } | null; peopleFrom?: string; peopleChoice?: string }>;
+  appOwnerSeat(input: { scopeId: string }): Promise<{ state: string; owner: string | null; firstSignIn: { open: boolean; until: string | null } | null; claimLink: { expiresAt: string } | null; addressReserved?: true; peopleFrom?: string; peopleChoice?: string }>;
 
   /**
    * What this app calls and which of this team's apps may call it
