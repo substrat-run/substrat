@@ -40,6 +40,7 @@ import {
   type ServingPolicyEntry,
 } from './route-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow, type PeerCallTargetSource } from './peer-call-target.js';
+import { logInstallDiff } from './app-install-index.js';
 import {
   computeLoginTeamsEntry,
   loginOfEntryKey,
@@ -83,6 +84,13 @@ const PEOPLE_MASTER_SOURCE = 'people-master-binding';
 export interface RouteReadModelRules {
   /** K-63, `PEOPLE_MASTER_BINDING=enforce`: a peer call to an unbound people master is no entry (`readPeerCallTarget`). */
   readonly peopleMaster?: boolean;
+  /**
+   * K-68 step 3f, `DIRECTORY_INSTALL_INDEX_WALKS=on`: the tenants with an active install of an app, or one
+   * being added, as the app's install index holds them (`AppInstallIndexDO.installTenants`). Set, a version
+   * or serving change of an app also re-evaluates those tenants (`INSTALL_INDEX_TRIGGERS`). Absent: the
+   * copy's walk alone, as before.
+   */
+  readonly installTenants?: (vertical: string) => Promise<string[]>;
 }
 
 const TABLES_DDL = [
@@ -323,6 +331,24 @@ const DELEGATION_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
     BEGIN ${verticalDelegationWork('NEW.slug')} END`],
 ];
 
+/**
+ * K-68 step 3f: the peer re-evaluation on a version or serving change reads the app's install index too. The
+ * triggers above walk the directory's copy of the app's installs inside the writing transaction; these queue
+ * the app (`i:<app>`), and the flush asks its index for the tenants (`installTenants`), compares them with the
+ * copy's, logging the difference as counts, and queues each tenant the index holds and the copy does not, as
+ * the copy's walk queued its own. While the copy is kept the index only adds. Installed only while
+ * `installTenants` is set, and dropped when it is not, so with the switch off nothing is queued.
+ */
+const INSTALL_RECHECK_PREFIX = 'i:';
+const installRecheck = (slug: string) => append(`SELECT '${INSTALL_RECHECK_PREFIX}' || ${slug}`);
+const INSTALL_INDEX_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_install_index_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${installRecheck('NEW.vertical_slug')} END`],
+  ['rrm_install_index_versions_au', `AFTER UPDATE OF manifest_json, deployment_ref ON vertical_versions
+    BEGIN ${installRecheck('NEW.vertical_slug')} END`],
+  ['rrm_install_index_verticals_au', `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals
+    BEGIN ${installRecheck('NEW.slug')} END`],
+];
+
 /** The receiving version's registry names the apps allowed to delegate on the peer channel. */
 const delegatedPeerKeys = seedPeerKeys(`
   WITH targets AS (
@@ -402,6 +428,7 @@ export const ROUTE_READ_MODEL_TRIGGERS = [
   ...SIGN_IN_TRIGGERS,
   ...LOGIN_TRIGGERS,
   ...SERVING_HOLD_TRIGGERS,
+  ...INSTALL_INDEX_TRIGGERS,
 ].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
@@ -1024,6 +1051,14 @@ export class RouteReadModelPublisher {
     for (const [name, ddl] of SERVING_HOLD_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
     }
+    // K-68 step 3f: only while the index is read. A change made while they were absent was walked on the copy.
+    for (const [name, ddl] of INSTALL_INDEX_TRIGGERS) {
+      if (this.rules.installTenants) {
+        if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+      } else if (present.has(name)) {
+        this.sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
+    }
     return fresh;
   }
 
@@ -1173,9 +1208,35 @@ export class RouteReadModelPublisher {
     return true;
   }
 
+  /**
+   * K-68 step 3f: one app's re-check from its install index (`INSTALL_INDEX_TRIGGERS`). Every tenant the index
+   * holds and the copy's walk did not reach is queued for its delegations and its peer answers; the two sets
+   * are compared when the key is taken, both read then, and the difference logged as counts only. A key
+   * queued before the switch went off is dropped: the copy's walk ran for it.
+   */
+  private async recheckFromIndex(vertical: string): Promise<void> {
+    const fromIndex = this.rules.installTenants;
+    if (!fromIndex) return;
+    const index = new Set(await fromIndex(vertical));
+    const copy = new Set((this.sql.exec(`SELECT DISTINCT tenant_id FROM scopes WHERE vertical = ? AND status = 'active'`, vertical).toArray() as
+      Array<{ tenant_id: string }>).map((r) => r.tenant_id));
+    const indexOnly = [...index].filter((t) => !copy.has(t));
+    logInstallDiff('peer re-check', { copyOnly: [...copy].filter((t) => !index.has(t)).length, indexOnly: indexOnly.length }, Date.now());
+    for (const tenantId of indexOnly) {
+      this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', `${DELEGATION_WORK_PREFIX}${tenantId}`);
+      this.sql.exec(peersOfTenantsIn('SELECT ? AS tenant_id'), tenantId, tenantId);
+    }
+  }
+
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
     if (key.startsWith(DELEGATION_WORK_PREFIX)) {
       this.sql.exec(delegatedPeerKeys, key.slice(DELEGATION_WORK_PREFIX.length));
+      this.sql.exec('DELETE FROM route_read_model_outbox WHERE key = ? AND id <= ?', key, id);
+      return;
+    }
+    if (key.startsWith(INSTALL_RECHECK_PREFIX)) {
+      // An index that cannot be read throws, and the flush keeps the key for its retry.
+      await this.recheckFromIndex(key.slice(INSTALL_RECHECK_PREFIX.length));
       this.sql.exec('DELETE FROM route_read_model_outbox WHERE key = ? AND id <= ?', key, id);
       return;
     }
