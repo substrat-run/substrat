@@ -827,6 +827,16 @@ export {
   type SourceUploadCleanUpDeps,
   type SourceUploadRelayOptions,
 } from './source-upload-relay.js';
+export {
+  checkSourceReadHeaders,
+  runSourceHeaderCheck,
+  sourceHeaderCheckFact,
+  sourceReadHeadersAdmit,
+  storedSourceHeaderCheck,
+  sourceReadLinkHostOf,
+  type SourceHeaderCheckDeps,
+  type SourceHeaderCheckFetch,
+} from './source-read-headers.js';
 // #3377: the platform's half of a first-party connector keyed on an external account (WooCommerce, Shopify).
 export {
   KEYED_SYNC_STATE,

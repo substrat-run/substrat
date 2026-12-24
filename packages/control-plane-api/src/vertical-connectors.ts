@@ -42,6 +42,7 @@ import {
   type VerticalConnectorBinding,
   type VerticalConnectorDeclaration,
   sourcePresignAnswer,
+  sourcePresignSampleAnswer,
   type SourcePresignAnswer,
   type SourcePresignDeclaration,
   type SourcePresignRequest,
@@ -62,6 +63,7 @@ import type { PlatformRequestHandler } from './platform-drain.js';
 import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
+import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
 
 /**
  * The platform side of a vertical-defined connector (docs/architecture/vertical-connectors.md §6):
@@ -131,6 +133,29 @@ export interface VerticalConnectorDeps {
    * for the platform's missing half.
    */
   sealCandidate?(candidate: { tenantId: TenantId; vertical: string; provider: string; secret: Record<string, string> }): Promise<string>;
+  /**
+   * #4315 §4.9: run the header check of a connector that declares `presign` when a folder is bound and
+   * when the connection is tested, and record it on the connection. Absent, neither runs, and a read
+   * runs it when one is due ({@link sourceReadHeadersAdmit}). `host` is this deps' own.
+   */
+  sourceHeaderCheck?: Omit<SourceHeaderCheckDeps, 'host'>;
+}
+
+/**
+ * #4315 §4.9: run and record the header check for `connection` through its binding to `scopeId`, where
+ * the deps carry one and the connector signs. Never throws, and never fails what called it: a bind or a
+ * test whose check could not run is still a bind or a test; the connection then has no pass, and a read
+ * runs the check when it is due.
+ */
+async function headerCheckThrough(deps: VerticalConnectorDeps, connection: Connection, scopeId: ScopeId) {
+  if (!deps.sourceHeaderCheck) return null;
+  try {
+    const prepared = await verticalConnectorPresigner(deps)(connection, scopeId);
+    if (!prepared.ok) return null;
+    return await checkSourceReadHeaders({ ...deps.sourceHeaderCheck, host: deps.host }, connection, prepared);
+  } catch {
+    return null;
+  }
 }
 
 /** The directory and registry reads {@link resolveVerticalConnectorTarget} decides from. */
@@ -807,6 +832,8 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   }
   const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
+  // #4315 §4.9: a connector that signs read links has its server's headers checked on the folder just bound.
+  if (resolved.declaration.presign) await headerCheckThrough(deps, connection, scopeId);
   return binding;
 }
 
@@ -823,6 +850,8 @@ export type SourcePresignPrepared =
       presign: SourcePresignDeclaration;
       typedHost: string;
       sign(request: SourcePresignRequest): Promise<SourcePresignSigned>;
+      /** One file under the binding's root for the header check (§4.9), from the connector's `presign-sample` role. */
+      sample(): Promise<{ ok: true; itemId: string | null } | { ok: false }>;
     }
   | { ok: false; why: 'disconnected' | 'unsupported' };
 
@@ -873,6 +902,20 @@ export function verticalConnectorPresigner(deps: VerticalConnectorDeps) {
         await answered.recordUses();
         const answer = sourcePresignAnswer.safeParse(answered.response.result);
         return answer.success ? { ok: true, answer: answer.data } : { ok: false };
+      },
+      sample: async () => {
+        const answered = await answerOf(deps, connection, through.target, {
+          role: 'presign-sample',
+          provider: connection.provider,
+          connection: through.connection,
+          scopeId,
+          binding,
+          state: [],
+        });
+        if (!answered.ok) return { ok: false };
+        await answered.recordUses();
+        const answer = sourcePresignSampleAnswer.safeParse(answered.response.result);
+        return answer.success ? { ok: true, itemId: answer.data.itemId } : { ok: false };
       },
     };
   };
@@ -1040,9 +1083,15 @@ export function verticalConnectorInspector(
         if ('refused' in resolved) return probeFailure(resolved.refused);
         const through = await callThrough(deps, resolved, await openFor(deps, connection));
         const state = await stateOf(host, connection, null);
-        return probeOf(
+        const probed = probeOf(
           await applyConnectorCall(deps, connection, null, through.target, { role: 'probe', provider: connection.provider, connection: through.connection, state }),
         );
+        // #4315 §4.9: a connection that works and signs read links is tested for its headers too, on
+        // its first bound folder, and the person testing it is told the outcome.
+        if (!probed.ok || !resolved.declaration.presign) return probed;
+        const first = (await storedBindings(host, connection))[0];
+        const check = first ? await headerCheckThrough(deps, connection, first.scopeId as ScopeId) : null;
+        return check && probed.facts.length < 16 ? { ...probed, facts: [...probed.facts, sourceHeaderCheckFact(check)] } : probed;
       } catch (e) {
         return probeFailure(`the probe could not run: ${message(e)}`);
       }
