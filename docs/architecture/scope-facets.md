@@ -1313,7 +1313,16 @@ beside it, whose data is missing or of another version, or whose scopes or route
 names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
 upload gives the same answer, with nothing stored. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
-app's routes. Nothing marks such a release yet.
+app's routes.
 
-Still to build: the mark, set only on a trusted digest and checked again where it is used, and the gate and
-the fence trusting the caller once it is set; then TEST.
+**The mark, and who calls** (D-91, broker RFC §6.4). For such a release on a build its table trusts, the uploader
+adds `isolated: true` and the build's digest to the egress gate binding's props, and for no other. The platform's
+exits name the caller on every call they hand the gate: the scope facet's the tenant and scope its supervisor pinned,
+the routes' the asserted tenant and scope, the routes isolate being one per scope while the gate is on, so an install
+and a fork of one tenant never share one. The fence, behind `GATED_FENCE=on`, reads the build's state again at every
+call (a revoked build's calls are refused, an unknown build is no mark), takes only which scope from the caller, and
+asks the directory whose scope it is, whether it is active and whether it is the install. Injection follows that
+confirmed caller alone. Held on workerd through the real exit, gate and fence
+(`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
+
+Still to build: the first published build in the trusted table, then TEST.

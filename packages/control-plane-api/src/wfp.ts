@@ -29,6 +29,7 @@ import {
   supervisorRelayProps,
   SCOPE_FACET_MOVE_VAR,
   SCOPE_SUPERVISED_BINDING,
+  type PlatformHostBuild,
 } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
@@ -50,7 +51,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { saysStartupTooSlow } from './startup-refusal.js';
 import { propsUnread } from './wire-settings.js';
-import { PLATFORM_FACET_EGRESS_MODULE, withPlatformEntry } from './platform-entry.js';
+import { PLATFORM_FACET_EGRESS_MODULE, platformHostDecision, withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
   AssetUpload,
@@ -224,6 +225,11 @@ export interface WfpUploaderOptions {
    * a facet at it (`SUBSTRAT_FACET_EGRESS=gate`, which `facetEgressApps` selects).
    */
   egressGate?: { service: string };
+  /**
+   * D-91: the host builds this control plane trusts, by digest. Absent: its own table (contracts'
+   * `PLATFORM_HOST_BUILDS`), which is the only answer a deployment gives; a test passes its own.
+   */
+  platformHostBuilds?: readonly PlatformHostBuild[];
   /**
    * #3540: `event` binds `SUBSTRAT_PURGE_DUE` on every pushed script, so its scopes' purge schedules
    * are due by their trashed rows and run from each scope's alarm, its sweeper's pass only re-arming
@@ -504,13 +510,20 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // D-91: the gate's props, from the app the upload is for, the version it carries and that version's
     // hosts carrier in the same upload; none without all three.
     const servedOutbound = bundle.bindings.find((binding) => binding.name === SERVED_OUTBOUND_BINDING);
-    const gateProps = opts.egressGate && relayApp !== undefined && bundle.versionId
+    const servedProps = opts.egressGate && relayApp !== undefined && bundle.versionId
       ? egressGateBindingProps(
           relayApp,
           bundle.versionId,
           servedOutbound?.type === 'plain_text' && 'text' in servedOutbound ? servedOutbound.text : undefined,
         )
       : null;
+    // D-91 (broker RFC §6.4): the mark that the release runs on the platform's prebuilt host, read off the
+    // pushed bundle at every upload, as the push read it (`platformHostDecision`), and set only for a build
+    // this control plane trusts. Nothing is stored: the fence reads the build's state again at every call.
+    const host = servedProps ? await platformHostDecision(declared, opts.platformHostBuilds) : { supply: false as const };
+    const gateProps = servedProps && 'supply' in host && host.supply && host.state === 'trusted'
+      ? { ...servedProps, isolated: true as const, hostDigest: host.digest }
+      : servedProps;
     // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
     // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
     // the broker, so they are still the drain's however the scope was told.

@@ -1570,6 +1570,22 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await directory.readRoute(hostname)).toBeUndefined();
   });
 
+  it("answers the egress gate's caller on a copy brought level, so a suspension still owed is never active (D-91)", async () => {
+    const { directory, world: { t, scope } } = await verified((sql, w) => {
+      sql.exec("UPDATE scopes SET kind = 'install', status = 'active', vertical = 'todo' WHERE scope_id = ?", w.scope);
+    });
+    const on = await flip(directory, t, 'on');
+    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'ok', primary: true });
+    // The suspension is committed in the tenant's object only; the directory's copy is marked behind.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(
+      'INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)', t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t,
+      op: { kind: 'scope', op: { kind: 'transition', scopeId: scope, from: ['active'], to: 'suspended', action: 'suspend', at: NOW } },
+    });
+    expect(await directory.gatedCaller(t, scope, 'todo')).toEqual({ state: 'inactive', primary: false });
+  });
+
   it('a scope write the object made whose fallback never landed holds the copy ledger back until it is drained', async () => {
     const { directory, world } = await verified();
     const t = world.t;

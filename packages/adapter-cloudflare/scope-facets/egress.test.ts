@@ -20,7 +20,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { EGRESS_CLAIMED_TENANT_HEADER } from '../src/egress-gate.js';
+import { EGRESS_CALLER_HEADER, EGRESS_CLAIMED_TENANT_HEADER } from '../src/egress-gate.js';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import {
@@ -64,11 +64,15 @@ describe("a supervised scope's facet reaches the internet only through the egres
     const lines = gateLines.length;
     const limited = gateLimited.length;
 
-    // The bundle claims another tenant: the exit replaces the claim with the pin.
-    const got = await stub(s).egressFetch(`https://${EGRESS_DECLARED_HOST}${path}`, { [EGRESS_CLAIMED_TENANT_HEADER]: 'another-tenant' });
+    // The bundle claims another tenant and names another caller: the exit replaces both with the pin
+    // and the scope the supervisor is named for (D-91), and the gate leaves the caller for the fence.
+    const got = await stub(s).egressFetch(`https://${EGRESS_DECLARED_HOST}${path}`, {
+      [EGRESS_CLAIMED_TENANT_HEADER]: 'another-tenant',
+      [EGRESS_CALLER_HEADER]: JSON.stringify({ tenant: 'another-tenant', scope: 'another-scope' }),
+    });
 
     expect(got).toEqual({ status: 200, body: 'sent' });
-    expect(sentTo(path)).toEqual([{ url: `https://${EGRESS_DECLARED_HOST}${path}`, claimed: null }]);
+    expect(sentTo(path)).toEqual([{ url: `https://${EGRESS_DECLARED_HOST}${path}`, claimed: null, caller: JSON.stringify({ tenant: t, scope: s }) }]);
     expect(gateLines.slice(lines)).toEqual([
       {
         substrat: 'egress-gate',
@@ -94,15 +98,18 @@ describe("a supervised scope's facet reaches the internet only through the egres
     }
   });
 
-  it('claims no tenant for a scope with no pin, whatever the bundle writes', async () => {
+  it('claims no tenant and names no caller for a scope with no pin, whatever the bundle writes', async () => {
     const s = scopeId.parse(ulid());
     const path = `/${ulid()}`;
     const lines = gateLines.length;
 
-    const got = await stub(s).egressFetch(`https://${EGRESS_DECLARED_HOST}${path}`, { [EGRESS_CLAIMED_TENANT_HEADER]: 'forged-tenant' });
+    const got = await stub(s).egressFetch(`https://${EGRESS_DECLARED_HOST}${path}`, {
+      [EGRESS_CLAIMED_TENANT_HEADER]: 'forged-tenant',
+      [EGRESS_CALLER_HEADER]: JSON.stringify({ tenant: 'forged-tenant', scope: s }),
+    });
 
     expect(got).toEqual({ status: 200, body: 'sent' });
-    expect(sentTo(path)).toEqual([{ url: `https://${EGRESS_DECLARED_HOST}${path}`, claimed: null }]);
+    expect(sentTo(path)).toEqual([{ url: `https://${EGRESS_DECLARED_HOST}${path}`, claimed: null, caller: null }]);
     expect(gateLines.slice(lines)).toEqual([expect.objectContaining({ verdict: 'allowed', tenant: null, app: EGRESS_APP })]);
     expect(gateLines.slice(lines)[0]).not.toHaveProperty('tenantClaimed');
   });

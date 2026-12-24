@@ -370,6 +370,7 @@ import {
 } from './route-read-model-publisher.js';
 import { readIdentityMemberships } from './login-teams-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
+import { readGatedCaller, type GatedCallerAnswer } from './gated-caller.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus, type MirrorStop } from './directory-mirror.js';
@@ -6732,6 +6733,19 @@ export class ControlPlaneDO extends DurableObject {
     const { answer, write, rearm } = judge();
     if (write) writePeerBindingIn({ sql: this.sql }, tenantId, write);
     return rearm ? this.armingReconciles(answer, rearm) : answer;
+  }
+
+  /**
+   * D-91 (broker RFC §6.4, §8.1): whether the scope a platform exit named on a call through the egress
+   * gate is that tenant's scope of that app, whether it is active, and whether it is the install, as
+   * dispatch decides it (`readGatedCaller`). The router's `PeerCalls.gatedCaller` asks it for the fence,
+   * which takes the scope's kind from here and never from the call. A read: nothing is published.
+   *
+   * Brought level first (`whenLevel`): a cut-over tenant's suspension is written in its own object before
+   * this copy, so a copy behind would still read the scope or the tenant as active.
+   */
+  gatedCaller(tenantId: string, scopeId: string, app: string): GatedCallerAnswer | Promise<GatedCallerAnswer> {
+    return this.whenLevel(tenantId, () => readGatedCaller(this.sql, { tenantId, scopeId, app }));
   }
 
   /**

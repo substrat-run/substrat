@@ -15,8 +15,9 @@
  *
  * The resolver is the control plane's `CredentialResolverCalls` entrypoint (control-plane-api's
  * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; every environment binds it
- * here as `CREDENTIALS` (wrangler.jsonc). The scheme is the connector field's own `injectAs`. Never on a call through the egress
- * gate (`fenceGatedCall`): its tenant is a claim until broker RFC §6.4 holds.
+ * here as `CREDENTIALS` (wrangler.jsonc). The scheme is the connector field's own `injectAs`. On a call through the egress
+ * gate (`fenceGatedCall`) only on its trusted path, for the caller the directory confirmed (D-91), and never otherwise:
+ * the tenant such a call claims is not the platform's.
  */
 import {
   CREDENTIAL_REF_HEADER,

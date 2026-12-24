@@ -321,8 +321,12 @@ export function routesScopeCalls(stub: ScopeStub): RoutesScopeTarget {
 
 /** What the door's hook bridge needs from the entry. */
 export interface RoutesDoorHooksDeps {
-  /** The routes facet's `RoutesHooks` entrypoint for a tenant: the adapter's `loadRoutesFacetHooks`. */
-  readonly hooksFor: (tenant: TenantId) => RoutesHooksHandle;
+  /**
+   * The routes facet's `RoutesHooks` entrypoint for a tenant's scope: the adapter's `loadRoutesFacetHooks`.
+   * The scope (D-91) puts a hook in the same isolate as that scope's requests, one per scope while the
+   * platform's egress gate is on, so the isolate's exit names the scope its calls are for.
+   */
+  readonly hooksFor: (tenant: TenantId, scope: ScopeId) => RoutesHooksHandle;
   /**
    * The scope handed to a hook, as RPC carries it: the adapter's `routesScopeTarget`, an `RpcTarget`.
    * Made for each hook call and dropped after it, never held in the routes isolate's env.
@@ -347,7 +351,7 @@ export interface RoutesDoorHooks {
  */
 export function routesDoorHooks(deps: RoutesDoorHooksDeps): RoutesDoorHooks {
   const nodeOf = (scope: ScopeStub): RoutesHookNode => ({ tenantId: scope.tenantId, scopeId: scope.scopeId });
-  const at = (scope: ScopeStub) => ({ hooks: deps.hooksFor(scope.tenantId), target: deps.target(routesScopeCalls(scope)) });
+  const at = (scope: ScopeStub) => ({ hooks: deps.hooksFor(scope.tenantId, scope.scopeId), target: deps.target(routesScopeCalls(scope)) });
   return {
     me: async (scope, who) => {
       const { hooks, target } = at(scope);
@@ -419,8 +423,8 @@ export function routesWorldCalls(builder: WorldBuilder, open: () => boolean = ()
 
 /** What the world's bridge needs from the entry: the hooks' way in, and the RPC target the world travels as. */
 export interface RoutesWorldBuildDeps {
-  /** The routes facet's `RoutesHooks` entrypoint for a tenant, as `routesDoorHooks` takes it. */
-  readonly hooksFor: (tenant: TenantId) => RoutesHooksHandle;
+  /** The routes facet's `RoutesHooks` entrypoint for a tenant's scope, as `routesDoorHooks` takes it. */
+  readonly hooksFor: (tenant: TenantId, scope: ScopeId) => RoutesHooksHandle;
   /** The world handed to `build`, as RPC carries it: the adapter's `routesWorldTarget`, made for each build. */
   readonly target: (calls: RoutesWorldTarget) => RoutesWorldTarget;
   /** How long a build may run before it is failed and its world closed. Default `WORLD_BUILD_TIMEOUT_MS`. */
@@ -448,7 +452,7 @@ export function routesWorldBuild(deps: RoutesWorldBuildDeps): (node: { tenantId:
       timer = setTimeout(() => reject(substratError('unavailable', `seed world: the routes facet's build did not settle within ${timeoutMs} ms`)), timeoutMs);
     });
     try {
-      const built = deps.hooksFor(node.tenantId).worldBuild(deps.target(routesWorldCalls(builder, () => open)), {
+      const built = deps.hooksFor(node.tenantId, node.scopeId).worldBuild(deps.target(routesWorldCalls(builder, () => open)), {
         personas: builder.personas.map((p) => plain(p)),
         principals,
       });

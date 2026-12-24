@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
-import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
@@ -305,4 +305,35 @@ it("the router's link read answers a child's parent, app, status and script, and
   expect(await link(otherTenant, child)).toBeUndefined();
   await host.admin.suspendScope(actor, tenant, child);
   expect(await link(tenant, child)).toMatchObject({ status: 'suspended' });
+});
+
+it("the directory confirms a gated call's caller by its own rows: tenant, app, standing and kind (D-91)", async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const [tenant, other] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
+  const [install, preview, fork, otherApp, foreign] = [0, 1, 2, 3, 4].map(() => scopeId.parse(ulid())) as [ScopeId, ScopeId, ScopeId, ScopeId, ScopeId];
+  for (const id of [tenant, other]) await host.admin.createTenant(actor, { id, slug: `gated-${id.toLowerCase()}`, name: 'Gated' });
+  for (const [id, scope, vertical, extra] of [
+    [tenant, install, 'acme/crm', {}],
+    [tenant, preview, 'acme/crm', { kind: 'preview' }],
+    [tenant, fork, 'acme/crm', { forkedFrom: install }],
+    [tenant, otherApp, 'acme/board-room', {}],
+    [other, foreign, 'acme/crm', {}],
+  ] as const) {
+    await host.provisionScope(actor, { tenantId: id, scopeId: scope, vertical, ...extra });
+    await host.admin.activateScope(actor, id, scope);
+  }
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const ask = (scope: string, as = tenant as string) => dir.gatedCaller(as, scope, 'acme/crm');
+  expect(await ask(install)).toEqual({ state: 'ok', primary: true });
+  expect(await ask(preview)).toEqual({ state: 'ok', primary: false });
+  expect(await ask(fork)).toEqual({ state: 'ok', primary: false });
+  // Another app's scope, another tenant's, a tenant naming a scope it does not hold, and no scope at all.
+  expect(await ask(otherApp)).toEqual({ state: 'unknown', primary: false });
+  expect(await ask(foreign)).toEqual({ state: 'unknown', primary: false });
+  expect(await ask(foreign, other)).toEqual({ state: 'ok', primary: true });
+  expect(await ask(install, other)).toEqual({ state: 'unknown', primary: false });
+  expect(await ask(scopeId.parse(ulid()))).toEqual({ state: 'unknown', primary: false });
+  await host.admin.suspendScope(actor, tenant, install);
+  expect(await ask(install)).toEqual({ state: 'inactive', primary: false });
 });

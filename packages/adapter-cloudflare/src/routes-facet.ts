@@ -28,6 +28,7 @@ import {
   toProblem,
   type LiveRefusal,
   type Problem,
+  type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
 import type { LiveReadSurface } from '@substrat-run/kernel';
@@ -309,13 +310,13 @@ export function registerRoutesDoor(handles: { readonly live: typeof RoutesLiveDo
 }
 
 /**
- * The app's door hooks in its routes facet, as the platform's routes module loads them for a tenant
- * (the same isolate its requests go to), for `routesDoorHooks`' `hooksFor`; undefined in a script the
- * platform supplies no routes module to.
+ * The app's door hooks in its routes facet, as the platform's routes module loads them for a tenant's
+ * scope (the same isolate that scope's requests go to: one per scope while the egress gate is on, D-91),
+ * for `routesDoorHooks`' `hooksFor`; undefined in a script the platform supplies no routes module to.
  */
-export function routesFacetHooksFrom(): ((tenant: TenantId) => RoutesHooksLike) | undefined {
+export function routesFacetHooksFrom(): ((tenant: TenantId, scope?: ScopeId) => RoutesHooksLike) | undefined {
   const published = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_ROUTES_HOOKS_KEY)];
-  return typeof published === 'function' ? (published as (tenant: TenantId) => RoutesHooksLike) : undefined;
+  return typeof published === 'function' ? (published as (tenant: TenantId, scope?: ScopeId) => RoutesHooksLike) : undefined;
 }
 
 /** The var a local run carries the routes facet's bundle in, as text (`routesFacetCodeFrom`). */
@@ -359,8 +360,11 @@ export interface LocalRoutesFacetOptions {
 export interface LocalRoutesFacet {
   /** The routes facet for `tenant`: what `routesFacetDispatch` hands the request. */
   fetcher(tenant: TenantId): Fetcher;
-  /** The app's door hooks in the same isolate, for `routesDoorHooks`' `hooksFor`. */
-  hooks(tenant: TenantId): RoutesHooksLike;
+  /**
+   * The app's door hooks in the same isolate, for `routesDoorHooks`' `hooksFor`. A local run has no
+   * network to name a scope to, so its isolate is the tenant's whatever scope is passed.
+   */
+  hooks(tenant: TenantId, scope?: ScopeId): RoutesHooksLike;
 }
 
 type Loopback = (options: { props: { tenantId: string } }) => Fetcher;
