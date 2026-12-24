@@ -158,9 +158,27 @@ export interface TranscriptionRequest extends ModelIntent {
   readonly maxRetries?: number;
 }
 
+export interface TranscriptionWord {
+  readonly text: string;
+  readonly startSecond: number;
+  readonly endSecond: number;
+}
+
+/** The default bound on the words of one transcription (#4008): about nine hours of speech. */
+export const MAX_TRANSCRIPTION_WORDS = 50_000;
+
 export interface Transcription {
   readonly text: string;
-  readonly segments: ReadonlyArray<{ readonly text: string; readonly startSecond: number; readonly endSecond: number }>;
+  readonly segments: ReadonlyArray<{
+    readonly text: string;
+    readonly startSecond: number;
+    readonly endSecond: number;
+    /**
+     * Per-word times, present only when the model reports them for this segment. Never
+     * estimated: a model without word timings gives none (#4008).
+     */
+    readonly words?: ReadonlyArray<TranscriptionWord>;
+  }>;
   /** The language the model reports, when it reports one. */
   readonly language?: string;
   /** The duration the model reports, when it reports one. The line does not depend on it. */
@@ -207,6 +225,12 @@ export interface ModelHostOptions {
    * validates what it is handed.
    */
   readonly aiBinding?: unknown;
+  /**
+   * The most per-word timings one `transcribe` call returns, over all its segments (#4008).
+   * Default {@link MAX_TRANSCRIPTION_WORDS}. A segment whose words would pass it comes back
+   * without `words`, as does every segment after it: a cut list is never returned.
+   */
+  readonly maxTranscriptionWords?: number;
   /**
    * The host's clock — stamped on every line.
    *
@@ -419,7 +443,19 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     // The binding's own transcription model, through the gateway `run` uses (#3320), so the call
     // carries the five keys into the gateway's analytics and leaves no log there.
     const gateway = bindingGatewayFor(WORKERS_AI, { attribution, env: options.env });
-    const transcriber = createWorkersAI({ binding: options.aiBinding as never, ...(gateway ? { gateway } : {}) }).transcription(
+    // The adapter keeps a segment's text and times and drops the `words` a model such as
+    // whisper-large-v3-turbo nests in it (#4008), so the raw answer is read on its way past.
+    const rawAnswers: unknown[] = [];
+    const inner = options.aiBinding as { run: (...a: unknown[]) => Promise<unknown> };
+    const tapped = {
+      ...inner,
+      run: async (...a: unknown[]) => {
+        const answer = await inner.run(...a);
+        rawAnswers.push(answer);
+        return answer;
+      },
+    };
+    const transcriber = createWorkersAI({ binding: tapped as never, ...(gateway ? { gateway } : {}) }).transcription(
       modelId,
       request.language ? { language: request.language } : {},
     );
@@ -456,7 +492,11 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
 
     return {
       text: result.text,
-      segments: result.segments.map((sg) => ({ text: sg.text, startSecond: sg.startSecond, endSecond: sg.endSecond })),
+      segments: withWords(
+        result.segments,
+        rawAnswers[rawAnswers.length - 1],
+        options.maxTranscriptionWords ?? MAX_TRANSCRIPTION_WORDS,
+      ),
       ...(result.language !== undefined ? { language: result.language } : {}),
       ...(result.durationInSeconds !== undefined ? { durationInSeconds: result.durationInSeconds } : {}),
       label: `${provider}/${modelId}`,
@@ -486,4 +526,43 @@ async function streamed(call: Parameters<typeof streamText>[0]) {
   }
   if (failure) throw failure.error;
   return assembled;
+}
+
+/**
+ * The adapter's segments, each with the words the model's own answer carries for it (#4008).
+ * Matched by position, and only when the answer's `segments` and the adapter's agree in
+ * count and, segment by segment, in text; a word that is not `{ word: string, start: number, end: number }` is left out;
+ * the running total never passes `cap`.
+ */
+function withWords(
+  segments: ReadonlyArray<{ text: string; startSecond: number; endSecond: number }>,
+  raw: unknown,
+  cap: number,
+): Transcription['segments'] {
+  const rawSegments = (raw as { segments?: unknown } | null | undefined)?.segments;
+  const aligned = Array.isArray(rawSegments) && rawSegments.length === segments.length ? rawSegments : undefined;
+  let total = 0;
+  let over = false;
+  return segments.map((sg, i) => {
+    const base = { text: sg.text, startSecond: sg.startSecond, endSecond: sg.endSecond };
+    const rawSegment = aligned?.[i] as { text?: unknown; words?: unknown } | undefined;
+    // Words are taken only from the raw segment that is this one: same position, same text.
+    if (over || !rawSegment || (rawSegment.text ?? '') !== sg.text) return base;
+    const reported = rawSegment.words;
+    if (!Array.isArray(reported)) return base;
+    const words: TranscriptionWord[] = [];
+    for (const w of reported as Array<{ word?: unknown; start?: unknown; end?: unknown }>) {
+      if (typeof w?.word === 'string' && typeof w.start === 'number' && typeof w.end === 'number' && Number.isFinite(w.start) && Number.isFinite(w.end)) {
+        words.push({ text: w.word, startSecond: w.start, endSecond: w.end });
+      }
+    }
+    if (words.length === 0) return base;
+    // The first segment past the cap ends the words: every later one goes without, however small.
+    if (total + words.length > cap) {
+      over = true;
+      return base;
+    }
+    total += words.length;
+    return { ...base, words };
+  });
 }
