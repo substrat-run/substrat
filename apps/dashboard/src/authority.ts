@@ -1909,9 +1909,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * K-65 (#3539 part 3): move this install from an earlier major onto the newest one, by the team's
    * choice. `major` is the one the team was shown; the plane refuses a newer one since.
    */
-  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement }): Promise<AdoptMajorResult> {
+  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } }): Promise<AdoptMajorResult> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/adopt-major`, {
       major,
+      ...(opts?.review ? { review: opts.review } : {}),
       ...(opts?.acknowledge?.exportBreak ? { acknowledge: { exportBreak: true } } : {}),
     });
   }

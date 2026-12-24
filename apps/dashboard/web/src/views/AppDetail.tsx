@@ -1265,7 +1265,7 @@ export function Deployments({
   const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
   // D-84 (#3614): the install review of the newer major, shown again before the move (plugin-listing.md §6).
-  const [moveAsk, setMoveAsk] = useState<{ major: number; review: AppMoveReview | null } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ major: number; review: AppMoveReview | null; note?: string } | null>(null);
   // Held past the promote itself, until this tab's own list says what prod is now.
   const [promotingHere, setPromotingHere] = useState(false);
   const promoting = promotingApp || promotingHere;
@@ -1461,13 +1461,13 @@ export function Deployments({
     const review = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((r) => r.review, () => null);
     setMoveAsk({ major, review });
   };
-  const doMoveMajor = async (major: number) => {
+  const doMoveMajor = async (major: number, review: AppMoveReview) => {
     setMoveAsk(null);
     setMoving(true);
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => act(() => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
+        (ackExportBreak) => act(() => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, review: { versionId: review.versionId, digest: review.digest }, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1476,7 +1476,11 @@ export function Deployments({
       }
       setNote(r.alreadyOnMajor ? `Already on major ${r.major}.` : `Moved to major ${r.major}${r.version ? ` (${r.version})` : ''}. A snapshot of the data before the move is kept.`);
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setNote(message);
+      // A release published since the review was read: read it again and show it, never move on the old one.
+      const fresh = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((x) => x.review, () => null);
+      if (fresh && fresh.digest !== review.digest) setMoveAsk({ major, review: fresh, note: 'A newer version was published since you last read this review. It is shown again below; nothing was moved.' });
     } finally {
       setMoving(false);
     }
@@ -1532,7 +1536,7 @@ export function Deployments({
         )}
       </div>
       <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving} onMove={(major) => void askMoveMajor(major)} />
-      <MoveReviewDialog ask={moveAsk} onCancel={() => setMoveAsk(null)} onConfirm={(major) => void doMoveMajor(major)} />
+      <MoveReviewDialog ask={moveAsk} onCancel={() => setMoveAsk(null)} onConfirm={(major, review) => void doMoveMajor(major, review)} />
       {/* Directly under "Running": the last question before pressing Update, with the
           button that answers it in its own header. */}
       <ReleaseComparisonCard
@@ -4562,22 +4566,32 @@ function MoveReviewDialog({
   onCancel,
   onConfirm,
 }: {
-  ask: { major: number; review: AppMoveReview | null } | null;
+  ask: { major: number; review: AppMoveReview | null; note?: string } | null;
   onCancel: () => void;
-  onConfirm: (major: number) => void;
+  onConfirm: (major: number, review: AppMoveReview) => void;
 }) {
   const r = ask?.review ?? null;
   const row = { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 12.5, lineHeight: 1.6 } as const;
+  const mono = { fontFamily: 'var(--font-mono)' } as const;
   const list = (items: readonly string[]) => (items.length ? items.join(', ') : 'none');
+  const lines = (title: string, items: readonly string[]) => (
+    <div style={{ ...row, flexDirection: 'column', alignItems: 'flex-start', gap: 0 }}>
+      <span>{title}: {items.length === 0 && 'none'}</span>
+      {items.map((x) => <span key={x} style={{ ...mono, paddingLeft: 12 }}>{x}</span>)}
+    </div>
+  );
   return (
     <Dialog
       open={ask !== null}
       title={`Move to major ${ask?.major ?? ''}?`}
       confirmLabel="Move"
+      // Without the review of the version it would bind, there is no move: the move names that version and its digest.
+      confirmDisabled={r === null}
       onCancel={onCancel}
-      onConfirm={() => ask && onConfirm(ask.major)}
+      onConfirm={() => ask && r && onConfirm(ask.major, r)}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, lineHeight: 1.6 }}>
+        {ask?.note && <div role="alert" style={{ color: 'var(--status-warning-fg)' }}>{ask.note}</div>}
         <div>
           Major {ask?.major} may change what this app does. Its data is copied onto major {ask?.major} and a snapshot of it as it is
           now is kept for 30 days; only once the copy has landed does the app start running the new major. There is no button to
@@ -4586,20 +4600,31 @@ function MoveReviewDialog({
         {r ? (
           <div data-testid="move-review" style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
             <strong>What {r.version} asks of this team</strong>
+            {r.unreadable.length > 0 && (
+              <div role="alert" style={{ color: 'var(--status-danger-fg)' }}>
+                Could not be read, so not shown here: {r.unreadable.join(', ')}. That is not the same as declaring nothing.
+              </div>
+            )}
             {r.roles.map((role) => (
               <div key={role.key} style={row}>
-                <span>Role {role.key}:</span> <span style={{ fontFamily: 'var(--font-mono)' }}>{list(role.permissions)}</span>
+                <span>Role {role.key}:</span> <span style={mono}>{list(role.permissions)}</span>
               </div>
             ))}
-            <div style={row}>Granted to the installing admin: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.ownerGrants)}</span></div>
-            <div style={row}>Outbound hosts: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.outbound)}</span></div>
-            <div style={row}>Connectors: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.connectors)}</span></div>
+            {r.registry.map((part) => lines(`Permissions: ${part.name}`, part.rows))}
+            <div style={row}>Granted to the installing admin: <span style={mono}>{list(r.ownerGrants)}</span></div>
+            <div style={row}>Outbound hosts: <span style={mono}>{list(r.outbound)}</span></div>
+            {lines('Connectors', r.connectors)}
             {r.publicReadMaxBytes !== null && <div style={row}>Public read, up to {r.publicReadMaxBytes} bytes</div>}
-            <div style={row}>Apps it names: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.apps)}</span></div>
+            {lines('Apps it names', r.apps)}
+            {lines('Dependencies', r.dependencies)}
+            {r.contracts.map((part) => lines(`Contracts: ${part.name}`, part.rows))}
             <div style={row}>{r.migrations} migration{r.migrations === 1 ? '' : 's'} in its stored set</div>
+            <div style={{ color: 'var(--text-tertiary)' }}>The move is made on this review (digest {r.digest.slice(0, 12)}…) and is refused if what it shows changes before you press Move.</div>
           </div>
         ) : (
-          <div style={{ color: 'var(--text-tertiary)' }}>The review of that major could not be read, so none is shown here.</div>
+          <div role="alert" style={{ color: 'var(--status-danger-fg)' }}>
+            The review of that major could not be read, so the app is not moved now. Try again in a moment.
+          </div>
         )}
       </div>
     </Dialog>

@@ -1015,7 +1015,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
    */
-  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { version: string; major: number | null; digest: string; roles: { key: string; permissions: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; migrations: number } | null }>;
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; roles: { key: string; permissions: string[] }[]; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number; unreadable: string[] } | null }>;
 
   /**
    * Migration, failure and stale markers over one app's traffic
@@ -1463,7 +1463,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/move-major` — `dashboard/move-installed-app-major`
    */
-  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
+  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean }; review: { versionId: string; digest: string } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
 
   /**
    * Rebind the chosen installs onto another of this team's verticals, stopping at the first refusal

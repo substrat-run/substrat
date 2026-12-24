@@ -14266,6 +14266,9 @@
                         {
                           "type": "object",
                           "properties": {
+                            "versionId": {
+                              "type": "string"
+                            },
                             "version": {
                               "type": "string"
                             },
@@ -14304,6 +14307,28 @@
                                 "additionalProperties": false
                               }
                             },
+                            "registry": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "rows": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "rows"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "ownerGrants": {
                               "type": "array",
                               "items": {
@@ -14338,21 +14363,60 @@
                                 "type": "string"
                               }
                             },
+                            "dependencies": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "contracts": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "rows": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "rows"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "migrations": {
                               "type": "number"
+                            },
+                            "unreadable": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
                             }
                           },
                           "required": [
+                            "versionId",
                             "version",
                             "major",
                             "digest",
                             "roles",
+                            "registry",
                             "ownerGrants",
                             "outbound",
                             "connectors",
                             "publicReadMaxBytes",
                             "apps",
-                            "migrations"
+                            "dependencies",
+                            "contracts",
+                            "migrations",
+                            "unreadable"
                           ],
                           "additionalProperties": false
                         },
@@ -27559,11 +27623,29 @@
                       }
                     },
                     "additionalProperties": false
+                  },
+                  "review": {
+                    "type": "object",
+                    "properties": {
+                      "versionId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "digest": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "versionId",
+                      "digest"
+                    ]
                   }
                 },
                 "required": [
                   "scopeId",
-                  "major"
+                  "major",
+                  "review"
                 ]
               }
             }

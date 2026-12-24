@@ -116,8 +116,10 @@ describe('Deployments tab — the Update action', () => {
     });
     client.getAppMoveReview.mockResolvedValue({
       review: {
-        version: '2.0.0', major: 2, digest: 'd', roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
-        outbound: ['files.example.com'], connectors: ['acme.calendar'], publicReadMaxBytes: null, apps: ['todo'], migrations: 2,
+        versionId: V400, version: '2.0.0', major: 2, digest: 'd', roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
+        registry: [{ name: 'entityGrants', rows: ['note:share'] }], outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar)'],
+        publicReadMaxBytes: null, apps: ['todo (calls)'], dependencies: ['dep-on-todo'], contracts: [{ name: 'exports', rows: ['note.created'] }],
+        migrations: 2, unreadable: ['offers'],
       },
     });
     client.moveInstalledAppMajor.mockResolvedValue({ major: 2, version: '2.0.0', snapshot: null, alreadyOnMajor: false });
@@ -126,11 +128,30 @@ describe('Deployments tab — the Update action', () => {
     await settle();
     expect(client.getAppMoveReview).toHaveBeenCalledWith({ scopeId: 'S1' });
     const shown = document.body.textContent ?? '';
-    for (const fact of ['What 2.0.0 asks of this team', 'note:read, note:write', 'files.example.com', 'acme.calendar', 'todo']) expect(shown).toContain(fact);
+    for (const fact of ['What 2.0.0 asks of this team', 'note:read, note:write', 'files.example.com', 'acme.calendar', 'todo', 'note:share', 'dep-on-todo', 'note.created', 'offers']) expect(shown).toContain(fact);
     expect(client.moveInstalledAppMajor).not.toHaveBeenCalled();
     await act(async () => buttons(document.body).find((b) => b.textContent === 'Move')!.click());
     await settle();
-    expect(client.moveInstalledAppMajor).toHaveBeenCalledWith({ scopeId: 'S1', major: 2 });
+    // The move binds what was reviewed: the version and digest on the screen travel with it.
+    expect(client.moveInstalledAppMajor).toHaveBeenCalledWith({ scopeId: 'S1', major: 2, review: { versionId: V400, digest: 'd' } });
+  });
+
+  it('(e3) a review that cannot be read allows no move (D-84, #3614)', async () => {
+    client.getAppReleaseNotice.mockResolvedValue({
+      running: { versionId: V300, version: '1.0.0', major: 1 },
+      update: null,
+      newerMajor: { versionId: V400, version: '2.0.0', major: 2, endsAt: '2027-03-01T00:00:00.000Z' },
+      retirement: null,
+    });
+    client.getAppMoveReview.mockResolvedValue({ review: null });
+    client.moveInstalledAppMajor.mockClear();
+    await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) });
+    await act(async () => buttons(container).find((b) => b.textContent === 'Move to major 2')!.click());
+    await settle();
+    const move = buttons(document.body).find((b) => b.textContent === 'Move')!;
+    await act(async () => move.click());
+    await settle();
+    expect(client.moveInstalledAppMajor).not.toHaveBeenCalled();
   });
 
   it('(f) within its major (K-65): the update that landed is told, badged and dated, with nothing to approve', async () => {

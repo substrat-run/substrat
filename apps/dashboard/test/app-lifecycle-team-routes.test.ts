@@ -104,7 +104,7 @@ beforeAll(async () => {
       if (path.endsWith('/install-review')) {
         const manifestJson = JSON.stringify({
           registry: { permissions: [], roles: [{ key: 'member', permissions: ['note:read', 'note:write'], source: 'vertical' }] },
-          ownerGrants: ['note:read'], outbound: ['files.example.com'], calls: ['todo'],
+          ownerGrants: ['note:read'], outbound: ['files.example.com'], calls: ['todo'], dependencies: [{ app: 'todo' }],
           connectors: [{ provider: 'acme.calendar', label: 'Calendar', description: 'd', fields: [{ key: 'url', label: 'URL', secret: false }], grants: [], events: [], sweeps: false, binds: false, dispatches: false }],
         });
         const facts = installReviewFactsOf({ vertical: 'acme/widgets', versionId: reviewOfVersion, version: '2.0.0', manifestJson, migrations: [] });
@@ -221,15 +221,18 @@ it('tells an app about a newer major, and moves it only for an app manager, to t
   expect(await notice.json()).toMatchObject({ newerMajor: { major: 2, version: '2.0.0' }, update: null });
 
   const before = planeCalls.length;
-  const refused = await send('viewer', 'POST', path('move-major'), { major: 2 });
+  const refused = await send('viewer', 'POST', path('move-major'), { major: 2, review: { versionId: 'v2', digest: 'x' } });
   expect(refused.status).toBe(403);
   expect(problemDetail(await refused.json())).toBe('permission denied: dashboard:provision-app');
   expect(planeCalls).toHaveLength(before);
 
-  const moved = await send('member', 'POST', path('move-major'), { major: 2 });
+  reviewOfVersion = 'v2';
+  const { review } = (await (await send('member', 'GET', path('move-review'))).json()) as { review: { versionId: string; digest: string } };
+  const moved = await send('member', 'POST', path('move-major'), { major: 2, review: { versionId: review.versionId, digest: review.digest } });
   expect(moved.status, await moved.clone().text()).toBe(200);
   expect(await moved.json()).toEqual({ major: 2, version: '2.0.0', snapshot: 'snap', alreadyOnMajor: false });
-  expect(adoptBodies).toEqual([{ major: 2 }]);
+  // The control plane is handed the review the move was made on, to judge on its own rows.
+  expect(adoptBodies).toEqual([{ major: 2, review: { versionId: 'v2', digest: review.digest } }]);
   expect(planeCalls.filter((c) => c.includes('/adopt-major'))).toEqual([`POST /tenants/${team[0]}/scopes/${appScope[0]}/adopt-major`]);
 });
 
@@ -241,11 +244,35 @@ it('shows the install review of the newer major, and only when it is the review 
     review: {
       version: '2.0.0', major: 2, digest: expect.stringMatching(/^[0-9a-f]{64}$/),
       roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
-      outbound: ['files.example.com'], connectors: ['acme.calendar'], publicReadMaxBytes: null, apps: ['todo'], migrations: 0,
+      outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar) — asks for URL'], publicReadMaxBytes: null, apps: ['todo (calls)'], migrations: 0,
+      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [],
     },
   });
   // A review of another version is not shown as this one's.
   reviewOfVersion = 'v3';
   expect(await (await send('viewer', 'GET', path('move-review'))).json()).toEqual({ review: null });
   reviewOfVersion = 'v2';
+});
+
+// D-84 (#3614): a move binds the version whose review was shown, and the route needs that review.
+it('refuses a move without a review, one on another version or digest, and one with no review to read, moving nothing', async () => {
+  reviewOfVersion = 'v2';
+  const { review } = (await (await send('member', 'GET', path('move-review'))).json()) as { review: { versionId: string; digest: string } };
+  const before = planeCalls.filter((c) => c.includes('/adopt-major')).length;
+
+  // The route itself asks for the review.
+  expect((await send('member', 'POST', path('move-major'), { major: 2 })).status).toBe(400);
+  // A release published since: what the plane reviews now is another version, or the same one with other rows.
+  for (const reviewed of [{ versionId: 'v1', digest: review.digest }, { versionId: review.versionId, digest: '0'.repeat(64) }]) {
+    const stale = await send('member', 'POST', path('move-major'), { major: 2, review: reviewed });
+    expect(stale.status).toBe(409);
+    expect(problemDetail(await stale.json())).toContain('a newer version was published since the review was read');
+  }
+  // No review of that version to read (the plane holds another's): no move, whatever the body says.
+  reviewOfVersion = 'v3';
+  const none = await send('member', 'POST', path('move-major'), { major: 2, review: { versionId: review.versionId, digest: review.digest } });
+  expect(none.status).toBe(409);
+  expect(problemDetail(await none.json())).toContain('cannot be read');
+  reviewOfVersion = 'v2';
+  expect(planeCalls.filter((c) => c.includes('/adopt-major')).length).toBe(before);
 });
