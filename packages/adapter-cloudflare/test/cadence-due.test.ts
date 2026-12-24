@@ -422,14 +422,19 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 
   describe('a first attempt that stays undelivered', () => {
     /** The vertical's host, its drain failing as long as `failing.on` (a drain that throws answers no `drained`). */
-    const failing = { on: true };
+    const failing = { on: true, inject: null as null | (() => Promise<unknown>) };
     let real: unknown;
     beforeAll(() => {
       real = slot[KEY];
       slot[KEY] = (e: typeof env) =>
         Object.assign((real as (e: typeof env) => ReturnType<typeof cadenceDueHost>)(e), {
           drainDue: async (...a: unknown[]) => {
-            if (failing.on) throw new Error('the drain fails');
+            if (failing.on) {
+              const inject = failing.inject;
+              failing.inject = null;
+              await inject?.();
+              throw new Error('the drain fails');
+            }
             return (real as (e: typeof env) => ReturnType<typeof cadenceDueHost>)(e).drainDue(...(a as Parameters<ReturnType<typeof cadenceDueHost>['drainDue']>));
           },
         });
@@ -483,6 +488,16 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       await fireFd(s);
       expect(deliveredTimes(id)).toBe(1);
       expect((await fdState(s))?.firstBackoff).toBeUndefined();
+    });
+
+    it('an event committed while the failing drain runs is not waited on past its own grace', async () => {
+      const { s } = await lost();
+      // Its commit lands inside the alarm's own drain, where no commit arms anything (`#purgeAlarmRunning`).
+      failing.inject = () => lose(fdDo(s), 0);
+      await lapse(s);
+      await fireFd(s);
+      // The newest event is due a grace after itself: the alarm is armed for that, not for the back-off.
+      expect(await armedIn(s)).toBeLessThanOrEqual(FIRST_DUE_GRACE_MS + 2_000);
     });
 
     it('a new intent is never made to wait: it clears the back-off and arms the grace after itself', async () => {

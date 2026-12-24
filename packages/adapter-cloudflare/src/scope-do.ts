@@ -984,8 +984,9 @@ export interface PurgeAlarmState {
    * K-69, K-74: the alarm's own drain did not run through for a first attempt that stayed undelivered
    * (`firstBackoff`), so it asks again later, not at the floor's minute: `misses` runs in a row
    * (the wait doubles with each, to an hour), `until` the epoch millisecond it asks again, and
-   * `newest` the newest undelivered first attempt it had seen, so one written after it is a new
-   * intent, which clears this at once. A drain that runs through clears it too. A field of this
+   * `newest` the newest first attempt already due when the drain began, so one written after it (a
+   * commit, or one made while the drain ran) is a new intent: the wake still tracks its own due time,
+   * and a commit clears this at once. A drain that runs through clears it too. A field of this
    * record, as `firstAttempts` is: no table, no column.
    */
   readonly firstBackoff?: { readonly misses: number; readonly until: number; readonly newest: string };
@@ -6630,6 +6631,8 @@ function scopeClass(
       retries = false,
       freshness: Readonly<Record<string, number>> | null = null,
       firstAttempts: Readonly<Record<string, string>> | null = null,
+      /** K-69, K-74: while it backs off, only the first attempts newer than the ones it backs off from. */
+      firstAfter: string | null = null,
     ): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
@@ -6642,7 +6645,7 @@ function scopeClass(
       // K-69: the freshness records the alarm runs (`freshnessOnAlarm`), read by its own run only.
       const fresh = freshness !== null ? this.freshnessDueAt(now, freshness) : null;
       // K-69, K-74: the first attempts a pass left to the alarm (`firstAttemptsOnAlarm`), read by its own run only.
-      const first = firstAttempts !== null ? this.firstAttemptDueAt(firstAttempts, null) : null;
+      const first = firstAttempts !== null ? this.firstAttemptDueAt(firstAttempts, null, firstAfter) : null;
       const due = [purges, events, jobs, retried, fresh, first].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
     }
@@ -6694,18 +6697,20 @@ function scopeClass(
      * time plus the grace its tail has, or null for none. `since` bounds the events read (a commit's
      * own, `noteFirstAttemptDue`); null reads them all.
      */
-    private firstAttemptDueAt(pairs: Readonly<Record<string, string>>, since: string | null): number | null {
+    private firstAttemptDueAt(pairs: Readonly<Record<string, string>>, since: string | null, after: string | null = null): number | null {
       let earliest: number | null = null;
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
         const row = this.sql
           .exec(
             `SELECT MIN(o.occurred_at) AS at FROM _substrat_outbox o
               LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?)`,
+              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?) AND (? IS NULL OR o.occurred_at > ?)`,
             deliveryId,
             eventType,
             since,
             since,
+            after,
+            after,
           )
           .toArray()[0] as { at: string | null } | undefined;
         const at = row?.at ? Date.parse(row.at) + firstAttemptGraceMs : null;
@@ -6715,16 +6720,18 @@ function scopeClass(
     }
 
     /** K-69, K-74: the newest event of these deliveries that has no delivery yet, or null for none. */
-    private firstAttemptNewest(pairs: Readonly<Record<string, string>>): string | null {
+    private firstAttemptNewest(pairs: Readonly<Record<string, string>>, dueBy: string | null = null): string | null {
       let newest: string | null = null;
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
         const row = this.sql
           .exec(
             `SELECT MAX(o.occurred_at) AS at FROM _substrat_outbox o
               LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL`,
+              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at <= ?)`,
             deliveryId,
             eventType,
+            dueBy,
+            dueBy,
           )
           .toArray()[0] as { at: string | null } | undefined;
         if (row?.at && (newest === null || row.at > newest)) newest = row.at;
@@ -7103,7 +7110,7 @@ function scopeClass(
         const now = Date.now();
         // While it backs off, the first attempts are not what is due: the wake waits for `until`.
         const backingOff = first !== null && backoff !== undefined && backoff.until > now;
-        const eventAt = this.dueAtNow(now, schedules, retries, freshness, backingOff ? null : first);
+        const eventAt = this.dueAtNow(now, schedules, retries, freshness, first, backingOff ? backoff!.newest : null);
         const at = earliestOf(earliestOf(eventAt, this.cadenceDueAtNow(now, schedules)), backingOff ? backoff!.until : null);
         if (at === null) {
           backoff = undefined;
@@ -7116,6 +7123,7 @@ function scopeClass(
           return;
         }
         let answer: ScopePurgeAnswer | { error: string };
+        let dueSeen: string | null = null;
         this.#purgeAlarmRunning = true;
         this.#alarmByCadence = eventAt === null || eventAt > now;
         try {
@@ -7124,7 +7132,12 @@ function scopeClass(
           const host = state.passDefers === true || schedules ? this.dueRunHost() : null;
           if (host) {
             const { tenantId, scopeId } = state;
-            if (first !== null) this.#firstAttemptsAsked = new Map();
+            if (first !== null) {
+              this.#firstAttemptsAsked = new Map();
+              // The newest first attempt already due, read before the drain: an event committed while it runs
+              // (no commit arms anything then) is newer, and a back-off from this run does not cover it.
+              dueSeen = this.firstAttemptNewest(first, new Date(Date.now() - firstAttemptGraceMs).toISOString());
+            }
             answer = await runScopeDueWork(host, tenantId, scopeId, schedules, {
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
@@ -7161,11 +7174,11 @@ function scopeClass(
           const still = this.firstAttemptDueAt(firstNext, null);
           if (still !== null && still <= after) {
             const misses = (backoff?.misses ?? 0) + 1;
-            backoff = { misses, until: after + executorFirstBackoffMs(misses), newest: this.firstAttemptNewest(firstNext) ?? '' };
+            backoff = { misses, until: after + executorFirstBackoffMs(misses), newest: dueSeen ?? '' };
           } else backoff = undefined;
         }
         const backingOffNext = backoff !== undefined && backoff.until > after;
-        const nextEvent = this.dueAtNow(after, schedules, retries, freshness, backingOffNext ? null : firstNext);
+        const nextEvent = this.dueAtNow(after, schedules, retries, freshness, firstNext, backingOffNext ? backoff!.newest : null);
         const next = earliestOf(earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules)), backingOffNext ? backoff!.until : null);
         if (next === null) {
           backoff = undefined;
