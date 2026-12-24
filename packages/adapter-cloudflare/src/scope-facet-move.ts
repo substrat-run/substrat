@@ -158,7 +158,9 @@ export interface FacetMoveRegistration {
  *
  * The last stage pauses at its boundaries too: after the last page (`cursor` null), after each change
  * batch (`batches`), once the drain has settled (`final`, the load next) and once the load has
- * committed (`loaded`, the check and the seal next). A continuation that finds the target further on
+ * committed (`loaded`, the check and the seal next). A forward move's load runs in bounded steps on
+ * the target (`loadStagedStep`) and pauses after each (`loading`); the target goes on from the step it
+ * recorded itself, and serves nothing until the last. A continuation that finds the target further on
  * than this (a run evicted after a step and before it recorded the step) copies again from the start
  * rather than skip what the target already holds: a change batch is served afresh when asked again,
  * and a stage that skipped it would lose an update no row count sees.
@@ -182,6 +184,9 @@ export interface FacetMoveCopyProgress {
   final?: true;
   /** The final batch's write revision, which the tombstone is fenced on (with `final`). */
   revision?: string | null;
+  /** Steps of the load in pieces done so far (`loadStagedStep`): the target holds part of the load,
+   *  serves nothing, and takes the next step from where it recorded the last. */
+  loading?: number;
   /** The load committed: the target's load marker after it. The check and the seal are next. */
   loaded?: LoadMarker;
   /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
@@ -392,6 +397,20 @@ export interface FacetMoveSide {
       transitionFence?: number;
     },
   ): Promise<CheckedLoadAnswer>;
+  /** A forward move's load, one bounded step a call (the facet's `loadStagedStep`): `done` on the last. */
+  loadStagedStep(
+    stageId: string,
+    destScopeId: ScopeId,
+    opts: {
+      sourceScopeId?: ScopeId;
+      exact?: boolean;
+      markCopy?: boolean;
+      provisionedFor?: TenantId;
+      expect?: LoadMarker;
+      transitionFence?: number;
+      pieceRows?: number;
+    },
+  ): Promise<CheckedLoadAnswer & { done?: true }>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
     scopeId: ScopeId,
@@ -454,6 +473,8 @@ export interface CopyAndSealInput {
   beforeLoad?: () => Promise<void>;
   /** Each attempt: copy, check, fenced wipe. Default 3. */
   attempts?: number;
+  /** Fewer rows a load step than the target's default (`STAGED_LOAD_PIECE_ROWS`), for a test that wants several. */
+  loadPieceRows?: number;
   /** A smaller page than the exporter's default, for a test that wants several. */
   maxBytes?: number;
   /** Run at the start of each attempt: the caller's transition claim, renewed. */
@@ -624,6 +645,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       let revision: string | null = resumed?.final ? (resumed.revision ?? null) : null;
       let final = resumed?.final === true;
       let loadedAs: LoadMarker | undefined = resumed?.loaded;
+      let loading = resumed?.loading ?? 0;
       let loaded = loadedAs !== undefined;
       let replaced = false;
       let sourceSealed = false;
@@ -634,6 +656,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         copyId, stageId, seq, pages, cursor, loadStamp, target,
         ...(batches > 0 ? { batches } : {}),
         ...(final ? { final: true as const, revision } : {}),
+        ...(loading > 0 ? { loading } : {}),
         ...(loadedAs ? { loaded: loadedAs } : {}),
         ...(restarts > 0 ? { restarts } : {}),
       });
@@ -696,24 +719,38 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           // Before anything lands in the facet: a copy it does not serve is one the object form can find
           // and wipe, whatever stops this move after the load.
           if (toClass === 'supervised') await from.noteFacetCopy(scopeId);
-          const out = await to.commitStagedDumpChecked(stageId, scopeId, {
+          const loadOpts = {
             sourceScopeId: scopeId,
             exact: true,
             markCopy: false,
             provisionedFor: tenantId,
             expect: target,
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
-          });
-          if (out.refused === 'changed') {
-            // Another move loaded the target, or it served a write, since this attempt read it; or, on
-            // a continued copy, a run evicted after its load already took the stage.
-            replaced = true;
-          } else if (out.refused !== false) {
-            const message = 'message' in out ? `: ${out.message}` : '';
-            throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
-          } else {
-            loaded = true;
-            loadedAs = await to.loadMarker();
+          };
+          // Into a facet the load runs in bounded steps, each recorded by the target and followed by a
+          // boundary, so a scope of any size loads over as many wakes as it needs. The rollback's target
+          // is the object form, which holds the scope's route: its load stays one request.
+          for (;;) {
+            const out = toClass === 'supervised'
+              ? await to.loadStagedStep(stageId, scopeId, { ...loadOpts, ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}) })
+              : { ...(await to.commitStagedDumpChecked(stageId, scopeId, loadOpts)), done: true as const };
+            if (out.refused === 'changed') {
+              // Another move loaded the target, or it served a write, since this attempt read it; or, on
+              // a continued copy, a run evicted after its load already took the stage.
+              replaced = true;
+              break;
+            }
+            if (out.refused !== false) {
+              const message = 'message' in out ? `: ${out.message}` : '';
+              throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
+            }
+            if (out.done) {
+              loaded = true;
+              loadedAs = await to.loadMarker();
+              await boundary();
+              break;
+            }
+            loading++;
             await boundary();
           }
         }

@@ -1656,6 +1656,12 @@ type ImportDumpOptions = {
   onObjects?: (plan: DumpObjectsPlan) => void;
 };
 
+/** What a load in pieces takes (`loadStagedStep`): a move's own, and the size of a piece. */
+type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence'> & {
+  /** At most this many rows a step (`STAGED_LOAD_PIECE_ROWS`). */
+  pieceRows?: number;
+};
+
 /** #2555: the `_substrat_meta` keys a control-plane-full load keeps from the destination. */
 const PERMISSION_FLAG_KEYS = ['permission_source', 'entitlements_enforced'] as const;
 
@@ -1667,6 +1673,8 @@ type CheckedLoad =
 
 /** #2450: a commit or a page naming a stage this store no longer holds. */
 const STAGE_GONE = 'the staged load is not here any more (another carry replaced it, or it was already loaded); nothing was loaded';
+/** A page or a change batch for a stage whose load in pieces has begun (`loadStagedStep`). */
+const STAGE_LOADING = 'the staged load is already being loaded here; nothing more was staged';
 /** A competing page zero must leave the stage a live copy owns intact. */
 const STAGE_IN_PROGRESS = 'a different staged load is in progress; retry after its copy finishes';
 // Failed, cancelled and superseded jobs normally discard their stages. This is only a backstop
@@ -1699,6 +1707,44 @@ const STAGE_OBJECTS_DDL = `CREATE TABLE IF NOT EXISTS _substrat_stage_objects (n
 const stageRowsTable = (ord: number): string => `_substrat_stage_rows_${ord}`;
 /** How many staged rows a commit reads at a time. */
 const STAGE_READ_BATCH = 500;
+/** What a load read of this store before its drops took it (`loadOpen`), for its last part (`loadClose`). */
+type LoadOpened = {
+  before: LoadMarker;
+  lifecycleBefore: ReturnType<typeof readLifecycle>;
+  receiptBefore: string | null;
+  typeBefore: string | null;
+  parentBefore: string | null;
+  flagsBefore: readonly (readonly [string, string | null])[];
+};
+
+/**
+ * Track B (scope-facets.md §6): a move's load into a facet, begun and not yet finished
+ * (`loadStagedStep`). Kept in this store's own key-value storage, which no load drops and no dump
+ * carries, and written in the same transaction as the step it records. While it is held the store
+ * serves nothing (`ensureMigrations`): its tables hold part of a scope.
+ */
+const STAGED_LOAD_KEY = 'substrat:staged-load';
+type StagedLoadState = {
+  /** The stage the rows come from: a step naming another begins again. */
+  stageId: string;
+  destScopeId: string;
+  sourceScopeId?: string;
+  exact?: boolean;
+  markCopy?: boolean;
+  provisionedFor?: string;
+  opened: LoadOpened;
+  /** `rows`: loading table `table` (in name order) after stage rowid `after`; `check`: the foreign
+   *  keys of table `table` onwards; `close`: everything in and checked, the last part next. */
+  phase: 'rows' | 'check' | 'close';
+  table: number;
+  after: number | null;
+};
+/** How many rows one step of a load in pieces inserts at most. */
+export const STAGED_LOAD_PIECE_ROWS = 5_000;
+const STAGED_LOAD_REFUSAL =
+  'a load into this store is not finished (a scope move loads it in pieces); it serves nothing until the load ' +
+  'finishes, or the copy is wiped';
+
 /** How many rows a dump page reads from a table at a time; each batch is read to its end. */
 const DUMP_READ_BATCH = 500;
 
@@ -2874,6 +2920,8 @@ function scopeClass(
      * restore, ends it. Read on every wake and after every load.
      */
     private carriedAwayCopy = false;
+    /** Track B: a move's load in pieces is begun here and not finished (`STAGED_LOAD_KEY`): serve nothing. */
+    private loadInPieces = false;
     /** #1722: the write revision, and the one way this object opens a transaction. */
     private readonly revision: WriteRevision;
     /** #3316: this object's rows by origin, or undefined when the upload bound no dataset. */
@@ -3006,6 +3054,7 @@ function scopeClass(
       this.applySpineColumnAdditions();
       this.revisionSuspended = false;
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      this.loadInPieces = ctx.storage.kv.get(STAGED_LOAD_KEY) !== undefined;
       // #2450: the triggers and tables an expiry emptied but could not drop go here, if no capture
       // is open, before any request runs.
       this.revision.untracked(() => {
@@ -11013,6 +11062,8 @@ function scopeClass(
     // -- migrations (port of applyPendingMigrations) --------------------------
 
     private ensureMigrations(): Promise<boolean> {
+      // Track B: a store holding part of a load serves nothing, and runs no migration over it.
+      if (this.loadInPieces) return Promise.reject(substratError('precondition_failed', STAGED_LOAD_REFUSAL));
       if (!this.migrationPromise) {
         // K-69: read before the pass, so a scope with nothing applied yet reads as a provision.
         const upgrade = this.applied.size > 0;
@@ -13221,239 +13272,299 @@ function scopeClass(
       const repair = roleRepair && !reaped ? roleRepair : undefined;
       const directory = projection && !reaped ? projection : undefined;
       const switched = await this.revision.transaction(async () => {
-        // #1722: first, before any read: a store a reap has since emptied must refuse the late load
-        // too, and the check is against this store's clock, inside the load's own transaction.
-        if (fence && copyRestoreFenceLapsed(fence, Date.now())) {
-          const lapsed = substratError('precondition_failed', COPY_RESTORE_FENCE_LAPSED);
-          fenceRefusals.add(lapsed);
-          throw lapsed;
-        }
-        if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
-        // #2450: the staged load is still the one this commit names: a later carry's first page
-        // replaces a stage, and a load that already committed dropped its own.
-        if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
-          throw substratError('precondition_failed', STAGE_GONE);
-        }
-        const before = this.loadMarker();
-        // #1713: the lifecycle the platform delivered here, read before the drops take it.
-        const lifecycleBefore = readLifecycle(this.switchSql());
-        // #2016: this store's own tenant receipt, read before the drops take it. A load never
-        // changes which tenant the scope belongs to: the platform's word for it (`provisionedFor`)
-        // must agree with the receipt held, and is refused before the first drop if it does not.
-        // #2314: a row for an id the orphan sweep condemned here is refused, as the insert refuses it.
-        // Judged on `replayable`, the very tables whose rows the replay below inserts.
-        // Only the ids are read (#2450): a staged load holds no table whole, this one included.
-        refuseCondemnedInDump(
-          doSpineSql(this.sql),
-          replayable
-            .filter((t) => t.name.toLowerCase() === '_substrat_attachments')
-            .map((t) => {
-              const at = t.columns.indexOf('id');
-              return { name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) };
-            }),
-        );
-        const receiptBefore = this.provisionedFor();
-        // #2993 part 3: the type this store's own provision fixed, which a load never changes.
-        const typeBefore = this.metaValue(SCOPE_TYPE_META_KEY);
-        // #2995: and the parent it fixed, which a load never changes either: a copy carries none.
-        const parentBefore = this.metaValue(PARENT_SCOPE_META_KEY);
-        // #2555: this store's own permission flags, read before the drops take them.
-        const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
-        if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
-          const refused = substratError('conflict', tenantReceiptRefusal(receiptBefore, provisionedFor));
-          tenantRefusals.add(refused);
-          throw refused;
-        }
-        // #1722 (Codex #2008 r7): a kept copy holds writes nothing else has. No load replaces it
-        // except its own resolution, and that only at the revision the operator acted on.
-        const kept = this.metaValue(KEPT_DIVERGENT_KEY);
-        if (resolveKept) {
-          if (!kept) throw substratError('precondition_failed', 'no kept copy here to resolve; nothing was loaded');
-          if (
-            before.revision !== resolveKept.revision ||
-            (resolveKept.loadStamp !== undefined && before.loadStamp !== resolveKept.loadStamp)
-          ) {
-            throw substratError('precondition_failed', 'the kept copy changed since it was read; nothing was loaded');
-          }
-        } else if (kept) {
-          throw substratError('conflict', KEPT_COPY_REFUSAL);
-        }
-        if (expect) {
-          if (before.loadStamp !== expect.loadStamp || (expect.revision !== undefined && before.revision !== expect.revision)) {
-            throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
-          }
-        }
-        // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
-        this.revisionSuspended = true;
         try {
-          this.sql.exec('PRAGMA defer_foreign_keys = ON');
-          // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.
-          const existing = this.sql
-            // Nor a staged load's own tables (#2450): this commit reads its rows from them below.
-            .exec(
-              `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
-                 AND name NOT GLOB '${STAGE_GLOB}'`,
-            )
-            .toArray() as unknown as { name: string }[];
-          // Search index tables are left alone here and rebuilt below (#827): dropping a
-          // shadow table directly is an error, and `sqlite_master` order would reach one
-          // before its virtual table.
-          for (const { name } of existing) {
-            // The runtime's own (the live reaper's alarm keeps `_cf_METADATA`) it refuses to drop.
-            if (isRuntimeTable(name) || isSearchIndexTable(name.toLowerCase())) continue;
-            this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
-          }
-          // A vertical's tables take the dump's own DDL. The spine never does (#1883): a dump
-          // that declared a column the checker compares on as COLLATE NOCASE would otherwise
-          // decide how this DO's permission checks match. Every `_substrat_*` table is built
-          // from KERNEL_DDL instead, and the dump contributes only rows, by column name
-          // (`spineRowsInsert`), a missing column taking the kernel's default.
-          // Comment-blanked (#2068): a dump records `sqlite_master.sql` verbatim, comments included,
-          // and replaying it raw would store them again — and a later DROP COLUMN of the last
-          // column fails on workerd. The validated statement is otherwise executed exactly as is.
-          for (const t of replayable) if (!isSpineTable(t.name)) this.sql.exec(blankSqlComments(t.ddl));
-          // KERNEL_DDL also builds what the dump did not carry (#321). A dump captured from a
-          // WORLD that stores some `_substrat_*` tables ELSEWHERE carries only a subset — an
-          // `@substrat-run/adapter-sqlite` scope file keeps `_substrat_roles` /
-          // `_substrat_tenant_tuples` in its DIRECTORY database, so its per-scope dump omits
-          // them, and without them the very next permission check would raise a bare `no such
-          // table: _substrat_roles`. Roles land empty here and are re-projected by the
-          // restore's repair leg (`roleRepair` below, or host.projectRolesLocal after the load,
-          // #2531) — the spine's job is only to exist so
-          // the checker can read it. The column pass follows, for the one outbox index KERNEL_DDL
-          // leaves to it.
-          for (const stmt of executableSqlStatements(KERNEL_DDL)) this.sql.exec(stmt);
-          this.applySpineColumnAdditions();
-          const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
-          assertSpineTablesBuilt(replayable.map((t) => t.name), columnsOf);
-          assertJournalDumpCoherent(replayable);
-          // A spine column this kernel does not know (a dump from a newer one) is kept, as a plain
-          // untyped column the checker never reads.
-          for (const t of replayable) {
-            if (isSpineTable(t.name)) for (const alter of spineColumnAdditions(t, columnsOf(t.name))) this.sql.exec(alter);
-          }
-          for (const t of replayable) {
-            const insert = dumpRowsInsert(t, columnsOf);
-            for (const row of t.rows()) this.sql.exec(insert, ...row);
-          }
-          // #2450: the staged rows are in, so the stage goes, with the load: a load refused or
-          // rolled back after this keeps it, for a retry of the same commit.
-          if (stageId !== undefined) this.dropStage();
-          // #1738: a dump's `provisioned_for` names the scope (and tenant) it was captured from,
-          // not this one, so it is never carried over. #2016: what stays is THIS store's own —
-          // the platform's word when the load carries it (a copy into a fresh scope records its
-          // own tenant here), else the receipt held before the drops. A store that held none
-          // keeps none, and the repair projection that follows writes it.
-          this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PROVISIONED_FOR_KEY);
-          const receipt = provisionedFor ?? receiptBefore;
-          if (receipt !== null) {
-            this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, receipt);
-          }
-          // #2555: which reader the checker uses, and whether entitlements are enforced, are this
-          // store's, as its receipt is: the dump's values describe the scope it was captured from,
-          // when it was. A flag this store did not hold stays unset. The projection below may then
-          // move them as a fan-out would.
-          for (const [key, value] of flagsBefore) {
-            this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, key);
-            if (value !== null) this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);
-          }
-          // #2993 part 3: the scope's type is this store's, as its receipt is. No dump carries it
-          // (`STORE_LOCAL_META_KEYS`); one from elsewhere that did is overruled here all the same.
-          this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, SCOPE_TYPE_META_KEY);
-          if (typeBefore !== null) {
-            this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, SCOPE_TYPE_META_KEY, typeBefore);
-          }
-          this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PARENT_SCOPE_META_KEY);
-          if (parentBefore !== null) {
-            this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PARENT_SCOPE_META_KEY, parentBefore);
-          }
-          // Read again from what the load left, as a wake would: the store is the type's only record.
-          this.scopeTypeHeld = undefined;
-          this.scopeParentHeld = undefined;
-          // #1722: whatever stamp an export read here no longer describes this store, so every load
-          // replaces it: with the carry's own, or with none. And the write revision moves on from
-          // where it stood before the drops, so it never goes back.
-          if (loadStamp) {
-            this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, LOAD_STAMP_KEY, loadStamp);
-          } else {
-            this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, LOAD_STAMP_KEY);
-          }
-          this.sql.exec(
-            `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`,
-            WRITE_REVISION_KEY,
-            String(Number(before.revision ?? 0) + 1),
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags }, stageId);
+          // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
+          this.dropUnfinishedLoad(stageId);
+          this.loadRows(replayable);
+          return this.loadClose(
+            objects,
+            destScopeId,
+            opened,
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected },
+            repair,
+            directory,
+            stageId,
           );
-          // #1575: attachment text is not in a dump, so the load left it as it was. Drop the
-          // text of attachments the dump did not bring back, and queue extraction for those
-          // it brought back without text — the bytes decide what that run finds.
-          const now = new Date().toISOString();
-          // #1686: nothing the source queued runs in a copy; a return leaves it all queued. BEFORE
-          // the extraction queue below, which is this scope's own work, not the source's.
-          settleCopiedWork(this.switchSql(), destScopeId, sourceScopeId, now);
-          if (markCopy) markCopyOrigin(this.switchSql(), now);
-          // #1713: a return keeps the newer of this store's lifecycle and the dump's, so a backup
-          // from before a suspension does not lift it; a copy keeps only its own.
-          settleLifecycleAfterLoad(this.switchSql(), lifecycleBefore, markCopy === true || isCopyLoad(destScopeId, sourceScopeId));
-          reconcileAttachmentText(doSpineSql(this.sql), ulid, now);
-          // #2350: the orphan sweep's licence describes this store's last dry run, never the dump's.
-          // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
-          // loaded store's next pass is a dry run.
-          clearOrphanSweepLicence(doSpineSql(this.sql));
-          // Re-point the restored grants at THIS scope (after the spine exists, so a dump
-          // that carried no tuples table still finds one here).
-          if (destScopeId) {
-            this.rewriteScopeTuples(destScopeId, sourceScopeId && { scopeId: sourceScopeId, exact }, new Date().toISOString());
-          }
-          // #827 / #119 / #811: the search triggers, the archive/trash guard triggers, the purge
-          // sweep's index and the derived list indexes went with the dropped tables, and the search index points at rows
-          // that are gone. Repaired, and the search index rebuilt, AFTER the rows — which may
-          // legitimately arrive archived or trashed — as the dump's own journal says they were
-          // derived (#2090). Inside the replay's transaction: a dump whose journal owes a table a
-          // state column it does not carry rolls the whole load back. A plan whose table this dump
-          // did not carry is skipped: a restore must not invent one.
-          // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
-          // says the migrations that made them ran. Put back from the dump, after the rows they judge
-          // and before the kernel derives its own.
-          replayDumpObjects(objects, (ddl) => this.sql.exec(blankSqlComments(ddl)));
-          repairDerivedObjects(doSpineSql(this.sql), (ddl) => this.runScript(ddl), this.derivedPlans(), {
-            after: 'the restored dump',
-            absentTable: 'skip',
-          });
-          // #1742: the recorded-off modules go back off INSIDE the replay's transaction, with
-          // the spine and the re-point. A switch that throws rolls the whole restore back, so
-          // the dump's grants never commit live without the switch that should cover them.
-          const switchedOff = destScopeId && switchOff
-            ? switchRecordedOff(this.switchSql(), { scopeId: destScopeId, ...switchOff })
-            : [];
-          // #2531: the role repair, last, in this same transaction: judged on the roles, tombstones and
-          // seats the dump has just brought (`refuseRoleSetInUnit`), then projected exactly as
-          // `projectRolesLocal` projects it. A refusal rolls the whole load back, so the scope keeps
-          // its rows and a staged load keeps its stage; an admitted load lands with its repair.
-          // #2555: a control-plane-full load writes the directory's current state the same way, in the
-          // same place: the tenant's roles, tuples, entitlements, identity links and the vertical's
-          // connection keys, each a full replace as a fan-out writes it, so nothing the directory has
-          // since revoked comes back with the dump. Scope-level tuples (the seats) are not touched.
-          // The roles are judged only where the loaded state has a part in them (`loaded`).
-          if (repair || directory) {
-            try {
-              if (repair) this.projectionBody({ judge: repair.judge }, repair.tenantId, repair.roles, []);
-              else if (directory) {
-                const { judge, tenantId, roles, tuples, entitlements, identities, connectionKeys } = directory;
-                this.projectionBody({ judge, loaded: true }, tenantId, roles, tuples, entitlements, undefined, identities, connectionKeys);
-              }
-            } catch (e) {
-              // The projection's own tenant refusal (its receipt check) is a tenant refusal of the
-              // load, not the kept-copy `conflict` `checkedLoad` would otherwise read it as.
-              if (e instanceof Error && !roleRefusals.has(e) && errorCodeOf(e) === 'conflict') tenantRefusals.add(e);
-              throw e;
-            }
-          }
-          if (repair) onRolesProjected?.();
-          return switchedOff;
         } finally {
           this.revisionSuspended = false;
         }
       });
+      await this.afterLoad();
+      return switched;
+    }
+
+    /**
+     * A load's first part (`loadTables`, `loadStagedStep`), inside its transaction: every refusal
+     * before the first drop, then the drops and the schema the rows go into. Leaves the write
+     * revision suspended, for the caller's `finally` to lift. Answers what it read before the drops.
+     */
+    private loadOpen(
+      replayable: LoadTable[],
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags }: ImportDumpOptions,
+      stageId: string | undefined,
+    ): LoadOpened {
+      // #1722: first, before any read: a store a reap has since emptied must refuse the late load
+      // too, and the check is against this store's clock, inside the load's own transaction.
+      if (fence && copyRestoreFenceLapsed(fence, Date.now())) {
+        const lapsed = substratError('precondition_failed', COPY_RESTORE_FENCE_LAPSED);
+        fenceRefusals.add(lapsed);
+        throw lapsed;
+      }
+      if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+      // #2450: the staged load is still the one this commit names: a later carry's first page
+      // replaces a stage, and a load that already committed dropped its own.
+      if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
+        throw substratError('precondition_failed', STAGE_GONE);
+      }
+      const before = this.loadMarker();
+      // #1713: the lifecycle the platform delivered here, read before the drops take it.
+      const lifecycleBefore = readLifecycle(this.switchSql());
+      // #2016: this store's own tenant receipt, read before the drops take it. A load never
+      // changes which tenant the scope belongs to: the platform's word for it (`provisionedFor`)
+      // must agree with the receipt held, and is refused before the first drop if it does not.
+      // #2314: a row for an id the orphan sweep condemned here is refused, as the insert refuses it.
+      // Judged on `replayable`, the very tables whose rows the replay below inserts.
+      // Only the ids are read (#2450): a staged load holds no table whole, this one included.
+      refuseCondemnedInDump(
+        doSpineSql(this.sql),
+        replayable
+          .filter((t) => t.name.toLowerCase() === '_substrat_attachments')
+          .map((t) => {
+            const at = t.columns.indexOf('id');
+            return { name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) };
+          }),
+      );
+      const receiptBefore = this.provisionedFor();
+      // #2993 part 3: the type this store's own provision fixed, which a load never changes.
+      const typeBefore = this.metaValue(SCOPE_TYPE_META_KEY);
+      // #2995: and the parent it fixed, which a load never changes either: a copy carries none.
+      const parentBefore = this.metaValue(PARENT_SCOPE_META_KEY);
+      // #2555: this store's own permission flags, read before the drops take them.
+      const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
+      if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
+        const refused = substratError('conflict', tenantReceiptRefusal(receiptBefore, provisionedFor));
+        tenantRefusals.add(refused);
+        throw refused;
+      }
+      // #1722 (Codex #2008 r7): a kept copy holds writes nothing else has. No load replaces it
+      // except its own resolution, and that only at the revision the operator acted on.
+      const kept = this.metaValue(KEPT_DIVERGENT_KEY);
+      if (resolveKept) {
+        if (!kept) throw substratError('precondition_failed', 'no kept copy here to resolve; nothing was loaded');
+        if (
+          before.revision !== resolveKept.revision ||
+          (resolveKept.loadStamp !== undefined && before.loadStamp !== resolveKept.loadStamp)
+        ) {
+          throw substratError('precondition_failed', 'the kept copy changed since it was read; nothing was loaded');
+        }
+      } else if (kept) {
+        throw substratError('conflict', KEPT_COPY_REFUSAL);
+      }
+      if (expect) {
+        if (before.loadStamp !== expect.loadStamp || (expect.revision !== undefined && before.revision !== expect.revision)) {
+          throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
+        }
+      }
+      // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
+      this.revisionSuspended = true;
+      this.sql.exec('PRAGMA defer_foreign_keys = ON');
+      // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.
+      const existing = this.sql
+        // Nor a staged load's own tables (#2450): this commit reads its rows from them below.
+        .exec(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+             AND name NOT GLOB '${STAGE_GLOB}'`,
+        )
+        .toArray() as unknown as { name: string }[];
+      // Search index tables are left alone here and rebuilt below (#827): dropping a
+      // shadow table directly is an error, and `sqlite_master` order would reach one
+      // before its virtual table.
+      for (const { name } of existing) {
+        // The runtime's own (the live reaper's alarm keeps `_cf_METADATA`) it refuses to drop.
+        if (isRuntimeTable(name) || isSearchIndexTable(name.toLowerCase())) continue;
+        this.sql.exec(`DROP TABLE IF EXISTS "${name}"`);
+      }
+      // A vertical's tables take the dump's own DDL. The spine never does (#1883): a dump
+      // that declared a column the checker compares on as COLLATE NOCASE would otherwise
+      // decide how this DO's permission checks match. Every `_substrat_*` table is built
+      // from KERNEL_DDL instead, and the dump contributes only rows, by column name
+      // (`spineRowsInsert`), a missing column taking the kernel's default.
+      // Comment-blanked (#2068): a dump records `sqlite_master.sql` verbatim, comments included,
+      // and replaying it raw would store them again — and a later DROP COLUMN of the last
+      // column fails on workerd. The validated statement is otherwise executed exactly as is.
+      for (const t of replayable) if (!isSpineTable(t.name)) this.sql.exec(blankSqlComments(t.ddl));
+      // KERNEL_DDL also builds what the dump did not carry (#321). A dump captured from a
+      // WORLD that stores some `_substrat_*` tables ELSEWHERE carries only a subset — an
+      // `@substrat-run/adapter-sqlite` scope file keeps `_substrat_roles` /
+      // `_substrat_tenant_tuples` in its DIRECTORY database, so its per-scope dump omits
+      // them, and without them the very next permission check would raise a bare `no such
+      // table: _substrat_roles`. Roles land empty here and are re-projected by the
+      // restore's repair leg (`roleRepair` below, or host.projectRolesLocal after the load,
+      // #2531) — the spine's job is only to exist so
+      // the checker can read it. The column pass follows, for the one outbox index KERNEL_DDL
+      // leaves to it.
+      for (const stmt of executableSqlStatements(KERNEL_DDL)) this.sql.exec(stmt);
+      this.applySpineColumnAdditions();
+      const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
+      assertSpineTablesBuilt(replayable.map((t) => t.name), columnsOf);
+      assertJournalDumpCoherent(replayable);
+      // A spine column this kernel does not know (a dump from a newer one) is kept, as a plain
+      // untyped column the checker never reads.
+      for (const t of replayable) {
+        if (isSpineTable(t.name)) for (const alter of spineColumnAdditions(t, columnsOf(t.name))) this.sql.exec(alter);
+      }
+      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, flagsBefore };
+    }
+
+    /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
+    private loadRows(replayable: LoadTable[]): void {
+      const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
+      for (const t of replayable) {
+        // #2314: the target's own condemned attachments were refused before the drops (`loadOpen`);
+        // the dump's attachment rows are judged again against the condemned list as loaded so far,
+        // the dump's own (it sorts first), which a consistent source never holds beside the row.
+        if (t.name.toLowerCase() === '_substrat_attachments') {
+          const at = t.columns.indexOf('id');
+          refuseCondemnedInDump(doSpineSql(this.sql), [{ name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) }]);
+        }
+        const insert = dumpRowsInsert(t, columnsOf);
+        for (const row of t.rows()) this.sql.exec(insert, ...row);
+      }
+    }
+
+    /**
+     * A load's last part, inside its transaction, once the rows are in: the stage dropped, this
+     * store's own meta written back, the copied work settled, the grants re-pointed, the dump's
+     * objects and the kernel's derived ones put back, and the repair or projection the load carries.
+     */
+    private loadClose(
+      objects: DumpObjectsPlan,
+      destScopeId: ScopeId | undefined,
+      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, flagsBefore }: LoadOpened,
+      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected }: ImportDumpOptions,
+      repair: LoadRoleRepair | undefined,
+      directory: LoadProjection | undefined,
+      stageId: string | undefined,
+    ): SwitchedOff[] {
+      // #2450: the staged rows are in, so the stage goes, with the load: a load refused or
+      // rolled back after this keeps it, for a retry of the same commit.
+      if (stageId !== undefined) this.dropStage();
+      // #1738: a dump's `provisioned_for` names the scope (and tenant) it was captured from,
+      // not this one, so it is never carried over. #2016: what stays is THIS store's own —
+      // the platform's word when the load carries it (a copy into a fresh scope records its
+      // own tenant here), else the receipt held before the drops. A store that held none
+      // keeps none, and the repair projection that follows writes it.
+      this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PROVISIONED_FOR_KEY);
+      const receipt = provisionedFor ?? receiptBefore;
+      if (receipt !== null) {
+        this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, receipt);
+      }
+      // #2555: which reader the checker uses, and whether entitlements are enforced, are this
+      // store's, as its receipt is: the dump's values describe the scope it was captured from,
+      // when it was. A flag this store did not hold stays unset. The projection below may then
+      // move them as a fan-out would.
+      for (const [key, value] of flagsBefore) {
+        this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, key);
+        if (value !== null) this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);
+      }
+      // #2993 part 3: the scope's type is this store's, as its receipt is. No dump carries it
+      // (`STORE_LOCAL_META_KEYS`); one from elsewhere that did is overruled here all the same.
+      this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, SCOPE_TYPE_META_KEY);
+      if (typeBefore !== null) {
+        this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, SCOPE_TYPE_META_KEY, typeBefore);
+      }
+      this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PARENT_SCOPE_META_KEY);
+      if (parentBefore !== null) {
+        this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PARENT_SCOPE_META_KEY, parentBefore);
+      }
+      // Read again from what the load left, as a wake would: the store is the type's only record.
+      this.scopeTypeHeld = undefined;
+      this.scopeParentHeld = undefined;
+      // #1722: whatever stamp an export read here no longer describes this store, so every load
+      // replaces it: with the carry's own, or with none. And the write revision moves on from
+      // where it stood before the drops, so it never goes back.
+      if (loadStamp) {
+        this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, LOAD_STAMP_KEY, loadStamp);
+      } else {
+        this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, LOAD_STAMP_KEY);
+      }
+      this.sql.exec(
+        `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`,
+        WRITE_REVISION_KEY,
+        String(Number(before.revision ?? 0) + 1),
+      );
+      // #1575: attachment text is not in a dump, so the load left it as it was. Drop the
+      // text of attachments the dump did not bring back, and queue extraction for those
+      // it brought back without text — the bytes decide what that run finds.
+      const now = new Date().toISOString();
+      // #1686: nothing the source queued runs in a copy; a return leaves it all queued. BEFORE
+      // the extraction queue below, which is this scope's own work, not the source's.
+      settleCopiedWork(this.switchSql(), destScopeId, sourceScopeId, now);
+      if (markCopy) markCopyOrigin(this.switchSql(), now);
+      // #1713: a return keeps the newer of this store's lifecycle and the dump's, so a backup
+      // from before a suspension does not lift it; a copy keeps only its own.
+      settleLifecycleAfterLoad(this.switchSql(), lifecycleBefore, markCopy === true || isCopyLoad(destScopeId, sourceScopeId));
+      reconcileAttachmentText(doSpineSql(this.sql), ulid, now);
+      // #2350: the orphan sweep's licence describes this store's last dry run, never the dump's.
+      // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
+      // loaded store's next pass is a dry run.
+      clearOrphanSweepLicence(doSpineSql(this.sql));
+      // Re-point the restored grants at THIS scope (after the spine exists, so a dump
+      // that carried no tuples table still finds one here).
+      if (destScopeId) {
+        this.rewriteScopeTuples(destScopeId, sourceScopeId && { scopeId: sourceScopeId, exact }, new Date().toISOString());
+      }
+      // #827 / #119 / #811: the search triggers, the archive/trash guard triggers, the purge
+      // sweep's index and the derived list indexes went with the dropped tables, and the search index points at rows
+      // that are gone. Repaired, and the search index rebuilt, AFTER the rows — which may
+      // legitimately arrive archived or trashed — as the dump's own journal says they were
+      // derived (#2090). Inside the replay's transaction: a dump whose journal owes a table a
+      // state column it does not carry rolls the whole load back. A plan whose table this dump
+      // did not carry is skipped: a restore must not invent one.
+      // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
+      // says the migrations that made them ran. Put back from the dump, after the rows they judge
+      // and before the kernel derives its own.
+      replayDumpObjects(objects, (ddl) => this.sql.exec(blankSqlComments(ddl)));
+      repairDerivedObjects(doSpineSql(this.sql), (ddl) => this.runScript(ddl), this.derivedPlans(), {
+        after: 'the restored dump',
+        absentTable: 'skip',
+      });
+      // #1742: the recorded-off modules go back off INSIDE the replay's transaction, with
+      // the spine and the re-point. A switch that throws rolls the whole restore back, so
+      // the dump's grants never commit live without the switch that should cover them.
+      const switchedOff = destScopeId && switchOff
+        ? switchRecordedOff(this.switchSql(), { scopeId: destScopeId, ...switchOff })
+        : [];
+      // #2531: the role repair, last, in this same transaction: judged on the roles, tombstones and
+      // seats the dump has just brought (`refuseRoleSetInUnit`), then projected exactly as
+      // `projectRolesLocal` projects it. A refusal rolls the whole load back, so the scope keeps
+      // its rows and a staged load keeps its stage; an admitted load lands with its repair.
+      // #2555: a control-plane-full load writes the directory's current state the same way, in the
+      // same place: the tenant's roles, tuples, entitlements, identity links and the vertical's
+      // connection keys, each a full replace as a fan-out writes it, so nothing the directory has
+      // since revoked comes back with the dump. Scope-level tuples (the seats) are not touched.
+      // The roles are judged only where the loaded state has a part in them (`loaded`).
+      if (repair || directory) {
+        try {
+          if (repair) this.projectionBody({ judge: repair.judge }, repair.tenantId, repair.roles, []);
+          else if (directory) {
+            const { judge, tenantId, roles, tuples, entitlements, identities, connectionKeys } = directory;
+            this.projectionBody({ judge, loaded: true }, tenantId, roles, tuples, entitlements, undefined, identities, connectionKeys);
+          }
+        } catch (e) {
+          // The projection's own tenant refusal (its receipt check) is a tenant refusal of the
+          // load, not the kept-copy `conflict` `checkedLoad` would otherwise read it as.
+          if (e instanceof Error && !roleRefusals.has(e) && errorCodeOf(e) === 'conflict') tenantRefusals.add(e);
+          throw e;
+        }
+      }
+      if (repair) onRolesProjected?.();
+      return switchedOff;
+    }
+
+    /** After a load commits: what this object holds in memory about its store, read again. */
+    private async afterLoad(): Promise<void> {
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
       this.captureIdleAt = undefined;
@@ -13499,7 +13610,7 @@ function scopeClass(
       await this.ctx.storage.delete('continuation:keys');
       const oldPositions = await this.ctx.storage.list<ContinuationPosition>({ prefix: 'continuation:position:' });
       for (const name of oldPositions.keys()) await this.ctx.storage.delete(name);
-      return switched;
+      this.loadInPieces = this.ctx.storage.kv.get(STAGED_LOAD_KEY) !== undefined;
     }
 
     /**
@@ -13628,6 +13739,11 @@ function scopeClass(
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
           if (seq < head.nextSeq) return { staged: false };
+          // A stage whose load has begun takes nothing more: the first step judged every staged row
+          // against this store's condemned attachments before the drops took that list (#2314).
+          if (this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId === stageId) {
+            throw substratError('precondition_failed', STAGE_LOADING);
+          }
           if (seq > head.nextSeq) {
             throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
           }
@@ -13717,6 +13833,11 @@ function scopeClass(
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
           if (seq < head.nextSeq) return { staged: false };
+          // A stage whose load has begun takes nothing more: the first step judged every staged row
+          // against this store's condemned attachments before the drops took that list (#2314).
+          if (this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId === stageId) {
+            throw substratError('precondition_failed', STAGE_LOADING);
+          }
           if (seq > head.nextSeq) throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
           for (const t of tables) {
             const held = this.sql
@@ -13755,23 +13876,7 @@ function scopeClass(
       const out = await this.checkedLoad((onObjects) => {
         const head = this.stageHead();
         if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
-        // Read only: a stage opened before objects were staged has no table for them, and loads none.
-        const withObjects = this.hasTable('_substrat_stage_objects');
-        const staged = this.sql
-          .exec(
-            withObjects
-              ? `SELECT s.ord, s.name, s.ddl, s.columns, o.objects FROM _substrat_stage_tables s
-                   LEFT JOIN _substrat_stage_objects o ON o.name = s.name ORDER BY s.name`
-              : `SELECT ord, name, ddl, columns, NULL AS objects FROM _substrat_stage_tables ORDER BY name`,
-          )
-          .toArray() as unknown as { ord: number; name: string; ddl: string; columns: string; objects: string | null }[];
-        const tables: LoadTable[] = staged.map((t) => ({
-          name: t.name,
-          ddl: t.ddl,
-          columns: JSON.parse(t.columns) as string[],
-          ...(t.objects === null ? {} : { objects: JSON.parse(t.objects) as ScopeDumpObject[] }),
-          rows: () => this.stagedRows(t.ord),
-        }));
+        const tables = this.stagedTableDefs().map((d) => d.table);
         count = tables.length;
         return this.loadTables(tables, destScopeId, { ...opts, onObjects }, stageId);
       });
@@ -13790,6 +13895,232 @@ function scopeClass(
       } finally {
         this.revisionSuspended = false;
       }
+    }
+
+    /**
+     * Track B (scope-facets.md §6): load the dump staged under `stageId` one bounded step at a time,
+     * so a move's load need not fit in one request. The first step runs every refusal a whole load
+     * runs, drops this store's tables and builds the schema with its indexes, the dump's and the
+     * kernel's search and list indexes, which each insert then keeps, so none is built over a whole
+     * table at the end. Each next step inserts at most `pieceRows` staged rows; then the foreign keys
+     * are checked, one table a step; the last step writes what a whole load writes after its rows
+     * (the guards and state triggers among it) and answers `done`. Every step is one transaction,
+     * fenced on the move's transition token, and records where it stopped with what it wrote, so a
+     * step asked again after an eviction goes on from there and doubles nothing. From the first step
+     * to the last this store serves nothing (`STAGED_LOAD_REFUSAL`). A whole load, the wipe of a copy
+     * included, replaces the part done; a first step for another stage begins again over it. Foreign
+     * keys are off while rows go in, as a child may come in a piece before its parent's, and a row
+     * naming a parent the dump does not hold refuses the load before it is done.
+     */
+    async loadStagedStep(
+      stageId: string,
+      destScopeId: ScopeId,
+      opts: StagedLoadOptions,
+    ): Promise<CheckedLoad & { done?: true }> {
+      let done = false;
+      const out = await this.checkedLoad(async (onObjects) => {
+        done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
+        return [];
+      });
+      return out.refused === false && done ? { ...out, done: true } : out;
+    }
+
+    private async stagedStep(
+      stageId: string,
+      destScopeId: ScopeId,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
+      onObjects: (plan: DumpObjectsPlan) => void,
+    ): Promise<boolean> {
+      if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
+      if (exact && !sourceScopeId) throw substratError('validation_failed', 'restore refused: `exact` needs the scope the dump came from');
+      if (this.stageHead()?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
+      // As a whole load reads its tables (`loadTables`), the stage's this time, every step: rows aside.
+      const defs = this.stagedTableDefs()
+        .filter(({ table: t }) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name))
+        .map((d) => ({ ...d, noRows: loadDropsRowsOf(d.table.name, destScopeId, sourceScopeId) }));
+      const replayable = defs.map((d) => (d.noRows ? { ...d.table, rows: () => [] } : d.table));
+      const objects = assertReplayableDump(replayable, { maxColumns: DO_SQL_LIMITS.columns });
+      const kv = this.ctx.storage.kv;
+      const state = kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+
+      if (state?.stageId !== stageId) {
+        this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
+        await this.revision.transaction(async () => {
+          try {
+            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor }, stageId);
+            // Indexes before the rows, so each piece keeps them. The dump's triggers are guards over its
+            // rows and the kernel's state triggers refuse a row inserted archived: those wait for the
+            // last step, after the rows, as a whole load puts them back.
+            replayDumpObjects({ ...objects, replay: objects.replay.filter((o) => o.type === 'index') }, (ddl) => this.sql.exec(blankSqlComments(ddl)));
+            repairDerivedObjects(doSpineSql(this.sql), (ddl) => this.runScript(ddl), { ...this.derivedPlans(), state: new Map() }, {
+              after: 'the restored dump',
+              absentTable: 'skip',
+            });
+            // The store's marker moves at once: a carry or a wipe that read it before this step is refused.
+            this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, LOAD_STAMP_KEY);
+            this.sql.exec(
+              `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`,
+              WRITE_REVISION_KEY,
+              String(Number(opened.before.revision ?? 0) + 1),
+            );
+            kv.put(STAGED_LOAD_KEY, {
+              stageId, destScopeId, opened, phase: 'rows', table: 0, after: null,
+              ...(sourceScopeId !== undefined ? { sourceScopeId } : {}),
+              ...(exact !== undefined ? { exact } : {}),
+              ...(markCopy !== undefined ? { markCopy } : {}),
+              ...(provisionedFor !== undefined ? { provisionedFor } : {}),
+            } satisfies StagedLoadState);
+          } finally {
+            this.revisionSuspended = false;
+          }
+        });
+        this.loadInPieces = true;
+        this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+        this.captureIdleAt = undefined;
+        return false;
+      }
+      if (state.destScopeId !== destScopeId || state.sourceScopeId !== sourceScopeId) {
+        throw substratError('validation_failed', 'a step of this load names another scope than its first step; nothing more was loaded');
+      }
+
+      if (state.phase === 'rows') {
+        // Off for the piece alone, and back on whatever it does: no other write here runs without them.
+        this.revisionSuspended = true;
+        this.sql.exec('PRAGMA foreign_keys = OFF');
+        try {
+          const off = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
+          if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off for a load piece; nothing more was loaded');
+          this.revision.transactionSync(() => {
+            if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+            const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
+            let { table, after } = state;
+            let left = pieceRows;
+            while (left > 0 && table < defs.length) {
+              const d = defs[table]!;
+              const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
+              // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
+              refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
+              const insert = dumpRowsInsert(d.table, columnsOf);
+              for (const row of rows) this.sql.exec(insert, ...row.slice(1));
+              left -= rows.length;
+              if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
+              // Fewer than asked for: the table is in.
+              if (left > 0) {
+                table++;
+                after = null;
+              }
+            }
+            kv.put(
+              STAGED_LOAD_KEY,
+              (table < defs.length ? { ...state, table, after } : { ...state, phase: 'check', table: 0, after: null }) satisfies StagedLoadState,
+            );
+          });
+        } finally {
+          this.sql.exec('PRAGMA foreign_keys = ON');
+          this.revisionSuspended = false;
+        }
+        return false;
+      }
+
+      if (state.phase === 'check') {
+        this.revision.transactionSync(() => {
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+          let table = state.table;
+          // One table with foreign keys a step; the ones without are passed over in the same step.
+          for (; table < defs.length; table++) {
+            const name = defs[table]!.table.name;
+            if (this.sql.exec(`SELECT 1 FROM pragma_foreign_key_list(?) LIMIT 1`, name).toArray().length === 0) continue;
+            const bad = this.sql.exec(`SELECT parent FROM pragma_foreign_key_check(?) LIMIT 1`, name).toArray()[0] as { parent: string } | undefined;
+            if (bad) {
+              throw substratError(
+                'validation_failed',
+                `refusing this dump: a row of table ${JSON.stringify(name)} names a row of ${JSON.stringify(bad.parent)} the dump does not hold. ` +
+                  'Nothing more was loaded, and this store serves nothing until it is wiped or loaded again.',
+              );
+            }
+            table++;
+            break;
+          }
+          kv.put(
+            STAGED_LOAD_KEY,
+            (table < defs.length ? { ...state, table } : { ...state, phase: 'close', table, after: null }) satisfies StagedLoadState,
+          );
+        });
+        return false;
+      }
+
+      await this.revision.transaction(async () => {
+        try {
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+          if (this.stageHead()?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
+          this.revisionSuspended = true;
+          // The guards and the kernel's state triggers, after the rows, as a whole load puts them back.
+          this.loadClose(
+            { ...objects, replay: objects.replay.filter((o) => o.type !== 'index') },
+            destScopeId,
+            state.opened,
+            {
+              ...(state.sourceScopeId !== undefined ? { sourceScopeId: state.sourceScopeId as ScopeId } : {}),
+              ...(state.exact !== undefined ? { exact: state.exact } : {}),
+              ...(state.markCopy !== undefined ? { markCopy: state.markCopy } : {}),
+              ...(state.provisionedFor !== undefined ? { provisionedFor: state.provisionedFor as TenantId } : {}),
+            },
+            undefined,
+            undefined,
+            stageId,
+          );
+          kv.delete(STAGED_LOAD_KEY);
+        } finally {
+          this.revisionSuspended = false;
+        }
+      });
+      onObjects(objects);
+      await this.afterLoad();
+      return true;
+    }
+
+    /** A whole load replaces a load begun in pieces (`loadStagedStep`), and its stage. In the load's transaction. */
+    private dropUnfinishedLoad(stageId: string | undefined): void {
+      const half = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+      if (!half) return;
+      this.ctx.storage.kv.delete(STAGED_LOAD_KEY);
+      if (half.stageId !== stageId && this.stageHead()?.stageId === half.stageId) this.dropStage();
+    }
+
+    /** The tables a stage holds (#2450), in name order, each with the ord its rows are staged under. */
+    private stagedTableDefs(): { ord: number; table: LoadTable }[] {
+      // Read only: a stage opened before objects were staged has no table for them, and loads none.
+      const withObjects = this.hasTable('_substrat_stage_objects');
+      const staged = this.sql
+        .exec(
+          withObjects
+            ? `SELECT s.ord, s.name, s.ddl, s.columns, o.objects FROM _substrat_stage_tables s
+                 LEFT JOIN _substrat_stage_objects o ON o.name = s.name ORDER BY s.name`
+            : `SELECT ord, name, ddl, columns, NULL AS objects FROM _substrat_stage_tables ORDER BY name`,
+        )
+        .toArray() as unknown as { ord: number; name: string; ddl: string; columns: string; objects: string | null }[];
+      return staged.map((t) => ({
+        ord: t.ord,
+        table: {
+          name: t.name,
+          ddl: t.ddl,
+          columns: JSON.parse(t.columns) as string[],
+          ...(t.objects === null ? {} : { objects: JSON.parse(t.objects) as ScopeDumpObject[] }),
+          rows: () => this.stagedRows(t.ord),
+        },
+      }));
+    }
+
+    /** At most `limit` of one staged table's rows after stage rowid `after`, each led by its rowid. */
+    private stagedRowsAfter(ord: number, after: number | null, limit: number): unknown[][] {
+      const table = `"${stageRowsTable(ord)}"`;
+      return Array.from(
+        (after === null
+          ? this.sql.exec(`SELECT rowid, * FROM ${table} ORDER BY rowid LIMIT ?`, limit)
+          : this.sql.exec(`SELECT rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, limit)
+        ).raw(),
+        (row) => row as unknown[],
+      );
     }
 
     /** One staged table's rows, in the order they were staged, a batch at a time. */
