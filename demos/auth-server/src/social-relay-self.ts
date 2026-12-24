@@ -1,5 +1,6 @@
 import {
   SOCIAL_RELAY_SELF_PATH,
+  SOCIAL_RELAY_SELF_PROVEN_HEADER,
   socialRelayProviders,
   socialRelaySelfOutcome,
 } from '@substrat-run/contracts';
@@ -17,6 +18,10 @@ import { missingRelayProviders, type HealClaim, type HealResult } from './social
  * only "a platform script", and it is no longer sent. That is also why the call must never move
  * into the issuer object: a Durable Object's subrequests do not pass the egress, so there it would
  * carry no caller at all and be refused.
+ *
+ * It says so on the request (`SOCIAL_RELAY_SELF_PROVEN_HEADER`, K-58 step 7): the control plane then
+ * refuses it unless the caller is proven, whatever is beside it, and the upload reads a bundle carrying
+ * the mark as making no up-call on the shared credential, so this app holds no withdrawal of it back.
  *
  * A declared network boundary in the same class as `bankid-transport-hop.ts`: the issuer has no
  * `ctx` and no connector to delegate to, and the file exists separately so what it calls and why
@@ -68,7 +73,7 @@ export async function requestSelfHeal(
   try {
     res = await transport.fetch(`${transport.controlPlaneUrl.replace(/\/+$/, '')}${SOCIAL_RELAY_SELF_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', [SOCIAL_RELAY_SELF_PROVEN_HEADER]: '1' },
       body: JSON.stringify(request),
       signal: timeout(transport),
     });
