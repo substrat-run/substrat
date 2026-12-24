@@ -61,7 +61,7 @@ describe('planTeamRecordCopy', () => {
     [
       'links: another principal is a conflict, another scope is reported, a shared-only link is extra; none is written',
       record({}, [link('a', 'p1'), link('b', 'p2')]),
-      record({}, [link('a', 'p9', DASH), link('b', 'p2', null), link('c', 'p3', DASH)]),
+      record({}, [link('a', 'p9', DASH), link('b', 'p2', 'other'), link('c', 'p3', DASH)]),
       {
         writes: [],
         findings: [
@@ -70,6 +70,12 @@ describe('planTeamRecordCopy', () => {
           { kind: 'link-extra', provider: 'platform' },
         ],
       },
+    ],
+    [
+      "a scopeless shared link (the /api/me mirror's) is given the dashboard scope, once per person",
+      record({}, [link('a', 'p1'), link('b', 'p1')]),
+      record({}, [link('a', 'p1', null), link('b', 'p1', DASH)]),
+      { writes: [{ kind: 'scope-links', principal: 'p1', links: [link('a', 'p1', DASH), link('b', 'p1', DASH)] }], findings: [] },
     ],
     [
       'orgs: a differing org is a conflict and a shared-only org is extra',
@@ -101,6 +107,7 @@ describe('copyTeamRecord between two directories', () => {
   };
   const localRecord = async () => (await readTeamRecord(adminTeamRecordDirectory(local.admin, staff), team))!;
   const sharedSide = () => adminTeamRecordDirectory(shared.admin, staff);
+  const localDir = () => adminTeamRecordDirectory(local.admin, staff);
 
   beforeEach(async () => {
     dirs = [];
@@ -120,11 +127,11 @@ describe('copyTeamRecord between two directories', () => {
   });
 
   it('makes the two agree, names every link for the dashboard scope, carries no permission row, and writes nothing a second time', async () => {
-    const dry = await copyTeamRecord(await localRecord(), sharedSide(), dash, { dryRun: true });
+    const dry = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir(), dryRun: true });
     expect(dry.written).toEqual(['create-tenant', 'link', 'link', 'create-org']);
     expect(await shared.admin.getTenant(staff, team)).toBeUndefined();
 
-    const first = await copyTeamRecord(await localRecord(), sharedSide(), dash);
+    const first = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
     expect(first).toMatchObject({ written: ['create-tenant', 'link', 'link', 'create-org'], findings: [] });
     const copied = (await readTeamRecord(sharedSide(), team))!;
     expect(copied.tenant).toMatchObject({ id: team, name: 'Team', status: 'active' });
@@ -136,14 +143,14 @@ describe('copyTeamRecord between two directories', () => {
     expect(await shared.admin.listRoles(staff, { tenantId: team })).toEqual([]);
     expect(await shared.admin.listEntitlements(staff, team)).toEqual([]);
 
-    const second = await copyTeamRecord(await localRecord(), sharedSide(), dash);
+    const second = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
     expect(second).toMatchObject({ writes: [], written: [], findings: [] });
   });
 
   it('reports a status that differs without writing it, and a conflicting link without overwriting it', async () => {
-    await copyTeamRecord(await localRecord(), sharedSide(), dash);
+    await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
     await local.admin.setTenantStatus(staff, team, 'deleting');
-    const closed = await copyTeamRecord(await localRecord(), sharedSide(), dash);
+    const closed = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
     expect(closed).toMatchObject({ written: [], findings: [{ kind: 'status-differs', local: 'deleting', shared: 'active' }] });
     expect((await shared.admin.getTenant(staff, team))?.status).toBe('active');
     await local.admin.setTenantStatus(staff, team, 'active');
@@ -152,9 +159,72 @@ describe('copyTeamRecord between two directories', () => {
     const other = principalId.parse(ulid());
     await shared.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-3', principal: other, tenantId: team, scopeId: dash });
     await local.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-3', principal: principalId.parse(ulid()), tenantId: team });
-    const conflict = await copyTeamRecord(await localRecord(), sharedSide(), dash);
+    const conflict = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
     expect(conflict.findings).toContainEqual({ kind: 'link-conflicting', provider: 'platform' });
     expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-3'))?.principal).toBe(other);
+  });
+
+  // A member removed while a copy is under way (#5086 review): `removeMemberIn` unlinks locally, then
+  // unlinks on the shared side; a copy that read the link before both must not link the person again.
+  it('never leaves a removed member linked on the shared side, whichever side of the copy the removal lands', async () => {
+    const remove = async () => {
+      await local.admin.unlinkIdentity(staff, team, p2);
+      await shared.admin.unlinkIdentity(staff, team, p2);
+    };
+    // The removal lands after the copy read the team and before it writes the person's link: not written.
+    const before = { ...sharedSide(), createTenant: async (t: { id: string; slug: string; name: string }) => {
+      await sharedSide().createTenant(t);
+      await remove();
+    } };
+    const skipped = await copyTeamRecord(await localRecord(), before, dash, { local: localDir() });
+    expect(await shared.admin.resolveIdentity(team, 'platform', 'sub-2')).toBeUndefined();
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-1'))?.principal).toBe(p1);
+    expect(skipped.findings).toContainEqual({ kind: 'link-gone-locally', provider: 'platform' });
+
+    // The removal, its shared unlink included, lands while the write is in flight: the copy reads the
+    // person gone after its write, and takes that write back.
+    await local.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-2', principal: p2, tenantId: team });
+    const during = { ...sharedSide(), link: async (id: string, l: CopiedLink) => {
+      if (l.principal === p2) await remove();
+      await sharedSide().link(id, l);
+    } };
+    const undone = await copyTeamRecord(await localRecord(), during, dash, { local: localDir() });
+    expect(await shared.admin.resolveIdentity(team, 'platform', 'sub-2')).toBeUndefined();
+    expect(undone.findings).toContainEqual({ kind: 'link-undone', provider: 'platform' });
+  });
+
+  // The copy a request makes (#5086 review): the caller's own link and the team, never another member's.
+  it("writes only the caller's link on a per-request copy, and reports no other member's", async () => {
+    const mine = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir(), only: { provider: 'platform', externalId: 'sub-1' } });
+    expect(mine).toMatchObject({ written: ['create-tenant', 'link', 'create-org'], findings: [] });
+    expect(await shared.admin.resolveIdentity(team, 'platform', 'sub-2')).toBeUndefined();
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-1'))?.scopeId).toBe(dash);
+  });
+
+  // A link the `/api/me` mirror wrote names no scope (#5086 review): the copy gives it the dashboard's,
+  // and leaves a link held for another scope as it is.
+  it("gives a scopeless shared link the dashboard scope, and never moves one naming another scope", async () => {
+    await shared.admin.createTenant(staff, { id: team, slug: `team-${team.toLowerCase()}`, name: 'Team' });
+    await shared.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-1', principal: p1, tenantId: team });
+    const elsewhere = scopeId.parse(ulid());
+    await shared.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-2', principal: p2, tenantId: team, scopeId: elsewhere });
+    const done = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-1'))?.scopeId).toBe(dash);
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-2'))?.scopeId).toBe(elsewhere);
+    expect(done.findings).toEqual([{ kind: 'link-other-scope', provider: 'platform' }]);
+    const again = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
+    expect(again.written).toEqual([]);
+
+    // A person who also holds a shared link local does not: nothing of theirs is unlinked, it is reported.
+    const p3 = principalId.parse(ulid());
+    await local.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-4', principal: p3, tenantId: team });
+    await shared.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-4', principal: p3, tenantId: team });
+    await shared.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-5', principal: p3, tenantId: team });
+    const held = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
+    expect(held.written).toEqual([]);
+    expect(held.findings).toEqual(expect.arrayContaining([{ kind: 'link-unscoped-held', provider: 'platform' }, { kind: 'link-extra', provider: 'platform' }]));
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-4'))?.scopeId).toBeNull();
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-5'))?.principal).toBe(p3);
   });
 
   it('copies no link into a pool the shared side would refuse, and nothing after a tenant it refused', async () => {
@@ -163,7 +233,7 @@ describe('copyTeamRecord between two directories', () => {
     await shared.admin.registerIdentityPool(staff, { provider: 'bound', topology: 'tenant-bound', tenantId: elsewhere });
     await local.admin.registerIdentityPool(staff, { provider: 'bound', topology: 'tenant-bound', tenantId: team });
     await local.admin.linkIdentity(staff, { provider: 'bound', externalId: 'sub-b', principal: p1, tenantId: team });
-    const pooled = await copyTeamRecord(await localRecord(), sharedSide(), dash);
+    const pooled = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
     expect(pooled.findings).toEqual([{ kind: 'link-pool-refused', provider: 'bound' }]);
     expect(pooled.written).toEqual(['create-tenant', 'link', 'link', 'create-org']);
 
@@ -171,7 +241,7 @@ describe('copyTeamRecord between two directories', () => {
     const clash = tenantId.parse(ulid());
     await local.admin.createTenant(staff, { id: clash, slug: 'elsewhere', name: 'Clash' });
     await local.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-c', principal: p2, tenantId: clash });
-    const refused = await copyTeamRecord((await readTeamRecord(adminTeamRecordDirectory(local.admin, staff), clash))!, sharedSide(), dash);
+    const refused = await copyTeamRecord((await readTeamRecord(adminTeamRecordDirectory(local.admin, staff), clash))!, sharedSide(), dash, { local: localDir() });
     expect(refused.written).toEqual([]);
     expect(refused.findings).toEqual([{ kind: 'write-refused', write: 'create-tenant', code: expect.any(String) }]);
     expect(await shared.admin.getTenant(staff, clash)).toBeUndefined();
@@ -227,6 +297,7 @@ it('writes through the shared object with an admin row per write, and reads its 
     createTenant: async (...a: unknown[]) => calls.push(['createTenant', ...a]),
     setTenantName: async (...a: unknown[]) => calls.push(['setTenantName', ...a]),
     linkIdentity: async (...a: unknown[]) => calls.push(['linkIdentity', ...a]),
+    unlinkIdentity: async (...a: unknown[]) => calls.push(['unlinkIdentity', ...a]),
     insertOrg: async (...a: unknown[]) => calls.push(['insertOrg', ...a]),
   } satisfies SharedDirectoryObject;
   const actor = platformActorId.parse(ulid());
@@ -237,16 +308,16 @@ it('writes through the shared object with an admin row per write, and reads its 
     orgs: [{ id: 'o', slug: 'os', name: 'On' }],
   });
   await dir.link('t1', { provider: 'platform', externalId: 'y', principal: 'q', scopeId: 'd' });
+  await dir.unlink('t1', 'q');
+  const row = { id: 'row', actor, tenantId: 't1', scopeId: null, vertical: null, causedBy: null, onBehalfOf: null, before: null, at: '2026-12-24T00:00:00.000Z' };
   expect(calls).toEqual([
-    [
-      'linkIdentity', 'platform', 'y', 'q', 't1', 'd', '2026-12-24T00:00:00.000Z',
-      { id: 'row', actor, action: 'linkIdentity', tenantId: 't1', scopeId: null, vertical: null, causedBy: null, onBehalfOf: null, before: null, after: { provider: 'platform', scopeId: 'd' }, at: '2026-12-24T00:00:00.000Z' },
-    ],
+    ['linkIdentity', 'platform', 'y', 'q', 't1', 'd', '2026-12-24T00:00:00.000Z', { ...row, action: 'linkIdentity', after: { provider: 'platform', scopeId: 'd' } }],
+    ['unlinkIdentity', 't1', 'q', { ...row, action: 'unlinkIdentity', after: { unlinked: true } }],
   ]);
 });
 
 // The port carries the team's record and nothing else: no role, tuple, entitlement or connection door.
 it('gives the shared side no door to anything but the team record', () => {
   const doors = Object.keys(adminTeamRecordDirectory({} as HostAdmin, platformActorId.parse(ulid()))).sort();
-  expect(doors).toEqual(['createOrg', 'createTenant', 'link', 'links', 'orgs', 'pool', 'setName', 'tenant']);
+  expect(doors).toEqual(['createOrg', 'createTenant', 'link', 'links', 'orgs', 'pool', 'setName', 'tenant', 'unlink']);
 });

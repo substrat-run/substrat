@@ -834,7 +834,7 @@ async function mirrorBuilderIdentity(env: Env, host: ScopeHost, userId: string, 
   // #1343 phase 4: switched on, the team's whole record is copied instead, its links named for its scope.
   const shared = teamRecordCopyOn(env) ? sharedTeamRecords(env) : undefined;
   if (shared !== undefined) {
-    await copyOneTeamRecord(host, shared, t);
+    await copyOneTeamRecord(host, shared, t, { provider: PROVIDER, externalId: userId });
     return;
   }
   await mirrorIdentityLink({
@@ -882,14 +882,16 @@ async function dashboardScopeOf(host: ScopeHost, teamId: string): Promise<string
 /**
  * #1343 phase 4: copy one team's record after a local write. Best-effort, as the mirror it replaces was:
  * local decides until phase 6, a failure never fails the request it rides on, and the sweep retries it.
- * Every finding and failure leaves one line naming the team and the kinds, never a login.
+ * Of the team's people it writes the caller's own link only (`only`), as the mirror did: another
+ * member's link is the sweep's, which reads each link again around its write. Every finding and failure
+ * leaves one line naming the team and the kinds, never a login.
  */
-async function copyOneTeamRecord(host: ScopeHost, shared: TeamRecordDirectory, t: TenantId): Promise<void> {
+async function copyOneTeamRecord(host: ScopeHost, shared: TeamRecordDirectory, t: TenantId, only: { provider: string; externalId: string }): Promise<void> {
   try {
     const local = await readTeamRecord(adminTeamRecordDirectory(host.admin, STAFF), t);
     const scope = local === undefined ? null : await dashboardScopeOf(host, t);
     if (local === undefined || scope === null) return;
-    const done = await copyTeamRecord(local, shared, scope);
+    const done = await copyTeamRecord(local, shared, scope, { local: adminTeamRecordDirectory(host.admin, STAFF), only });
     if (done.findings.length > 0) {
       console.error(JSON.stringify({ event: 'dashboard.team-record-copy.findings', tenantId: t, written: done.written, findings: done.findings.map((f) => f.kind) }));
     }

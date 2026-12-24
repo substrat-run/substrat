@@ -23,6 +23,18 @@
  * - **A row only the shared side holds is reported, never deleted**: the builder plane writes some.
  * - **A link is copied only into a pool that admits it**, by the rule the shared host applies: a
  *   registered pool, and a tenant-bound one only for its own tenant.
+ * - **A removed member is never linked again** (#5086 review). Every link write reads the link locally
+ *   right before it, and skips one that is gone; and reads the person locally right after it, and takes
+ *   the person's shared links back when they hold none. A removal unlinks locally before it unlinks on
+ *   the shared side (`removeMemberIn`), so a write that lands after the shared unlink is read as gone
+ *   and undone, and one that lands before it is removed by that unlink. A per-request copy writes the
+ *   caller's own link only (`only`), as the `/api/me` mirror it replaces did.
+ * - **A scopeless shared link is given the dashboard scope**: the `/api/me` mirror wrote them. The
+ *   shared directory has no door that sets a link's scope, so the copy unlinks the person there and
+ *   links them again, named for the scope, and does so only when every shared link of theirs is one the
+ *   local side holds for them and none names another scope: whatever it removes it writes back, and
+ *   what it cannot write back a later copy writes from local. A link naming another scope is reported,
+ *   never moved.
  *
  * The plan is a pure function of the two records ({@link planTeamRecordCopy}), so a second copy of an
  * unchanged team plans nothing, and a dry run reports exactly what a copy would write.
@@ -59,6 +71,8 @@ export interface TeamRecordDirectory {
   createTenant(tenant: { id: string; slug: string; name: string }): Promise<void>;
   setName(tenantId: string, name: string): Promise<void>;
   link(tenantId: string, link: CopiedLink): Promise<void>;
+  /** Remove every link the principal holds in the tenant: the only unlink the shared directory has. */
+  unlink(tenantId: string, principal: string): Promise<void>;
   createOrg(tenantId: string, org: { id: string; slug: string; name: string }): Promise<void>;
 }
 
@@ -67,6 +81,8 @@ export type CopyWrite =
   | { kind: 'create-tenant'; tenant: { id: string; slug: string; name: string } }
   | { kind: 'set-name'; name: string }
   | { kind: 'link'; link: CopiedLink }
+  /** One person's shared links, every one also held locally, unlinked and linked again named for the scope. */
+  | { kind: 'scope-links'; principal: string; links: CopiedLink[] }
   | { kind: 'create-org'; org: { id: string; slug: string; name: string } };
 
 /** What the copy found and did not write. Each names the fact, never a login or a principal. */
@@ -79,6 +95,14 @@ export type CopyFinding =
   | { kind: 'link-other-scope'; provider: string }
   | { kind: 'link-extra'; provider: string }
   | { kind: 'link-pool-refused'; provider: string }
+  /** A scopeless shared link left scopeless: the person holds a shared link local does not, or one naming another scope. */
+  | { kind: 'link-unscoped-held'; provider: string }
+  /** A link the copy read and did not write, because the local side no longer holds it. */
+  | { kind: 'link-gone-locally'; provider: string }
+  /** A person the local side no longer holds after the copy linked them: their shared links taken back. */
+  | { kind: 'link-undone'; provider: string }
+  /** The take-back above failed; the person may still be linked on the shared side. */
+  | { kind: 'link-undo-failed'; provider: string; code: string }
   | { kind: 'org-conflicting'; orgId: string }
   | { kind: 'org-extra'; orgId: string }
   | { kind: 'write-refused'; write: CopyWrite['kind']; code: string };
@@ -90,11 +114,23 @@ export interface CopyPlan {
 
 const linkKey = (l: { provider: string; externalId: string }): string => JSON.stringify([l.provider, l.externalId]);
 
+/** One login, the caller's: a per-request copy writes and reports this link alone. */
+export interface OnlyLink {
+  provider: string;
+  externalId: string;
+}
+
 /**
  * Plan one team's copy. `shared` is undefined when the shared directory has no tenant of the team's id;
  * `dashboardScope` is the scope every copied link names. Pools are asked by the executor, not here.
+ * With `only`, the links planned and reported are that login's alone, and no shared-only link is reported.
  */
-export function planTeamRecordCopy(local: TeamRecord, shared: TeamRecord | undefined, dashboardScope: string): CopyPlan {
+export function planTeamRecordCopy(
+  local: TeamRecord,
+  shared: TeamRecord | undefined,
+  dashboardScope: string,
+  options: { only?: OnlyLink } = {},
+): CopyPlan {
   const writes: CopyWrite[] = [];
   const findings: CopyFinding[] = [];
   if (local.tenant.status === 'reaped') return { writes, findings: [{ kind: 'local-reaped' }] };
@@ -113,15 +149,33 @@ export function planTeamRecordCopy(local: TeamRecord, shared: TeamRecord | undef
   }
 
   const sharedLinks = new Map((shared?.links ?? []).map((l) => [linkKey(l), l]));
-  const localKeys = new Set(local.links.map(linkKey));
-  for (const link of local.links) {
+  const localByKey = new Map(local.links.map((l) => [linkKey(l), l]));
+  const planned = options.only === undefined ? local.links : local.links.filter((l) => linkKey(l) === linkKey(options.only!));
+  const linkWrites: CopyWrite[] = [];
+  const rescoped = new Set<string>();
+  for (const link of planned) {
     const held = sharedLinks.get(linkKey(link));
-    if (held === undefined) writes.push({ kind: 'link', link: { ...link, scopeId: dashboardScope } });
+    if (held === undefined) linkWrites.push({ kind: 'link', link: { ...link, scopeId: dashboardScope } });
     else if (held.principal !== link.principal) findings.push({ kind: 'link-conflicting', provider: link.provider });
-    else if (held.scopeId !== dashboardScope) findings.push({ kind: 'link-other-scope', provider: link.provider });
+    else if (held.scopeId !== null && held.scopeId !== dashboardScope) findings.push({ kind: 'link-other-scope', provider: link.provider });
+    else if (held.scopeId === null && !rescoped.has(link.principal)) {
+      rescoped.add(link.principal);
+      // Every shared link of the person is unlinked by the one door there is, so each must be one
+      // local holds for them (written back now, or by a later copy) and none may name another scope.
+      const theirs = (shared?.links ?? []).filter((l) => l.principal === link.principal);
+      const safe = theirs.every(
+        (l) => localByKey.get(linkKey(l))?.principal === link.principal && (l.scopeId === null || l.scopeId === dashboardScope),
+      );
+      if (safe) {
+        writes.push({ kind: 'scope-links', principal: link.principal, links: theirs.map((l) => ({ ...l, scopeId: dashboardScope })) });
+      } else findings.push({ kind: 'link-unscoped-held', provider: link.provider });
+    }
   }
-  for (const held of shared?.links ?? []) {
-    if (!localKeys.has(linkKey(held))) findings.push({ kind: 'link-extra', provider: held.provider });
+  writes.push(...linkWrites);
+  if (options.only === undefined) {
+    for (const held of shared?.links ?? []) {
+      if (!localByKey.has(linkKey(held))) findings.push({ kind: 'link-extra', provider: held.provider });
+    }
   }
 
   const sharedOrgs = new Map((shared?.orgs ?? []).map((o) => [o.id, o]));
@@ -160,22 +214,24 @@ function codeOf(e: unknown): string {
  * Copy one team's record into `shared`. Writes in order, tenant first: when the tenant cannot be
  * created, nothing after it is written, since a link or an org must not land beside a tenant the shared
  * side did not take. A refused link or org is reported and the rest go
- * on. Throws only when a read fails, so a caller counts that team unreachable rather than agreeing.
+ * on. Throws only when a read before the writes fails, so a caller counts that team unreachable rather
+ * than agreeing. `options.local` is the local directory, read again around every link write.
  */
 export async function copyTeamRecord(
   local: TeamRecord,
   shared: TeamRecordDirectory,
   dashboardScope: string,
-  options: { dryRun?: boolean } = {},
+  options: { local: Pick<TeamRecordDirectory, 'links'>; dryRun?: boolean; only?: OnlyLink },
 ): Promise<CopyOutcome> {
   const held = await readTeamRecord(shared, local.tenant.id);
-  const plan = planTeamRecordCopy(local, held, dashboardScope);
+  const plan = planTeamRecordCopy(local, held, dashboardScope, options.only === undefined ? {} : { only: options.only });
   const findings = [...plan.findings];
   const writes: CopyWrite[] = [];
   // A link into a pool the shared host would refuse is not planned as a write.
   const pools = new Map<string, Awaited<ReturnType<TeamRecordDirectory['pool']>>>();
   for (const w of plan.writes) {
     if (w.kind !== 'link') {
+      // A scope-links write relinks what the shared side already holds, so its pool admitted it.
       writes.push(w);
       continue;
     }
@@ -189,11 +245,51 @@ export async function copyTeamRecord(
 
   const written: CopyWrite['kind'][] = [];
   const tenantId = local.tenant.id;
+  // The local side's links now, read again for every link write.
+  const stillHeld = async (links: readonly CopiedLink[], principal: string): Promise<boolean> => {
+    const now = new Map((await options.local.links(tenantId)).map((l) => [linkKey(l), l.principal]));
+    return links.every((l) => now.get(linkKey(l)) === principal);
+  };
+  // After a link write: a person local no longer holds (or cannot be read to hold) is unlinked again.
+  const settle = async (principal: string, provider: string): Promise<void> => {
+    let gone: boolean;
+    try {
+      gone = !(await options.local.links(tenantId)).some((l) => l.principal === principal);
+    } catch {
+      gone = true;
+    }
+    if (!gone) return;
+    try {
+      await shared.unlink(tenantId, principal);
+      findings.push({ kind: 'link-undone', provider });
+    } catch (e) {
+      findings.push({ kind: 'link-undo-failed', provider, code: codeOf(e) });
+    }
+  };
   for (const w of writes) {
+    if (w.kind === 'link' || w.kind === 'scope-links') {
+      const principal = w.kind === 'link' ? w.link.principal : w.principal;
+      const links = w.kind === 'link' ? [w.link] : w.links;
+      const provider = links[0]!.provider;
+      if (!(await stillHeld(links, principal))) {
+        findings.push({ kind: 'link-gone-locally', provider });
+        continue;
+      }
+      try {
+        if (w.kind === 'scope-links') {
+          await shared.unlink(tenantId, principal);
+          for (const l of w.links) await shared.link(tenantId, l);
+        } else await shared.link(tenantId, w.link);
+        written.push(w.kind);
+      } catch (e) {
+        findings.push({ kind: 'write-refused', write: w.kind, code: codeOf(e) });
+      }
+      await settle(principal, provider);
+      continue;
+    }
     try {
       if (w.kind === 'create-tenant') await shared.createTenant(w.tenant);
       else if (w.kind === 'set-name') await shared.setName(tenantId, w.name);
-      else if (w.kind === 'link') await shared.link(tenantId, w.link);
       else await shared.createOrg(tenantId, w.org);
       written.push(w.kind);
     } catch (e) {
@@ -238,6 +334,7 @@ export function adminTeamRecordDirectory(admin: HostAdmin, actor: PlatformActorI
         tenantId: tid(id),
         ...(l.scopeId === null ? {} : { scopeId: scopeId.parse(l.scopeId) }),
       }),
+    unlink: (id, principal) => admin.unlinkIdentity(actor, tid(id), principalId.parse(principal)),
     createOrg: (id, o) => admin.createOrg(actor, { id: orgId.parse(o.id), tenantId: tid(id), slug: o.slug, name: o.name }),
   };
 }
@@ -259,6 +356,7 @@ export interface SharedDirectoryObject {
     createdAt: string,
     audit: SharedAuditEntry,
   ): Promise<unknown>;
+  unlinkIdentity(tenantId: string, principal: string, audit: SharedAuditEntry): Promise<unknown>;
   insertOrg(orgId: string, tenantId: string, slug: string, name: string, createdAt: string, audit: SharedAuditEntry): Promise<unknown>;
 }
 
@@ -322,6 +420,9 @@ export function sharedTeamRecordDirectory(
     link: async (id, l) => {
       await object.linkIdentity(l.provider, l.externalId, l.principal, id, l.scopeId, clock.now(), audit('linkIdentity', id, { provider: l.provider, scopeId: l.scopeId }));
     },
+    unlink: async (id, principal) => {
+      await object.unlinkIdentity(id, principal, audit('unlinkIdentity', id, { unlinked: true }));
+    },
     createOrg: async (id, o) => {
       await object.insertOrg(o.id, id, o.slug, o.name, clock.now(), audit('createOrg', id, { orgId: o.id, slug: o.slug }));
     },
@@ -362,7 +463,7 @@ export async function sweepTeamRecords(
       continue;
     }
     try {
-      const done = await copyTeamRecord(local, deps.shared, scope, { dryRun: options.dryRun });
+      const done = await copyTeamRecord(local, deps.shared, scope, { local: deps.local, dryRun: options.dryRun });
       out.push({ teamId: id, outcome: 'copied', written: done.written, findings: done.findings });
     } catch (e) {
       deps.log?.({ event: 'dashboard.team-record-copy.unreachable', tenantId: id, code: codeOf(e) });
