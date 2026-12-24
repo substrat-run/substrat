@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { SOCIAL_RELAY_SELF_PATH, type SocialRelayDelivery } from '@substrat-run/contracts';
+import { SOCIAL_RELAY_SELF_PATH, SOCIAL_RELAY_SELF_PROVEN_HEADER, type SocialRelayDelivery } from '@substrat-run/contracts';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { createAdminApi } from '../src/admin-api.js';
 import type { SqlExec } from '../src/introspect.js';
@@ -50,7 +50,7 @@ function world(served: string[], cpAnswer: () => { ok: boolean; status: number; 
       return Response.json({ providers: served.map(provider) });
     }
     if (input === `${CP}${SOCIAL_RELAY_SELF_PATH}`) {
-      asked.push({ secret: init?.headers?.['x-substrat-platform'], body: JSON.parse(String(init?.body)) });
+      asked.push({ secret: init?.headers?.['x-substrat-platform'], proven: init?.headers?.[SOCIAL_RELAY_SELF_PROVEN_HEADER], body: JSON.parse(String(init?.body)) });
       return cpAnswer();
     }
     throw new Error(`unexpected fetch ${input}`);
@@ -95,7 +95,7 @@ describe('when opening the Connections page asks the platform', () => {
     const claim = claimHeal(sql, INSTANCE, 'auto', T0)!;
     const result = await runHeal(claim, 'auto', transport);
     // #3374 (d)(2): asked with no credential — the platform knows the caller from the dispatch.
-    expect(asked).toEqual(asks ? [{ secret: undefined, body: { ...INSTANCE, hasClient } }] : []);
+    expect(asked).toEqual(asks ? [{ secret: undefined, proven: '1', body: { ...INSTANCE, hasClient } }] : []);
     expect(result.status).toBe(asks ? 'delivered' : 'current');
   });
 

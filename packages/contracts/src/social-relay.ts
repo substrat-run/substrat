@@ -145,6 +145,17 @@ export type SocialRelayDelivery = z.infer<typeof socialRelayDelivery>;
  */
 export const SOCIAL_RELAY_SELF_PATH = '/internal/social-relay/self';
 
+/**
+ * The mark an install's self-heal carries (K-58 step 7): this call is made on the caller the egress
+ * proves alone, never on the shared credential (#3374 decision (d)(2)). It only narrows: the control
+ * plane refuses a marked call it cannot prove, whatever credential is beside it, so a marked call is
+ * never a credential up-call. That is what lets the upload tell a bundle built since the mark from one
+ * built before, which may still send the credential: a module naming the path beside the mark is not
+ * counted as making the `social-relay-self` up-call (`wireUpCallsOf` in control-plane-api), and so holds
+ * no withdrawal of the credential back. Its value is `1`; only its presence is read.
+ */
+export const SOCIAL_RELAY_SELF_PROVEN_HEADER = 'x-substrat-social-relay-self-proven';
+
 export const socialRelaySelfRequest = z.object({
   tenantId,
   scopeId,
