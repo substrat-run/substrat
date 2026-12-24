@@ -1,5 +1,21 @@
 # @substrat-run/adapter-sqlite
 
+## 0.288.0
+
+### Patch Changes
+
+- d0f05f9: Callers that overlap on one scope (a pass, the scope's own alarm, a manual call) run a due schedule once rather than once each: a run takes an in-memory claim on its schedule where every caller meets (the scope's own object, or the SQLite host), and reads the last run again under it. The claim lapses after `scheduleClaimMs` (default 15 minutes), and a run is still recorded only after it has happened, so a run lost midway is run again.
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+
 ## 0.287.0
 
 ### Minor Changes

@@ -1,5 +1,25 @@
 # @substrat-run/dashboard-web
 
+## 0.23.49
+
+### Patch Changes
+
+- a62439e: Ask in the dashboard shows the query it ran: numbered reads with rows and time, to everyone with a seat in the team (#1749).
+- 6e21537: A named environment's Settings → Integrations lists the connections its own scope holds, read-only, and says whether its outside-effects choice lets it reach them (#3530, D-83). The team's connections are production's and are never listed there, nor an install's own. New team route: `GET /apps/{scopeId}/environments/{name}/connections`, for the team that owns the app.
+- fd57ead: Two apps of one repository keep their own preview comment on a PR, the setup card asks which app it is about when the repository has several, and two setups of one team started together no longer pick the same workflow file (#2949).
+- Updated dependencies [a62439e]
+- Updated dependencies [75a34a0]
+- Updated dependencies [48d6d6e]
+- Updated dependencies [b0c1535]
+- Updated dependencies [2b6d49c]
+- Updated dependencies [8ad8aa1]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/elements@0.13.0
+
 ## 0.23.48
 
 ### Patch Changes

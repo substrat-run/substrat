@@ -46,6 +46,7 @@ export interface PlatformHostBuild {
 export const PLATFORM_HOST_BUILDS: readonly PlatformHostBuild[] = [
   // platform-host-builds: rows
   {"digest":"6583e317b9de396c2ec88562483b924fc85c78fee438cf843af36cf5e692c7fd","version":"0.287.0","state":"trusted"},
+  {"digest":"09e294dc5d91bedaa99d162a012e10682e9d2c8d0837077a76014d3631e54aae","version":"0.288.0","state":"trusted"},
   // platform-host-builds: end
 ];
 
