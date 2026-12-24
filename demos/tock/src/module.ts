@@ -1836,20 +1836,25 @@ function assertBreakdownMatches(input: MeasurementInput | ProvisionalInput, brea
  */
 function insertBreakdown(
   ctx: OperationContext,
-  table: 'tock_final_measurement_counts' | 'tock_provisional_measurement_counts',
+  target: 'final' | 'provisional',
   row: FinalMeasurementRow | ProvisionalMeasurementRow,
   breakdown: Breakdown,
 ) {
+  // Two literal statements rather than a computed table name, so the gate that reads writers
+  // of attachment rows can see where each one goes.
+  const sql =
+    target === 'final'
+      ? `INSERT INTO tock_final_measurement_counts
+           (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO tock_provisional_measurement_counts
+           (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   const insert = (metric: 'download' | 'impression', e: { showId: string | null; episodeId: string; campaignId?: string | null; flightId?: string; creativeId?: string; count: number }) =>
-    ctx.sql.exec(
-      `INSERT INTO ${table}
-         (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        row.rule_hash, row.day, metric, e.showId ?? '', e.episodeId, e.campaignId ?? '',
-        e.flightId ?? '', e.creativeId ?? '', row.id, e.count,
-      ],
-    );
+    ctx.sql.exec(sql, [
+      row.rule_hash, row.day, metric, e.showId ?? '', e.episodeId, e.campaignId ?? '',
+      e.flightId ?? '', e.creativeId ?? '', row.id, e.count,
+    ]);
   for (const d of breakdown.downloads) insert('download', d);
   for (const i of breakdown.impressions) insert('impression', i);
 }
@@ -1896,7 +1901,7 @@ const recordFinalMeasurementOp: OperationHandler<
       row.downloads, row.impressions, row.findings_json, row.recorded_at, row.recorded_by,
     ],
   );
-  if (input.breakdown) insertBreakdown(ctx, 'tock_final_measurement_counts', row, input.breakdown);
+  if (input.breakdown) insertBreakdown(ctx, 'final', row, input.breakdown);
   ctx.emit({
     type: 'tock.final-measurement-recorded',
     schemaVersion: 1,
@@ -1951,7 +1956,7 @@ const recordProvisionalMeasurementOp: OperationHandler<
   );
   // Only the newest count of a (rule, day) keeps its breakdown; see `provisional_measurement_count`.
   ctx.sql.exec('DELETE FROM tock_provisional_measurement_counts WHERE rule_hash = ? AND day = ?', [row.rule_hash, row.day]);
-  if (input.breakdown) insertBreakdown(ctx, 'tock_provisional_measurement_counts', row, input.breakdown);
+  if (input.breakdown) insertBreakdown(ctx, 'provisional', row, input.breakdown);
   ctx.emit({
     type: 'tock.provisional-measurement-recorded',
     schemaVersion: 1,
