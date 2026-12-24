@@ -70,7 +70,8 @@ const issuerClient = {
 
 const appClient = {
   configureInstance: async (input: { scopeId: string; entries: Array<{ key: string; value: string }> }) => {
-    if (failDelivery) throw new Error('the app answered 500');
+    // An app that echoes the entry it refused, as a careless one might: the secret must not travel on.
+    if (failDelivery) throw new Error(`the app refused the entry ${input.entries.map((e) => e.value).join(', ')}`);
     for (const e of input.entries) delivered.push({ scopeId: input.scopeId, ...e });
   },
 } as unknown as VerticalClient;
@@ -178,6 +179,23 @@ describe("an app's machine client, from its declaration (#3134)", () => {
     expect(await settleAppMachineClient(deps(), team, s)).toEqual({ status: 'removed', issuerScopeId: teamIssuer, clientId: 'mc-1' });
     expect(clients.size).toBe(0);
     expect(delivered.at(-1)).toEqual({ scopeId: s, key: MACHINE_CLIENT_CONFIG_KEY, value: '' });
+  });
+
+  it.each([
+    ['its running version cannot be determined', (s: ScopeId) => runs.delete(s)],
+    ['its running version has no stored manifest', (s: ScopeId) => manifests.delete(runs.get(s)!)],
+    ['its stored manifest does not parse', (s: ScopeId) => manifests.set(runs.get(s)!, '{"issuerScopes": [')],
+    ['its stored manifest is no object', (s: ScopeId) => manifests.set(runs.get(s)!, 'null')],
+  ] as const)('refuses to settle when %s, and keeps the client and what the app holds', async (_what, unknown) => {
+    const s = await app(team, TEAM_ISSUER, ['read:users']);
+    await settleAppMachineClient(deps(), team, s);
+    const [calls, deliveries] = [issuerCalls.length, delivered.length];
+    unknown(s);
+    await expect(settleAppMachineClient(deps(), team, s)).rejects.toMatchObject({ status: 503 });
+    await expect(settleAppMachineClient(deps(), team, s, { rotate: true })).rejects.toMatchObject({ status: 503 });
+    expect(clients.get(s)?.clientId).toBe('mc-1');
+    expect(issuerCalls).toHaveLength(calls);
+    expect(delivered).toHaveLength(deliveries);
   });
 
   it.each([

@@ -54,8 +54,6 @@ export interface AppMachineClientDeps {
   resolveVerticalForScope: (scope: Scope) => Promise<VerticalClient | undefined>;
 }
 
-const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
 /** The app's scope, active and the tenant's own; a 404 for anything else, before anything is reached. */
 async function activeAppScope(deps: AppMachineClientDeps, tenantId: TenantId, appScopeId: ScopeId): Promise<Scope> {
   const tenant = await deps.admin.getTenant(deps.actor, tenantId);
@@ -65,6 +63,38 @@ async function activeAppScope(deps: AppMachineClientDeps, tenantId: TenantId, ap
   return scope;
 }
 
+/**
+ * The issuer scopes the version the app RUNS declares. Empty only for a manifest that is present and
+ * declares none (a rollback to such a version removes the client, rightly), or for a scope that runs
+ * no vertical at all. Every state in which the declaration cannot be known refuses (503), so that
+ * nothing at the issuer changes: the running version cannot be determined, it has no stored manifest,
+ * or the manifest is not a JSON object.
+ */
+async function declaredScopesOf(deps: AppMachineClientDeps, app: Scope): Promise<string[]> {
+  if (!app.vertical) return [];
+  const unknown = (why: string) =>
+    new ControlPlaneError(503, `the issuer scopes scope ${app.id} declares could not be read (${why}); its machine client was left as it is`);
+  const { versionId } = await runningVersionOf(deps.admin, deps.actor, app);
+  if (!versionId) throw unknown('the version it runs could not be determined');
+  const manifest = await deps.admin.versionManifest(deps.actor, app.vertical, versionId);
+  if (!manifest) throw unknown(`version ${versionId} has no stored manifest`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifest);
+  } catch {
+    throw unknown(`the manifest of version ${versionId} does not parse`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw unknown(`the manifest of version ${versionId} is no object`);
+  return issuerScopesOfManifestJson(manifest);
+}
+
+/**
+ * What a refused delivery is quoted as: its status alone. An app's error text, or the body it
+ * answered, could echo the entry it refused, and that entry holds the secret.
+ */
+const refusalOf = (e: unknown): string =>
+  e instanceof ControlPlaneError ? `the app answered ${e.status}` : 'the app could not be reached';
+
 /** Converge the app's machine client on what its running version declares, and deliver a new secret. */
 export async function settleAppMachineClient(
   deps: AppMachineClientDeps,
@@ -73,10 +103,9 @@ export async function settleAppMachineClient(
   opts: { rotate?: boolean } = {},
 ): Promise<AppMachineClientOutcome> {
   const app = await activeAppScope(deps, tenantId, appScopeId);
-  const { versionId } = await runningVersionOf(deps.admin, deps.actor, app);
-  const declared = app.vertical && versionId
-    ? issuerScopesOfManifestJson(await deps.admin.versionManifest(deps.actor, app.vertical, versionId))
-    : [];
+  // Read BEFORE anything at the issuer: "cannot tell what it declares" refuses, and is never "declares
+  // nothing", which would remove a live client and register a new id, with a new secret, on the next pass.
+  const declared = await declaredScopesOf(deps, app);
 
   let at;
   try {
@@ -125,13 +154,13 @@ export async function settleAppMachineClient(
     await appClient.configureInstance({ tenantId, scopeId: appScopeId, entries: [{ key: MACHINE_CLIENT_CONFIG_KEY, value: JSON.stringify(delivery) }] });
   } catch (e) {
     if (opts.rotate) {
-      throw new ControlPlaneError(502, `the machine client of scope ${appScopeId} was given a new secret that did not reach the app (${reasonOf(e)}); its old secret no longer works — rotate again`);
+      throw new ControlPlaneError(502, `the machine client of scope ${appScopeId} was given a new secret that did not reach the app (${refusalOf(e)}); its old secret no longer works — rotate again`);
     }
     // Registered by this call and never held by anyone: take it back, so the next settle registers anew.
     const undone = await at.client.removeMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId }).then(() => true, () => false);
     throw new ControlPlaneError(502, undone
-      ? `the machine client of scope ${appScopeId} could not be delivered to the app (${reasonOf(e)}); it was removed again, so settling it again registers a new one`
-      : `the machine client of scope ${appScopeId} could not be delivered to the app (${reasonOf(e)}), nor removed again; rotate it to deliver a secret`);
+      ? `the machine client of scope ${appScopeId} could not be delivered to the app (${refusalOf(e)}); it was removed again, so settling it again registers a new one`
+      : `the machine client of scope ${appScopeId} could not be delivered to the app (${refusalOf(e)}), nor removed again; rotate it to deliver a secret`);
   }
   return { ...answer, delivered: true };
 }
