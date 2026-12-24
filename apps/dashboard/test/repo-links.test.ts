@@ -8,6 +8,7 @@ import {
   readLinks,
   workflowPathFor,
   writeLink,
+  updateLink,
   type LinkStorage,
   type StoredLink,
 } from '../src/repo-links.js';
@@ -29,21 +30,31 @@ const A: Link = { tenantId: 'team-a', slug: 'alpha', repo: 'acme/mono' };
 const B: Link = { tenantId: 'team-a', slug: 'beta', repo: 'acme/mono' };
 
 describe('a repository carries one link per vertical (#2949)', () => {
-  it('reads a link stored before there was more than one as the repo’s only link, and keeps it when a second vertical joins', async () => {
-    const s = memory({ link: { ...A, previews: 'every-pr', pushBuilds: { branch: 'main', by: 'p', at: 't' } } });
+  it('keeps the first vertical under `link`, where the code before this reads it, whatever is written to it, and puts a joining one beside it', async () => {
+    const consent = { branch: 'main', by: 'p', at: 't' };
+    const s = memory({ link: { ...A, previews: 'every-pr', pushBuilds: consent } });
     expect(await readLinks(s)).toEqual([expect.objectContaining({ slug: 'alpha', previews: 'every-pr' })]);
+    // A re-run of its setup and a change of its consent both write in place: `link` is never moved or deleted.
+    await writeLink<Link>(s, { ...A, previews: 'on-request' });
+    expect(s.data.get('link')).toMatchObject({ slug: 'alpha', previews: 'on-request', pushBuilds: consent });
+    await updateLink<Link>(s, 'team-a', 'alpha', (l) => ({ ...l, pushBuilds: null }));
+    expect(s.data.get('link')).toMatchObject({ slug: 'alpha', pushBuilds: null });
+    expect([...s.data.keys()]).toEqual(['link']);
+    // A vertical that joins writes its own key and leaves the first untouched.
     await writeLink(s, B);
+    expect([...s.data.keys()].sort()).toEqual(['link', 'link:beta']);
+    expect(s.data.get('link')).toMatchObject({ slug: 'alpha', pushBuilds: null });
     expect((await readLinks(s)).map((l) => l.slug)).toEqual(['alpha', 'beta']);
-    // The first vertical's stored link and its owner's consent are untouched.
-    expect(s.data.get('link')).toMatchObject({ slug: 'alpha', pushBuilds: { branch: 'main' } });
+    await updateLink<Link>(s, 'team-a', 'beta', (l) => ({ ...l, previews: 'every-pr' }));
+    expect(s.data.get('link:beta')).toMatchObject({ previews: 'every-pr' });
   });
 
-  it('writing a vertical’s link again replaces only that vertical’s, keeping its consent, and moves a stored-before one to its own key', async () => {
-    const consent = { branch: 'main', by: 'p', at: 't' };
-    const s = memory({ link: { ...A, pushBuilds: consent } });
-    await writeLink<Link>(s, { ...A, previews: 'on-request' });
-    expect(s.data.has('link')).toBe(false);
-    expect(await readLinks(s)).toEqual([expect.objectContaining({ slug: 'alpha', previews: 'on-request', pushBuilds: consent })]);
+  it('a repo’s first link goes under `link`, and a consent change reaches only the named vertical’s own team', async () => {
+    const s = memory();
+    await writeLink(s, A);
+    expect([...s.data.keys()]).toEqual(['link']);
+    expect(await updateLink<Link>(s, 'team-z', 'alpha', (l) => l)).toBeNull();
+    expect(await updateLink<Link>(s, 'team-a', 'nope', (l) => l)).toBeNull();
   });
 
   it('refuses a vertical of another team: the repository has one shared credential', async () => {
@@ -77,9 +88,15 @@ describe('a repository carries one link per vertical (#2949)', () => {
     expect(combineDeliveryOutcomes([o('failed'), o('unauthenticated')])).toMatchObject({ outcome: 'unauthenticated' });
   });
 
-  it('keys a PR’s preview watch by vertical, and reads one written before as the first link’s', () => {
-    expect(parsePollKey(pollKey('beta', 12), [A, B])).toEqual({ slug: 'beta', prNumber: 12 });
-    expect(parsePollKey('poll:12', [A, B])).toEqual({ slug: 'alpha', prNumber: 12 });
-    expect(parsePollKey('poll:x', [A])).toBeNull();
+  it('keys a PR’s preview watch by vertical, and gives an old key to the link under the old key, or to the only link', () => {
+    expect(parsePollKey(pollKey('beta', 12), [A, B], 'alpha')).toEqual({ slug: 'beta', prNumber: 12 });
+    // The newcomer sorts first, but the old watch was the primary link's.
+    const early = { ...A, slug: 'aaa' };
+    expect(parsePollKey('poll:12', [early, A], 'alpha')).toEqual({ slug: 'alpha', prNumber: 12 });
+    expect(parsePollKey('poll:12', [A], null)).toEqual({ slug: 'alpha', prNumber: 12 });
+    // Several links and none under the old key: it belongs to no one.
+    expect(parsePollKey('poll:12', [A, B], null)).toBeNull();
+    expect(parsePollKey('poll:x', [A], 'alpha')).toBeNull();
+    expect(parsePollKey('poll:gone:3', [A], 'alpha')).toBeNull();
   });
 });

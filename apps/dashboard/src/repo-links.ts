@@ -4,10 +4,11 @@
  * Durable Object storage, and this module is everything that decides what is in it, so the object
  * stays thin and the decisions are tested without workerd.
  *
- * The shape, which is additive and moved no stored value: a link stored before there was more than
- * one sits under `link`, and is read as it was. Every link written now sits under `link:<slug>`;
- * writing a vertical's link again moves its `link` copy there. A repo that never gains a second
- * vertical keeps working with no new setup.
+ * The shape, which is additive and moves no stored value: the repo's FIRST vertical stays under
+ * `link`, where the code before this one reads it, and is never moved or deleted; a vertical that
+ * joins a repo writes `link:<slug>`. So a repo with one app, which is every repo today, reads and
+ * writes the one copy whichever version of the code runs, and a rollback loses nothing but a
+ * joined app's link, which that code cannot serve anyway.
  *
  * Every link of a repository belongs to one team: the repository has one Actions secret, which holds
  * that team's push credential, and a second team's setup would replace it under the first.
@@ -35,32 +36,42 @@ export interface StoredLink {
   workflowPath?: string;
 }
 
-const LEGACY_KEY = 'link';
+/** Where the repo's first vertical lives, and where the code before per-vertical links reads it. */
+const PRIMARY_KEY = 'link';
 const KEY_PREFIX = 'link:';
 const keyOf = (slug: string): string => `${KEY_PREFIX}${slug}`;
 
+/** The slug of the link under the primary key: what a PR watch written before per-vertical keys belongs to. */
+export async function primarySlug(storage: LinkStorage): Promise<string | null> {
+  return (await storage.get<StoredLink>(PRIMARY_KEY))?.slug ?? null;
+}
+
 /** Every link the repository holds, by slug. */
 export async function readLinks<L extends StoredLink>(storage: LinkStorage): Promise<L[]> {
-  const byKey = await storage.list<L>({ prefix: KEY_PREFIX });
-  const all = [...byKey.values()];
-  const legacy = await storage.get<L>(LEGACY_KEY);
-  if (legacy && !all.some((l) => l.slug === legacy.slug)) all.push(legacy);
+  const all = [...(await storage.list<L>({ prefix: KEY_PREFIX })).values()];
+  const primary = await storage.get<L>(PRIMARY_KEY);
+  if (primary && !all.some((l) => l.slug === primary.slug)) all.push(primary);
   return all.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+}
+
+/** The key one vertical's link is stored under: the primary if it holds that slug, else its own. */
+async function keyHolding(storage: LinkStorage, slug: string): Promise<string | null> {
+  if ((await primarySlug(storage)) === slug) return PRIMARY_KEY;
+  return (await storage.get(keyOf(slug))) ? keyOf(slug) : null;
 }
 
 /** One vertical's link, or null. */
 export async function readLink<L extends StoredLink>(storage: LinkStorage, slug: string): Promise<L | null> {
-  const own = await storage.get<L>(keyOf(slug));
-  if (own) return own;
-  const legacy = await storage.get<L>(LEGACY_KEY);
-  return legacy?.slug === slug ? legacy : null;
+  const key = await keyHolding(storage, slug);
+  return key ? ((await storage.get<L>(key)) ?? null) : null;
 }
 
 /**
- * Write a vertical's link. The owner's consent already stored for that vertical stays (read here,
- * at the write, never from the writer). Throws for a vertical of another team than the links the
- * repository already holds: the route refuses that first, and this is the same refusal where two
- * first setups can meet.
+ * Write a vertical's link, where it already lives; a vertical new to the repo takes the primary key
+ * when the repo has no link at all, and its own otherwise. The owner's consent already stored for
+ * that vertical stays (read here, at the write, never from the writer). Throws for a vertical of
+ * another team than the links the repository already holds: the route refuses that first, and this
+ * is the same refusal where two first setups can meet.
  */
 export async function writeLink<L extends StoredLink>(storage: LinkStorage, link: Omit<L, 'pushBuilds'>): Promise<void> {
   const held = await readLinks<L>(storage);
@@ -68,19 +79,17 @@ export async function writeLink<L extends StoredLink>(storage: LinkStorage, link
     throw new Error('this repository is linked for another team; its deploy credential is shared');
   }
   const current = held.find((l) => l.slug === link.slug) ?? null;
-  await storage.put(keyOf(link.slug), linkKeepingConsent(current, link as L));
-  const legacy = await storage.get<L>(LEGACY_KEY);
-  if (legacy?.slug === link.slug) await storage.delete(LEGACY_KEY);
+  const key = (await keyHolding(storage, link.slug)) ?? (held.length === 0 ? PRIMARY_KEY : keyOf(link.slug));
+  await storage.put(key, linkKeepingConsent(current, link as L));
 }
 
-/** Replace one vertical's stored link by what `change` makes of it; null, writing nothing, for none. */
+/** Replace one vertical's stored link, in place, by what `change` makes of it; null, writing nothing, for none. */
 export async function updateLink<L extends StoredLink>(storage: LinkStorage, tenantId: string, slug: string, change: (link: L) => L): Promise<L | null> {
-  const link = await readLink<L>(storage, slug);
-  if (!link || link.tenantId !== tenantId) return null;
+  const key = await keyHolding(storage, slug);
+  const link = key ? await storage.get<L>(key) : undefined;
+  if (!key || !link || link.tenantId !== tenantId) return null;
   const next = change(link);
-  await storage.put(keyOf(slug), next);
-  const legacy = await storage.get<L>(LEGACY_KEY);
-  if (legacy?.slug === slug) await storage.delete(LEGACY_KEY);
+  await storage.put(key, next);
   return next;
 }
 
@@ -128,12 +137,13 @@ export function combineDeliveryOutcomes<O extends { outcome: string }>(outcomes:
 
 /**
  * A PR's watch for one vertical: `poll:<slug>:<pr>`. A watch written before a repo could hold
- * more than one vertical is `poll:<pr>`, and belongs to the repo's first link.
+ * more than one vertical is `poll:<pr>`, and belongs to the link under the primary key, or to the
+ * repo's only link; with several links and no primary it belongs to none and is dropped.
  */
 export const pollKey = (slug: string, prNumber: number): string => `poll:${slug}:${prNumber}`;
-export function parsePollKey(key: string, links: readonly StoredLink[]): { slug: string; prNumber: number } | null {
+export function parsePollKey(key: string, links: readonly StoredLink[], primary: string | null): { slug: string; prNumber: number } | null {
   const [, a, b] = key.split(':');
-  const slug = b === undefined ? links[0]?.slug : a;
+  const slug = b === undefined ? (primary ?? (links.length === 1 ? links[0]!.slug : undefined)) : a;
   const prNumber = Number(b ?? a);
-  return slug !== undefined && Number.isInteger(prNumber) ? { slug, prNumber } : null;
+  return slug !== undefined && links.some((l) => l.slug === slug) && Number.isInteger(prNumber) ? { slug, prNumber } : null;
 }

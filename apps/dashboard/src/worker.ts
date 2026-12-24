@@ -126,7 +126,7 @@ import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type Li
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, hasPackageJson, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { acceptPushBuild } from './push-build-accept.js';
-import { DEPLOY_WORKFLOW_PATH, combineDeliveryOutcomes, parsePollKey, pickLink, pollKey, readLinks, updateLink, workflowPathFor, writeLink } from './repo-links.js';
+import { DEPLOY_WORKFLOW_PATH, combineDeliveryOutcomes, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, workflowPathFor, writeLink } from './repo-links.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
 import { buildableProject, PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
@@ -739,7 +739,7 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
       if (cfg && (await prReachesWorkflow(link.path, () => listPullRequestFiles(cfg, evt.installationId, link.repo, evt.prNumber)))) {
         await upsertPrComment(
           cfg, evt.installationId, link.repo, evt.prNumber, PREVIEW_COMMENT_MARKER,
-          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber)),
+          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber, shared ? link.slug : undefined)),
         ).catch(() => {});
       }
       return;
@@ -760,12 +760,13 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
     if (links.length === 0) return;
     const polls = await this.ctx.storage.list<PrPoll>({ prefix: 'poll:' });
     if (polls.size === 0) return;
+    const primary = await primarySlug(this.ctx.storage);
     const cfg = githubConfig(this.env);
     // One CP read per vertical serves every open PR it waits on; a CP hiccup just means the next tick retries.
     const previewsOf = new Map<string, PreviewRecord[]>();
     let remaining = 0;
     for (const [key, poll] of polls) {
-      const watch = parsePollKey(key, links);
+      const watch = parsePollKey(key, links, primary);
       const link = watch && links.find((l) => l.slug === watch.slug);
       if (!watch || !link) {
         await this.ctx.storage.delete(key);
