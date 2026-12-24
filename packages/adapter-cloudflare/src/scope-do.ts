@@ -1673,6 +1673,8 @@ type CheckedLoad =
 
 /** #2450: a commit or a page naming a stage this store no longer holds. */
 const STAGE_GONE = 'the staged load is not here any more (another carry replaced it, or it was already loaded); nothing was loaded';
+/** A page or a change batch for a stage whose load in pieces has begun (`loadStagedStep`). */
+const STAGE_LOADING = 'the staged load is already being loaded here; nothing more was staged';
 /** A competing page zero must leave the stage a live copy owns intact. */
 const STAGE_IN_PROGRESS = 'a different staged load is in progress; retry after its copy finishes';
 // Failed, cancelled and superseded jobs normally discard their stages. This is only a backstop
@@ -13737,6 +13739,11 @@ function scopeClass(
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
           if (seq < head.nextSeq) return { staged: false };
+          // A stage whose load has begun takes nothing more: the first step judged every staged row
+          // against this store's condemned attachments before the drops took that list (#2314).
+          if (this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId === stageId) {
+            throw substratError('precondition_failed', STAGE_LOADING);
+          }
           if (seq > head.nextSeq) {
             throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
           }
@@ -13826,6 +13833,11 @@ function scopeClass(
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
           if (seq < head.nextSeq) return { staged: false };
+          // A stage whose load has begun takes nothing more: the first step judged every staged row
+          // against this store's condemned attachments before the drops took that list (#2314).
+          if (this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId === stageId) {
+            throw substratError('precondition_failed', STAGE_LOADING);
+          }
           if (seq > head.nextSeq) throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
           for (const t of tables) {
             const held = this.sql

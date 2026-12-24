@@ -940,6 +940,43 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(routed, other.t, other.s)).toBe(2);
   });
 
+  it('refuses a condemned attachment row in the piece that would load it, again when the load is resumed, and stages nothing into a load begun', async () => {
+    const { s } = await existingScope();
+    const to = side(e.SCOPE, s);
+    const at = new Date().toISOString();
+    const stageId = ulid();
+    // A dump whose own condemned list names its own attachment row: the list sorts, and loads, first.
+    const condemned = {
+      name: '_substrat_attachment_condemned',
+      ddl: 'CREATE TABLE _substrat_attachment_condemned (id TEXT PRIMARY KEY, condemned_at TEXT NOT NULL)',
+      columns: ['id', 'condemned_at'],
+      rows: [['att-x', at]],
+    };
+    const attachments = {
+      name: '_substrat_attachments',
+      ddl:
+        'CREATE TABLE _substrat_attachments (id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, filename TEXT NOT NULL, ' +
+        'content_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, visibility TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL)',
+      columns: ['id', 'entity_type', 'entity_id', 'filename', 'content_type', 'size', 'sha256', 'visibility', 'created_by', 'created_at'],
+      rows: [['att-x', 'note', 'n1', 'a.txt', 'text/plain', 1, '00', 'private', 'p', at]],
+    };
+    expect(unwrapReply(await to.stageDumpPage(stageId, 0, [condemned, attachments]))).toEqual({ staged: true });
+    const step = () => to.loadStagedStep(stageId, s, { sourceScopeId: s, pieceRows: 1 });
+    const answers: unknown[] = [];
+    for (let n = 0; n < 6 && answers.at(-1) === undefined; n++) {
+      const out = await step();
+      if (out.refused !== false) answers.push(out.refused);
+    }
+    // The piece holding the row is refused, and so is the same step asked again: the row never lands.
+    expect(answers).toEqual(['kept']);
+    expect(await step()).toMatchObject({ refused: 'kept' });
+    const facetAttachments = async () => unwrapReply(await to.moveCheck()).tables.find((x) => x.name === '_substrat_attachments')?.rows ?? 0;
+    expect(await facetAttachments()).toBe(0);
+    // The first step judged the whole stage against the target's own list: the stage takes nothing after it.
+    const staging = await to.stageDumpChanges(stageId, 1, []);
+    expect(() => unwrapReply(staging)).toThrow(/already being loaded here/);
+  });
+
   it('moves a scope too large for one wake over several wakes', async () => {
     const paged = hostOver(e.OBJECT_SCOPE_PAGED, e.SCOPE);
     const t = tenantId.parse(ulid());
