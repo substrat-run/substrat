@@ -16132,6 +16132,7 @@ function scopeClass(
             searchLimit(options?.limit),
             // #119: active rows unless the archive is asked for.
             searchStateWhere(statePlans, entityType, options?.view),
+            options?.where,
           );
           return (sql.exec(q.sql, ...q.params).toArray() as unknown as { id: string; rank: number }[]).map(
             (row) => ({ entityType, id: row.id, rank: row.rank }),

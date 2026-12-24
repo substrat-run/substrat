@@ -567,12 +567,16 @@ export {
   searchLimit,
   searchMatchExpression,
   searchQuery,
+  searchWhereOf,
+  MAX_SEARCH_WHERE_LENGTH,
 } from './search-index.js';
 export type {
   SearchHit,
   SearchIndexPlan,
   SearchOptions,
   SearchTokenizer,
+  SearchWhere,
+  SearchWhereParam,
   SearchableDeclaration,
 } from './search-index.js';
 export {

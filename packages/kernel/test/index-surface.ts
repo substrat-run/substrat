@@ -285,6 +285,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
   'MAX_SEARCH_LIMIT',
+  'MAX_SEARCH_WHERE_LENGTH',
   'MEMBERSHIP_COPIES_DDL',
   'MEMBERSHIP_COPIES_TABLE',
   'MEMBERSHIP_COPY_POSITION_SQL',
@@ -1680,6 +1681,7 @@ export const INDEX_VALUE_EXPORTS = [
   'searchMatchExpression',
   'searchQuery',
   'searchStateWhere',
+  'searchWhereOf',
   'seatScopeTuple',
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',
