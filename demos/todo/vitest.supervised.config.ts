@@ -66,6 +66,9 @@ const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
 };
 const { slug, name, permissions, entry: decl } = pkg.substrat;
+// #4395: the entry serves the client the app declares, as the tool reads it: the committed file.
+const clientOut = (pkg.substrat as { client?: { out?: string } }).client?.out;
+const client = clientOut !== undefined ? readFileSync(join(here, clientOut), 'utf8') : undefined;
 // A field this config does not map would be dropped silently, and the guard below would say why
 // only by a diff: name it instead.
 const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'door', 'refreshTokens', 'signUp']);
@@ -101,6 +104,7 @@ const configAt = (dir: string, { envSpec, delegations, offers }: ModuleFacts): E
   ...(decl.join !== undefined ? { join: decl.join } : {}),
   ...(decl.world !== undefined ? { world: specifier(dir, decl.world) } : {}),
   ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
+  ...(client !== undefined ? { client } : {}),
   ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
   ...(decl.door !== undefined ? { door: specifier(dir, decl.door) } : {}),
   ...(delegations ? { delegations: true } : {}),

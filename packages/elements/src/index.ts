@@ -83,6 +83,23 @@ export {
   type Spot,
   type Step,
 } from './kanban-model.js';
+export {
+  REFERENCE_PICKER_LABELS,
+  SubReferencePicker,
+  registerReferencePickerLabels,
+  type ReferencePickerLabels,
+} from './reference-picker.js';
+export {
+  ReferencePickerModel,
+  stepIndex,
+  type PickerOptions,
+  type PickerPhase,
+  type PickerState,
+  type ReferencePage,
+  type ReferenceQuery,
+  type ReferenceSearchResult,
+  type ReferenceSource,
+} from './reference-picker-model.js';
 export { SubAvatar, type AvatarShow } from './avatar.js';
 export { SubUserMenu, USER_MENU_LABELS, registerUserMenuLabels, type UserMenuLabels } from './user-menu.js';
 export {

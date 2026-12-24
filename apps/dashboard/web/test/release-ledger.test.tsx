@@ -78,6 +78,16 @@ describe('comparison diffs (#1767)', () => {
     expect(items.find((i) => i.name === 'role agent')).toMatchObject({ kind: 'changed', note: '+helpdesk:ticket-reassign' });
   });
 
+  it("names each issuer scope the app's machine client gains or loses (#3134 part 4)", () => {
+    const running = { ...MOCK_APP_PERMISSIONS.running.registry!, issuerScopes: ['read:users'] };
+    const update = { ...running, issuerScopes: ['users:provision'] };
+    const items = permissionDiffItems(diffRegistries(running, update), running, update);
+    expect(items.filter((i) => i.name.startsWith('issuer scope')).map((i) => [i.kind, i.name])).toEqual([
+      ['added', 'issuer scope users:provision'],
+      ['removed', 'issuer scope read:users'],
+    ]);
+  });
+
   it('diffs the entity models field by field, and refuses to call a missing model "no change"', () => {
     const { running, update } = MOCK_APP_MODEL_UPDATE;
     expect(schemaDiffItems(running.model, update!.model)).toEqual([

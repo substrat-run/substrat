@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
-import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
+import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
@@ -398,7 +398,64 @@ function EnvironmentTab({
   if (main === 'settings' && (sub === undefined || sub === 'environment')) {
     return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value, secret) => onSetting(env.name, key, value, secret)} />;
   }
+  if (main === 'settings' && sub === 'integrations') return <EnvironmentConnections key={env.name} teamId={teamId} app={app} env={env} />;
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
+}
+
+type EnvironmentConnectionsView = Awaited<ReturnType<ReturnType<typeof teamApi>['listAppEnvironmentConnections']>>;
+
+/**
+ * A named environment's own connections (#3530 step 6), read-only. Only connections its own scope holds
+ * are listed: the team's are production's, which an environment never reaches, so they are not shown
+ * here as if they were. Whether it reaches its own at all is its outside-effects choice, made with
+ * `substrat environment effects`; a connection of its own is made from inside the environment's app.
+ */
+function EnvironmentConnections({ teamId, app, env }: { teamId: string; app: AppRow; env: AppEnvironmentRow }) {
+  const [view, setView] = useState<EnvironmentConnectionsView | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (DEV_MOCK) {
+      setView({ environment: env.name, effects: env.effects ?? 'none', connections: [] });
+      return;
+    }
+    let live = true;
+    teamApi(teamId)
+      .listAppEnvironmentConnections({ scopeId: app.app_scope_id, name: env.name })
+      .then((v) => live && setView(v))
+      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [teamId, app.app_scope_id, env.name, env.effects]);
+
+  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t read {environmentLabel(env.name)}’s connections — {err}</div>;
+  if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Reading {environmentLabel(env.name)}’s connections…</div>;
+  const reaches = view.effects === 'own-connections';
+  return (
+    <div data-environment-connections={env.name} style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Eyebrow>Connections of its own</Eyebrow>
+      <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+        {environmentLabel(env.name)} never reaches the team’s connections, which are production’s. {reaches
+          ? 'It reaches the connections below, and only these.'
+          : view.effects === 'recorded-connections'
+            ? 'It is answered from recordings, so nothing below is sent to.'
+            : <>It reaches none of the connections below until it is given them with <MonoTag>{`substrat environment effects ${env.name} own-connections`}</MonoTag>.</>}
+      </div>
+      {view.connections.length === 0 ? (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{environmentLabel(env.name)} holds no connection of its own.</div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', fontSize: 13 }}>
+          {view.connections.map((c, i) => (
+            <KV key={c.id} label={c.providerName} last={i === view.connections.length - 1}>
+              <span>{c.label}</span>
+              <Pill kind={c.status === 'active' ? 'success' : 'warning'}>{c.status}</Pill>
+              {c.lastError ? <span style={{ color: 'var(--status-danger-fg)' }}>{c.lastError}</span> : null}
+            </KV>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -2029,6 +2086,13 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
                 <Pill kind="warning">connector</Pill>
                 <MonoTag>{cc.provider}</MonoTag>
                 <span style={{ color: 'var(--text-secondary)' }}>{connectorNote(cc)}</span>
+              </div>
+            ))}
+            {diff!.issuerScopeChanges.map((ic) => (
+              <div key={ic.scope} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Pill kind={ic.change === 'removed' ? 'danger' : 'warning'}>issuer scope</Pill>
+                <MonoTag>{ic.scope}</MonoTag>
+                <span style={{ color: 'var(--text-secondary)' }}>{issuerScopeNote(ic)}</span>
               </div>
             ))}
           </div>

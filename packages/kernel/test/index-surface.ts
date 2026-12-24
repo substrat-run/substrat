@@ -433,6 +433,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_LIMIT_MAX',
   'ReadSignalSession',
   'RequestRollupSaturated',
+  // The default length of a schedule run's claim, which overlapping callers meet (`ScheduleClaims`); both adapters read it.
+  'SCHEDULE_CLAIM_MS',
   // #3540: `due_at` once a due-by-event schedule has run and nothing it acts on is due; both adapters read it.
   'SCHEDULE_DUE_NONE',
   'SCHEDULE_STATE_DDL',
@@ -513,6 +515,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SYSTEM_DOOR_WAIT',
   'SYSTEM_SWITCHES_DDL',
   'SYSTEM_SWITCH_OFF_QUERY',
+  // The in-memory claim that keeps overlapping callers from running one due schedule twice; both adapters hold one.
+  'ScheduleClaims',
   'ScopeNotHeld',
   'SealedKeyUnavailableError',
   'SearchTermTooShort',

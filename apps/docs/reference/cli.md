@@ -41,6 +41,7 @@ whatever the setting says.
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
 | `substrat client [dir]` | Emit the typed browser client `substrat.client` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in file has drifted or is missing. Offline. |
+| `substrat client --from <url> --out <file>` | Write the client a running app serves, with no source of the app's: `<url>` is its API (`https://desk.example/api`). `--check` as above. Reads `SUBSTRAT_APP_TOKEN`. |
 | `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs, is missing, or has no renderer pinned: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. One login per control plane: `--list` shows them, `--use <url>` picks the one used without `--cp`. [Several environments](#login). |
@@ -264,6 +265,22 @@ The file imports nothing, so your web app needs no Substrat package for it. Like
 rendered by the `@substrat-run/model-emit` your project depends on, 0.25 or later, and it is part of your source:
 commit it, and run `substrat client --check` in CI. A schema it cannot spell is refused by name
 (exit 2), never printed as `any`.
+
+#### Fetching an app's client, without its source
+
+An app that declares `substrat.client` serves the file its release holds at `GET /api/client.ts`,
+behind the sign-in `/api/openapi.json` is behind, and reveals nothing that document does not. It is
+the committed file the platform's build already holds equal to the re-emit, so it always matches the
+version that answers. It carries an `ETag`; an app that declares no client answers 404.
+
+```bash
+export SUBSTRAT_APP_TOKEN=…     # an access token for the app's API, never an argument
+substrat client --from https://desk.example/api --out src/desk.generated.ts
+substrat client --from https://desk.example/api --out src/desk.generated.ts --check   # CI: exit 1 on drift
+```
+
+The file is left alone when it is the same. The token is sent only over https, or to a local
+address. A fetched client grows old when the app moves on: fetch it again to follow.
 
 ### `surface`
 

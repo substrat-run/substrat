@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { AssistantModel } from '@substrat-run/elements/assistant-model';
 import { openSupport } from '@substrat-run/ui';
 import { Assistant, Button, Input, Segmented, type FieldHandle } from '@substrat-run/ui/wa';
-import { ASK_LABELS, askSource, type AskFn } from '../lib/ask';
+import { ASK_LABELS, askSource, type AskFn, type QueryRan } from '../lib/ask';
 import { Ic, type IconName } from '../lib/icons';
 import { useEscapeLayer } from '../lib/escape-stack';
 import { paletteItems, type PaletteContext, type PaletteGo, type PaletteGroup, type PaletteItem } from '../lib/palette';
@@ -64,7 +64,12 @@ export function CommandPalette({
   const [support, setSupport] = useState<'idle' | 'bubble' | 'none'>('idle');
   const modes: PaletteMode[] = ask ? ['jump', 'ask', 'support'] : ['jump', 'support'];
   const [question, setQuestion] = useState('');
-  const conversation = useMemo(() => (ask ? new AssistantModel({ source: askSource(ask) }) : null), [ask]);
+  // #1749: the latest answer's "query it ran", when the route sent one. A new question clears it.
+  const [queryRan, setQueryRan] = useState<QueryRan | null>(null);
+  const conversation = useMemo(
+    () => (ask ? new AssistantModel({ source: askSource((input) => (setQueryRan(null), ask(input)), setQueryRan) }) : null),
+    [ask],
+  );
   const [asked, setAsked] = useState(false);
   useEffect(() => conversation?.subscribe((s) => setAsked(s.turns.length > 0)), [conversation]);
   const send = () => {
@@ -203,6 +208,7 @@ export function CommandPalette({
               ))
             )
           ) : mode === 'ask' && conversation ? (
+            <>
             <Assistant
               model={conversation}
               labels={ASK_LABELS}
@@ -215,6 +221,17 @@ export function CommandPalette({
                 </span>
               }
             />
+            {queryRan && (
+              <details style={{ padding: '6px 20px 10px', fontSize: 12, color: 'var(--text-secondary)' }}>
+                <summary style={{ cursor: 'pointer' }}>Query it ran · {queryRan.total}</summary>
+                <ol style={{ margin: '6px 0 0', paddingLeft: 0, listStyle: 'none', ...mono }}>
+                  {queryRan.reads.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ol>
+              </details>
+            )}
+            </>
           ) : (
             <div style={{ padding: '14px 20px', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
               <div style={{ fontSize: 13.5, fontWeight: 600 }}>Substrat support</div>

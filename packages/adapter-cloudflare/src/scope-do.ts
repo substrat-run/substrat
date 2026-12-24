@@ -332,6 +332,7 @@ import {
   ENTITY_SEQ_SQL,
   entitySeqParams,
   SCHEDULE_STATE_DDL,
+  ScheduleClaims,
   SCHEDULE_STATE_REBUILD,
   scheduleStateHasKind,
   VERTICAL_EVENTS_DDL,
@@ -2837,6 +2838,11 @@ function scopeClass(
     #alarmByCadence = false;
     /** K-69, K-74: the deliveries the alarm's own drain asked about this run (`pendingExecutorDeliveries`), else null. */
     #firstAttemptsAsked: Map<string, string> | null = null;
+    /**
+     * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
+     * every caller of the scope meets here, and an evicted object simply forgets its claims.
+     */
+    readonly #scheduleClaims = new ScheduleClaims();
     /** #116: the operations that declared `idempotency: false` — refusals, not participants. */
     private readonly operationIdempotencyOptOut = new Set<string>();
     /** #2821: the operations that declared `impersonation: 'refused'` — no session may invoke them. */
@@ -7375,6 +7381,14 @@ function scopeClass(
           this.#purgeAlarmRunning = false;
           this.#alarmByCadence = false;
         }
+        // K-69: the gate again, now the run is over. A run takes awaits, and a carry, a copy mark or a
+        // reap can land inside it: the scope is then not this deployment's to wake, and a record written
+        // here would arm one more alarm for the gate to drop. Nothing is armed and no record is kept.
+        if (this.ownPathHeld()) {
+          this.#firstAttemptsAsked = null;
+          await this.ctx.storage.delete(PURGE_ALARM_KEY);
+          return;
+        }
         // K-69, K-74: a drain that ran through is what the host registers now, so an executor the app
         // removed stops arming the alarm; one that did not keeps what the pass said.
         const asked = this.#firstAttemptsAsked;
@@ -10676,6 +10690,26 @@ function scopeClass(
         )
         .toArray()[0] as { last_run_at: string | null } | undefined;
       return row?.last_run_at ?? null;
+    }
+
+    /**
+     * A caller's claim on running one schedule here, with its last run read under the claim, or null
+     * while another caller's run of it is under way (`ScheduleClaims`). Callers overlap — a pass, this
+     * scope's own alarm, a manual call — and each read the last run before deciding the schedule is
+     * due, while a run is recorded only after it has happened, so that a run lost midway is run again.
+     * The caller compares the last run read here with the one it decided on, and runs only if they
+     * agree. `claimMs` is the caller's: a run that hangs, or a caller that went away, holds the
+     * schedule no longer than that.
+     */
+    async claimScheduleRun(operation: string, claimMs: number): Promise<{ token: string; lastRunAt: string | null } | null> {
+      const token = this.#scheduleClaims.take(operation, claimMs);
+      if (token === null) return null;
+      return { token, lastRunAt: await this.scheduleLastRun(operation) };
+    }
+
+    /** Give back the claim `claimScheduleRun` handed out, once its run is recorded or did not happen. */
+    async releaseScheduleRun(operation: string, token: string): Promise<void> {
+      this.#scheduleClaims.release(operation, token);
     }
 
     /**

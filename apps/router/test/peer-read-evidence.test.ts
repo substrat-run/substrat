@@ -165,7 +165,11 @@ const onRead = (
   reason?: PeerReadModelOnRead['reason'],
   outcome: PeerReadModelOnRead['outcome'] = reason === 'refusal' ? 'refused' : 'dispatch',
   k = key,
-): PeerReadModelOnRead => ({ mode: 'on', key: k, source, outcome, ...(reason ? { reason } : {}), at: new Date(T0 + s * 1000).toISOString() });
+  durationMs?: number,
+): PeerReadModelOnRead => ({
+  mode: 'on', key: k, source, outcome, ...(reason ? { reason } : {}), at: new Date(T0 + s * 1000).toISOString(),
+  ...(durationMs === undefined ? {} : { durationMs }),
+});
 
 /** A first ask, then KV, then memory: the shape of every key's first minutes under `on`. */
 const SERVED = [onRead(0, 'directory', 'unpublished'), onRead(1, 'kv'), onRead(2, 'memory')];
@@ -207,6 +211,27 @@ describe('peer read evidence under PEER_READ_MODEL=on (#3707)', () => {
     const report = renderPeerOnReadEvidence(e);
     expect(report.split('\n')[0]).toBe('PEER_READ_MODEL on: ESTABLISHED');
     expect(report).toMatch(/2 × pinned\s+residency-pinned \(K-36\)/);
+  });
+
+  it('reports the lookup time per source, and counts lines without it apart rather than as zero (#4131)', () => {
+    const timed = (s: number, source: PeerReadModelOnRead['source'], ms: number) =>
+      onRead(s, source, source === 'directory' ? 'pinned' : undefined, 'dispatch', key, ms);
+    const e = peerOnReadEvidence({
+      onReads: [
+        timed(0, 'kv', 10), timed(1, 'kv', 20), timed(2, 'kv', 30), timed(3, 'kv', 40),
+        timed(4, 'memory', 0), timed(5, 'memory', 0),
+        onRead(6, 'directory', 'unpublished'), // from before the field
+      ],
+    });
+    expect(e.lookupMs.kv).toEqual({ count: 4, p50: 20, p95: 40, max: 40 });
+    expect(e.lookupMs.memory).toEqual({ count: 2, p50: 0, p95: 0, max: 0 });
+    expect(e.lookupMs.directory).toEqual({ count: 0, p50: null, p95: null, max: null });
+    expect(e.untimed).toBe(1);
+    const report = renderPeerOnReadEvidence(e);
+    expect(report).toMatch(/kv\s+4\s+20\s+40\s+40/);
+    expect(report).toContain('1 read(s) carry no lookup time');
+    const bad = peerComparisonsIn([{ router: 'peer-read-model', ...onRead(1, 'kv', undefined, 'dispatch', key, -1) }]);
+    expect(bad.unrecognised).toBe(1);
   });
 
   it('reads on lines apart from compare lines, strictly', () => {

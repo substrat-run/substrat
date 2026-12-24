@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Checkbox, Dialog } from '@substrat-run/ui/wa';
-import { connectorNote, delegationNote, grantShapeHolderNotes, offerNote, registryDirection, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDirection, type RegistryLike } from '../lib/registry-diff';
+import { connectorNote, delegationNote, issuerScopeNote, grantShapeHolderNotes, offerNote, registryDirection, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDirection, type RegistryLike } from '../lib/registry-diff';
 import { outstanding, readyToPromote, type Acks, type Checkpoint, type PermissionSection, type Unverifiable } from '../lib/promote-review';
 import { ExportBreakAck } from './ExportBreakAck';
 import { PromoteMigrations } from './PromoteMigrations';
@@ -262,6 +262,13 @@ function PermissionBody({ section, servingLabel, incomingLabel }: { section: Per
         <Group label="Connectors" kind="warning">
           {diff.connectorChanges.map((c) => (
             <KeyLine key={c.provider} k={c.provider} note={connectorNote(c)} />
+          ))}
+        </Group>
+      )}
+      {diff.issuerScopeChanges.length > 0 && (
+        <Group label="Machine client at the team auth-server" kind="warning">
+          {diff.issuerScopeChanges.map((c) => (
+            <KeyLine key={c.scope} k={c.scope} note={issuerScopeNote(c)} />
           ))}
         </Group>
       )}

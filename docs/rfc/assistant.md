@@ -430,7 +430,7 @@ each need the repo's three generated-file marks. Switching later rewrites a thin
 product, because the logic is in the model.
 
 **Weight** (JS, minified and gzipped KiB, under Vite 8.3.5, 2026-11-09). `/assistant` with
-`/assistant-model` is 14.4, of which Lit is 6.3, and the model alone is 1.9. The budget is 18, and nothing gates it yet. An
+`/assistant-model` is 14.4, of which Lit is 6.3, and the model alone is 1.9. Re-measured under Vite 8.4 on 2026-12-24 (#2970): 17.6 and 2.1. The budgets are 19 and 3, held by `packages/elements/test/bundle-budget.test.ts`. An
 earlier draft of this section quoted 125.7: that added a Web Awesome set the element does not load,
 a markdown parser the first version does not need, and a reader measured under esbuild, whose
 `import { z }` does not shake zod's namespace. A source hands the model events it has already read
