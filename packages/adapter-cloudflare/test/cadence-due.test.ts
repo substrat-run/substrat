@@ -420,6 +420,86 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     expect(deliveredTimes(fresh)).toBe(1);
   });
 
+  describe('a first attempt that stays undelivered', () => {
+    /** The vertical's host, its drain failing as long as `failing.on` (a drain that throws answers no `drained`). */
+    const failing = { on: true };
+    let real: unknown;
+    beforeAll(() => {
+      real = slot[KEY];
+      slot[KEY] = (e: typeof env) =>
+        Object.assign((real as (e: typeof env) => ReturnType<typeof cadenceDueHost>)(e), {
+          drainDue: async (...a: unknown[]) => {
+            if (failing.on) throw new Error('the drain fails');
+            return (real as (e: typeof env) => ReturnType<typeof cadenceDueHost>)(e).drainDue(...(a as Parameters<ReturnType<typeof cadenceDueHost>['drainDue']>));
+          },
+        });
+    });
+    afterAll(() => {
+      slot[KEY] = real;
+    });
+    /** Let the back-off the last wake set lapse, as the clock would: the next wake is then a real one. */
+    const lapse = (s: ScopeId) =>
+      runInDurableObject(fdDo(s), async (_i, state) => {
+        const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        if (held.firstBackoff) await state.storage.put(PURGE_ALARM_KEY, { ...held, firstBackoff: { ...held.firstBackoff, until: 0 } } satisfies PurgeAlarmState);
+      });
+    const armedIn = async (s: ScopeId) => ((await runInDurableObject(fdDo(s), (_i, state) => state.storage.getAlarm())) ?? Infinity) - Date.now();
+    const lost = async () => {
+      failing.on = false;
+      const s = await handedOver();
+      const id = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      failing.on = true;
+      await fdHost.drainDue(tenant, s, { alarmRunsRetries: true }); // the pass leaves it to the alarm
+      return { s, id };
+    };
+
+    it('backs off, bounded: a day of it is a few dozen wakes, not one a minute', async () => {
+      const { s } = await lost();
+      const delays: number[] = [];
+      let simulated = 0;
+      while (simulated < 24 * 60 * 60_000 && delays.length < 200) {
+        await lapse(s);
+        await fireFd(s);
+        const wait = await armedIn(s);
+        delays.push(wait);
+        simulated += wait;
+      }
+      // One wake a minute would be 1 440 of them; the 200 above is only the loop's own stop.
+      expect(delays.length).toBeLessThanOrEqual(30);
+      expect(delays[0]).toBeGreaterThan(90_000);
+      delays.forEach((d, i) => i > 0 && expect(d + 2_000).toBeGreaterThanOrEqual(delays[i - 1]!));
+      expect(Math.max(...delays)).toBeLessThanOrEqual(60 * 60_000 + 5_000);
+      expect(delays.at(-1)).toBeGreaterThan(55 * 60_000);
+    });
+
+    it('a success resets it, and a delivery then is the attempt it was', async () => {
+      const { s, id } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 1 });
+      expect(deliveredTimes(id)).toBe(0);
+      failing.on = false;
+      await lapse(s);
+      await fireFd(s);
+      expect(deliveredTimes(id)).toBe(1);
+      expect((await fdState(s))?.firstBackoff).toBeUndefined();
+    });
+
+    it('a new intent is never made to wait: it clears the back-off and arms the grace after itself', async () => {
+      const { s } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      await lapse(s);
+      await fireFd(s);
+      expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 2 });
+      expect(await armedIn(s)).toBeGreaterThan(FIRST_DUE_GRACE_MS); // 4 minutes out, past the grace
+      await lose(fdDo(s), 0);
+      await runInDurableObject(fdDo(s), (i) => (i as unknown as { noteFirstAttemptDue(): Promise<void> }).noteFirstAttemptDue());
+      expect((await fdState(s))?.firstBackoff).toBeUndefined();
+      expect(await armedIn(s)).toBeLessThanOrEqual(FIRST_DUE_GRACE_MS + 2_000);
+    });
+  });
+
   it('a copy takes nothing on its alarm, and its lost first attempt starts nothing', async () => {
     const s = await handedOver();
     await (fdDo(s) as unknown as { markCopy(): Promise<boolean> }).markCopy();
