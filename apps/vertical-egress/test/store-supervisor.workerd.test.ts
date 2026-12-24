@@ -34,6 +34,7 @@ const FAILING = name('01J00000000000000000000S07');
 const FENCED_ALARM = name('01J00000000000000000000S08');
 const RESTARTED = name('01J00000000000000000000S09');
 const MOVED_IN = name('01J00000000000000000000S10');
+const ROLLED = name('01J00000000000000000000S11');
 
 const CONTROL_PLANE_API = fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href);
 const persist = mkdtempSync(join(tmpdir(), 'store-supervisor-'));
@@ -42,6 +43,8 @@ let mf: Miniflare;
 let callerKey = '';
 let platformKey = '';
 let supervised: MiniflareOptions;
+/** The same script at the driver's next release, as a rollout uploads it (part 3). */
+let supervisedV2: MiniflareOptions;
 let classic: MiniflareOptions;
 
 beforeAll(async () => {
@@ -52,6 +55,12 @@ beforeAll(async () => {
   const keys = { script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
   const loaded = await supervisedStoreScriptAsUploaded({
     driverMain: fileURLToPath(new URL('./store-supervisor-driver.ts', import.meta.url).href),
+    className: 'ProbeStore',
+    compatibilityDate: '2026-07-01',
+    ...keys,
+  });
+  const next = await supervisedStoreScriptAsUploaded({
+    driverMain: fileURLToPath(new URL('./store-supervisor-driver-v2.ts', import.meta.url).href),
     className: 'ProbeStore',
     compatibilityDate: '2026-07-01',
     ...keys,
@@ -83,6 +92,11 @@ beforeAll(async () => {
       },
     ],
   };
+  const [first, ...others] = supervised.workers as [Record<string, unknown>, ...Record<string, unknown>[]];
+  supervisedV2 = {
+    ...supervised,
+    workers: [{ ...first, modules: next.modules, bindings: { ...next.text, SUBSTRAT_STORE_PRE_ARM_MS: '1000' } }, ...others],
+  } as MiniflareOptions;
   classic = {
     durableObjectsPersist: persist,
     workers: [
@@ -217,6 +231,32 @@ describe("a driver's alarm behind the supervised store entry (D-70)", () => {
     expect((await call(FENCED_ALARM, 'substrat.fence', { aud: 'platform' })).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect((await call(FENCED_ALARM, 'substrat.erase', { aud: 'platform' })).result).toEqual({ alarms: 0 });
+  });
+});
+
+/**
+ * D-70, part 3 (#4596): a rollout moves a supervised script to the driver's next release, as the
+ * ensurer uploads it with `to`. The object's supervisor restarts under the new script, loads the new
+ * bytes into a new isolate (the loader's id is the release's digest), and starts the facet again
+ * under them: the facet's storage, and the alarm the supervisor holds, are kept. A rollback is the
+ * same move back.
+ */
+describe('a rollout and a rollback under the supervised store entry (D-70)', () => {
+  it("runs the new release's code on the data the old one wrote, keeps its alarm, and goes back", async () => {
+    expect(await call(ROLLED, 'increment')).toMatchObject({ status: 200, result: 1 });
+    expect((await call(ROLLED, 'version')).result).toBe(1);
+    await call(ROLLED, 'arm');
+
+    await mf.setOptions(supervisedV2);
+    expect((await call(ROLLED, 'version')).result).toBe(2);
+    expect((await call(ROLLED, 'read')).result).toBe(1);
+    expect(await call(ROLLED, 'increment')).toMatchObject({ status: 200, result: 2 });
+    await expect.poll(async () => (await call(ROLLED, 'alarms')).result, { timeout: 5000, interval: 100 }).toBe(1);
+
+    // The way back: the previous release, on the same data.
+    await mf.setOptions(supervised);
+    expect((await call(ROLLED, 'version')).result).toBe(1);
+    expect((await call(ROLLED, 'read')).result).toBe(2);
   });
 });
 

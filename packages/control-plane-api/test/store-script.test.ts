@@ -414,6 +414,42 @@ describe('a rollout moves a store script with `to`, and canaries in the platform
     expect(text(cf.puts[0]!, STORE_RELEASE_VAR)).toBe(pins[1]!.sha256);
     expect(await refusal(canary({ driver: 'graph', to: 'a'.repeat(64) }))).toMatchObject({ status: 409 });
     expect(await refusal(canary({ driver: 'nodriver', to: pins[1]!.sha256 }))).toMatchObject({ status: 403 });
+    // D-70, part 3: with the switch off the supervised canary script is neither read nor written.
+    expect(cf.calls.filter((c) => c.includes('canary-loaded'))).toEqual([]);
+  });
+
+  it('with the loaded-isolate switch on, puts the same release in a supervised canary script beside it (D-70)', async () => {
+    const cf = cloudflare();
+    const canary = createStoreCanaryEnsurer({
+      ...keys(),
+      loadedIsolates: true,
+      approvals: approvalsOf(pins),
+      loadRelease: async ({ sha256 }) => (sha256 === pins[1]!.sha256 ? v2 : sha256 === pins[0]!.sha256 ? v1 : undefined),
+    });
+    // The rebuild creates neither where there is none.
+    expect(await canary({ driver: 'graph', existingOnly: true })).toEqual({ scriptName: 'substrat-store-graph--canary', uploaded: false });
+    const fixture = v2.modules[2]!.content;
+    expect(await canary({ driver: 'graph', to: pins[1]!.sha256 })).toEqual({
+      scriptName: 'substrat-store-graph--canary',
+      uploaded: true,
+      fixture,
+      supervisedScriptName: 'substrat-store-graph--canary-loaded',
+    });
+    const [today, supervised] = cf.puts as [Put, Put];
+    expect([today.script, supervised.script]).toEqual(['substrat-store-graph--canary', 'substrat-store-graph--canary-loaded']);
+    expect(today.meta.main_module).toBe(STORE_ENTRY_PYTHON_MODULE);
+    expect(supervised.meta.main_module).toBe(STORE_SUPERVISOR_MODULE);
+    expect(text(supervised, STORE_ISOLATION_BINDING)).toBe('loaded');
+    expect(text(supervised, 'SUBSTRAT_STORE_SCRIPT')).toBe('substrat-store-graph--canary-loaded');
+    expect(text(supervised, STORE_RELEASE_VAR)).toBe(pins[1]!.sha256);
+    // Moved together, and rebuilt where they are.
+    await canary({ driver: 'graph', to: pins[0]!.sha256 });
+    expect(cf.puts.slice(2).map((p) => [p.script, text(p, STORE_RELEASE_VAR), p.meta.main_module])).toEqual([
+      ['substrat-store-graph--canary', pins[0]!.sha256, STORE_ENTRY_PYTHON_MODULE],
+      ['substrat-store-graph--canary-loaded', pins[0]!.sha256, STORE_SUPERVISOR_MODULE],
+    ]);
+    expect(await canary({ driver: 'graph', existingOnly: true })).toMatchObject({ uploaded: false, supervisedScriptName: 'substrat-store-graph--canary-loaded' });
+    expect(cf.puts).toHaveLength(4);
   });
 });
 

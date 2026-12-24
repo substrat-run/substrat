@@ -30,6 +30,11 @@ const attempt = async (run: () => Promise<unknown>): Promise<{ ok: boolean; erro
 };
 
 export class ProbeStore extends DurableObject<Record<string, unknown>> {
+  /** The release this code is: 1 here, 2 in `store-supervisor-driver-v2.ts` (part 3, a rollout). */
+  version(): number {
+    return 1;
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const body = JSON.parse(await request.text()) as { operation?: string };
     const kv = this.ctx.storage.kv;
@@ -69,6 +74,8 @@ export class ProbeStore extends DurableObject<Record<string, unknown>> {
               .map(({ name }) => name)
               .filter((name) => !/^(sqlite_|_cf_)/.test(name)),
           };
+        case 'version':
+          return this.version();
         case 'mark':
           MARK ??= crypto.randomUUID();
           return MARK;
