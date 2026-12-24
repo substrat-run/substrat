@@ -224,7 +224,9 @@ export function readRelaySubscribers(
   const targets = new Map<string, string | null>();
   const receives = (app: string, scope: string) => {
     if (!targets.has(app)) {
-      const { row } = readPeerCallTarget(sql, tenantId, callerScopeId, producer, app);
+      // A named environment's caller is resolved to its pair (D-83), the rule its bindings were derived
+      // by; without it the read answers as for an install, never the pair, and every use is dropped.
+      const { row } = readPeerCallTarget(sql, tenantId, callerScopeId, producer, app, { environments: environment !== null });
       targets.set(app, row.outcome === 'resolved' ? row.target?.scope_id ?? null : null);
     }
     return targets.get(app) === scope;

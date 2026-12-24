@@ -1020,11 +1020,21 @@ export function scopeContractBindingsIn(sql: SwitchSql, tenantId: TenantId | str
   if (target === null) return contractBindingsToIn(sql, tenantId, targetScopeId);
   const slug = sql.all('SELECT slug FROM tenants WHERE tenant_id = ?', tenantId)[0]?.slug;
   const tenant: PeerTenant = { id: tenantId as TenantId, slug: typeof slug === 'string' ? slug : null };
-  const scopesOf = (vertical: string) =>
-    sql.all(
-      "SELECT scope_id, kind, forked_from FROM scopes WHERE tenant_id = ? AND vertical = ? AND status = 'active' ORDER BY scope_id",
-      tenantId, vertical,
-    ) as unknown as { scope_id: string; kind: string | null; forked_from: string | null }[];
+  // Cost: one read of each app's active scopes, and the edge rule (a handful of keyed reads) for each of
+  // a bound app's scopes that is no install. Bounded by one tenant's scopes of the apps bound to this
+  // one, and asked at a seat and at a relay's subscriber read, never per call.
+  const seen = new Map<string, { scope_id: string; kind: string | null; forked_from: string | null }[]>();
+  const scopesOf = (vertical: string) => {
+    let rows = seen.get(vertical);
+    if (!rows) {
+      rows = sql.all(
+        "SELECT scope_id, kind, forked_from FROM scopes WHERE tenant_id = ? AND vertical = ? AND status = 'active' ORDER BY scope_id",
+        tenantId, vertical,
+      ) as unknown as { scope_id: string; kind: string | null; forked_from: string | null }[];
+      seen.set(vertical, rows);
+    }
+    return rows;
+  };
   const byCaller = new Map<string, { vertical: string; tenantSlug?: string; contracts: Set<string> }>();
   for (const install of scopesOf(target.vertical).filter(isPrimaryScopeRow)) {
     for (const b of contractBindingsToIn(sql, tenantId, install.scope_id)) {

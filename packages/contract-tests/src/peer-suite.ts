@@ -1051,6 +1051,42 @@ export function verticalResolutionContractSuite(
         expect(await callers(ends.crmQa)).toEqual([]);
       });
 
+      // An environment may serve a version production has not promoted, and an environment forked from
+      // production holds its people: what its use takes is never wider than production's install's.
+      it("an environment's binding takes personal data only where production's does, and acts as whom production's does", async () => {
+        const [from, to] = [`pe-${ulid().toLowerCase().slice(-8)}`, `pt-${ulid().toLowerCase().slice(-8)}`];
+        const [A, B] = ['@env/a@1', '@env/b@1'];
+        await host.admin.registerVertical(staff, { slug: from, name: from, source: 'cli' });
+        const version = async (uses: unknown): Promise<string> => {
+          const vid = ulid();
+          await host.admin.publishVersion(staff, await heldVersion({
+            id: vid, verticalSlug: from, version: fixtureVersion(vid), manifestDigest: `m-${vid}`, permissionDigest: 'p', migrationDigest: 'g',
+            deploymentRef: `${from}-${vid.toLowerCase()}`,
+            manifestJson: JSON.stringify({
+              version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+              registry: { permissions: [], roles: [], entityGrants: [], uses }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+            }),
+          }));
+          await host.admin.admitVersion(staff, vid);
+          return vid;
+        };
+        const [fromProd, toProd] = [await live(from), await live(to)];
+        const [fromEnv, toEnv] = [await environment(from, 'staging', fromProd), await environment(to, 'staging', toProd)];
+        // Production uses A as the app without personal data, B as the person with it; the environment the reverse, and A with it too.
+        await host.admin.bindScopeVersion(staff, e, fromProd, await version([
+          { contract: A, as: 'app', personalData: false }, { contract: B, as: 'person', personalData: true },
+        ]));
+        await host.admin.bindScopeVersion(staff, e, fromEnv, await version([
+          { contract: A, as: 'person', personalData: true }, { contract: B, as: 'app', personalData: true },
+        ]));
+        await host.admin.setPeerBinding(staff, e, fromProd, to, toProd, [A, B]);
+        const flags = async (target: ScopeId) =>
+          (await host.admin.contractBindingsTo(staff, e, target)).map((b) => [b.callerScopeId, b.personal ?? [], b.person ?? []]);
+        expect(await flags(toProd)).toEqual([[fromProd, [B], [B]]]);
+        expect(await flags(toEnv)).toEqual([[fromEnv, [B], [B]]]);
+        await host.admin.setPeerBinding(staff, e, fromProd, to, null);
+      });
+
       it('an environment with no pair is answered by nothing: never production, never a preview no environment names', async () => {
         // `crm` has a preview tagged `demo`, but no environment of that name.
         await preview(crm, 'demo', ends.crmProd);

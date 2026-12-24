@@ -208,3 +208,50 @@ it('answers an install bound to the caller for a contract, which takes the type 
   expect(paid.types?.['acme/mixed']).toEqual([TYPE, 'shop.item-viewed']);
   expect(viewed.types?.['acme/mixed']).toEqual(paid.types?.['acme/mixed']);
 });
+
+it("answers a named environment's caller with the same-paired environments bound to it for a contract, never an install (D-83, D-89)", async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const t = tenantId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: `envuse-${t.toLowerCase()}`, name: 'Environment uses' });
+  const ORDERS = '@env-shop/orders@1';
+  const [SHOP, BILLING, CRM] = ['env-shop', 'env-billing', 'env-crm'];
+  const event = { payload: { type: 'object' } };
+  const uses = { uses: { [ORDERS]: { events: { 'order-paid': event } } } };
+  const plantIn = async (vertical: string, model: unknown, extra: { kind?: string; slug?: string } = {}) => {
+    const s = scopeId.parse(ulid());
+    await dir().provisionScope(t, s, resolveScopeRecord({ tenantId: t, scopeId: s, vertical, ...extra }), new Date().toISOString());
+    await host.admin.activateScope(staff, t, s);
+    const version = ulid();
+    await host.admin.publishVersion(staff, {
+      id: version, verticalSlug: vertical, version: `1.0.${version.toLowerCase()}`, manifestDigest: `m-${version}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `d-${version.toLowerCase()}`, manifestJson: JSON.stringify({ ...JSON.parse(manifest({})), model }),
+    });
+    await host.admin.bindScopeVersion(staff, t, s, version);
+    return s;
+  };
+  const environment = async (vertical: string, name: string, model: unknown) => {
+    const s = await plantIn(vertical, model, { kind: 'preview', slug: previewScopeSlug(vertical, name) });
+    await host.admin.defineEnvironment(staff, { tenantId: t, vertical, name });
+    return s;
+  };
+  for (const slug of [SHOP, BILLING, CRM]) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: t });
+  const offers = { offers: { [ORDERS]: { events: { 'order-paid': { type: TYPE, ...event } } } } };
+  const shop = await plantIn(SHOP, offers);
+  const shopStaging = await environment(SHOP, 'staging', offers);
+  // Both installs are bound to shop's for the contract and use the type. billing's staging uses it too;
+  // crm's staging runs a version that does not, so crm's production use must never stand in for it.
+  for (const app of [BILLING, CRM]) await host.admin.setPeerBinding(staff, t, await plantIn(app, uses), SHOP, shop, [ORDERS]);
+  await environment(BILLING, 'staging', uses);
+  await environment(CRM, 'staging', {});
+  const staging = { tenantId: t, vertical: SHOP, name: 'staging' };
+  await host.admin.setEnvironmentEffects(staff, staging, 'own-connections');
+
+  expect(await dir().relaySubscribers(t, shopStaging, SHOP, TYPE, { environments: true })).toEqual({
+    caller: { state: 'ok', status: 'active' },
+    subscribers: [{ app: BILLING }],
+    types: { [BILLING]: [TYPE] },
+    offered: { [BILLING]: [{ type: TYPE, contract: ORDERS, event: 'order-paid' }] },
+  });
+  // A router that does not ask is answered as for every preview: nobody.
+  expect(await dir().relaySubscribers(t, shopStaging, SHOP, TYPE)).toEqual({ caller: { state: 'not-primary', status: 'active' }, subscribers: [], types: {} });
+});
