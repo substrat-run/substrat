@@ -152,13 +152,17 @@ describe('the printed helper setup', () => {
     }
   }
 
-  it('keeps the token out of every other helper, with a real git', () => {
+  // The fixture's helpers are sh scripts on a POSIX PATH, which Git for Windows does not run from a drive-letter
+  // path (the control below then records nothing). The lines are git config, the same everywhere.
+  const posix = process.platform !== 'win32';
+
+  it.runIf(posix)('keeps the token out of every other helper, with a real git', () => {
     const { answered, stored } = storedElsewhere(helperSetup(HOST));
     expect(answered).toBe(true);
     expect(stored).not.toContain(SECRET);
   });
 
-  it('would hand the token to the other helper without the reset line', () => {
+  it.runIf(posix)('would hand the token to the other helper without the reset line', () => {
     expect(storedElsewhere(helperSetup(HOST).slice(1)).stored).toContain(SECRET);
   });
 });
