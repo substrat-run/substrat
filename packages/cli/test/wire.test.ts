@@ -291,6 +291,20 @@ describe('installs --active and hostnames bind --canonical (#4590)', () => {
   });
 });
 
+describe('a platform hostname is derived from a platform hostname, not a custom domain (#4590)', () => {
+  it('after a custom domain became canonical, the mint still uses the platform base', async () => {
+    const row = (hostname: string, canonical: boolean, customHostnameId: string | null) =>
+      ({ hostname, scopeId: S, verticalSlug: 'crm', surface: 'app', status: 'active', canonical, customHostnameId });
+    plane(
+      page([row('shop.acme.test', true, 'ch1'), row('crm.apps.example', false, null)]),
+      json({ hostname: 'x', scopeId: S, surface: 'app', status: 'active', canonical: false }),
+    );
+    await bindSurfaceHostname({ controlPlaneUrl: CP, header: HEADER, tenantId: T, slug: 'crm', surface: 'admin' });
+    const bound = seen.filter((r) => r.method === 'POST').map((r) => JSON.parse(String(r.body)).hostname);
+    expect(bound).toEqual(['crm-admin.apps.example']);
+  });
+});
+
 describe('promote', () => {
   const opts = { controlPlaneUrl: CP, header: HEADER, slug: 'acme/crm', channel: 'prod', versionId: '01V' };
 

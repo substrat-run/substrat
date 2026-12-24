@@ -101,7 +101,12 @@ export async function bindSurfaceHostname(opts: {
   }
 
   // Platform mint: the install's default label + the surface, on the same base domain.
+  // A custom domain (it carries a custom-hostname id) is not the platform's base: deriving from one
+  // mints a name on the customer's zone, which no wildcard cert covers. Platform rows come first,
+  // so making a custom domain canonical (`--canonical`) leaves later mints on the platform base.
+  const platform = own.filter((h) => !h.customHostnameId);
   const source =
+    platform.find((h) => h.canonical && h.surface === 'app') ?? platform.find((h) => h.canonical) ?? platform[0] ??
     own.find((h) => h.canonical && h.surface === 'app') ?? own.find((h) => h.canonical) ?? own[0];
   // The parse IS the guard: `includes('.')` passes for `.example.com` and for a bare `.`,
   // both of which `parseHostname` rejects — and the CLI's job here is to say so, not to
