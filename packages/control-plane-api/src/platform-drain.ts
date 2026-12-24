@@ -49,6 +49,7 @@ import {
   CONNECTOR_DISPATCH_KIND_PREFIX,
   MAX_PENDING_PLATFORM_REQUESTS,
   modelUsageLine,
+  type ModelUsageLine,
   MODEL_USAGE_KIND,
   DELIVER_LOGOUT_KIND,
   SEND_EMAIL_KIND,
@@ -96,6 +97,7 @@ import { staffOnlyConfigKeyOf } from './issuer-config.js';
 import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
+import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -2707,10 +2709,41 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
   };
 }
 
+/**
+ * #3322: whether the gateway backstop already counted the key-day this line's call falls on. A call
+ * that started before midnight and finished after it may sit on either day in the gateway's count, so
+ * both are asked. Each backstop line sits at its day's last millisecond (`modelBackstopAt`), so the
+ * read is of that one instant, never of a day's lines.
+ */
+async function backstopCounted(host: ScopeHost, actor: PlatformActorId, line: ModelUsageLine): Promise<boolean> {
+  const finished = Date.parse(line.at);
+  const days = new Set([new Date(finished - line.elapsedMs).toISOString().slice(0, 10), line.at.slice(0, 10)]);
+  for (const day of days) {
+    const since = modelBackstopAt(day);
+    const until = new Date(Date.parse(since) + 1).toISOString();
+    const entries = await host.admin.listModelUsage(actor, {
+      tenantId: line.attribution.tenant,
+      scopeId: line.attribution.scope,
+      since,
+      until,
+      limit: 50,
+    });
+    const key = modelBackstopRequestId(day, line.attribution.tenant, line.attribution.scope, line.modelId);
+    if (entries.some((e) => e.requestId === key)) return true;
+  }
+  return false;
+}
+
 export function modelUsageHandler(deps: {
   host: ScopeHost;
   /** D-88's serving ceiling (#3186): run for the line's tenant once the line is recorded. Must not throw. */
   afterUsage?: (tenantId: TenantId) => Promise<void>;
+  /**
+   * #3322: the gateway backstop is on (`MODEL_USAGE_BACKSTOP=on`), so a key-day the reconciliation
+   * pass already counted from AI Gateway is not counted again by a line that drains after it. The
+   * actor is whom the ledger read runs as. Absent: every line is recorded, as before.
+   */
+  backstop?: { actor: PlatformActorId };
 }): PlatformRequestHandler {
   return async (ctx, request) => {
     const parsed = modelUsageLine.safeParse(request.payload);
@@ -2727,6 +2760,18 @@ export function modelUsageHandler(deps: {
       };
     }
     const line = { ...parsed.data, attribution: { ...attribution, vertical: ctx.vertical } };
+    if (deps.backstop && (await backstopCounted(deps.host, deps.backstop.actor, line))) {
+      return {
+        status: 'done',
+        result: {
+          recorded: false,
+          backstopped: true,
+          model: line.model,
+          listUsd: line.listUsd,
+          ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }),
+        },
+      };
+    }
     const { recorded } = await deps.host.admin.recordModelUsage({ requestId: request.id, line });
     if (recorded && deps.afterUsage) await deps.afterUsage(attribution.tenant);
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.

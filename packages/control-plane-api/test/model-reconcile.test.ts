@@ -9,7 +9,9 @@ import {
   createCfModelCostReader,
   createControlPlaneApi,
   DEV_ACTOR_HEADER,
+  MODEL_BACKSTOP_OPERATION,
   MODEL_RECONCILE_OPERATION,
+  modelBackstopRequestId,
   reconcileModelDay,
   runModelReconciliationPass,
   UNSAFE_devPlatformActorAuth,
@@ -179,6 +181,8 @@ describe('the scheduled pass and the staff read', () => {
       ['gateway-only', silent, null],
       ['without-gateway', null, null],
     ]);
+    // With the backstop off (#3322), the gap is filed and nothing is billed.
+    expect(await host.admin.listModelUsage(actor, { tenantId: tenant, scopeId: silent })).toHaveLength(0);
     expect(await runModelReconciliationPass(deps)).toEqual({ reconciled: [], failed: [] });
     expect(await host.admin.listOpsFailures(actor, { operation: MODEL_RECONCILE_OPERATION })).toHaveLength(2);
 
@@ -190,5 +194,91 @@ describe('the scheduled pass and the staff read', () => {
     expect(body.days[0].otherDirectoryGateway).toEqual({ calls: 5, costUsd: '3' });
     const today = new Date().toISOString().slice(0, 10);
     expect((await app.request(`/model-usage/reconciliation?until=${today}`, { headers: { [DEV_ACTOR_HEADER]: actor } })).status).toBe(400);
+  });
+});
+
+// #3322: a model host that only logs its line is metered nowhere. With the backstop switched on, the
+// pass counts what AI Gateway saw for a scope the ledger holds no line for, priced from our rate card.
+describe('the gateway backstop (#3322)', () => {
+  const actor = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const quiet = scopeId.parse(ulid());
+  const talks = scopeId.parse(ulid());
+  const unknownScope = scopeId.parse(ulid());
+  const day = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+  const now = () => new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000 + 3 * 3_600_000);
+  const reader: ModelCostReader = {
+    readDay: async (d) =>
+      d === day
+        ? {
+            gateway: [
+              gw({ tenant: t, scope: quiet, calls: 3, inputTokens: 3000, outputTokens: 600, costUsd: '0.2' }),
+              gw({ tenant: t, scope: talks, calls: 2, costUsd: '0.5' }),
+              // metadata naming a scope this directory does not hold: never billed
+              gw({ tenant: t, scope: unknownScope, calls: 4, costUsd: '1' }),
+              // a provider the backstop does not price: flagged, never billed
+              gw({ tenant: t, scope: quiet, provider: 'anthropic', modelId: 'claude-opus-5', calls: 1, costUsd: '0.9' }),
+            ],
+            workersAi: [],
+          }
+        : { gateway: [], workersAi: [] },
+  };
+  const priceOf = (g: { provider: string; modelId: string; inputTokens: number; outputTokens: number }) =>
+    g.provider === 'workers-ai'
+      ? { model: `cloudflare:${g.modelId}`, provider: 'cloudflare', listUsd: String((g.inputTokens + g.outputTokens) / 10_000) }
+      : null;
+  let dir: string;
+  let host: SqliteScopeHost;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-model-backstop-'));
+    host = new SqliteScopeHost({ dir });
+    await host.admin.createTenant(actor, { id: t, slug: 'acme-backstop', name: 'Acme' });
+    await host.provisionScope(actor, { tenantId: t, scopeId: quiet, vertical: 'desk' });
+    await host.provisionScope(actor, { tenantId: t, scopeId: talks, vertical: 'desk' });
+    await host.admin.recordModelUsage({
+      requestId: ulid(),
+      line: { ...line(talks, { at: `${day}T12:00:00.000Z` }), attribution: { tenant: t, scope: talks, vertical: 'desk', version: '1', operation: 'desk/answer' } },
+    });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('records one line per gateway-only key-day, under the scope’s own vertical, and never one the ledger already has', async () => {
+    const charged: string[] = [];
+    await runModelReconciliationPass({
+      admin: host.admin,
+      actor,
+      reader,
+      gatewayProviders: ['cloudflare'],
+      now,
+      lookbackDays: 1,
+      backstop: { priceOf, afterUsage: async (tenant) => { charged.push(tenant); } },
+    });
+    const quietLines = await host.admin.listModelUsage(actor, { tenantId: t, scopeId: quiet });
+    expect(quietLines).toEqual([
+      expect.objectContaining({
+        requestId: modelBackstopRequestId(day, t, quiet, '@cf/zai-org/glm-5.2'),
+        attribution: { tenant: t, scope: quiet, vertical: 'desk', version: 'gateway', operation: MODEL_BACKSTOP_OPERATION },
+        model: 'cloudflare:@cf/zai-org/glm-5.2',
+        provider: 'cloudflare',
+        reported: true,
+        inputTokens: 3000,
+        outputTokens: 600,
+        listUsd: '0.36',
+        at: `${day}T23:59:59.999Z`,
+      }),
+    ]);
+    // The scope that reported keeps only its own line; a scope the directory does not hold gets none.
+    expect(await host.admin.listModelUsage(actor, { tenantId: t, scopeId: talks })).toHaveLength(1);
+    expect(await host.admin.listModelUsage(actor, { tenantId: t, scopeId: unknownScope })).toHaveLength(0);
+    expect(charged).toEqual([t]);
+    // The finding is still filed, and says the line was recorded.
+    const filed = await host.admin.listOpsFailures(actor, { operation: MODEL_RECONCILE_OPERATION, scopeId: quiet });
+    expect(filed.map((f) => f.message)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/recorded from the gateway's count/)]),
+    );
   });
 });

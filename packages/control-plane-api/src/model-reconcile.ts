@@ -18,6 +18,8 @@
  *
  * The ledger is never corrected from either source. Gateway cost and sampling are estimates, and
  * the ledger prices from our own rate card by design; a difference is something a person reads.
+ * The one thing the pass may ADD is the gateway backstop (#3322, off unless `backstop` is given):
+ * a day of calls no line accounts for, recorded once from the gateway's token count at our rate.
  */
 import {
   addDecimal,
@@ -27,9 +29,12 @@ import {
   type ModelReconciliationDay,
   type ModelReconciliationRow,
   type ModelUsageEntry,
+  modelUsageLine,
   type PlatformActorId,
   type ScopeId,
+  scopeId as scopeIdSchema,
   tenantId,
+  type TenantId,
 } from '@substrat-run/contracts';
 import type { FetchLike, HostAdmin } from '@substrat-run/kernel';
 
@@ -323,10 +328,120 @@ export const MODEL_RECONCILE_RETRY_MS = 3_600_000;
 /** The ops-failure `operation` a finding is filed under. */
 export const MODEL_RECONCILE_OPERATION = 'sweep.model-reconcile';
 
+// -- the gateway backstop (#3322) -----------------------------------------------------------------
+
+/**
+ * The attribution `operation` of a line the platform recorded from the gateway's count, never a
+ * vertical's: a `substrat.` name, which no vertical operation may take.
+ */
+export const MODEL_BACKSTOP_OPERATION = 'substrat.gateway-backstop';
+
+/**
+ * The dedupe key of a backstop line: one per (day, tenant, scope, model id), so a pass that runs the
+ * day again writes nothing twice.
+ */
+export const modelBackstopRequestId = (day: string, tenant: string, scope: string, modelId: string): string =>
+  `gateway-backstop:${day}:${tenant}:${scope}:${modelId}`;
+
+/** A backstop line's `at`: the day's last millisecond, so it falls on the day it counts and is found by that instant alone. */
+export const modelBackstopAt = (day: string): string => new Date(Date.parse(dayBounds(day).until) - 1).toISOString();
+
+/** What the backstop needs from the platform's rate card, injected: this package does not price models itself. */
+export interface ModelBackstop {
+  /**
+   * The platform row and list price for what the gateway saw of one model: the summed tokens priced as
+   * one call. `null` for a gateway provider the platform does not bill through the backstop, which is
+   * then only flagged. `listUsd: null` records an unpriced line, never $0.
+   */
+  priceOf(group: { provider: string; modelId: string; inputTokens: number; outputTokens: number }): {
+    model: string;
+    provider: string;
+    listUsd: string | null;
+  } | null;
+  /** D-88's serving ceiling, as the drain runs it after a recorded line. Must not throw. */
+  afterUsage?: (tenant: TenantId) => Promise<void>;
+}
+
+/**
+ * #3322: a model host whose `record` only logs its line leaves no ledger line, and the vertical's
+ * calls cost the platform with nothing to bill. AI Gateway sees every call the model host makes
+ * (#3441), attributed with the five keys, whatever the vertical's hook does. With the backstop on,
+ * each `gateway-only` key-day — calls the gateway placed on a scope this directory holds, with no
+ * ledger line for that (tenant, scope, model id) on the day — is recorded as ONE line: the gateway's
+ * input and output tokens, priced from OUR rate card (D-59: never the gateway's cost), under the
+ * scope's own vertical. A key-day with any ledger line is left alone, so a vertical that reports is
+ * never counted from the gateway too; and the drain drops a line that arrives for a key-day already
+ * counted this way (`modelUsageHandler`'s `backstop`), so a late report is not counted twice either.
+ *
+ * Returns the scopes it recorded a line for.
+ */
+async function recordBackstop(
+  deps: ModelReconcilePassDeps & { backstop: ModelBackstop },
+  day: ModelReconciliationDay,
+  cost: ModelCostDay,
+): Promise<Set<string>> {
+  const recorded = new Set<string>();
+  for (const row of day.rows) {
+    if (row.status !== 'gateway-only') continue;
+    const tenant = tenantId.safeParse(row.tenantId);
+    const scope = scopeIdSchema.safeParse(row.scopeId);
+    if (!tenant.success || !scope.success) continue;
+    // Gateway metadata is the caller's text: only a (tenant, scope) pair this directory holds is billed,
+    // and the line is filed under the scope's own vertical, as the drain files one.
+    const record = await deps.admin.getScopeRecord(deps.actor, tenant.data, scope.data);
+    const vertical = record?.vertical ?? row.vertical;
+    if (!record || !vertical) continue;
+    const groups = cost.gateway.filter((g) => g.tenant === row.tenantId && g.scope === row.scopeId && g.modelId === row.modelId);
+    const byProvider = new Map<string, { inputTokens: number; outputTokens: number }>();
+    for (const g of groups) {
+      const sum = byProvider.get(g.provider) ?? { inputTokens: 0, outputTokens: 0 };
+      sum.inputTokens += g.inputTokens;
+      sum.outputTokens += g.outputTokens;
+      byProvider.set(g.provider, sum);
+    }
+    for (const [provider, tokens] of byProvider) {
+      const priced = deps.backstop.priceOf({ provider, modelId: row.modelId, ...tokens });
+      if (!priced) continue;
+      const line = modelUsageLine.parse({
+        attribution: { tenant: tenant.data, scope: scope.data, vertical, version: 'gateway', operation: MODEL_BACKSTOP_OPERATION },
+        model: priced.model,
+        provider: priced.provider,
+        modelId: row.modelId,
+        reported: true,
+        inputTokens: tokens.inputTokens,
+        outputTokens: tokens.outputTokens,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        listUsd: priced.listUsd,
+        at: modelBackstopAt(day.day),
+        elapsedMs: 0,
+      });
+      const { recorded: wrote } = await deps.admin.recordModelUsage({
+        requestId: modelBackstopRequestId(day.day, tenant.data, scope.data, row.modelId),
+        line,
+      });
+      if (wrote) {
+        recorded.add(`${row.tenantId}\u0000${row.scopeId}\u0000${row.modelId}`);
+        await deps.backstop.afterUsage?.(tenant.data);
+      }
+    }
+  }
+  return recorded;
+}
+
 export interface ModelReconcilePassDeps extends ReconcileDeps {
-  admin: Pick<HostAdmin, 'listModelUsage' | 'getTenant' | 'listSweepRuns' | 'recordSweepRun' | 'recordOpsFailure'>;
+  admin: Pick<
+    HostAdmin,
+    'listModelUsage' | 'getTenant' | 'listSweepRuns' | 'recordSweepRun' | 'recordOpsFailure' | 'recordModelUsage' | 'getScopeRecord'
+  >;
   lookbackDays?: number;
   daysPerPass?: number;
+  /**
+   * #3322: record a `gateway-only` key-day in the ledger from the gateway's count. Absent: the gap is
+   * only filed, as before. The control plane passes it only under `MODEL_USAGE_BACKSTOP=on`, which no
+   * environment sets: it changes what is billed.
+   */
+  backstop?: ModelBackstop;
 }
 
 export interface ModelReconcilePassReport {
@@ -381,8 +496,11 @@ export async function runModelReconciliationPass(deps: ModelReconcilePassDeps): 
   for (const day of due.slice(0, deps.daysPerPass ?? MODEL_RECONCILE_DAYS_PER_PASS)) {
     const started = Date.now();
     try {
-      const [result] = await reconcileModelDays({ ...deps, now: () => now }, [day]);
-      await fileFindings(deps, result!);
+      const [ledger, cost] = await Promise.all([ledgerLinesOf(deps.admin, deps.actor, day), deps.reader.readDay(day)]);
+      const heldTenants = await heldTenantsOf(deps, cost.gateway);
+      const result = reconcileModelDay({ day, readAt: now.toISOString(), ledger, cost, gatewayProviders: deps.gatewayProviders, heldTenants });
+      const backstopped = deps.backstop ? await recordBackstop({ ...deps, backstop: deps.backstop }, result, cost) : new Set<string>();
+      await fileFindings(deps, result, backstopped);
       await deps.admin.recordSweepRun({ kind: 'model-reconcile', unit: day, outcome: 'ok', elapsedMs: Date.now() - started });
       const count = (s: ModelReconciliationRow['status']) => result!.rows.filter((r) => r.status === s).length;
       report.reconciled.push({
@@ -404,7 +522,7 @@ export async function runModelReconciliationPass(deps: ModelReconcilePassDeps): 
   return report;
 }
 
-async function fileFindings(deps: ModelReconcilePassDeps, day: ModelReconciliationDay): Promise<void> {
+async function fileFindings(deps: ModelReconcilePassDeps, day: ModelReconciliationDay, backstopped: ReadonlySet<string>): Promise<void> {
   const file = (entry: { stage: string; scopeId: string | null; vertical: string | null; message: string }) =>
     deps.admin.recordOpsFailure({
       actor: deps.actor,
@@ -424,7 +542,10 @@ async function fileFindings(deps: ModelReconcilePassDeps, day: ModelReconciliati
         message:
           `${day.day}: ${r.gateway.calls} ${r.modelId} request(s) for tenant ${r.tenantId} reached AI Gateway under this scope ` +
           `($${r.gateway.costUsd} at the gateway's estimate) and no model usage line accounts for them: ` +
-          'the model host did not raise a model-usage intent, so these calls are metered nowhere',
+          'the model host did not raise a model-usage intent, ' +
+          (backstopped.has(`${r.tenantId}\u0000${r.scopeId}\u0000${r.modelId}`)
+            ? "so one line was recorded from the gateway's count, priced from the rate card (#3322)"
+            : 'so these calls are metered nowhere'),
       });
     } else if (r.status === 'discrepancy') {
       await file({
