@@ -2570,6 +2570,8 @@ interface ScopeStubRpc {
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: withdraw a move registered on the scope and not yet run. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
+  /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
+  wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -15262,6 +15264,23 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
+    try {
+      return await this.moveUnderTransition(scopeId, from, to, opts);
+    } catch (err) {
+      // A move that did not finish leaves no copy in the facet: wiped once the claim is released, and
+      // only while the object form serves. One that cannot be wiped now stays marked for the next try,
+      // an erasure or a deletion to reach.
+      await from.wipeFacetCopy().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async moveUnderTransition(
+    scopeId: ScopeId,
+    from: ScopeStubRpc,
+    to: ScopeStubRpc,
+    opts: { tenantId?: TenantId; maxBytes?: number },
+  ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
