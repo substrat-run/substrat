@@ -1,5 +1,30 @@
 # @substrat-run/kernel
 
+## 0.286.0
+
+### Minor Changes
+
+- 0353743: A suspended app may clear its peer binding, and still never make, move or change one (`peerBindingCallerMay`), so a team delete can release two suspended apps bound to each other. Binding an app's contracts again without a choice keeps the install it already holds instead of asking for one.
+- 1edbb2a: A host can declare its role definitions in code (`declaredRoles` on `defineScopeDO` and `SqliteScopeHost`, with a switch read at every check): inside a scope a check and a role door's bound read the declared definition instead of the stored one, a check at the tenant node keeps the stored one, and the set is refused at load if it breaks the reserved-key rule. `declaredRolesContractSuite` holds both hosts to it.
+- 33f1325: Staff can take back one per-entity grant from the control plane (#4586): `HostAdmin.revokeEntityGrant` on both hosts, `DELETE /tenants/:tenantId/scopes/:scopeId/entity-grants` (staff and the platform service only), and the staff client's `revokeEntityGrant`. On the shared control plane the revoke is made in the app's own deployment over `/internal/entity-grants/revoke`; an app built before it is refused `unavailable` until it is pushed again. A K-21 tombstone, idempotent, and audited as `revokeEntityGrant`, which the console's review queue and the dashboard's activity now show.
+
+### Patch Changes
+
+- 823d9c7: A push never reaps or empties a named environment: `--refresh` on one is refused, and so is a push while an operator has it suspended or archived. Its data goes only with `substrat environment rm <name> --delete-data`. A tag named an environment while a push runs is judged again in the push's own writes: its reap claim and an expiry on an environment's preview are refused in the directory write, and naming a preview a push has claimed is refused.
+- Updated dependencies [db39f7e]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [7f75584]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/contracts@0.277.0
+
 ## 0.285.0
 
 ### Patch Changes

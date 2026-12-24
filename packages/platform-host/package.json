@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/platform-host",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Substrat's own host for an app version whose scopes and routes all run in their facets: the generated entry as one function the platform builds, reading the app's declarations as data (scope-facets.md §9).",
   "license": "AGPL-3.0-only",
