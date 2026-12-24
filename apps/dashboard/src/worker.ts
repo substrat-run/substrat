@@ -6480,6 +6480,25 @@ async function inviteLinkIn(ctx: TeamContext, invitationId: string) {
  * was no removable member by that id. The login is severed either way, since the removal
  * itself is committed.
  */
+/**
+ * Sever a person's login from the team: the dashboard's directory (under `shared`, local then the
+ * shared directory, both or it throws), then, outside `shared`, the shared plane's mirrored link, so
+ * their CLI push loses the workspace too (best-effort, and logged when it fails — #1343). Every
+ * cached way into the team is dropped in this isolate.
+ */
+async function severLogin(env: Env, host: ScopeHost, node: DashboardNode, principal: PrincipalId): Promise<void> {
+  await host.admin.unlinkIdentity(STAFF, node.tenantId, principal);
+  if (env.DASHBOARD_DIRECTORY?.trim() !== 'shared') {
+    await unmirrorIdentityLink({
+      tenantId: node.tenantId,
+      principal,
+      plane: () => controlPlaneFor(env, node.tenantId, node.principal),
+      log: (line) => console.error(JSON.stringify(line)),
+    });
+  }
+  forgetTenant(resolveMemoFor(env.CONTROL_PLANE), node.tenantId);
+}
+
 async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promise<{ removed: boolean; pending: boolean }> {
   // Its own host: only one with the membership executor registered runs it inline.
   const host = hostFor(c.env, { membership: true });
@@ -6488,21 +6507,15 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
   const outcomes: ExecutorOutcome[] = [];
   const removed = (await scope.invoke('dashboard/remove-member', { memberId }, {
     onExecutorOutcomes: (o) => outcomes.push(...o),
-  })) as { principal: string; roleKey: string } | null;
+  })) as { principal: string; roleKey: string; alreadyRemoved?: true } | null;
   if (!removed) return { removed: false, pending: false };
   const principal = principalId.parse(removed.principal);
   // Sever their login from the team, so it also disappears from their own switcher. First, so a
-  // failure below can leave at most a seat no login reaches: a retried DELETE finds no member.
-  await host.admin.unlinkIdentity(STAFF, node.tenantId, principal);
-  // And the shared plane's mirrored link, so their CLI push loses the
-  // workspace too (best-effort, and logged when it fails — #1343).
-  await unmirrorIdentityLink({
-    tenantId: node.tenantId,
-    principal,
-    plane: () => controlPlaneFor(c.env, node.tenantId, node.principal),
-    log: (line) => console.error(JSON.stringify(line)),
-  });
-  forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
+  // failure below can leave at most a seat no login reaches. A retried DELETE of a row already
+  // revoked severs it again (#5136 review): under `DASHBOARD_DIRECTORY=shared` the unlink fails
+  // unless both directories take it, and the roster was revoked before it.
+  await severLogin(c.env, host, node, principal);
+  if (removed.alreadyRemoved) return { removed: false, pending: false };
   const verdict = effectVerdict(outcomes, 'remove', principal);
   if (verdict.kind === 'refused') throw new HTTPException(409, { message: `the removal was refused: ${verdict.reason}` });
   // The person's dashboard-scope seats go with the removal inside the executor (`takeScopeSeats`),
@@ -6536,15 +6549,8 @@ async function leaveTeamIn(ctx: TeamContext): Promise<{ left: true }> {
   const { c, host, node } = ctx;
   await (await teamScope(ctx)).invoke('dashboard/leave-self', {});
   // The login first, as a removal does, so a failed take below leaves no way back into the team.
-  await host.admin.unlinkIdentity(STAFF, node.tenantId, node.principal);
-  // Sever the shared plane's mirrored link too (best-effort, and logged when it fails — #1343).
-  await unmirrorIdentityLink({
-    tenantId: node.tenantId,
-    principal: node.principal,
-    plane: () => controlPlaneFor(c.env, node.tenantId, node.principal),
-    log: (line) => console.error(JSON.stringify(line)),
-  });
-  forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
+  // `leave-self` changes nothing on a row already revoked, so a leave asked again severs again.
+  await severLogin(c.env, host, node, node.principal);
   if (scopeMembershipOn(c.env)) await enrollTeamScope(c.env, node.tenantId, node.scopeId);
   await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, node.principal);
   if (getCookie(c, TEAM_COOKIE) === node.tenantId) deleteCookie(c, TEAM_COOKIE, { path: '/' });

@@ -19,9 +19,14 @@
  *
  * **The fallback.** For a team the shared side has no usable membership of — no link, a link naming no
  * scope, a scope that does not confirm — local's membership is used when local has an active one, the
- * shared side holds no closed tenant of that id, and one `dashboard.directory-fallback` line names the
- * read and the reason, never a login, team or principal. A shared read that fails is not a reason to fall
- * back: the request fails, so an outage never re-opens a team the shared side has paused.
+ * shared side holds no closed tenant of that id, and the shared side never unlinked that principal in that
+ * team (#5136 review). A principal is minted for one membership and never linked again once it leaves, so
+ * a shared `unlinkIdentity` admin row naming it is a removal made there (the control plane's offboarding
+ * route, a team's deletion, this stub's own shared half), never a link that has not been copied yet, and
+ * local's copy of it is not used. One `dashboard.directory-fallback` line names the read and the reason,
+ * never a login, team or principal, at most once a minute per isolate for the same read, reason and team.
+ * A shared read that fails is not a reason to fall back: the request fails, so an outage never re-opens a
+ * team the shared side has paused.
  *
  * **Admission** (`scopeAccessRefusal`): the shared tenant's status, cached per isolate for at most
  * {@link STATUS_TTL_MS}, then the scope's receipt, then local's own refusal, which still reads the scope's
@@ -49,6 +54,12 @@ const MEMO_MAX = 1_000;
 /** The team-record writes the shared side takes, after local. A status write is not among them. */
 const RECORD_WRITES = new Set(['createTenant', 'setTenantName', 'insertOrg', 'linkIdentityAndAudit', 'unlinkIdentityAndAudit']);
 
+/** How often one fallback (read, reason, team) is logged per isolate. */
+export const FALLBACK_LOG_EVERY_MS = 60_000;
+
+/** The shared admin log is read a page at a time, for the unlinks of one team. */
+const UNLINK_PAGE = 200;
+
 /** Why local answered for a team: the shared side had no usable membership of it. */
 export type FallbackReason = 'no-shared-membership' | 'no-link-scope' | 'scope-unconfirmed' | 'no-shared-tenant';
 
@@ -60,9 +71,19 @@ export interface SharedModeMemo {
   receipts: Set<string>;
   /** Login pools the shared side admits a link into, as `provider\ntenant`. */
   pools: Set<string>;
+  /** `tenant\nprincipal` pairs the shared side has unlinked: a removal is never undone for a principal. */
+  unlinked: Set<string>;
+  /** When each fallback (read, reason, team) may be logged again. */
+  logged: Map<string, number>;
 }
 
-export const newSharedModeMemo = (): SharedModeMemo => ({ status: new Map(), receipts: new Set(), pools: new Set() });
+export const newSharedModeMemo = (): SharedModeMemo => ({
+  status: new Map(),
+  receipts: new Set(),
+  pools: new Set(),
+  unlinked: new Set(),
+  logged: new Map(),
+});
 
 export interface SharedModeDeps {
   /** The verdict the scope's own storage gives `tenantId` (`ScopeDO.admission`): `recorded` when its receipt names it. */
@@ -98,7 +119,13 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
   const local = localStub as AnyStub;
   const shared = sharedStub as AnyStub;
   const { memo } = deps;
-  const fellBack = (read: string, reason: FallbackReason) => deps.log({ event: 'dashboard.directory-fallback', read, reason });
+  const fellBack = (read: string, reason: FallbackReason, team: string) => {
+    const key = `${read}\n${reason}\n${team}`;
+    if ((memo.logged.get(key) ?? 0) > deps.now()) return;
+    bounded(memo.logged);
+    memo.logged.set(key, deps.now() + FALLBACK_LOG_EVERY_MS);
+    deps.log({ event: 'dashboard.directory-fallback', read, reason });
+  };
 
   /** The shared tenant's status, cached; `null` when it holds none. A failed read throws: no fallback on an outage. */
   const sharedStatus = async (tenantId: string): Promise<string | null> => {
@@ -109,10 +136,35 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
     memo.status.set(tenantId, { status: t?.status ?? null, until: deps.now() + STATUS_TTL_MS });
     return t?.status ?? null;
   };
-  /** Whether local may answer for the team: the shared side holds no closed tenant of that id. */
-  const mayFallBack = async (tenantId: string): Promise<boolean> => {
+  /** Whether the shared side has ever unlinked `principal` in the team: its admin log names it. */
+  const unlinkedOnShared = async (tenantId: string, principal: string): Promise<boolean> => {
+    const key = `${tenantId}\n${principal}`;
+    if (memo.unlinked.has(key)) return true;
+    let cursor: string | undefined;
+    do {
+      const rows = (await shared.auditLog!({
+        tenantId,
+        action: ['unlinkIdentity'],
+        limit: UNLINK_PAGE,
+        ...(cursor === undefined ? {} : { cursor }),
+      })) as { id: string; before: unknown }[];
+      if (rows.some((r) => (r.before as { principal?: unknown } | null)?.principal === principal)) {
+        bounded(memo.unlinked);
+        memo.unlinked.add(key);
+        return true;
+      }
+      cursor = rows.length === UNLINK_PAGE ? rows[rows.length - 1]!.id : undefined;
+    } while (cursor !== undefined);
+    return false;
+  };
+  /**
+   * Whether local may answer for `principal` in the team: the shared side holds no closed tenant of that
+   * id, and never removed that principal there.
+   */
+  const mayFallBack = async (tenantId: string, principal: string): Promise<boolean> => {
     const status = await sharedStatus(tenantId);
-    return status === null || status === 'active';
+    if (status !== null && status !== 'active') return false;
+    return !(await unlinkedOnShared(tenantId, principal));
   };
   /** Whether the scope's own receipt names the team. */
   const confirmed = async (scopeId: string, tenantId: string): Promise<boolean> => {
@@ -152,9 +204,9 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
       }
       for (const m of l.memberships) {
         const team = m.tenant.id;
-        if (decided.has(team) || m.tenant.status !== 'active' || !(await mayFallBack(team))) continue;
+        if (decided.has(team) || m.tenant.status !== 'active' || !(await mayFallBack(team, m.principal))) continue;
         out.push(m);
-        fellBack('identityMemberships', unusable.get(team) ?? 'no-shared-membership');
+        fellBack('identityMemberships', unusable.get(team) ?? 'no-shared-membership', team);
       }
       return { topology: s.topology === 'central' ? 'central' : l.topology, memberships: out };
     },
@@ -167,9 +219,9 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
         if (s.scopeId !== null && (await confirmed(s.scopeId, team))) return s;
         reason = s.scopeId === null ? 'no-link-scope' : 'scope-unconfirmed';
       }
-      if (!(await mayFallBack(team))) return undefined;
       const l = (await local.resolveIdentity!(tenantId, provider, externalId)) as Resolved;
-      if (l) fellBack('resolveIdentity', reason);
+      if (!l || !(await mayFallBack(team, l.principal))) return undefined;
+      fellBack('resolveIdentity', reason, team);
       return l;
     },
 
@@ -180,9 +232,12 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
       ])) as [string[], string[]];
       const out = [...s];
       for (const team of l) {
-        if (s.includes(team) || !(await mayFallBack(team))) continue;
+        if (s.includes(team)) continue;
+        // The list names no principal: the login's own link in that team says who it would be.
+        const who = (await local.resolveIdentity!(team, provider, externalId)) as Resolved;
+        if (!who || !(await mayFallBack(team, who.principal))) continue;
         out.push(team);
-        fellBack('identityTenants', 'no-shared-membership');
+        fellBack('identityTenants', 'no-shared-membership', team);
       }
       return out;
     },
@@ -195,7 +250,7 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
         return s;
       }
       const l = (await local.getTenant!(tenantId)) as Tenantish;
-      if (l) fellBack('getTenant', 'no-shared-tenant');
+      if (l) fellBack('getTenant', 'no-shared-tenant', tenantId as string);
       return l;
     },
 
@@ -203,7 +258,7 @@ export function sharedModeStub(localStub: unknown, sharedStub: unknown, deps: Sh
       const team = tenantId as string;
       const status = await sharedStatus(team);
       if (status === null) {
-        fellBack('scopeAccessRefusal', 'no-shared-tenant');
+        fellBack('scopeAccessRefusal', 'no-shared-tenant', team);
         return local.scopeAccessRefusal!(tenantId, scopeId);
       }
       if (status !== 'active') {

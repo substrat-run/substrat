@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { directoryFor } from '../src/directory-shadow.js';
-import { STATUS_TTL_MS, newSharedModeMemo, sharedModeStub, type SharedModeMemo } from '../src/directory-shared.js';
+import { FALLBACK_LOG_EVERY_MS, STATUS_TTL_MS, newSharedModeMemo, sharedModeStub, type SharedModeMemo } from '../src/directory-shared.js';
 
 /**
  * #1343 phase 6: the cut-over stub, between two directories that answer the stub methods the
@@ -14,6 +14,8 @@ class Directory {
   links: Link[] = [];
   pools = new Map([['platform', { topology: 'central', tenant_id: null as string | null }]]);
   writes: string[] = [];
+  /** The admin rows an unlink writes, as the host's `unlinkIdentity` writes them: `before` names the principal. */
+  audit: { id: string; tenantId: string; action: string; before: unknown }[] = [];
   refuse = new Set<string>();
   down = false;
 
@@ -59,6 +61,17 @@ class Directory {
     const l = this.links.find((x) => x.tenant === tenant && x.provider === provider && x.externalId === externalId);
     return l && { principal: l.principal, scopeId: l.scope };
   }
+  /** A staff offboarding through the control plane's own route: an unlink, with its admin row. */
+  offboard(tenant: string, principal: string) {
+    this.links = this.links.filter((l) => !(l.tenant === tenant && l.principal === principal));
+    this.audit.push({ id: `a${String(this.audit.length).padStart(6, '0')}`, tenantId: tenant, action: 'unlinkIdentity', before: { principal } });
+  }
+  async auditLog(q: { tenantId: string; action: string[]; limit: number; cursor?: string }) {
+    this.up();
+    return this.audit
+      .filter((r) => r.tenantId === q.tenantId && q.action.includes(r.action) && (q.cursor === undefined || r.id > q.cursor))
+      .slice(0, q.limit);
+  }
   async scopeAccessRefusal(tenant: string, scope: string) {
     this.writes.push(`scopeAccessRefusal ${scope}`);
     const t = this.tenants.get(tenant);
@@ -71,8 +84,7 @@ class Directory {
       const [provider, externalId, principal, tenant, scope] = args as string[];
       this.links.push({ provider: provider!, externalId: externalId!, principal: principal!, tenant: tenant!, scope: scope ?? null });
     } else if (method === 'unlinkIdentityAndAudit') {
-      const [tenant, principal] = args as string[];
-      this.links = this.links.filter((l) => !(l.tenant === tenant && l.principal === principal));
+      this.offboard(args[0] as string, args[1] as string);
     } else if (method === 'createTenant') this.team(args[0] as string);
     else if (method === 'setTenantStatus') this.tenants.get(args[0] as string)!.status = args[1] as string;
     return { value: true };
@@ -257,5 +269,42 @@ describe('DASHBOARD_DIRECTORY=shared (#1343 phase 6)', () => {
     // Staying on `shared`, the fallback lands the person until phase 4's sweep copies the link forward.
     expect(await w.memberships('erin')).toMatchObject([{ tenant: { id: 't1' }, principal: 'p5' }]);
     expect(w.lines).toEqual([{ event: 'dashboard.directory-fallback', read: 'identityMemberships', reason: 'no-shared-membership' }]);
+  });
+
+  // #5136 review: the control plane's offboarding route unlinks on the shared side only. Local still holds
+  // the link, and the fallback must not land the person through it.
+  it('a staff offboarding on the shared side alone is not undone by the fallback at the next sign-in', async () => {
+    const w = world();
+    w.shared.team('t1').link('t1', 'alice', 'p1', DASH).link('t1', 'bob', 'p2', DASH);
+    w.local.team('t1').link('t1', 'alice', 'p1', DASH).link('t1', 'bob', 'p2', DASH);
+    w.shared.offboard('t1', 'p1');
+    expect(await w.memberships('alice')).toEqual([]);
+    expect(await w.stub.resolveIdentity!('t1', 'platform', 'alice')).toBeUndefined();
+    expect(await w.stub.identityTenants!('platform', 'alice')).toEqual([]);
+    // Bob, never offboarded, still lands through the shared side, and nothing fell back.
+    expect((await w.memberships('bob')).map((m) => m.principal)).toEqual(['p2']);
+    expect(w.lines).toEqual([]);
+  });
+
+  it('reads every page of the shared unlinks, and still falls back for a principal none of them names', async () => {
+    const w = world();
+    w.shared.team('t1');
+    w.local.team('t1').link('t1', 'alice', 'p1', DASH).link('t1', 'new', 'p-new', DASH);
+    for (let i = 0; i < 450; i++) w.shared.offboard('t1', `old-${i}`);
+    w.shared.offboard('t1', 'p1');
+    expect(await w.memberships('alice')).toEqual([]);
+    expect((await w.memberships('new')).map((m) => m.principal)).toEqual(['p-new']);
+  });
+
+  it('logs one fallback a minute per read, reason and team, however many sign-ins fall back', async () => {
+    const w = world();
+    w.shared.team('t1').team('t2');
+    w.local.team('t1').link('t1', 'alice', 'p1', DASH).team('t2').link('t2', 'alice', 'p2', 'dash-2');
+    await w.memberships();
+    await w.memberships();
+    expect(w.lines).toHaveLength(2);
+    w.tick(FALLBACK_LOG_EVERY_MS);
+    await w.memberships();
+    expect(w.lines).toHaveLength(4);
   });
 });
