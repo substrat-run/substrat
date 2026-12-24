@@ -286,6 +286,88 @@ export function sourceReadRespondFor(itemId: string, inline: boolean, isActive: 
   return { contentType, contentDisposition };
 }
 
+/**
+ * #4315 §4.9: what a connector's `presign-sample` role answers: one file under the binding's root for
+ * the platform's header check, or `null` when the folder holds none yet. The platform signs it with the
+ * check's own values, so the item is never shown to anyone.
+ */
+export const sourcePresignSampleAnswer = z.object({ itemId: z.string().min(1).max(2048).nullable() }).strict();
+export type SourcePresignSampleAnswer = z.infer<typeof sourcePresignSampleAnswer>;
+
+/**
+ * Where the header check's result is kept: under this key of the connection's connector state, one per
+ * connection, since what it judges is the server behind the connection's typed host.
+ */
+export const SOURCE_HEADER_CHECK_KEY = 'vc:source-headers';
+/** A passed check holds this long; after it the next read checks again (§4.9). */
+export const SOURCE_HEADER_CHECK_MAX_AGE_DAYS = 7;
+/** A check that did not pass is not tried again by a read sooner than this, so a read cannot make the platform call a server on every click. */
+export const SOURCE_HEADER_CHECK_RETRY_MINUTES = 60;
+/** The longest the check waits for the customer's server, in milliseconds. */
+export const SOURCE_HEADER_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * What the check came to. Only `verified` admits a browser link:
+ * - `ignored`: the server answered but not with the values the link bound, so it would serve a stored type;
+ * - `redirected`: it answered a redirect, which the check does not follow (D-98: a redirect is a new request);
+ * - `unreachable`: no answer, an error status, or a host the rule refuses at the fetch;
+ * - `no-file`: the folder holds no file to check against;
+ * - `refused`: the connector could not sign one, or signed a link or an item the platform refused.
+ */
+export const sourceHeaderCheckOutcome = z.enum(['verified', 'ignored', 'redirected', 'unreachable', 'no-file', 'refused']);
+export type SourceHeaderCheckOutcome = z.infer<typeof sourceHeaderCheckOutcome>;
+
+/** The stored result: the typed host it was checked against, when, and the outcome. No item, link or header value. */
+export const sourceHeaderCheck = z
+  .object({
+    host: z.string().min(1).max(253),
+    checkedAt: z.string().min(1).max(64),
+    outcome: sourceHeaderCheckOutcome,
+  })
+  .strict();
+export type SourceHeaderCheck = z.infer<typeof sourceHeaderCheck>;
+
+/** The distinctive values the check binds into its link: a type and a file name no stored object carries. */
+export function sourceHeaderCheckRespond(nonce: string): SourceReadRespond {
+  return {
+    contentType: 'application/x-substrat-header-check',
+    contentDisposition: `attachment; filename="substrat-header-check-${nonce}.bin"`,
+  };
+}
+
+/** Whether the server's answer carried exactly the bound values: the type's media type, and the disposition as bound. */
+export function sourceHeaderCheckHonoured(
+  answered: { contentType: string | null; contentDisposition: string | null },
+  respond: SourceReadRespond,
+): boolean {
+  const media = (v: string | null) => (v ?? '').split(';')[0]!.trim().toLowerCase();
+  return media(answered.contentType) === respond.contentType && (answered.contentDisposition ?? '').trim() === respond.contentDisposition;
+}
+
+/**
+ * Whether a stored check admits a browser link now: it passed, against the connection's CURRENT typed
+ * host (an address change makes it stale), within {@link SOURCE_HEADER_CHECK_MAX_AGE_DAYS}.
+ */
+export function sourceHeadersVerified(stored: unknown, typedHost: string, now: number): boolean {
+  const check = sourceHeaderCheck.safeParse(stored);
+  if (!check.success || check.data.outcome !== 'verified' || check.data.host !== typedHost) return false;
+  const at = Date.parse(check.data.checkedAt);
+  return Number.isFinite(at) && at <= now && now - at < SOURCE_HEADER_CHECK_MAX_AGE_DAYS * 86_400_000;
+}
+
+/**
+ * Whether a read may run the check again now: never checked, checked against another host, or a pass
+ * that aged out, at once; a check that did not pass, only after {@link SOURCE_HEADER_CHECK_RETRY_MINUTES}.
+ */
+export function sourceHeaderCheckDue(stored: unknown, typedHost: string, now: number): boolean {
+  const check = sourceHeaderCheck.safeParse(stored);
+  if (!check.success || check.data.host !== typedHost) return true;
+  const at = Date.parse(check.data.checkedAt);
+  if (!Number.isFinite(at)) return true;
+  if (check.data.outcome === 'verified') return !sourceHeadersVerified(stored, typedHost, now);
+  return now - at >= SOURCE_HEADER_CHECK_RETRY_MINUTES * 60_000;
+}
+
 /** What a read link must say, from the platform's own record and choices. */
 export interface SourceReadLinkExpectation {
   /** The connection's typed host, lower case (D-98). */

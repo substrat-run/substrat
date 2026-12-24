@@ -30,6 +30,7 @@ import {
   connectorConnectionSweepResult,
   connectorSweepResult,
   sourcePresignAnswer,
+  sourcePresignSampleAnswer,
   type SourcePresignAnswer,
   type SourcePresignRequest,
   verticalConnectorDeclarations,
@@ -124,12 +125,23 @@ export interface ConnectorDefinition {
 /** #4315: what a connector's `presign.sign` is handed: no `fetch`, no landing, no invoke. */
 export type SourcePresignContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope'>;
 
+/** #4315 §4.9: what a connector's `presign.sample` is handed: `fetch` to list the folder, and no landing, invoke or state. */
+export type SourcePresignSampleContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope' | 'fetch'>;
+
 /** #4315: how a connector signs read links, declared (`scheme`, `urlStyle`) and run (`sign`). */
 export interface SourcePresignDefinition {
   scheme: 's3-sigv4';
   /** How the link names the bucket: in the path, or as the host's first label. The platform judges the link by it. */
   urlStyle: 'path' | 'virtual-hosted';
   sign(ctx: SourcePresignContext, request: SourcePresignRequest): Promise<SourcePresignAnswer>;
+  /**
+   * The id of one file under the binding's root, or `null` when it holds none: the platform's header
+   * check (§4.9) signs it with its own values and reads one byte, to learn whether the customer's server
+   * honours the response headers a link binds. For S3, a `ListObjectsV2` of the root with `max-keys`
+   * small, skipping folder markers. Until it answers a file and the check passes, no browser link is
+   * issued for the connection.
+   */
+  sample(ctx: SourcePresignSampleContext): Promise<string | null>;
 }
 
 /** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
@@ -471,6 +483,17 @@ async function runRole(
     );
     return sourcePresignAnswer.parse(signed);
   }
+  // #4315 §4.9: one file for the header check. It may list the folder, so it has `fetch`; it lands nothing.
+  if (req.role === 'presign-sample') {
+    if (!def.presign) throw new ConnectorRefusal(`${req.provider}: this connector signs no read links`);
+    const itemId = await def.presign.sample({
+      connection,
+      secret,
+      fetch,
+      scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
+    });
+    return sourcePresignSampleAnswer.parse({ itemId });
+  }
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({
@@ -552,7 +575,7 @@ export interface ConnectorCallsMount<Env> {
 export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: Env }>, deps: ConnectorCallsMount<Env>): void {
   for (const [path, roles] of [
     [CONNECTOR_PROBE_PATH, CONNECTION_LEVEL_CONNECTOR_ROLES],
-    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch', 'presign']],
+    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch', 'presign', 'presign-sample']],
   ] as const) {
     app.post(path, async (c) => {
       const { connectors } = deps;

@@ -73,7 +73,7 @@ function world(
     redeemed?: Partial<SourceReadRedeemed> | null;
     prepared?: SourcePresignPrepared | 'disconnected' | 'unsupported';
     root?: unknown;
-    verified?: boolean;
+    verified?: boolean | 'throws';
     sign?: () => { ok: true; answer: SourcePresignAnswer } | { ok: false };
   } = {},
 ) {
@@ -107,6 +107,7 @@ function world(
             signs.push(request);
             return over.sign?.() ?? { ok: true, answer: signedOk() };
           },
+          sample: async () => ({ ok: true, itemId: null }),
         };
   const options: SourceItemPresignRelayOptions = {
     proven: over.proven ?? true,
@@ -116,7 +117,11 @@ function world(
     },
     settle: async (_, body) => void settled.push(body),
     presigner: async () => prepared,
-    headersVerified: async () => over.verified ?? true,
+    headersVerified: async (_, p) => {
+      if (p.typedHost !== 'files.example.net') throw new Error('the check was handed another connection');
+      if (over.verified === 'throws') throw new Error('the check could not run');
+      return over.verified ?? true;
+    },
     isActive: (t) => t === 'text/html',
     now: () => NOW,
     linkRefused: (_, why) => void faults.push(why),
@@ -169,6 +174,7 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
     ['6: a first-party provider', { conn: connection({ provider: 'planima' } as never) }, 'conflict', 'source_presign_unsupported'],
     ['6: a connector that declares no presign, or no typed host', { prepared: 'unsupported' as const }, 'conflict', 'source_presign_unsupported'],
     ['6: a server that has not passed the header check, for a browser', { verified: false }, 'conflict', 'source_presign_unsupported'],
+    ['6: a header check that could not run, for a browser', { verified: 'throws' }, 'conflict', 'source_presign_unsupported'],
     ['6: a binding with no root', { root: null }, 'conflict', 'source_presign_unsupported'],
   ])('%s is refused and settled before the connector is asked', async (_, over, code, reason) => {
     const w = world(over as never);
