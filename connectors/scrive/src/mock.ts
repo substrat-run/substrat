@@ -64,6 +64,8 @@ interface MockDocument {
     isAuthor: boolean;
     /** An author that does not sign is a `viewer`; every named party signs. */
     isSignatory: boolean;
+    /** The `sign_order` the party was sent with; null when none was (#4703). */
+    signOrder: number | null;
   }[];
 }
 
@@ -448,6 +450,7 @@ export class ScriveMock {
           parties?: {
             is_author?: boolean;
             is_signatory?: boolean;
+            sign_order?: number;
             authentication_method_to_sign: string;
             fields: { type: string; value: unknown }[];
           }[];
@@ -493,6 +496,7 @@ export class ScriveMock {
               email: isAuthor ? this.accountHolder.email : email === undefined ? null : String(email),
               isAuthor,
               isSignatory: p.is_signatory !== false,
+              signOrder: p.sign_order ?? null,
             };
           });
         }

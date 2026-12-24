@@ -90,7 +90,10 @@ Given a `scrive` signature request, the connector:
    (`standard` unless configured). And because every party is invited, **a party with no email
    or mobile is refused before egress**, and the error names the party by its label. Left to
    Scrive, the same mistake comes back as a positional `participant #2` error — an index into a
-   party list the app never saw.
+   party list the app never saw. A party may also carry a `signOrder` (a positive integer): when
+   any party does, every signatory is sent with Scrive's `sign_order` (a party that named none in
+   step 1; equal values are one step, gaps are only an order), and when none does the request is
+   exactly what it was.
 5. **Sets a capability callback URL** — an unguessable secret in the path, because Scrive's
    callbacks carry **no signature to verify**, so a callback can only ever be a *hint* to re-read
    the document, never a trusted fact.

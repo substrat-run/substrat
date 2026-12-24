@@ -515,6 +515,9 @@ const signaturesRequested = z.object({
       // #620: absent on events emitted by an engine older than 0003 — read as
       // `basic`, which is what those requests effectively asked for.
       authLevel: z.enum(['basic', 'strong']).default('basic'),
+      // #4703: the step this party signs in, only when the vertical named one. Absent
+      // on every event emitted before it, and on every request that names none.
+      signOrder: z.number().int().min(1).optional(),
       // #687: the party's delivery address, SEALED to this connection's public
       // key by the engine before it emitted. Opened below, at egress, and never
       // stored — the spine holds only what is here, which is bytes.
@@ -697,6 +700,13 @@ function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
       );
     }
 
+    // #4703: a signing order is sent only when at least one party carries one, and then
+    // on every signatory — a party that named none signs in step 1, the first, as the
+    // issue puts it, rather than being left to whatever Scrive does with a mixed set.
+    // Ties share a step and gaps are only an order, so both go through as given. With
+    // none named nothing is added, and the request is what it was.
+    const ordered = payload.parties.some((p) => p.signOrder !== undefined);
+
     const api = new ScriveApi(ctx, baseUrl);
 
     // The artifact — the vertical's own document when it bound one (#711),
@@ -859,6 +869,7 @@ function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
             // the address the vertical gave it, because it is no longer the author.
             ...(contacts[i]?.email ? { email: contacts[i]!.email } : {}),
             ...(contacts[i]?.mobile ? { mobile: contacts[i]!.mobile } : {}),
+            ...(ordered ? { signOrder: p.signOrder ?? 1 } : {}),
             isAuthor: false,
             isSignatory: true,
           }),
