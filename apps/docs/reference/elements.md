@@ -107,6 +107,47 @@ The same identity without the menu: the picture, or initials (by grapheme, so `M
 García` is MG) on a colour that follows the principal. `show="name"` or `show="email"` puts the
 text beside it. It reads the same session as the menu, or draws the `session` property.
 
+## `<sub-reference-picker>`
+
+A searchable combobox for a reference field: a task's list, an order's customer. It reads the same
+`source` a table does, asks for rows as the person types, pages on scroll, and shows the referenced
+row's label rather than its id. It stands in for a `wa-select` with every row loaded, which is fine
+for ten rows and breaks past a few hundred, and it is the generic combobox for any list of rows.
+
+```html
+<sub-reference-picker name="customer" label="Customer" required></sub-reference-picker>
+```
+
+```ts
+picker.source = {
+  read: (query) => client.listCustomers({ q: query.q, limit: query.limit }),
+  follow: (next) => client.follow(next),
+  search: (q) => client.searchCustomers(q), // optional; read is used with `q` without it
+  get: (id) => client.getCustomer(id).catch(() => null), // the label of a value not yet loaded
+};
+picker.labelOf = (customer) => customer.name;
+picker.addEventListener('sub-change', (e) => save(e.detail.value));
+```
+
+- **Reads.** An empty term, or one shorter than `min-search` (2), browses the first page of `read`.
+  A longer one calls `search` when the source has it, `read` with `q` when not. A slow answer to an
+  older term never replaces a newer one, and the rows stay on screen while the next ones arrive. A
+  403 reads "You may not see these", not "Nothing to choose from".
+- **The value** is the row's id (`value`, `''` for none). Set on a form for an existing row, it calls
+  `get` for the label; with no `get` it shows the id.
+- **A form control.** It submits `name=value` in a plain `<form>`, takes part in `required`
+  validation (`checkValidity()`, `reportValidity()`), and resets and restores with the form.
+  `sub-change` `{ value, row }` fires when the person chooses or clears, then a plain `change`.
+- **Keyboard and screen readers.** The ARIA combobox with a list popup: focus stays in the text
+  field and the highlighted option is `aria-activedescendant`. ↓ and ↑ open the list and move the
+  highlight (↓ on the last row asks for the next page), Enter chooses without submitting the form,
+  Escape closes the list and leaves a dialog around it open, Tab closes without choosing. A polite
+  live region says "Loading…", "3 results" or "No matches".
+- **Words** are `labels` (`ReferencePickerLabels`), resolved by `lang` as the table's are
+  (`registerReferencePickerLabels('sv', {…})`).
+
+`ReferencePickerModel` (`/reference-picker-model`) holds the reads and the highlight with no DOM.
+
 ## `<sub-entity-table>`
 
 <ElementDemo name="entity-table" />
@@ -519,6 +560,8 @@ import '@substrat-run/elements/user-menu';
 | `/user-menu` | `<sub-user-menu>`, and the `<sub-avatar>` it draws |
 | `/entity-table` | `<sub-entity-table>` |
 | `/entity-table-model` | `EntityTableModel` and the table's helpers, with no element |
+| `/reference-picker` | `<sub-reference-picker>` |
+| `/reference-picker-model` | `ReferencePickerModel` and its source types, with no element |
 | `/session` | `sessionAt` and the session helpers, with no element |
 
 Each of these exports what its own module declares. `import type` from the package root is always
