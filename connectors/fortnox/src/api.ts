@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ConnectorConnection, ConnectorResponse } from '@substrat-run/kernel';
+import type { ConnectorConnection, ConnectorResponse, SizedByteStream } from '@substrat-run/kernel';
 import { decodeSie, decodeSieStream } from './sie4.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
@@ -670,20 +670,56 @@ export class FortnoxApi {
     fileId: string,
     maxBytes = Infinity,
   ): Promise<{ bytes: Uint8Array; contentType: string | null; tooLarge?: number }> {
-    const path = `/archive/${encodeURIComponent(fileId)}`;
-    const res = await this.request(path);
-    if (!res.ok) {
-      const body = await res.text();
-      throw new FortnoxApiError(`Fortnox GET ${path} failed: ${errorMessage(body, res.status)}`, res.status, body);
-    }
-    const contentType = res.headers?.get('Content-Type') ?? null;
-    const stated = Number(res.headers?.get('Content-Length') ?? NaN);
+    const { res, contentType, stated } = await this.archiveResponse(fileId);
     if (stated > maxBytes) {
       await res.body?.getReader().cancel();
       return { bytes: new Uint8Array(), contentType, tooLarge: stated };
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
     return bytes.byteLength > maxBytes ? { bytes: new Uint8Array(), contentType, tooLarge: bytes.byteLength } : { bytes, contentType };
+  }
+
+  /**
+   * {@link archiveFile}, handing a file of `streamFrom` bytes or more on as a stream (#4471), so
+   * it is never held whole here. Only a response that states its length and carries no
+   * `Content-Encoding` can be streamed: the stated length counts the encoded bytes, and a stream
+   * sized by the wrong number is refused downstream. Any other response is read whole, as
+   * {@link archiveFile} does. The limit is judged against the stated length before a byte is read.
+   */
+  async openArchiveFile(
+    fileId: string,
+    maxBytes: number,
+    streamFrom: number,
+  ): Promise<
+    | { kind: 'stream'; body: SizedByteStream; contentType: string | null }
+    | { kind: 'bytes'; bytes: Uint8Array; contentType: string | null }
+    | { kind: 'tooLarge'; size: number; contentType: string | null }
+  > {
+    const { res, contentType, stated } = await this.archiveResponse(fileId);
+    if (stated > maxBytes) {
+      await res.body?.getReader().cancel();
+      return { kind: 'tooLarge', size: stated, contentType };
+    }
+    const encoded = res.headers?.get('Content-Encoding');
+    if (Number.isFinite(stated) && stated >= streamFrom && res.body && (!encoded || encoded.toLowerCase() === 'identity')) {
+      return { kind: 'stream', body: { stream: res.body, length: stated }, contentType };
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return bytes.byteLength > maxBytes ? { kind: 'tooLarge', size: bytes.byteLength, contentType } : { kind: 'bytes', bytes, contentType };
+  }
+
+  private async archiveResponse(fileId: string): Promise<{ res: ConnectorResponse; contentType: string | null; stated: number }> {
+    const path = `/archive/${encodeURIComponent(fileId)}`;
+    const res = await this.request(path);
+    if (!res.ok) {
+      const body = await res.text();
+      throw new FortnoxApiError(`Fortnox GET ${path} failed: ${errorMessage(body, res.status)}`, res.status, body);
+    }
+    return {
+      res,
+      contentType: res.headers?.get('Content-Type') ?? null,
+      stated: Number(res.headers?.get('Content-Length') ?? NaN),
+    };
   }
 
   /**

@@ -22,7 +22,7 @@ import type {
   ConnectorConnection,
   FetchLike,
 } from '@substrat-run/kernel';
-import { deadlineFetch, runtimeSha256, ulid } from '@substrat-run/kernel';
+import { deadlineFetch, runtimeSha256, ulid, type SizedByteStream } from '@substrat-run/kernel';
 import {
   FortnoxApi,
   FortnoxApiError,
@@ -595,6 +595,13 @@ export const INVOICE_FIRST_LOOKBACK_DAYS = 90;
 const INVOICE_FILE_READS = 2;
 /** The largest file a pass will hold. A larger one is skipped by name, never truncated. */
 const INVOICE_FILE_MAX_BYTES = CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES;
+/**
+ * From this size a file goes to the app as a stream (#4471), never held whole. Below it a buffer is
+ * small beside the isolate, and every deployment takes one, so it keeps the multipart route.
+ */
+const INVOICE_FILE_STREAM_FROM = 1024 * 1024;
+/** The streamed route's own "this deployment does not have me" answer: the platform client's 501. */
+const needsRedeploy = (e: unknown): boolean => typeof e === 'object' && e !== null && (e as { status?: unknown }).status === 501;
 /** A file's type by its name, for an archive read that does not say or says only "bytes". */
 const FILE_TYPES: Record<string, string> = {
   pdf: 'application/pdf',
@@ -1929,28 +1936,51 @@ class InvoiceFiles {
     return true;
   }
 
+  /** Set once a deployment answered 501 to a stream: the rest of the pass reads whole, as before #4471. */
+  private streamRefused = false;
+
   private async land(entry: FortnoxInvoiceFileEntry, file: FortnoxSupplierInvoiceFile): Promise<void> {
     const name = file.Name || `supplier-invoice-${entry.givenNumber}`;
-    let read: Awaited<ReturnType<FortnoxApi['archiveFile']>>;
+    let read: Awaited<ReturnType<FortnoxApi['openArchiveFile']>>;
     try {
-      read = await this.api.archiveFile(file.FileId, INVOICE_FILE_MAX_BYTES);
+      read = await this.api.openArchiveFile(file.FileId, INVOICE_FILE_MAX_BYTES, this.streamRefused ? Infinity : INVOICE_FILE_STREAM_FROM);
     } catch (err) {
       if (!(err instanceof FortnoxApiError && err.status === 404)) throw err;
       this.skipped.push({ givenNumber: entry.givenNumber, reason: `${name} is gone from the archive` });
       return;
     }
-    if (read.tooLarge !== undefined) {
-      this.skipped.push({ givenNumber: entry.givenNumber, reason: `${name} is ${read.tooLarge} bytes, over ${INVOICE_FILE_MAX_BYTES}` });
+    if (read.kind === 'tooLarge') {
+      this.skipped.push({ givenNumber: entry.givenNumber, reason: `${name} is ${read.size} bytes, over ${INVOICE_FILE_MAX_BYTES}` });
       return;
     }
     this.attachments ??= await this.conn.attachments(this.scopeRef);
-    await this.attachments.upload({
-      entity: entry.entity,
-      filename: name,
-      contentType: fileType(name, read.contentType),
-      visibility: 'internal',
-      body: read.bytes,
-    });
+    const upload = (body: Uint8Array | SizedByteStream, contentType: string | null) =>
+      this.attachments!.upload({
+        entity: entry.entity,
+        filename: name,
+        contentType: fileType(name, contentType),
+        visibility: 'internal',
+        body,
+      });
+    if (read.kind === 'bytes') {
+      await upload(read.bytes, read.contentType);
+    } else {
+      try {
+        await upload(read.body, read.contentType);
+      } catch (err) {
+        if (!needsRedeploy(err)) throw err;
+        // A deployment that predates the streamed route stored nothing, and the stream may be spent:
+        // fetch the file again for the buffered route, which every deployment has.
+        this.streamRefused = true;
+        await read.body.stream.getReader().cancel().catch(() => undefined);
+        const again = await this.api.archiveFile(file.FileId, INVOICE_FILE_MAX_BYTES);
+        if (again.tooLarge !== undefined) {
+          this.skipped.push({ givenNumber: entry.givenNumber, reason: `${name} is ${again.tooLarge} bytes, over ${INVOICE_FILE_MAX_BYTES}` });
+          return;
+        }
+        await upload(again.bytes, again.contentType);
+      }
+    }
     this.landed += 1;
   }
 

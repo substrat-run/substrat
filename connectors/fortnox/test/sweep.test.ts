@@ -1246,6 +1246,75 @@ describe('fortnox connector — inbound sync', () => {
       expect((await binding()).files).toBeUndefined();
     });
 
+    const big = (bytes: Uint8Array) =>
+      fortnox.setSupplierInvoice({
+        modified: '2026-06-10 09:00',
+        invoice: { GivenNumber: '12', Total: 100, Booked: false, Cancelled: false },
+        files: [{ FileId: 'big', Name: 'stor.pdf', bytes }],
+      });
+    const patterned = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251);
+
+    it('lands a file at the limit as a stream, never reading it whole (#4471)', async () => {
+      await bindInvoices(FILED_OPERATION);
+      const bytes = patterned(16 * 1024 * 1024);
+      big(bytes);
+
+      const result = await sweepFortnoxLedger(host, connId, at(NOW));
+
+      expect(result.failed).toEqual([]);
+      expect(fortnox.archiveReadWhole).toEqual([]);
+      const [landed] = await onInvoice('12');
+      expect(landed).toMatchObject({ filename: 'stor.pdf', size: bytes.length });
+      expect(landed!.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+    }, 15_000);
+
+    it('reads a small file whole, as before, so every deployment takes it', async () => {
+      await bindInvoices(FILED_OPERATION);
+      filed('12', 'a.pdf');
+
+      await sweepFortnoxLedger(host, connId, at(NOW));
+
+      expect(fortnox.archiveReadWhole).toEqual(['12-a.pdf']);
+    });
+
+    it('reads a file whole when the response states no length', async () => {
+      await bindInvoices(FILED_OPERATION);
+      fortnox.statesLength = false;
+      big(patterned(2 * 1024 * 1024));
+
+      await sweepFortnoxLedger(host, connId, at(NOW));
+
+      expect(fortnox.archiveReadWhole).toEqual(['big']);
+      expect(await onInvoice('12')).toHaveLength(1);
+    });
+
+    it('fetches the file again for the buffered route when the deployment predates the streamed one', async () => {
+      await bindInvoices(FILED_OPERATION);
+      big(patterned(2 * 1024 * 1024));
+      const real = host.getConnectorAttachments.bind(host);
+      let streamed = 0;
+      vi.spyOn(host, 'getConnectorAttachments').mockImplementation(async (...args) => {
+        const attachments = await real(...args);
+        return {
+          ...attachments,
+          upload: async (input) => {
+            if (!(input.body instanceof Uint8Array)) {
+              streamed += 1;
+              throw Object.assign(new Error('the deployment predates streamed connector uploads'), { status: 501 });
+            }
+            return attachments.upload(input);
+          },
+        };
+      });
+
+      const result = await sweepFortnoxLedger(host, connId, at(NOW));
+
+      expect(result.failed).toEqual([]);
+      expect(streamed).toBe(1);
+      expect(fortnox.calls.filter((c) => c.includes('/archive/'))).toHaveLength(2);
+      expect(await onInvoice('12')).toEqual([expect.objectContaining({ filename: 'stor.pdf', size: 2 * 1024 * 1024 })]);
+    });
+
     it('steps over a file gone from the archive or too large to hold, saying which', async () => {
       await bindInvoices(FILED_OPERATION);
       fortnox.setSupplierInvoice({
