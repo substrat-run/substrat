@@ -1,4 +1,4 @@
-import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
+import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, sourceUploadRelayPath, sourceUploadRelayResult, type SourceUploadRelayRequest, type SourceUploadRelayResult, type SourceUploadStep, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
 import type {
   ConnectionBindResult,
   ConnectionBindingsRequest,
@@ -167,6 +167,29 @@ export type PresignSourceItemRequest = ConnectionReadAccess & SourceItemPresignR
  */
 export function presignSourceItem(request: PresignSourceItemRequest): Promise<SourceItemPresignResult> {
   return relay(request, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, 'sign a read link');
+}
+
+export type UploadSourceItemRequest<S extends SourceUploadStep> = ConnectionReadAccess & SourceUploadRelayRequest<S>;
+
+/**
+ * #4315: one step of an upload straight to the customer's own storage (§5.1), for the person whose
+ * operation minted `proof` (`ctx.sourceItems.mintUpload` for `start`, `continueUpload` for the rest).
+ * Call it from the worker, on the request it is serving, right after that operation. The platform
+ * redeems the proof in the scope, builds the key itself, asks the connector, and judges every link
+ * before answering it:
+ *
+ * - `start` answers the session's plan (one `PUT`, or parts);
+ * - `parts` answers one link per part asked for, with every header the browser must send;
+ * - `status` answers what has arrived, so a dropped upload resumes with only the missing parts;
+ * - `complete` checks what arrived against the plan, lands the file through the binding's operation,
+ *   and answers its `itemId`;
+ * - `abort` ends the session, and the provider's upload with it.
+ *
+ * A refusal is a `ConnectionRequestError` whose problem names a `source_*` reason. Off on the platform
+ * until it is switched on.
+ */
+export function uploadSourceItem<S extends SourceUploadStep>(step: S, request: UploadSourceItemRequest<S>): Promise<SourceUploadRelayResult<S>> {
+  return relay(request, sourceUploadRelayPath(step), sourceUploadRelayResult[step], `${step} an upload`) as Promise<SourceUploadRelayResult<S>>;
 }
 
 /**
