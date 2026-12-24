@@ -1379,6 +1379,8 @@ export {
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   scopeContractBindingsIn,
+  environmentScopesOfAppsIn,
+  environmentScopesBoundFromIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
   environmentPinRefusal,

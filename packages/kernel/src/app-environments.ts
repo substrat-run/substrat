@@ -998,6 +998,58 @@ export function environmentPeerResolutionIn(
 }
 
 /**
+ * D-83 with D-89: the named environments' scopes of the apps `scopeIds` run in the tenant, which
+ * `scopeContractBindingsIn` binds from those installs' contract bindings. A change to what an install
+ * of app T is bound for, or by, moves what every environment of T is seated with, so whoever re-seats
+ * the install re-seats these too, the same moment: an environment then never holds a binding, a
+ * contract or personal data its app's install no longer does, as it would until its next own seat.
+ *
+ * Every scope of the app that is an environment's preview and not archived or reaped, whatever its
+ * pair: a seat converges on what the rule derives, so a scope seated again with nothing new changes
+ * nothing. Cost: one read of each app's scopes in one tenant.
+ */
+export function environmentScopesOfAppsIn(sql: SwitchSql, tenantId: TenantId | string, scopeIds: readonly (string | null)[]): string[] {
+  const apps = new Set<string>();
+  for (const id of new Set(scopeIds)) {
+    if (id === null) continue;
+    const row = sql.all('SELECT vertical FROM scopes WHERE scope_id = ? AND tenant_id = ?', id, tenantId)[0] as { vertical: string | null } | undefined;
+    if (row?.vertical) apps.add(row.vertical);
+  }
+  const out: string[] = [];
+  for (const app of apps) {
+    for (const s of liveScopesOf(sql, String(tenantId), app)) {
+      if (!isPrimaryScopeRow(s) && environmentPreviewOfScopeIn(sql, tenantId, s.scope_id) !== null) out.push(s.scope_id);
+    }
+  }
+  return out;
+}
+
+/**
+ * The same for a change on the caller's side: the environments' scopes of every app an install of the
+ * caller's app (`callerScopeIds`' apps) holds a contract binding to in the tenant. Moving a caller's
+ * running version (a promote, a bind, an environment's own serve) changes the personal data and the
+ * person its bindings take (`withPersonalUses`), and retiring or returning it whether it is bound at
+ * all, for its own environments' pairs as for its install's targets. Rows a change already took off are
+ * not read, so a caller whose bindings an unbind is removing is asked before it.
+ */
+export function environmentScopesBoundFromIn(sql: SwitchSql, tenantId: TenantId | string, callerScopeIds: readonly string[]): string[] {
+  const apps = new Set<string>();
+  for (const id of new Set(callerScopeIds)) {
+    const row = sql.all('SELECT vertical FROM scopes WHERE scope_id = ? AND tenant_id = ?', id, tenantId)[0] as { vertical: string | null } | undefined;
+    if (row?.vertical) apps.add(row.vertical);
+  }
+  const targets: string[] = [];
+  for (const app of apps) {
+    for (const r of sql.all(
+      `SELECT DISTINCT b.target_scope_id FROM peer_bindings b JOIN scopes c ON c.scope_id = b.caller_scope_id
+        WHERE b.tenant_id = ? AND c.vertical = ? AND b.contracts IS NOT NULL`,
+      tenantId, app,
+    ) as unknown as { target_scope_id: string }[]) targets.push(r.target_scope_id);
+  }
+  return environmentScopesOfAppsIn(sql, tenantId, targets);
+}
+
+/**
  * The contract bindings pointing at a scope (D-89), as every directory read of them asks: an install's
  * are the tenant's own rows (`contractBindingsToIn`), and a named environment's scope is bound as its
  * app's installs are, from its pair (D-83's edge rule). A binding is a row between two installs, made
@@ -1013,7 +1065,8 @@ export function environmentPeerResolutionIn(
  * be tried in an environment until it is, as a peer production has not declared cannot (the peer cap).
  *
  * Any other scope that is no install (a preview no environment names, a fork, a snapshot) has none.
- * What the scope holds moves at its next seat (a define, a serve, a `scope provision`), as its peer cap does.
+ * It is seated where its install is: at its own seat (a define, a serve, a `scope provision`), and whenever
+ * production's bindings or its caller's version move (`environmentScopesOfAppsIn`, `environmentScopesBoundFromIn`).
  */
 export function scopeContractBindingsIn(sql: SwitchSql, tenantId: TenantId | string, targetScopeId: ScopeId | string): ContractBindingTo[] {
   const target = namedEnvironmentScopeIn(sql, tenantId, targetScopeId);

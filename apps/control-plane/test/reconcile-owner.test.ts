@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem, type TenantDueRow } from '@substrat-run/adapter-cloudflare';
 import { RECONCILE_ALARM_ACTOR } from '@substrat-run/control-plane-api';
 import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { RECONCILE_WARMUP_CHECK_MS } from '../src/constants.js';
 import { reconcileWarmupName, startReconcileWarmup } from '../src/reconcile-warmup.js';
 import worker, { ReconcileWarmupDO, TenantDueWorkDO } from '../src/worker.js';
@@ -27,8 +27,16 @@ function deployment(status = 200) {
     DISPATCH: {
       get: () => ({
         fetch: async (url: string, init: RequestInit) => {
-          if (new URL(url).pathname !== '/internal/reconcile') return new Response('{}', { status: 404 });
+          const path = new URL(url).pathname;
+          // The install's peer grants an environment's cap is read from: none declared.
+          if (path === '/internal/peer-grants') return Response.json([]);
           const body = JSON.parse(String(init.body)) as { tenantId: string; scopeId: string };
+          // D-83: a named environment's scope is seated ownerless, its peers capped.
+          if (path === '/internal/environment-seat') {
+            asked.push(body.scopeId);
+            return Response.json({ ...body, owner: null, peerCapped: true });
+          }
+          if (path !== '/internal/reconcile') return new Response('{}', { status: 404 });
           asked.push(body.scopeId);
           return Response.json(status === 200 ? { ...body, owner: ulid() } : { error: 'no' }, { status });
         },
@@ -74,7 +82,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
   const t = tenantId.parse(ulid());
   const version = ulid();
 
-  const install = async (extra: { kind?: string } = {}): Promise<ScopeId> => {
+  const install = async (extra: { kind?: string; slug?: string; forkedFrom?: ScopeId; forkedAt?: string } = {}): Promise<ScopeId> => {
     const s = scopeId.parse(ulid());
     await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...extra });
     await host().admin.activateScope(staff, t, s);
@@ -141,6 +149,31 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       expect(await armedBy(() => plane.transitionScopeOrRefusal(t, caller, ['archived'], 'active', 'unarchiveScope'))).toEqual([caller, second].sort());
       expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, null))).toEqual([second]);
     });
+  });
+
+  // D-83 with D-89: a named environment's scope is bound from its app's install's contract bindings
+  // (`scopeContractBindingsIn`), so whatever moves them makes it due beside the install, and its alarm seats it
+  // as an environment's: an environment never keeps a contract, personal data or a person production let go.
+  it("makes a named environment of the app a contract binding points at due beside its install, and its alarm seats it as an environment's", async () => {
+    const [caller, target] = [await install(), await install()];
+    const name = `e${ulid().toLowerCase().slice(-6)}`;
+    const staging = await install({ kind: 'preview', slug: previewScopeSlug(slug, name), forkedFrom: target, forkedAt: new Date().toISOString() });
+    await host().admin.defineEnvironment(staff, { tenantId: t, vertical: slug, name });
+    await inDirectory(async (plane, due) => {
+      const armedBy = async (write: () => unknown): Promise<string[]> => {
+        due.length = 0;
+        await write();
+        return [...new Set(due.filter((item) => item.kind === 'reconcile').map((item) => item.unit))].sort();
+      };
+      // Made, narrowed, its caller moved to another version (a promote), and cleared.
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, target, JSON.stringify(['owed.orders', 'owed.lists'])))).toContain(staging);
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, target, JSON.stringify(['owed.lists'])))).toContain(staging);
+      expect(await armedBy(() => plane.bindScopeVersion(caller, version, slug))).toContain(staging);
+      expect(await armedBy(() => plane.setPeerBinding(t, caller, slug, null))).toContain(staging);
+    });
+    const app = deployment();
+    expect(await fire(t, staging, app)).toBeUndefined();
+    expect(app.asked).toEqual([staging]);
   });
 
   it('reconciles the install when the alarm fires, writes the receipt as itself, and then wakes nothing', async () => {

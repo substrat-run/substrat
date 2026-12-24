@@ -289,6 +289,8 @@ import {
   pruneScopeBackups,
   createCustomHostnameProvisioner,
   reconcileEnvironmentOwnScope,
+  namedEnvironmentOf,
+  reconcileEnvironmentScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
   reconcileThenReassert,
@@ -5122,6 +5124,25 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       return next === null ? 'done' : { at: next };
     }
     if (row.kind === 'reconcile') {
+      // D-83 with D-89: a named environment's scope, armed beside the installs its contract bindings derive
+      // from (the directory's `armingReconcile`), is seated as an environment's, with what its pair holds now.
+      const record = await admin.getScopeRecord(RECONCILE_ALARM_ACTOR, t, scopeId.parse(row.unit));
+      if (record?.vertical && !isPrimaryScope(record)) {
+        // No longer an environment's (removed since it was armed): nothing is seated as one.
+        if (record.status !== 'active' || (await namedEnvironmentOf(admin, RECONCILE_ALARM_ACTOR, record)) === null) return 'done';
+        try {
+          await reconcileEnvironmentScope({
+            admin: admin as unknown as Parameters<typeof reconcileEnvironmentScope>[0]['admin'],
+            actor: RECONCILE_ALARM_ACTOR,
+            deploymentFor: deploymentForScopeFor(env),
+          }, record);
+          return 'done';
+        } catch (e) {
+          // What the deployment answered is staff's (#2540): logged, and the alarm tries again.
+          console.warn(JSON.stringify({ event: 'environment.seat.failed', tenantId: t, scopeId: record.id, message: e instanceof Error ? e.message : String(e) }));
+          return 'retry';
+        }
+      }
       return runOwnedReconcile({
         admin,
         actor: RECONCILE_ALARM_ACTOR,

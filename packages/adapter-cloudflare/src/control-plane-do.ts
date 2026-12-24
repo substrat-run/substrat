@@ -180,6 +180,9 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   scopeContractBindingsIn,
+  environmentScopesBoundFromIn,
+  environmentScopesOfAppsIn,
+  namedEnvironmentScopeIn,
   withPersonalUses,
   withPersonalUsesOfTargets,
   type ContractBindingTo,
@@ -2636,7 +2639,9 @@ export class ControlPlaneDO extends DurableObject {
            FROM scopes WHERE scope_id = ?`,
         scopeId,
       ).toArray()[0];
-      if (!row || !isPrimaryScopeRow(row)) return settled;
+      // D-83 with D-89: a named environment's scope is seated from its install's contract bindings, so it is
+      // armed beside them; its alarm runs the environment's own seat (`reconcileEnvironmentScope`).
+      if (!row || (!isPrimaryScopeRow(row) && namedEnvironmentScopeIn(this.kernelSql, row.tenant_id, scopeId) === null)) return settled;
       if (this.scopesCutOver(row.tenant_id) || (row.bound === 1 && (!when.receipt || row.open === 1))) {
         await this.handOverTenantDueWork(row.tenant_id, [
           { kind: 'reconcile', unit: scopeId, dueAt: Date.now() + RECONCILE_DUE_AFTER_MS, ...(when.receipt ? {} : { fresh: true }) },
@@ -2658,6 +2663,28 @@ export class ControlPlaneDO extends DurableObject {
       this.sql.exec<{ target_scope_id: string }>(
         'SELECT DISTINCT target_scope_id FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND contracts IS NOT NULL AND invalidated = 0', tenantId, caller,
       ).toArray().map((r) => r.target_scope_id));
+  }
+
+  /**
+   * D-83 with D-89: the named environments' scopes bound from what a change moves (`environmentScopesOfAppsIn`
+   * for the installs a binding points at, `environmentScopesBoundFromIn` for a caller's side), armed beside the
+   * installs it re-arms, so an environment never holds a contract, personal data or a person production's
+   * install no longer does. Only the due work arms (K-69, `RECONCILE_OWNER`); with it off, a scope is seated
+   * again at its own next seat (a define, a serve, a `scope provision`), as before.
+   */
+  private environmentsOfTargets(tenantId: string, targets: readonly (string | null)[]): string[] {
+    return environmentScopesOfAppsIn(this.kernelSql, tenantId, targets);
+  }
+
+  private environmentsBoundFrom(tenantId: string, callers: readonly string[]): string[] {
+    return environmentScopesBoundFromIn(this.kernelSql, tenantId, callers);
+  }
+
+  /** The same for one app in one tenant, read through any of its scopes there. */
+  private environmentsOfApp(tenantId: string, vertical: string, side: 'target' | 'caller'): string[] {
+    const ids = this.sql.exec<{ scope_id: string }>('SELECT scope_id FROM scopes WHERE tenant_id = ? AND vertical = ? LIMIT 1', tenantId, vertical)
+      .toArray().map((r) => r.scope_id);
+    return side === 'target' ? this.environmentsOfTargets(tenantId, ids) : this.environmentsBoundFrom(tenantId, ids);
   }
 
   private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
@@ -6011,7 +6038,9 @@ export class ControlPlaneDO extends DurableObject {
     const at = new Date().toISOString();
     // K-69: an install that became active may have been bound before it was, or have slept through promotes.
     const became = (outcome: TransitionOutcome | Promise<TransitionOutcome>) =>
-      this.armingReconciles(outcome, [to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId])], { wrote: (o) => o.ok });
+      this.armingReconciles(outcome, [
+        to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId]), ...this.environmentsBoundFrom(tenantId, [scopeId]),
+      ], { wrote: (o) => o.ok });
     if (this.scopesCutOver(tenantId)) {
       return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, ...ownedOnWire(this.besideScope(tenantId)) })));
     }
@@ -6040,7 +6069,7 @@ export class ControlPlaneDO extends DurableObject {
       const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
       if (dueAt !== undefined) this.armTenantDueWork(tenantId, archived.map((unit) => ({ kind: 'retention', unit, dueAt })));
       this.armOrphanHostnames(tenantId, archived);
-      return this.armingReconciles<FamilyArchiveOutcome>(outcome, this.contractTargetsOf(tenantId, archived));
+      return this.armingReconciles<FamilyArchiveOutcome>(outcome, [...this.contractTargetsOf(tenantId, archived), ...this.environmentsBoundFrom(tenantId, archived)]);
     };
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(this.besideScope(tenantId)) })).then(armArchived);
@@ -6629,11 +6658,13 @@ export class ControlPlaneDO extends DurableObject {
       digests: [next.versionId, served].flatMap((id) => (id === null ? [] : checkpointSideIn(this.kernelSql, id) ?? [])),
       audit: entryOf(audit),
     });
-    return this.environmentWrite<'serving'>(
+    const moved = this.environmentWrite<'serving'>(
       input.tenantId, () => op(environmentServedVersionIn(this.kernelSql, input)),
       // K-68 step 3f: what the environment serves is its object's; a version's checkpoints are this directory's.
       async () => op(await this.environmentRead<string | null>(input.tenantId, { kind: 'servedVersion', vertical: input.vertical, name: input.name })),
     );
+    // D-83 with D-89: what the environment now runs names what its uses take, so its pairs are armed.
+    return this.armingReconciles(moved, this.environmentsOfApp(input.tenantId, input.vertical, 'caller'), { wrote: (m) => m });
   }
 
   /**
@@ -6705,7 +6736,11 @@ export class ControlPlaneDO extends DurableObject {
     pair: string | null,
     audit: AdminEntryInput,
   ): EnvironmentAnswers['peerPair'] | Promise<EnvironmentAnswers['peerPair']> {
-    return this.environmentWrite<'peerPair'>(input.tenantId, () => ({ kind: 'peerPair', input, target, pair, audit: entryOf(audit) }));
+    // D-83 with D-89: a pair moved moves which of the target app's environments is bound from production.
+    return this.armingReconciles(
+      this.environmentWrite<'peerPair'>(input.tenantId, () => ({ kind: 'peerPair', input, target, pair, audit: entryOf(audit) })),
+      this.environmentsOfApp(input.tenantId, target, 'target'), { wrote: (o) => o.changed },
+    );
   }
 
   /**
@@ -6774,12 +6809,12 @@ export class ControlPlaneDO extends DurableObject {
           })
           : judge();
         if (write) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
-        return rearm ? this.armingReconciles(answer, rearm) : answer;
+        return rearm ? this.armingReconciles(answer, [...rearm, ...this.environmentsOfTargets(tenantId, rearm)]) : answer;
       });
     }
     const { answer, write, rearm } = judge();
     if (write) writePeerBindingIn({ sql: this.sql }, tenantId, write);
-    return rearm ? this.armingReconciles(answer, rearm) : answer;
+    return rearm ? this.armingReconciles(answer, [...rearm, ...this.environmentsOfTargets(tenantId, rearm)]) : answer;
   }
 
   /**
@@ -7436,7 +7471,7 @@ export class ControlPlaneDO extends DurableObject {
     audit?: AdminEntryInput,
     expected?: ServedFrom,
     supersede?: SupersedeMajor,
-  ): boolean {
+  ): boolean | Promise<boolean> {
     let before: unknown = null;
     let raced = false;
     this.writeAndAudit(() => {
@@ -7470,7 +7505,15 @@ export class ControlPlaneDO extends DurableObject {
       );
       return true;
     }, audit && (() => ({ ...audit, before })));
-    return !raced;
+    if (raced) return false;
+    // D-83 with D-89: a promote moves the running version of every install born on the app's script, and so
+    // what their bindings take; the environments bound from them are armed, in each tenant.
+    const rows = this.sql.exec<{ tenant_id: string; scope_id: string }>(
+      "SELECT tenant_id, scope_id FROM scopes WHERE vertical = ? AND status IN ('active', 'suspended')", slug,
+    ).toArray();
+    const environments = [...new Set(rows.map((r) => r.tenant_id))]
+      .flatMap((t) => this.environmentsBoundFrom(t, rows.filter((r) => r.tenant_id === t).map((r) => r.scope_id)));
+    return this.armingReconciles(true, environments);
   }
 
   /**
@@ -8096,7 +8139,10 @@ export class ControlPlaneDO extends DurableObject {
     judge?: (tenantId: string | undefined) => void | Promise<void>,
   ): Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
-    if (cut !== null) return this.armingReconcile(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), scopeId, { wrote: (moved) => moved });
+    // D-83 with D-89: the scope's version names what its contract bindings take, its environments' pairs' too.
+    if (cut !== null) {
+      return this.armingReconciles(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), [scopeId, ...this.environmentsBoundFrom(cut, [scopeId])], { wrote: (moved) => moved });
+    }
     const now = new Date().toISOString();
     const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
     let confirmedTenant: string | undefined;
@@ -8136,7 +8182,8 @@ export class ControlPlaneDO extends DurableObject {
       // RPC ends, leaving the copy in the directory until the next reserve pass.
       await this.handOverScopeCopy(confirmedTenant, Date.parse(now));
     }
-    return this.armingReconcile(written, scopeId, { wrote: (moved) => moved });
+    const tenant = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id;
+    return this.armingReconciles(written, [scopeId, ...(tenant ? this.environmentsBoundFrom(tenant, [scopeId]) : [])], { wrote: (moved) => moved });
   }
 
   /**

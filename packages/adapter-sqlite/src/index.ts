@@ -763,6 +763,8 @@ import {
   collectOffers,
   contractBindingTargetsIn,
   scopeContractBindingsIn,
+  environmentScopesBoundFromIn,
+  environmentScopesOfAppsIn,
   withPersonalUses,
   withPersonalUsesOfTargets,
   contractsColumnAfter,
@@ -13260,8 +13262,8 @@ export class SqliteScopeHost implements ScopeHost {
       releaseEnvironmentServe: async (_actor, input, claim) => {
         releaseEnvironmentServeIn(switchSqlOf(this.directory), input, claim);
       },
-      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge, change) =>
-        this.directory.transaction(() => {
+      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge, change) => {
+        const served = this.directory.transaction(() => {
           // #3638: judged against what this environment serves, in the write that moves it.
           const ack = acknowledge === undefined ? undefined : environmentServeAcknowledgement.parse(acknowledge);
           const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim, ack, change);
@@ -13274,7 +13276,11 @@ export class SqliteScopeHost implements ScopeHost {
             // #3638: the acknowledgement is recorded with this environment's serve, as a promote's is with prod's.
             { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId, ...(ack ? { acknowledged: ack } : {}),
               ...environmentServeChangeAudit(change) });
-        })(),
+          return out.scopeId;
+        })();
+        // D-83 with D-89: what the environment now runs names what its uses take, so its pairs are converged.
+        await this.convergeEnvironmentsLocal(input.tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), input.tenantId, served === null ? [] : [served]));
+      },
       // #3530 step 6: an environment given connections of its own, and the rule every connection door asks.
       setEnvironmentEffects: async (actor, input, effects) =>
         this.directory.transaction(() => {
@@ -13312,15 +13318,23 @@ export class SqliteScopeHost implements ScopeHost {
           return { changed: out.changed, had: out.had };
         })();
       },
-      setEnvironmentPeerPair: async (actor, input, target, pair) =>
-        this.directory.transaction(() => {
+      setEnvironmentPeerPair: async (actor, input, target, pair) => {
+        const answer = this.directory.transaction(() => {
           const out = setEnvironmentPeerPairIn(switchSqlOf(this.directory), input, target, pair);
           if (out.changed) {
             this.recordAdmin(actor, 'setEnvironmentPeerPair', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
               { paired: out.before !== null, pair: out.before }, { vertical: input.vertical, scopeId: out.scopeId, target, paired: pair !== null, pair });
           }
           return { changed: out.changed, before: out.before };
-        })(),
+        })();
+        // D-83 with D-89: a pair moved moves which of the target app's environments is bound from production.
+        if (answer.changed) {
+          const targets = (this.directory.prepare('SELECT scope_id FROM scopes WHERE tenant_id = ? AND vertical = ?').all(input.tenantId, target) as { scope_id: string }[])
+            .map((r) => r.scope_id);
+          await this.convergeEnvironmentsLocal(input.tenantId, environmentScopesOfAppsIn(switchSqlOf(this.directory), input.tenantId, targets.slice(0, 1)));
+        }
+        return answer;
+      },
       setEnvironmentSetting: async (actor, input, key, value) =>
         this.directory.transaction(() => {
           const out = setEnvironmentSettingIn(switchSqlOf(this.directory), input, key, value);
@@ -13407,6 +13421,8 @@ export class SqliteScopeHost implements ScopeHost {
           return { changed, previous };
         })();
         for (const target of touched) await this.convergeContractBindingsLocal(tenantId, target);
+        // D-83 with D-89: and the environments of the apps whose bindings moved, which are bound from them.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesOfAppsIn(switchSqlOf(this.directory), tenantId, touched));
         return out;
       },
       resolveHostname: async (raw: string) => {
@@ -14294,6 +14310,8 @@ export class SqliteScopeHost implements ScopeHost {
             || (opts?.expectedServing !== undefined && !this.servesNow(opts.expectedServing));
           throw raced ? lost() : substratError('precondition_failed', 'scope binding changed; reload the scope and retry');
         }
+        // D-83 with D-89: the caller's running version names what its bindings take, its environments' pairs' too.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
@@ -14486,6 +14504,8 @@ export class SqliteScopeHost implements ScopeHost {
         });
       },
       setVerticalServing: async (actor, verticalSlug: string, state, expected, opts) => {
+        // Moved as one unit; the environments it reaches are converged after it.
+        await (async () => {
         const parsed = verticalServingState.parse(state);
         const supersede = opts?.supersede;
         const r = this.directory
@@ -14592,6 +14612,15 @@ export class SqliteScopeHost implements ScopeHost {
           },
         ));
         if (raced) throw servingRaceRefusal(verticalSlug);
+        })();
+        // D-83 with D-89: a promote moves the running version of every install born on the app's script, and so
+        // what their bindings take; the environments bound from them are converged with it, in each tenant.
+        const tenants = this.directory.prepare("SELECT DISTINCT tenant_id, scope_id FROM scopes WHERE vertical = ? AND status IN ('active', 'suspended')")
+          .all(verticalSlug) as { tenant_id: string; scope_id: string }[];
+        for (const tenant of new Set(tenants.map((r) => r.tenant_id))) {
+          const callers = tenants.filter((r) => r.tenant_id === tenant).map((r) => r.scope_id);
+          await this.convergeEnvironmentsLocal(tenant as TenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenant, callers));
+        }
       },
       versionManifest: async (actor, verticalSlug: string, versionId: string) => {
         const v = this.directory
@@ -15954,7 +15983,7 @@ export class SqliteScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
-      archiveScope: async (actor, tenantId, scopeId) =>
+      archiveScope: async (actor, tenantId, scopeId) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
@@ -15967,9 +15996,15 @@ export class SqliteScopeHost implements ScopeHost {
             transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
           }
           transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
-        })(),
-      unarchiveScope: async (actor, tenantId, scopeId) =>
-        transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active'),
+        })();
+        // D-83 with D-89: an archived install is bound no more, nor are the environments bound from it.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+      },
+      unarchiveScope: async (actor, tenantId, scopeId) => {
+        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active');
+        // D-83 with D-89: an install returned is bound again, and so are the environments bound from it.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+      },
       reapScope: async (actor, tenantId, scopeId, opts) => {
         // #2995: a child does not outlive its parent, so a parent's reap reaps its children first,
         // each as its own reap with its own audit row. Everything that could refuse is checked over
@@ -20017,6 +20052,15 @@ export class SqliteScopeHost implements ScopeHost {
     if (!this.scopes.has(`${tenantId}/${scopeId}`) && !existsSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`))) return;
     const rt = this.runtime(tenantId, scopeId);
     await rt.actor.turn(() => this.seatContractBindingsInTurn(rt, tenantId, scopeId));
+  }
+
+  /**
+   * D-83 with D-89: converge the named environments' scopes whose contract bindings derive from production's
+   * (`scopeContractBindingsIn`), each as `convergeContractBindingsLocal` converges an install, in the same call
+   * that moved production's: an environment then never holds what its app's install no longer does.
+   */
+  private async convergeEnvironmentsLocal(tenantId: TenantId, scopeIds: readonly string[]): Promise<void> {
+    for (const s of new Set(scopeIds)) await this.convergeContractBindingsLocal(tenantId, s as ScopeId);
   }
 
   /** Make the scope's bound markers the directory's list, on the caller's turn. */

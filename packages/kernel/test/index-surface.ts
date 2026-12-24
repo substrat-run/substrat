@@ -975,6 +975,9 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentReapRefusalIn',
   // D-93 Q3 and Q4: whether a scope's environment answers a provider from its recording, read by every open.
   'environmentRecordedConnectorIn',
+  // D-83 with D-89: the environments' scopes a change to production's contract bindings re-seats with the install.
+  'environmentScopesBoundFromIn',
+  'environmentScopesOfAppsIn',
   'environmentSecretsIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',

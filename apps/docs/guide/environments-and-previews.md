@@ -202,7 +202,9 @@ for the contracts your installed app is bound for, and never takes more personal
 person in more ways, than your installed app does. The binding reaches an environment when its scope is
 set up: when you add the environment, push to it, or run `substrat scope provision` on it. Add the
 environment to the app that uses the contract first, or provision the other app's environment again
-after you do.
+after you do. When you take a contract away from your installed app, narrow what it is bound for, or
+move it to a version that takes less, the other app's environments are set up again with it; if one
+still answers, run `substrat scope provision` on its scope.
 
 An environment that you gave connections of its own sends mail through a mail connection it owns,
 and only from an address that connection covers. With no such connection, its mail is not sent.
