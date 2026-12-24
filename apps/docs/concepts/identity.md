@@ -291,6 +291,14 @@ for my users to log in" has a stock answer; it stops being special the moment yo
   keeps the same client and secret. Removing the app, or moving its Identity to another
   issuer, removes the client and every token it holds. Only an auth server of the app's own
   team is used, never another team's, and an external issuer gets no machine client.
+  The app uses it through `machineTokens` from `@substrat-run/vertical-host`: hand it the
+  scope's delivered settings (`instanceAuthFor(...).config`) and ask `token(audience)` for
+  `machineAudiences(issuer).scim` or `.management`. The secret is sent only to the token
+  endpoint of the recorded issuer, never through a redirect, and an audience on any other
+  origin is refused before anything is sent. A token is kept until a minute before it
+  expires. Neither the secret nor a token is written to a log or an error. For local
+  development and tests, `machineIssuerStandIn({ scopes })` gives an entry and a `fetch` that
+  answer as the issuer does, so the same code runs with no hosted issuer.
 - **Your places.** Every signed-in account, administrator or not, has a **Your account**
   page on the issuer that lists the apps it is a member of, across every team whose apps
   sign in here, each with a link into it. No app can answer "where else am I": a login is a
