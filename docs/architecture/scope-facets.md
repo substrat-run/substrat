@@ -1165,6 +1165,17 @@ write it: `ctx.sql` refuses a write to `_substrat_*`, so only the door's three v
   `keepWorld`. The builder studio sends none: its `studio` preview is unnamed and expiring, so a build that
   did not finish there is discarded and its next push starts empty. A push racing a build fails and is made again.
 
+**The host as data.** `@substrat-run/platform-host`'s `definePlatformHost` is that entry as one function: it reads
+the app's declarations, operations, door options and world, with the entry declaration's facts, as one JSON value
+(contracts' `platformHostData`, made by model-emit's `platformHostDataOf` from the same declaration `renderEntry`
+renders, and refused for any entry that is not such a one), and builds the scope supervisor, the sweeper, the
+identity directory, the routes handles and the app at run time. Shown with Todo in local workerd
+(`demos/todo/test/workerd/supervised.test.ts`, at `https://host.test`): provisioned through the host's own platform
+surface, every operation route, the reads batch, the reference, the MCP tools, `/api/me`, Todo's own route through
+the host's door handle, an unmatched, an unrouted and a forged request and an unimplemented platform verb answer
+exactly as the rendered entry does, and Todo's world is seated and built through the host's handles. Nothing calls
+it yet: no upload carries it.
+
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;
 the gate trusting the claim once it does; then TEST.

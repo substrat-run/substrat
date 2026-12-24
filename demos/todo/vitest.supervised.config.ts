@@ -40,7 +40,7 @@ import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
 import { appDeclarationsFor, operationSurfaceFor, worldDeclarationFor } from '@substrat-run/cli/dist/entry.js';
 import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
-import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
+import { platformHostDataOf, renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
@@ -128,7 +128,7 @@ const declarations = await appDeclarationsFor(here, permissions, { envSpec: fact
 const operationSurface = await operationSurfaceFor(here, [{ file: decl.model, bag: decl.operations }], decl.document);
 // And its world (25d A): the cast as data, its build run in the routes facet. No app module is left in the script.
 const worldDeclaration = decl.world !== undefined ? await worldDeclarationFor(here, decl.world) : undefined;
-const routesEntry = renderEntry({
+const routesConfig: EntryConfig = {
   ...configAt(out, facts),
   operations: [],
   document: undefined,
@@ -136,7 +136,11 @@ const routesEntry = renderEntry({
   declarations,
   operationSurface,
   ...(worldDeclaration !== undefined ? { worldDeclaration } : {}),
-});
+};
+const routesEntry = renderEntry(routesConfig);
+// The platform's own host over the same declaration (25d A, RFC §6.4): the entry above as data, read at run
+// time by @substrat-run/platform-host, at `https://host.test`. It must answer as the rendered entry does.
+writeFileSync(join(out, 'platform-host.json'), JSON.stringify(platformHostDataOf(routesConfig)));
 for (const [what, file] of [['provision', permissions], ['model', decl.model], ['document', decl.document], ['world', decl.world]] as const) {
   if (file !== undefined && routesEntry.includes(specifier(out, file))) throw new Error(`vitest.supervised.config.ts: the routes-facet entry imports the ${what} module`);
 }
@@ -170,16 +174,23 @@ import { DurableObject } from 'cloudflare:workers';
 import supervised from './worker.generated.js';
 import both from './both.generated.js';
 import routes from './routes.generated.js';
+import { definePlatformHost } from '@substrat-run/platform-host';
+import HOST_DATA from './platform-host.json';
 export * from './worker.generated.js';
 export { ScopeDO as BothScopeDO, SupervisedScopeDO } from './both.generated.js';
 // The routes facet's two handles, which a local run's loader reaches through the script's own exports.
 export { RoutesDoorHandle, RoutesLiveDoor } from './routes.generated.js';
+// The platform's own host over the same data, its handles under names of their own beside the routes entry's.
+const platformHost = definePlatformHost(HOST_DATA, { handles: { live: 'HostRoutesLiveDoor', door: 'HostRoutesDoorHandle' } });
+export const HostRoutesLiveDoor = platformHost.RoutesLiveDoor;
+export const HostRoutesDoorHandle = platformHost.RoutesDoorHandle;
 export class ScratchDO extends DurableObject {}
 export default {
   fetch: (request: Request, env: any, ctx: ExecutionContext) => {
     const host = new URL(request.url).hostname;
     if (host === 'both.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx);
     if (host === 'routes.test') return routes.fetch(request, env, ctx);
+    if (host === 'host.test') return platformHost.app.fetch(request, env, ctx);
     return supervised.fetch(request, env, ctx);
   },
 };

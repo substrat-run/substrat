@@ -9,7 +9,7 @@
  * is Todo's workerd suite's.
  */
 import { describe, expect, it } from 'vitest';
-import { EntryEmitError, renderEntry, renderRoutesFacet, type EntryConfig } from '../src/index.js';
+import { EntryEmitError, platformHostDataOf, renderEntry, renderRoutesFacet, type EntryConfig } from '../src/index.js';
 
 const BASE: EntryConfig = {
   name: 'Todo',
@@ -203,5 +203,49 @@ describe('renderRoutesFacet', () => {
     const alone = renderRoutesFacet({ name: 'Todo', routes: '../src/export-routes.js', world: '../src/world.js' });
     expect(alone).toContain('export const RoutesHooks = defineRoutesHooks(routesFacetHooks({ worldBuild: WORLD.build } as never));');
     expect(alone).not.toMatch(/DOOR/);
+  });
+});
+
+/**
+ * RFC §6.4: the same declaration as the data the platform's own host reads (`@substrat-run/platform-host`),
+ * which builds this entry at run time. That the host answers as the rendered entry does is Todo's workerd
+ * suite's (`https://host.test`).
+ */
+describe('platformHostDataOf (RFC §6.4)', () => {
+  it("carries the four values as they were given and the entry declaration's facts, nothing of the app's code", () => {
+    const data = platformHostDataOf({
+      ...FACETS,
+      door: './door.js',
+      doorDeclaration: DOOR_DECLARATION,
+      world: './world.js',
+      worldDeclaration: WORLD_DECLARATION,
+      join: 'todo/join',
+      signUp: { role: 'member', admits: 'todo/invited' },
+      refreshTokens: true,
+      supervisor: { app: 'todo', routesFacet: true, broker: true },
+    });
+    expect(data).toEqual({
+      v: 1,
+      app: 'todo',
+      ownerRole: 'admin',
+      declarations: DECLARATIONS,
+      operations: SURFACE,
+      door: DOOR_DECLARATION,
+      world: WORLD_DECLARATION,
+      join: 'todo/join',
+      signUp: { role: 'member', admits: 'todo/invited' },
+      refreshTokens: true,
+      broker: true,
+    });
+    // No module specifier of the app's survives into the data.
+    expect(JSON.stringify(data)).not.toMatch(/\.\/(door|world|export-routes|provision)\.js/);
+  });
+
+  it.each<[string, Partial<EntryConfig>, RegExp]>([
+    ['an entry whose scopes run in the script', { supervisor: undefined, declarations: undefined, operationSurface: undefined, operations: BASE.operations }, /routes: |platform host: only an entry/],
+    ['an entry whose routes run in the script', { supervisor: { app: 'todo' }, declarations: undefined, operationSurface: undefined, operations: BASE.operations }, /platform host: only an entry/],
+    ['a newcomer given the owner seat', { signUp: { role: 'admin' } }, /owner seat/],
+  ])('refuses %s, as renderEntry refuses what it cannot render', (_, over, message) => {
+    expect(() => platformHostDataOf({ ...FACETS, ...over })).toThrow(message);
   });
 });
