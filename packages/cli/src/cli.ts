@@ -1293,9 +1293,8 @@ async function cmdRepo(): Promise<void> {
 
 /**
  * `substrat git-credential <get|store|erase>` — git's credential helper for a project's hosted
- * repository, set up once per host:
- *   git config --global credential.https://<account>.artifacts.cloudflare.net.helper '!substrat git-credential'
- *   git config --global credential.https://<account>.artifacts.cloudflare.net.useHttpPath true
+ * repository, set up once per host with the lines `helperSetup` prints (repo-access.ts): an empty
+ * helper first, so no other helper (a keychain) is asked to store the token, then this one.
  * Prints nothing but the credential, and nothing at all (exit 0) when it has none to give.
  */
 async function cmdGitCredential(): Promise<void> {
@@ -1310,6 +1309,7 @@ async function cmdGitCredential(): Promise<void> {
       const { dashboardUrl, bearerToken } = dashboardLogin();
       return requestClone({ dashboardUrl, bearerToken, teamId }, slug);
     },
+    warn: (line) => console.error(line),
   });
   process.stdout.write(answer);
 }

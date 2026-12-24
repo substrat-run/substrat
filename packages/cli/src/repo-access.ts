@@ -77,9 +77,24 @@ export function formatRepoAccess(result: RepoAccess): string {
     `${result.slug} is hosted at ${where}.`,
     `A read token${result.expiresAt ? ` until ${result.expiresAt}` : ''} was issued; it is printed only with --json.`,
     'For plain git, set up the credential helper instead:',
-    `  git config --global credential.https://${new URL(result.remote).host}.helper '!substrat git-credential'`,
-    `  git config --global credential.https://${new URL(result.remote).host}.useHttpPath true`,
+    ...helperSetup(new URL(result.remote).host).map((line) => `  ${line}`),
   ].join('\n');
+}
+
+/**
+ * The git configuration that makes `substrat git-credential` the one helper for `host`. The empty
+ * value comes first: it clears the helpers git collected before it (a system `osxkeychain`, Git for
+ * Windows' manager), which git would otherwise ask to `store` the token once it worked, so the token
+ * would be kept on disk and an expired copy handed back on a later fetch. A helper configured later
+ * in the same file is still added after it; that one is the person's own to remove.
+ */
+export function helperSetup(host: string): string[] {
+  const key = `credential.https://${host}`;
+  return [
+    `git config --global ${key}.helper ''`,
+    `git config --global --add ${key}.helper '!substrat git-credential'`,
+    `git config --global ${key}.useHttpPath true`,
+  ];
 }
 
 /** The repository name the builder gives a project (`project-<id>`), from the path git asks about. */
@@ -99,6 +114,8 @@ export async function gitCredential(action: string, input: string, deps: {
   deployments: () => Promise<unknown>;
   /** The source-access route, for one workspace's app. */
   access: (teamId: string, slug: string) => Promise<Response>;
+  /** One line for the person at the terminal (stderr): never a credential. */
+  warn?: (line: string) => void;
 }): Promise<string> {
   if (action !== 'get') return '';
   const fields = new Map<string, string>();
@@ -112,7 +129,13 @@ export async function gitCredential(action: string, input: string, deps: {
   const id = path ? PROJECT_PATH.exec(path)?.[1]?.toUpperCase() : undefined;
   if (fields.get('protocol') !== 'https' || !host?.endsWith('.artifacts.cloudflare.net') || !path || !id) return '';
   try {
-    const groups = await deps.deployments();
+    let groups: unknown;
+    try {
+      groups = await deps.deployments();
+    } catch {
+      deps.warn?.('substrat: could not read your apps for this repository — run `substrat login` and try again');
+      return '';
+    }
     if (!Array.isArray(groups)) return '';
     let found: { teamId: string; slug: string } | undefined;
     for (const g of groups as Array<{ id?: unknown; deployments?: unknown }>) {

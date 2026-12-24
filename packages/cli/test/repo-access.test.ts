@@ -1,5 +1,9 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { formatRepoAccess, gitCredential, repoAccess } from '../src/repo-access.js';
+import { formatRepoAccess, gitCredential, helperSetup, repoAccess } from '../src/repo-access.js';
 
 const SECRET = 'art_v1_fixturesecret';
 const EXPIRES = 1765552200;
@@ -98,13 +102,63 @@ describe('substrat git-credential', () => {
     expect(await gitCredential('get', get, deps(access))).toBe('');
   });
 
-  it('answers nothing when the login cannot be read', async () => {
-    expect(await gitCredential('get', get, { ...deps(), deployments: async () => { throw new Error('no login'); } })).toBe('');
+  it('answers nothing when the login cannot be read, and says so on stderr only', async () => {
+    const warned: string[] = [];
+    const d = { ...deps(), deployments: async () => { throw new Error('no login'); }, warn: (line: string) => warned.push(line) };
+    expect(await gitCredential('get', get, d)).toBe('');
+    expect(warned).toEqual([expect.stringContaining('substrat login')]);
   });
 
   it.each(['store', 'erase', 'unknown'])('keeps nothing on %s', async (action) => {
     const d = deps();
     expect(await gitCredential(action, input({ protocol: 'https', host: HOST, username: 'x', password: SECRET }), d)).toBe('');
     expect(d.asked).toEqual([]);
+  });
+});
+
+describe('the printed helper setup', () => {
+  it('clears the helpers git already has before adding this one', async () => {
+    const lines = formatRepoAccess(await repoAccess('todo', answer(artifacts))).split('\n').map((l) => l.trim());
+    const reset = lines.indexOf(`git config --global credential.https://${HOST}.helper ''`);
+    const helper = lines.findIndex((l) => l.endsWith(".helper '!substrat git-credential'"));
+    expect(reset).toBeGreaterThan(-1);
+    expect(helper).toBeGreaterThan(reset);
+  });
+
+  // Real git, the printed lines run as printed, after a helper the person already had (as Apple's
+  // git lists osxkeychain): git asks every listed helper to store a credential that worked. No system
+  // config is read, so the machine's own keychain is never asked.
+  function storedElsewhere(setup: string[]): { answered: boolean; stored: string } {
+    const root = mkdtempSync(join(tmpdir(), 'git-credential-'));
+    try {
+      mkdirSync(join(root, 'bin'));
+      writeFileSync(join(root, 'bin/substrat'), `#!/bin/sh\ncat >/dev/null\n[ "$2" = get ] && printf 'username=x\\npassword=${SECRET}\\n'\nexit 0\n`);
+      writeFileSync(join(root, 'keychain'), `#!/bin/sh\ncat >> "${join(root, 'stored')}"\n`);
+      writeFileSync(join(root, 'stored'), '');
+      chmodSync(join(root, 'bin/substrat'), 0o755);
+      chmodSync(join(root, 'keychain'), 0o755);
+      const env = {
+        PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_GLOBAL: join(root, 'global'), GIT_CONFIG_NOSYSTEM: '1',
+      };
+      execFileSync('git', ['config', '--global', 'credential.helper', join(root, 'keychain')], { env });
+      for (const line of setup) execFileSync('sh', ['-c', line], { env });
+      const asked = `protocol=https\nhost=${HOST}\npath=git/ns/project-x.git\n`;
+      const filled = execFileSync('git', ['credential', 'fill'], { env, input: `${asked}\n`, encoding: 'utf8' });
+      execFileSync('git', ['credential', 'approve'], { env, input: filled });
+      return { answered: filled.includes(`password=${SECRET}`), stored: readFileSync(join(root, 'stored'), 'utf8') };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('keeps the token out of every other helper, with a real git', () => {
+    const { answered, stored } = storedElsewhere(helperSetup(HOST));
+    expect(answered).toBe(true);
+    expect(stored).not.toContain(SECRET);
+  });
+
+  it('would hand the token to the other helper without the reset line', () => {
+    expect(storedElsewhere(helperSetup(HOST).slice(1)).stored).toContain(SECRET);
   });
 });
