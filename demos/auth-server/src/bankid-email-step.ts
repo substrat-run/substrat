@@ -6,6 +6,7 @@ import type { MergeOutcome } from './account-merge.js';
 import { bankidEmailCode, bankidJoinedNotice, type MailStyle } from './email.js';
 import { isPlaceholderAddress } from './placeholder-address.js';
 import { attributeSignIn } from './sign-in-log.js';
+import { reservationStore } from './rate-limits.js';
 
 /**
  * The address a BankID sign-in has to prove before it becomes an account (#2939, #2940).
@@ -134,18 +135,10 @@ export const bankidEmailEndpoints = (opts: BankIdEmailStepOptions) => {
         // Per address, so nobody uses this to flood one inbox; per step, so one finished order
         // cannot be walked across many inboxes. A lapsed cooldown has to go before it can be
         // reserved again, and the conditional delete cannot remove one another request just made.
-        const cooldownKey = `bankid-email-send:${await digest(email)}`;
-        await ctx.context.adapter.deleteMany({ model: 'verification', where: [
-          { field: 'identifier', value: cooldownKey },
-          { field: 'expiresAt', value: new Date(), operator: 'lt' },
-        ] });
-        if (!await adapter.reserveVerificationValue({ identifier: cooldownKey, value: 'sent', expiresAt: new Date(Date.now() + SEND_COOLDOWN_MS) })) {
+        if (!(await reservationStore(ctx.context, 'cooldown', 'sent').consume(`bankid-email-send:${await digest(email)}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 })).allowed) {
           throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another code' });
         }
-        let allowed = false;
-        for (let i = 0; i < MAX_SENDS && !allowed; i++) {
-          allowed = Boolean(await adapter.reserveVerificationValue({ identifier: `bankid-email-sends:${tokenHash}:${i}`, value: 'sent', expiresAt: new Date(Date.now() + STEP_TTL_MS) }));
-        }
+        const { allowed } = await reservationStore(ctx.context, 'budget', 'sent').consume(`bankid-email-sends:${tokenHash}`, { window: STEP_TTL_MS / 1000, max: MAX_SENDS });
         if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many codes requested. Start again with BankID.' });
 
         const code = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, '0');
@@ -174,10 +167,8 @@ export const bankidEmailEndpoints = (opts: BankIdEmailStepOptions) => {
         const { tokenHash, identity } = await readStep(ctx, ctx.body.token);
 
         // Per step and never reset by a new code, so more guesses cost a new BankID order.
-        let allowed = false;
-        for (let i = 0; i < MAX_ATTEMPTS && !allowed; i++) {
-          allowed = Boolean(await adapter.reserveVerificationValue({ identifier: `bankid-email-attempt:${tokenHash}:${i}`, value: 'attempt', expiresAt: new Date(Date.now() + STEP_TTL_MS) }));
-        }
+        const { allowed } = await reservationStore(ctx.context, 'budget', 'attempt')
+          .consume(`bankid-email-attempt:${tokenHash}`, { window: STEP_TTL_MS / 1000, max: MAX_ATTEMPTS });
         if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many attempts. Start again with BankID.' });
 
         const row = await adapter.findVerificationValue(challengeKey(tokenHash));
