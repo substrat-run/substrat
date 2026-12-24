@@ -63,7 +63,8 @@ read by name. A name uses lower-case letters, digits and hyphens.
 mountPlatformSurface(app, {
   // …
   staffReads: {
-    'agent-feedback': async (env, { tenantId, scopeId, query }) => listFeedback(env, scopeId, query.since),
+    'agent-feedback': async ({ sql, query }) =>
+      (await sql(`SELECT id, kind, at FROM feedback WHERE at >= ${quoted(query.since)} ORDER BY at`)).rows,
   },
 });
 ```
@@ -71,12 +72,17 @@ mountPlatformSurface(app, {
 Staff call `GET /tenants/:tenantId/scopes/:scopeId/staff-reads/agent-feedback?since=…` on the
 control plane. The control plane checks that the scope belongs to that tenant. It then asks your
 deployment at `GET /internal/staff-read/agent-feedback`, with the tenant, the scope and the query
-staff gave. Each call writes an access-log row that names the staff member.
+staff gave. Before your deployment is asked, the control plane writes an access-log row that names
+the staff member. A second row records whether the read was answered or failed.
 
 The control plane asks at that one route and no other. So staff can reach only the reads you
 declare here. They cannot reach the platform's own `/internal/*` routes or your other routes.
 
-A read must not write anything. It answers JSON of at most 1 MiB within 30 seconds. If an answer
+A read gets no `env` and no host. It gets `sql`, the scope's read-only console, so it cannot write
+through anything the platform hands it. `sql` runs one statement and refuses anything that writes,
+changes the schema or changes the session. It takes no bound parameters, so quote any value from
+`query` yourself (`quoted` above stands for your own quoting). A read answers JSON of at most 1 MiB
+within 30 seconds. If an answer
 contains the platform's credential, staff are not shown it. `GET /internal/staff-reads` lists the
 names you declare.
 

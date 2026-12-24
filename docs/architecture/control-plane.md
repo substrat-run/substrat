@@ -1058,8 +1058,12 @@ cannot. The control plane checks the (tenant, scope) pair (K-3). It then asks th
 the one route that takes a name (`/internal/staff-read/<name>`), so a name cannot lead to any other
 `/internal/*` route. It sends the platform's credential and nothing of the staff member's. The call
 is limited to 30 s and the answer to 1 MiB. An answer that contains the platform's credential is
-held back. The read writes an `appStaffRead` row in this log, with the read's name, the app and the
-query. The lake keeps only the name and the app.
+held back. Before the deployment is asked, the read writes an `appStaffRead` row in this log, with
+the read's name, the app and the query (`outcome: asked`). If that row cannot be written, the app
+is not asked. A second row records the outcome: `answered` with the count, or `failed` with the
+status. The lake keeps the name, the app, the outcome and the status. The read itself is handed no
+`env` and no host, only the scope's read-only console (`introspectScopeQuery`), so nothing the
+platform hands it can write.
 
 ### 4.7 The router and the hostname map (K-26)
 

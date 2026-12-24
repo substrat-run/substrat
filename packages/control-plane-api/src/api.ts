@@ -10444,7 +10444,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // scope. Staff only: on neither allowlist, so a builder or a tenant credential is refused. GET only,
   // and the deployment is asked at the one route that takes a NAME, so no other `/internal/*` route,
   // the platform's own or the app's, is reachable through it. The pair is checked first (K-3), and the
-  // read leaves an access row naming the staff member (K-24), written before the answer is handed on.
+  // read leaves access rows naming the staff member (K-24): one before the app is asked, one with its outcome.
   // The client bounds the time and the size, and withholds an answer carrying the platform's credential.
   const staffReadQueryKey = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
   app.get('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name', async (c) => {
@@ -10467,20 +10467,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const vertical = await verticalForScope(c, scope);
     if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+    // The person is on record BEFORE the app runs anything (`asked`), so a read that fails, times out
+    // or is withheld still leaves its row; a row that cannot be written stops the read here. Its
+    // outcome is a second row: `answered` with the count handed on, or `failed` with the status.
+    const record = (outcome: Record<string, unknown>, resultCount: number) =>
+      c.var.admin.recordDelegatedRead(c.get('actor'), {
+        method: 'appStaffRead',
+        tenantId,
+        scopeId,
+        params: { read: name.data, app: scope.vertical, ...outcome, query },
+        resultCount,
+      });
+    await record({ outcome: 'asked' }, 0);
     let answer: unknown;
     try {
       answer = await vertical.staffRead({ tenantId, scopeId, name: name.data, query });
     } catch (e) {
+      await record({ outcome: 'failed', status: e instanceof ControlPlaneError ? e.status : 500 }, 0);
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    await c.var.admin.recordDelegatedRead(c.get('actor'), {
-      method: 'appStaffRead',
-      tenantId,
-      scopeId,
-      params: { read: name.data, app: scope.vertical, query },
-      resultCount: Array.isArray(answer) ? answer.length : answer === null ? 0 : 1,
-    });
+    await record({ outcome: 'answered' }, Array.isArray(answer) ? answer.length : answer === null ? 0 : 1);
     return c.json(answer);
   });
 

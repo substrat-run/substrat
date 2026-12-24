@@ -53,6 +53,13 @@ describe('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name (#4737)', () => {
     app.request(`/tenants/${tenant}/scopes/${scope}/staff-reads/${path}`, { headers });
   const rows = async () =>
     (await host.admin.accessLog(staff, { method: 'appStaffRead' })).filter((r) => r.method === 'appStaffRead');
+  /** The rows written since `before` rows were on record, as (outcome, status, count), oldest first. */
+  const outcomes = async (before: number) =>
+    (await rows())
+      .map((r) => ({ ...(JSON.parse(r.params ?? 'null') as { outcome: string; status?: number }), resultCount: r.resultCount, id: r.id }))
+      .sort((x, y) => (x.id < y.id ? -1 : 1))
+      .slice(before)
+      .map(({ outcome, status, resultCount }) => ({ outcome, ...(status === undefined ? {} : { status }), resultCount }));
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-staff-reads-'));
@@ -63,6 +70,9 @@ describe('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name (#4737)', () => {
       authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
       tenantTokenSecret: TENANT_SECRET,
       resolveVertical: async () => client,
+      // A builder of the tenant that owns the app: refused all the same, since the route is staff-only.
+      authenticateBuilder: (req: Request) =>
+        req.headers.get('x-test-builder') ? { actor: platformActorId.parse(ulid()), tenantId: A, tenantSlug: 'acme' } : null,
     });
     for (const [tenant, slug] of [[A, 'acme'], [B, 'tenant-b']] as const) {
       await host.admin.createTenant(staff, { id: tenant, slug, name: slug });
@@ -89,15 +99,23 @@ describe('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name (#4737)', () => {
     expect(asked[0]!.headers[PLATFORM_SECRET_HEADER]).toBe(SECRET);
     expect(asked[0]!.headers).not.toHaveProperty('authorization');
 
-    const [row] = await rows();
-    expect(row).toMatchObject({ actor: staff, tenantId: A, scopeId: s, resultCount: 2 });
-    expect(JSON.parse(row!.params ?? 'null')).toEqual({ read: 'agent-feedback', app: 'acme/studio', query: { since: '2026-12-01', kind: 'failed' } });
+    const all = await rows();
+    expect(all).toHaveLength(2);
+    expect(all.every((r) => r.actor === staff && r.tenantId === A && r.scopeId === s)).toBe(true);
+    const params = all.map((r) => JSON.parse(r.params ?? 'null') as Record<string, unknown>);
+    expect(params.every((p) => p['read'] === 'agent-feedback' && p['app'] === 'acme/studio')).toBe(true);
+    expect(params[0]!['query']).toEqual({ since: '2026-12-01', kind: 'failed' });
+    expect(await outcomes(0)).toEqual([
+      { outcome: 'asked', resultCount: 0 },
+      { outcome: 'answered', resultCount: 2 },
+    ]);
   });
 
-  it('refuses, before the deployment is asked, a tenant credential, a scope outside the tenant, a name that is no name, and a query it cannot hand on', async () => {
+  it('refuses, before the deployment is asked, a tenant credential, a builder credential, a scope outside the tenant, a name that is no name, and a query it cannot hand on', async () => {
     asked.length = 0;
     const before = (await rows()).length;
     expect((await read('agent-feedback', asTenant)).status).toBe(403);
+    expect((await read('agent-feedback', { 'x-test-builder': '1' })).status).toBe(403);
     // K-3: the scope under another tenant reads as absent, and so does one that does not exist.
     expect((await read('agent-feedback', asStaff, B)).status).toBe(404);
     expect((await read('agent-feedback', asStaff, A, ulid())).status).toBe(404);
@@ -125,8 +143,29 @@ describe('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name (#4737)', () => {
     const body = await missing.text();
     expect(body).toContain('serves no staff read named nothing-here');
     expect(body).not.toContain(SECRET);
-    expect((await rows()).length).toBe(before);
+    // Each read left its person on record before the app was asked, and then that it failed.
+    expect(await outcomes(before)).toEqual([
+      { outcome: 'asked', resultCount: 0 },
+      { outcome: 'failed', status: 502, resultCount: 0 },
+      { outcome: 'asked', resultCount: 0 },
+      { outcome: 'failed', status: 404, resultCount: 0 },
+    ]);
     answer = () => Response.json([{ id: 1 }, { id: 2 }]);
+  });
+
+  it('does not ask the app when the row naming the person cannot be written', async () => {
+    asked.length = 0;
+    const admin = host.admin;
+    const kept = admin.recordDelegatedRead.bind(admin);
+    admin.recordDelegatedRead = async () => {
+      throw new Error('the access log is unavailable');
+    };
+    try {
+      expect((await read('agent-feedback')).status).toBe(500);
+    } finally {
+      admin.recordDelegatedRead = kept;
+    }
+    expect(asked).toEqual([]);
   });
 });
 

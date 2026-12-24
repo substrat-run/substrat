@@ -1930,7 +1930,7 @@ export interface PlatformSurfaceDeps<Env> {
    * under `/internal/*` is reachable that way, so a read an app does not name here is not a staff
    * read, whatever route it also serves. Omit ⇒ the app serves none.
    */
-  staffReads?: Readonly<Record<string, StaffRead<Env>>>;
+  staffReads?: Readonly<Record<string, StaffRead>>;
 
   /**
    * The app's service accounts, for a preview of it (#4322): `/internal/service-accounts` reads the
@@ -2026,15 +2026,20 @@ async function signedCallerMismatch(
 }
 
 /**
- * #4737: one read an app serves to staff. It is handed the scope the control plane checked and the
- * query staff gave (never `tenantId` or `scopeId`, which are the platform's), and answers JSON. It
- * is a read: it must not write. The control plane withholds an answer over 1 MiB, or one that
- * carries the platform's credential, so an answer holds no secret.
+ * #4737: one read an app serves to staff. It is handed the scope the control plane checked, the query
+ * staff gave (never `tenantId` or `scopeId`, which are the platform's), and `sql`, the scope's
+ * read-only console (`introspectScopeQuery`): one statement, refused if it writes, alters the schema
+ * or changes the session, with the adapter's own read-only backstop behind it. It is handed no `env`
+ * and no host, so nothing the platform hands it can write. `sql` takes no bound parameters: a value
+ * from `query` written into a statement must be quoted by the read. The answer is JSON; the control
+ * plane withholds one over 1 MiB, or one that carries the platform's credential.
  */
-export type StaffRead<Env> = (
-  env: Env,
-  read: { tenantId: TenantId; scopeId: ScopeId; query: Record<string, string> },
-) => Promise<unknown>;
+export type StaffRead = (read: {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  query: Record<string, string>;
+  sql: (statement: string) => Promise<ScopeQueryResult>;
+}) => Promise<unknown>;
 
 /** A deployment's sample world, as `/internal/seed-world` and `/internal/personas` serve it (#3108). */
 export interface SeedWorldHook<Env> {
@@ -2222,7 +2227,9 @@ export function mountPlatformSurface<Env extends object>(
     const { tenantId, scopeId, ...query } = c.req.query();
     const node = z.object({ tenantId: tenantIdOf, scopeId: scopeIdOf }).safeParse({ tenantId, scopeId });
     if (!node.success) return refuse(c, 'validation_failed', 'a staff read names its tenantId and scopeId');
-    return c.json((await read(c.env, { ...node.data, query })) ?? null);
+    const host = deps.hostFor(c.env);
+    const sql = (statement: string) => host.introspectScopeQuery(node.data.scopeId, { sql: statement });
+    return c.json((await read({ ...node.data, query, sql })) ?? null);
   });
 
   app.get('/internal/copy-estimate', async (c) => {
