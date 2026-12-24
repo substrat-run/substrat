@@ -1343,6 +1343,7 @@ export interface AuditLogQuery {
   tenantId?: string;
   scopeId?: string;
   actor?: string;
+  vertical?: string;
   action?: string[];
   since?: string;
   until?: string;
@@ -10974,6 +10975,11 @@ export class ControlPlaneDO extends DurableObject {
     if (query.actor) {
       where.push('actor = ?');
       params.push(query.actor);
+    }
+    if (query.vertical) {
+      // K-68 3f: one app's rows, on the partial `_substrat_admin_log_vertical` index.
+      where.push('vertical = ?');
+      params.push(query.vertical);
     }
     if (query.action) {
       if (query.action.length === 0) return []; // no action is acceptable — match nothing

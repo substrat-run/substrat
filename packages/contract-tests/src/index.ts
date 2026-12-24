@@ -179,6 +179,7 @@ export { schedulePlatformRequestsContractSuite } from './schedule-platform-reque
 export { jobRunContractSuite } from './job-run-suite.js';
 export { jobStartContractSuite } from './job-start-suite.js';
 export { platformContractSuite } from './platform-contract-suite.js';
+export { adminLogAppSuite } from './admin-log-app-suite.js';
 export { PLATFORM_CONTRACT_MODULE_ID, platformContractMod } from './platform-contract-module.js';
 export { processContractSuite } from './process-suite.js';
 export {

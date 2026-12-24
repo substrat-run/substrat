@@ -4376,6 +4376,12 @@ describe('control-plane API', () => {
     expect(byScope.entries.every((e: { scopeId: string }) => e.scopeId === s1)).toBe(true);
   });
 
+  it("narrows the admin log to one app: what was installed of it and when (K-68 3f)", async () => {
+    const { entries } = await (await req(`/admin-log?scopeId=${s1}&vertical=housing&action=provisionScope`)).json();
+    expect(entries.map((e: { action: string; vertical: string }) => [e.action, e.vertical])).toEqual([['provisionScope', 'housing']]);
+    expect((await (await req(`/admin-log?scopeId=${s1}&vertical=not-housing`)).json()).entries).toEqual([]);
+  });
+
   it('rejects an unknown action filter at the boundary', async () => {
     expect((await req('/admin-log?action=deleteEverything')).status).toBe(400);
   });
