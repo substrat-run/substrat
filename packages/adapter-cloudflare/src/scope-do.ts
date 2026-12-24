@@ -133,6 +133,7 @@ import {
   JOB_LEASE_EXPIRED_NOTE,
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
+  JOB_RUN_LIVE_PASSES_SQL,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
@@ -11396,6 +11397,12 @@ function scopeClass(
       return (
         this.sql.exec(JOB_PASS_OPEN_SQL, open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).rowsWritten > 0
       );
+    }
+
+    /** #3823: how many of a job's runs other than one are running a pass now (`JOB_RUN_LIVE_PASSES_SQL`), by this object's clock. */
+    async jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number> {
+      const [row] = this.sql.exec(JOB_RUN_LIVE_PASSES_SQL, new Date().toISOString(), moduleId, job, exceptRunId).toArray();
+      return Number((row as { n: number } | undefined)?.n ?? 0);
     }
 
     /** D-85: a page of this scope's pass records (`JOB_PASS_LIST_SQL`). */

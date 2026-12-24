@@ -489,6 +489,12 @@ eller delad hemlighet någonstans. Alternativet som detta ersätter misslyckades
 praktiken: en tjänst som driftsattes en gång och sedan inte, en app vars alla jobb stannade i
 `requested`, och ingenting i någon grind som kunde se att tjänsten den berodde på inte fanns.
 
+Ett jobb kör högst `maxConcurrent` av sina omgångar samtidigt i ett scope, fem om det inte anger
+något och högst 50. En omgång utan ledig plats väntar en minut utan att förbruka något försök, så
+en import som startar 500 körningar håller fem containrar åt gången, inte 500. Nycklarna ett jobb
+deklarerar sätts på scopet innan dess omgångar körs, så en installation som fick jobbet vid en
+befordran nekar inte sin första omgång.
+
 `publicRead` är den enda vägen ut ur den containern: en `GET` eller `HEAD`, utan innehåll och
 utan inloggningsuppgifter, till en publik värd med namn, där varje steg i en omdirigering
 bedöms för sig, med tak för storlek och tid, och registrerat per värd. Två delar runt det är

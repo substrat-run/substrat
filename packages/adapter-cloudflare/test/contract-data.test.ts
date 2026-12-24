@@ -543,7 +543,14 @@ attachmentRefusalContractSuite('adapter-cloudflare', attachmentHostFixture);
 systemAttachmentRemoveContractSuite('adapter-cloudflare', attachmentHostFixture);
 
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door and the real ScopeDO.
-containerPassContractSuite('adapter-cloudflare', (containerPasses) => attachmentHostFixture({ containerPasses }));
+containerPassContractSuite('adapter-cloudflare', async (containerPasses) => ({
+  ...(await attachmentHostFixture({ containerPasses })),
+  // #3823: straight to the DO's storage, as a scope from before its module's job holds it.
+  forgetJobSeats: (_tenant, scope, moduleId) =>
+    runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
+      state.storage.sql.exec('DELETE FROM _substrat_tuples WHERE subject = ?', `system:${moduleId}`);
+    }),
+}));
 
 // #2501: a scope's attachment bytes, from the upload to the storage gauge.
 attachmentBytesContractSuite('adapter-cloudflare', attachmentHostFixture);
