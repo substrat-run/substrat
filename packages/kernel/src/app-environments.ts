@@ -94,7 +94,7 @@ import {
 import { ConnectorRefusal } from './connection-context.js';
 import type { ConnectorResponse, FetchLike } from './connector-transport.js';
 import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
-import { peerVerticalSpellings, samePeerVertical, type PeerTenant } from './peer.js';
+import { contractBindingsToIn, peerVerticalSpellings, samePeerVertical, type ContractBindingTo, type PeerTenant } from './peer.js';
 import type { SealedSecret, SecretBox } from './secret-box.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -995,6 +995,126 @@ export function environmentPeerResolutionIn(
     }
   }
   return notInstalled;
+}
+
+/**
+ * D-83 with D-89: what a hosted answer says when it gives a named environment no contract binding
+ * because the tenant's reconciles do not run from its alarm (K-69, `RECONCILE_OWNER` off). Only that
+ * alarm takes a binding production let go back from an environment at once, so without it an
+ * environment is bound for nothing, rather than for what production held when it was last set up.
+ */
+export const ENVIRONMENT_CONTRACT_BINDINGS_WAIT =
+  'Contract bindings in environments wait for the platform to run reconciles from each team\'s alarm ' +
+  '(RECONCILE_OWNER): until it does, an environment takes no contract call, queued write or event, ' +
+  'and production\'s bindings are unchanged.';
+
+/**
+ * D-83 with D-89: the named environments' scopes of the apps `scopeIds` run in the tenant, which
+ * `scopeContractBindingsIn` binds from those installs' contract bindings. A change to what an install
+ * of app T is bound for, or by, moves what every environment of T is seated with, so whoever re-seats
+ * the install re-seats these too, the same moment: an environment then never holds a binding, a
+ * contract or personal data its app's install no longer does, as it would until its next own seat.
+ *
+ * Every scope of the app that is an environment's preview and not archived or reaped, whatever its
+ * pair: a seat converges on what the rule derives, so a scope seated again with nothing new changes
+ * nothing. Cost: one read of each app's scopes in one tenant.
+ */
+export function environmentScopesOfAppsIn(sql: SwitchSql, tenantId: TenantId | string, scopeIds: readonly (string | null)[]): string[] {
+  const apps = new Set<string>();
+  for (const id of new Set(scopeIds)) {
+    if (id === null) continue;
+    const row = sql.all('SELECT vertical FROM scopes WHERE scope_id = ? AND tenant_id = ?', id, tenantId)[0] as { vertical: string | null } | undefined;
+    if (row?.vertical) apps.add(row.vertical);
+  }
+  const out: string[] = [];
+  for (const app of apps) {
+    for (const s of liveScopesOf(sql, String(tenantId), app)) {
+      if (!isPrimaryScopeRow(s) && environmentPreviewOfScopeIn(sql, tenantId, s.scope_id) !== null) out.push(s.scope_id);
+    }
+  }
+  return out;
+}
+
+/**
+ * The same for a change on the caller's side: the environments' scopes of every app an install of the
+ * caller's app (`callerScopeIds`' apps) holds a contract binding to in the tenant. Moving a caller's
+ * running version (a promote, a bind, an environment's own serve) changes the personal data and the
+ * person its bindings take (`withPersonalUses`), and retiring or returning it whether it is bound at
+ * all, for its own environments' pairs as for its install's targets. Rows a change already took off are
+ * not read, so a caller whose bindings an unbind is removing is asked before it.
+ */
+export function environmentScopesBoundFromIn(sql: SwitchSql, tenantId: TenantId | string, callerScopeIds: readonly string[]): string[] {
+  const apps = new Set<string>();
+  for (const id of new Set(callerScopeIds)) {
+    const row = sql.all('SELECT vertical FROM scopes WHERE scope_id = ? AND tenant_id = ?', id, tenantId)[0] as { vertical: string | null } | undefined;
+    if (row?.vertical) apps.add(row.vertical);
+  }
+  const targets: string[] = [];
+  for (const app of apps) {
+    for (const r of sql.all(
+      `SELECT DISTINCT b.target_scope_id FROM peer_bindings b JOIN scopes c ON c.scope_id = b.caller_scope_id
+        WHERE b.tenant_id = ? AND c.vertical = ? AND b.contracts IS NOT NULL`,
+      tenantId, app,
+    ) as unknown as { target_scope_id: string }[]) targets.push(r.target_scope_id);
+  }
+  return environmentScopesOfAppsIn(sql, tenantId, targets);
+}
+
+/**
+ * The contract bindings pointing at a scope (D-89), as every directory read of them asks: an install's
+ * are the tenant's own rows (`contractBindingsToIn`), and a named environment's scope is bound as its
+ * app's installs are, from its pair (D-83's edge rule). A binding is a row between two installs, made
+ * by the tenant at install; an environment has none of its own, so this derives it and stores nothing.
+ *
+ * For a named environment's scope of app T: each production binding of an install of A to an install of
+ * T, for contracts C, binds every named environment's scope of A whose pair of T is this scope
+ * (`environmentPeerResolutionIn`, the rule its calls are resolved by: the environment of the same name,
+ * or the one a person paired it with) for C. So an environment binds a contract only where its app's
+ * install is bound for it, never wider, and only ever to its pair: the rule never answers production's
+ * install for an environment's caller, and production's install is never listed as bound from an
+ * environment's scope, since its rows are the tenant's alone. A use production has not bound yet cannot
+ * be tried in an environment until it is, as a peer production has not declared cannot (the peer cap).
+ *
+ * Any other scope that is no install (a preview no environment names, a fork, a snapshot) has none.
+ * It is seated where its install is: at its own seat (a define, a serve, a `scope provision`), and whenever
+ * production's bindings or its caller's version move (`environmentScopesOfAppsIn`, `environmentScopesBoundFromIn`).
+ */
+export function scopeContractBindingsIn(sql: SwitchSql, tenantId: TenantId | string, targetScopeId: ScopeId | string): ContractBindingTo[] {
+  const target = namedEnvironmentScopeIn(sql, tenantId, targetScopeId);
+  if (target === null) return contractBindingsToIn(sql, tenantId, targetScopeId);
+  const slug = sql.all('SELECT slug FROM tenants WHERE tenant_id = ?', tenantId)[0]?.slug;
+  const tenant: PeerTenant = { id: tenantId as TenantId, slug: typeof slug === 'string' ? slug : null };
+  // Cost: one read of each app's active scopes, and the edge rule (a handful of keyed reads) for each of
+  // a bound app's scopes that is no install. Bounded by one tenant's scopes of the apps bound to this
+  // one, and asked at a seat and at a relay's subscriber read, never per call.
+  const seen = new Map<string, { scope_id: string; kind: string | null; forked_from: string | null }[]>();
+  const scopesOf = (vertical: string) => {
+    let rows = seen.get(vertical);
+    if (!rows) {
+      rows = sql.all(
+        "SELECT scope_id, kind, forked_from FROM scopes WHERE tenant_id = ? AND vertical = ? AND status = 'active' ORDER BY scope_id",
+        tenantId, vertical,
+      ) as unknown as { scope_id: string; kind: string | null; forked_from: string | null }[];
+      seen.set(vertical, rows);
+    }
+    return rows;
+  };
+  const byCaller = new Map<string, { vertical: string; tenantSlug?: string; contracts: Set<string> }>();
+  for (const install of scopesOf(target.vertical).filter(isPrimaryScopeRow)) {
+    for (const b of contractBindingsToIn(sql, tenantId, install.scope_id)) {
+      for (const s of scopesOf(b.vertical)) {
+        if (isPrimaryScopeRow(s)) continue;
+        const pair = environmentPeerResolutionIn(sql, tenant, s.scope_id, target.vertical);
+        if (pair?.outcome !== 'resolved' || pair.instance.scopeId !== targetScopeId) continue;
+        const entry = byCaller.get(s.scope_id) ?? { vertical: b.vertical, ...(b.tenantSlug ? { tenantSlug: b.tenantSlug } : {}), contracts: new Set<string>() };
+        for (const c of b.contracts) entry.contracts.add(c);
+        byCaller.set(s.scope_id, entry);
+      }
+    }
+  }
+  return [...byCaller].map(([callerScopeId, e]) => ({
+    callerScopeId, vertical: e.vertical, ...(e.tenantSlug ? { tenantSlug: e.tenantSlug } : {}), contracts: [...e.contracts].sort(),
+  }));
 }
 
 /**
