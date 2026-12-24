@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ABSENT_TTL_MS, readOwnerSeat, type SeatMemoStore } from '../web/src/lib/owner-seat.js';
+import { ABSENT_TTL_MS, needsClaimLink, readOwnerSeat, visitTarget, type SeatMemoStore } from '../web/src/lib/owner-seat.js';
 
 /**
  * The owner-seat memo (#1345). A vertical that keeps no seat answers 501, and every 501
@@ -183,5 +183,59 @@ describe('readOwnerSeat', () => {
     const a = asker(present);
     expect(await readOwnerSeat('scope-a', 'v1', a.ask, { store, now: () => 1_000 })).toEqual(SEAT);
     expect(a.calls).toEqual(['scope-a']);
+  });
+});
+
+/**
+ * Visit through a claim link (#3723). An older app never reserves its owner seat for the installer's
+ * address, so once the first-sign-in window closes a plain sign-in has no principal and the app answers
+ * 401. Visit sends the person through a freshly minted claim link instead, but only then: a seat that is
+ * claimed, still open to a first sign-in, reserved for an address, or not the app's own goes to the app.
+ */
+describe('visitTarget', () => {
+  const APP = 'https://desk.example.test';
+  const CLAIM = 'https://desk.example.test/?claim=secret';
+  const closed = { state: 'unclaimed', firstSignIn: { open: false, until: '2026-12-01T10:15:00.000Z' } };
+
+  const visit = async (seat: Parameters<typeof needsClaimLink>[0] | Error, opts: { canClaim?: boolean; mint?: () => Promise<{ claimUrl: string }> } = {}) => {
+    const minted: number[] = [];
+    let read = 0;
+    const url = await visitTarget(APP, {
+      canClaim: opts.canClaim ?? true,
+      readSeat: async () => {
+        read++;
+        if (seat instanceof Error) throw seat;
+        return seat;
+      },
+      mint: async () => {
+        minted.push(1);
+        return (opts.mint ?? (async () => ({ claimUrl: CLAIM })))();
+      },
+    });
+    return { url, read, minted: minted.length };
+  };
+
+  it('opens a closed, unreserved seat through a claim link minted for it', async () => {
+    expect(await visit(closed)).toEqual({ url: CLAIM, read: 1, minted: 1 });
+  });
+
+  it.each([
+    ['claimed', { state: 'claimed', firstSignIn: null }],
+    ['still open to a first sign-in', { state: 'unclaimed', firstSignIn: { open: true, until: null } }],
+    ['reserved for the installer’s address', { ...closed, addressReserved: true }],
+    ['taken from another app', { ...closed, peopleFrom: 'todo' }],
+    ['unknown', { state: 'unknown', firstSignIn: null }],
+    ['kept by no seat (501)', null],
+  ])('opens the app itself, minting nothing, for a seat %s', async (_, seat) => {
+    expect(await visit(seat)).toEqual({ url: APP, read: 1, minted: 0 });
+  });
+
+  it('asks nothing for a person who may not mint one', async () => {
+    expect(await visit(closed, { canClaim: false })).toEqual({ url: APP, read: 0, minted: 0 });
+  });
+
+  it('still opens the app when the seat read or the mint fails', async () => {
+    expect((await visit(new Error('down'))).url).toBe(APP);
+    expect((await visit(closed, { mint: () => Promise.reject(new Error('403')) })).url).toBe(APP);
   });
 });

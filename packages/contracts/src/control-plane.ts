@@ -693,12 +693,19 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
  * (none), `bound-unavailable` (the bound one went away), `unbound` (the tenant has one live install of
  * it, which an install, or a promote where `PEOPLE_BINDING_BACKFILL=on`, would bind, and none has yet). ABSENT = bound, or not a dependent.
+ *
+ * `addressReserved` is the vertical's (#3202): present, `true`, only while the seat is unclaimed and
+ * reserved for an address, so a sign-in whose issuer verified that address claims it though
+ * `firstSignIn` is closed. The address itself is never part of the answer. ABSENT = not reserved,
+ * which is every app from before #3730; the dashboard's Visit sends those through a claim link once
+ * the window has closed (#3723).
  */
 export const ownerSeat = z.object({
   state: z.enum(['claimed', 'unclaimed', 'unknown']),
   owner: principalId.nullable(),
   firstSignIn: z.object({ open: z.boolean(), until: z.string().nullable() }).nullable(),
   claimLink: z.object({ expiresAt: z.string() }).nullable(),
+  addressReserved: z.literal(true).optional(),
   peopleFrom: verticalSlug.optional(),
   peopleChoice: z.enum(['ambiguous', 'not-installed', 'bound-unavailable', 'unbound']).optional(),
 });
