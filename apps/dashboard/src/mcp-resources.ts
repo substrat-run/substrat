@@ -1,4 +1,5 @@
-import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId as scopeIdSchema, type ScopeId } from '@substrat-run/contracts';
+import { MCP_RESOURCES_CONFIG_PREFIX, OUTSIDE_CLIENTS_CONFIG_PREFIX, apiResourceOf, mcpResourceOf, scopeId as scopeIdSchema, type ScopeId } from '@substrat-run/contracts';
+import { outsideClientsEntry } from './outside-clients.js';
 import type { TenantNarrowedControlPlane } from './authority.js';
 import { sharedIssuerEntry } from './auth-wiring.js';
 import type { DashboardAppRow } from './module.js';
@@ -52,15 +53,18 @@ import type { DashboardAppRow } from './module.js';
 type ResourceControlPlane = Pick<TenantNarrowedControlPlane, 'listHostnames' | 'configureInstance'>;
 
 /**
- * The resources an app IS: one MCP endpoint per hostname it actively answers on (the
- * default mint, every surface, every live custom domain). The identifier is the URL a client
- * reached, so each hostname is its own resource. Sorted, so the same bindings always
- * produce the same delivery.
+ * The resources an app IS: per hostname it actively answers on (the default mint, every
+ * surface, every live custom domain), its MCP endpoint and its API (#4395, `apiResourceOf`).
+ * The identifier is the URL a client reached, so each hostname is its own resource. Sorted,
+ * so the same bindings always produce the same delivery.
+ *
+ * The API's resource is held at the auth-server to the tenant's list of outside apps and to the
+ * person's consent (`demos/auth-server/src/outside-clients.ts`): registered with no list, it
+ * mints to nobody.
  */
-export function mcpResourcesFor(hostnames: ReadonlyArray<{ hostname: string; status: string }>): string[] {
-  return [
-    ...new Set(hostnames.filter((h) => h.status === 'active').map((h) => mcpResourceOf(`https://${h.hostname}`))),
-  ].sort();
+export function appResourcesFor(hostnames: ReadonlyArray<{ hostname: string; status: string }>): string[] {
+  const origins = hostnames.filter((h) => h.status === 'active').map((h) => `https://${h.hostname}`);
+  return [...new Set(origins.flatMap((origin) => [mcpResourceOf(origin), apiResourceOf(origin)]))].sort();
 }
 
 /** A team auth-server as the registration addresses it. */
@@ -163,27 +167,33 @@ function valueOf(resources: readonly string[]): string {
 }
 
 /**
- * Register an app's MCP endpoints at a team auth-server — its current bindings, as the set.
+ * Register an app's resources at a team auth-server — its current bindings, as the set.
  * Returns what was delivered.
+ *
+ * Given `outsideClients`, the tenant's list of outside apps (#4395, `outside-clients.ts`) goes in
+ * the same delivery, which the auth-server applies whole or not at all. Left out, the list the
+ * auth-server holds stays as it is: a hostname change moves the resources, not the list.
  */
 export async function registerAppMcpResources(
   cp: ResourceControlPlane,
-  input: { appScopeId: ScopeId; issuerScopeId: ScopeId },
+  input: { appScopeId: ScopeId; issuerScopeId: ScopeId; outsideClients?: readonly string[] },
 ): Promise<string[]> {
-  const resources = mcpResourcesFor(await cp.listHostnames(input.appScopeId));
+  const resources = appResourcesFor(await cp.listHostnames(input.appScopeId));
   await cp.configureInstance(input.issuerScopeId, [
     { key: `${MCP_RESOURCES_CONFIG_PREFIX}${input.appScopeId}`, value: valueOf(resources) },
+    ...(input.outsideClients ? [outsideClientsEntry(input.appScopeId, input.outsideClients)] : []),
   ]);
   return resources;
 }
 
-/** Un-register every MCP endpoint of an app at a team auth-server. */
+/** Un-register every resource of an app at a team auth-server, and the outside apps it listed there. */
 export async function clearAppMcpResources(
   cp: ResourceControlPlane,
   input: { appScopeId: ScopeId; issuerScopeId: ScopeId },
 ): Promise<void> {
   await cp.configureInstance(input.issuerScopeId, [
     { key: `${MCP_RESOURCES_CONFIG_PREFIX}${input.appScopeId}`, value: '' },
+    { key: `${OUTSIDE_CLIENTS_CONFIG_PREFIX}${input.appScopeId}`, value: '' },
   ]);
 }
 
@@ -260,6 +270,8 @@ export async function reconcileMcpResources(deps: {
   isIssuer: (app: DashboardAppRow) => boolean;
   /** The issuer the app's stored `substrat:auth` names, or null for none. */
   issuerOf: (appScopeId: string) => Promise<string | null>;
+  /** The app's saved list of outside apps (#4395), delivered with its resources. */
+  outsideClientsOf: (appScopeId: string) => Promise<readonly string[]>;
   controlPlane: ResourceControlPlane;
 }): Promise<McpReconcileOutcome[]> {
   const { issuers, unresolved } = await discoverTeamIssuers(deps.apps, deps.isIssuer, deps.controlPlane);
@@ -277,8 +289,10 @@ export async function reconcileMcpResources(deps: {
     if (app.status !== 'active' || deps.isIssuer(app)) continue;
     const appScopeId = scopeIdSchema.parse(app.app_scope_id);
     let named: string | null;
+    let outsideClients: readonly string[];
     try {
       named = await deps.issuerOf(app.app_scope_id);
+      outsideClients = await deps.outsideClientsOf(app.app_scope_id);
     } catch (e) {
       outcomes.push({ appScopeId: app.app_scope_id, skipped: reasonOf(e) });
       continue;
@@ -293,7 +307,7 @@ export async function reconcileMcpResources(deps: {
       : null;
     const [registered, markerResult, ...cleared] = await Promise.allSettled([
       current
-        ? registerAppMcpResources(deps.controlPlane, { appScopeId, issuerScopeId: current.scopeId })
+        ? registerAppMcpResources(deps.controlPlane, { appScopeId, issuerScopeId: current.scopeId, outsideClients })
         : Promise.resolve([] as string[]),
       marker ?? Promise.resolve(),
       ...others.map((i) => clearAppMcpResources(deps.controlPlane, { appScopeId, issuerScopeId: i.scopeId })),

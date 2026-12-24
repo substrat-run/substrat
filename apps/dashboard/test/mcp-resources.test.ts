@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { SHARED_ISSUER_CONFIG_KEY, mcpResourceOf, scopeId } from '@substrat-run/contracts';
+import { SHARED_ISSUER_CONFIG_KEY, apiResourceOf, mcpResourceOf, scopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import {
   McpReconcileGate,
   isSharedIssuer,
   issuerFor,
   logUnsettled,
-  mcpResourcesFor,
+  appResourcesFor,
   reconcileConverged,
   reconcileMcpResources,
   teamIssuers,
@@ -36,21 +36,27 @@ const row = (over: Partial<DashboardAppRow>): DashboardAppRow =>
   }) as DashboardAppRow;
 
 describe('the resources an app is', () => {
-  it('is one MCP endpoint per hostname it actively answers on, through the shared computation', () => {
+  it('is an MCP endpoint and an API per hostname it actively answers on, through the shared computations', () => {
     expect(
-      mcpResourcesFor([
+      appResourcesFor([
         { hostname: 'desk-acme.global.substrat.run', status: 'active' },
         { hostname: 'support.acme.example', status: 'active' },
         { hostname: 'pending.acme.example', status: 'pending' },
         { hostname: 'desk-acme.global.substrat.run', status: 'active' },
       ]),
-    ).toEqual([mcpResourceOf('https://desk-acme.global.substrat.run'), mcpResourceOf('https://support.acme.example')]);
-    // The string itself — what the vertical publishes on that hostname.
+    ).toEqual([
+      apiResourceOf('https://desk-acme.global.substrat.run'),
+      mcpResourceOf('https://desk-acme.global.substrat.run'),
+      apiResourceOf('https://support.acme.example'),
+      mcpResourceOf('https://support.acme.example'),
+    ]);
+    // The strings themselves — what the vertical publishes and admits on that hostname.
     expect(mcpResourceOf('https://support.acme.example')).toBe('https://support.acme.example/api/mcp');
+    expect(apiResourceOf('https://support.acme.example')).toBe('https://support.acme.example/api');
   });
 
   it('is nothing for an app with no live hostname', () => {
-    expect(mcpResourcesFor([{ hostname: 'x.example', status: 'failed' }])).toEqual([]);
+    expect(appResourcesFor([{ hostname: 'x.example', status: 'failed' }])).toEqual([]);
   });
 });
 
@@ -113,7 +119,8 @@ describe('the Apps list reconcile (existing installs)', () => {
     [authA.app_scope_id]: null,
     [authB.app_scope_id]: null,
   };
-  const DESK_RESOURCE = mcpResourceOf('https://desk-acme.global.substrat.run');
+  const DESK_RESOURCES = [apiResourceOf('https://desk-acme.global.substrat.run'), mcpResourceOf('https://desk-acme.global.substrat.run')];
+  const listed: Record<string, string[]> = { [desk.app_scope_id]: ['https://portal.example/oauth-client.json'] };
 
   function harness(opts: { unreadable?: string; downIssuer?: string; apps?: DashboardAppRow[]; live?: Record<string, string[]> } = {}) {
     const deliveries: Array<{ scopeId: string; key: string; value: string }> = [];
@@ -129,6 +136,7 @@ describe('the Apps list reconcile (existing installs)', () => {
           if (id === opts.unreadable) throw new Error('forbidden: dashboard:read');
           return identities[id] ?? null;
         },
+        outsideClientsOf: async (id) => listed[id] ?? [],
         controlPlane: {
           listHostnames: async (id) => (live[id] ?? []).map((hostname) => ({ hostname, status: 'active' }) as never),
           configureInstance: async (sid, entries) => {
@@ -147,19 +155,34 @@ describe('the Apps list reconcile (existing installs)', () => {
     expect(deliveries).toContainEqual({
       scopeId: authA.app_scope_id,
       key: `substrat:resources:${desk.app_scope_id}`,
-      value: JSON.stringify([DESK_RESOURCE]),
+      value: JSON.stringify(DESK_RESOURCES),
     });
     expect(deliveries).toContainEqual({ scopeId: authB.app_scope_id, key: `substrat:resources:${desk.app_scope_id}`, value: '' });
     expect(outcomes).toContainEqual({
       appScopeId: desk.app_scope_id,
       registeredAt: authA.app_scope_id,
-      resources: [DESK_RESOURCE],
+      resources: DESK_RESOURCES,
       clearedAt: [authB.app_scope_id],
       failed: [],
       sharedIssuer: true,
       markerFailed: null,
     });
     expect(reconcileConverged(outcomes)).toBe(true);
+  });
+
+  it("delivers the team's list of outside apps with the registration, and clears it at every other issuer (#4395)", async () => {
+    const { run, deliveries } = harness();
+    await run();
+    const key = `substrat:outside-clients:${desk.app_scope_id}`;
+    // Order-free: the issuers are reached concurrently.
+    const forDesk = deliveries.filter((d) => d.key === key);
+    expect(forDesk).toHaveLength(2);
+    expect(forDesk).toEqual(
+      expect.arrayContaining([
+        { scopeId: authA.app_scope_id, key, value: JSON.stringify(listed[desk.app_scope_id]) },
+        { scopeId: authB.app_scope_id, key, value: '' },
+      ]),
+    );
   });
 
   /** One unreachable issuer must not stop the app converging at the one it signs in with. */
@@ -170,12 +193,12 @@ describe('the Apps list reconcile (existing installs)', () => {
     expect(deliveries).toContainEqual({
       scopeId: authA.app_scope_id,
       key: `substrat:resources:${desk.app_scope_id}`,
-      value: JSON.stringify([DESK_RESOURCE]),
+      value: JSON.stringify(DESK_RESOURCES),
     });
     expect(outcomes).toContainEqual({
       appScopeId: desk.app_scope_id,
       registeredAt: authA.app_scope_id,
-      resources: [DESK_RESOURCE],
+      resources: DESK_RESOURCES,
       clearedAt: [],
       failed: [{ issuerScopeId: authB.app_scope_id, reason: 'issuer unreachable' }],
       sharedIssuer: true,
@@ -212,10 +235,11 @@ describe('the Apps list reconcile (existing installs)', () => {
     });
     await run();
     // Order-free: the two go out concurrently.
-    expect(deliveries).toHaveLength(2);
+    expect(deliveries).toHaveLength(3);
     expect(deliveries).toEqual(
       expect.arrayContaining([
-        { scopeId: unstored.app_scope_id, key: `substrat:resources:${bound.app_scope_id}`, value: JSON.stringify([DESK_RESOURCE]) },
+        { scopeId: unstored.app_scope_id, key: `substrat:resources:${bound.app_scope_id}`, value: JSON.stringify(DESK_RESOURCES) },
+        { scopeId: unstored.app_scope_id, key: `substrat:outside-clients:${bound.app_scope_id}`, value: '' },
         { scopeId: bound.app_scope_id, key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
       ]),
     );
@@ -310,6 +334,7 @@ describe('the Apps list reconcile (existing installs)', () => {
       apps: [external, builtin],
       isIssuer: () => false,
       issuerOf: async (id) => identities[id] ?? null,
+      outsideClientsOf: async () => [],
       controlPlane: {
         listHostnames: async () => {
           throw new Error('never asked');
@@ -340,6 +365,7 @@ describe('the Apps list reconcile (existing installs)', () => {
       apps: [unstored, bound],
       isIssuer: (a) => a.vertical_slug === 'auth-server',
       issuerOf: async (id) => identities[id] ?? null,
+      outsideClientsOf: async () => [],
       controlPlane: {
         listHostnames: async () => {
           throw new Error('control plane unreachable');

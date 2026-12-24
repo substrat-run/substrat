@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OUTSIDE_CLIENTS_KEY, outsideClientIds } from './outside-clients.js';
 import { CONNECT_LINK_MAX_TTL_MS, appEvent, appRow, explanationProvenance, explanationRow, installStep, memberRow } from './rows.js';
 import {
   CURSOR_FIELD_SEPARATOR,
@@ -1372,6 +1373,65 @@ function readAppAuth(
   }
 }
 
+// -- outside apps (the `substrat:outside-clients` entry, #4395) ----------------
+
+const outsideClientsView = z.object({ clientIds: z.array(z.string()), updatedAt: z.string().nullable() });
+
+/** The list as callers read it; `updatedAt` null when nobody has saved one. */
+export type OutsideClientsView = z.infer<typeof outsideClientsView>;
+
+const setAppOutsideClientsInput = z.object({ appScopeId: z.string().min(1), clientIds: outsideClientIds });
+const getAppOutsideClientsInput = z.object({ appScopeId: z.string().min(1) });
+
+/**
+ * Refuse an app this team's dashboard holds no live record of. The list is the team's word about
+ * ITS app, so it is never written for a scope id the team does not own.
+ */
+function assertTeamApp(ctx: OperationContext, appScopeId: string): void {
+  const row = ctx.sql.query<{ deleted_at: string | null }>(
+    'SELECT deleted_at FROM dashboard_apps WHERE app_scope_id = ?',
+    [appScopeId],
+  )[0];
+  if (!row || row.deleted_at !== null) throw substratError('not_found', 'app not found');
+}
+
+/**
+ * Save which outside apps may reach an app's API (`outside-clients.ts`). The same key as the app's
+ * sign-in settings (`set-app-auth`), by the owner's decision. The whole list each time.
+ */
+const setAppOutsideClientsOp: OperationHandler<z.infer<typeof setAppOutsideClientsInput>, OutsideClientsView> = async (ctx, raw) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
+  const input = setAppOutsideClientsInput.parse(raw);
+  assertTeamApp(ctx, input.appScopeId);
+  const now = ctx.now();
+  ctx.sql.exec(
+    `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (app_scope_id, key) DO UPDATE SET
+       value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    [ulid(), input.appScopeId, OUTSIDE_CLIENTS_KEY, JSON.stringify(input.clientIds), ctx.principal, now],
+  );
+  recordAppEvent(ctx, input.appScopeId, 'updated', `outside apps: ${input.clientIds.length}`);
+  return { clientIds: input.clientIds, updatedAt: now };
+};
+
+/** The saved list; empty when none was saved or the stored value does not parse. */
+const getAppOutsideClientsOp: OperationHandler<z.infer<typeof getAppOutsideClientsInput>, OutsideClientsView> = async (ctx, raw) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.read));
+  const input = getAppOutsideClientsInput.parse(raw);
+  const row = ctx.sql.query<DashboardAppEnvRow>(
+    'SELECT * FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?',
+    [input.appScopeId, OUTSIDE_CLIENTS_KEY],
+  )[0];
+  if (!row) return { clientIds: [], updatedAt: null };
+  try {
+    const parsed = outsideClientIds.safeParse(JSON.parse(row.value));
+    return parsed.success ? { clientIds: parsed.data, updatedAt: row.updated_at } : { clientIds: [], updatedAt: row.updated_at };
+  } catch {
+    return { clientIds: [], updatedAt: row.updated_at };
+  }
+};
+
 // -- team + members ----------------------------------------------------------
 
 /**
@@ -2474,6 +2534,18 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     input: getAppAuthInput,
     output: appAuthView.nullable(),
   },
+  'dashboard/set-app-outside-clients': {
+    summary: 'Set which outside apps may reach an app’s API, as its sign-in settings are set',
+    permission: DASHBOARD_PERM.provisionApp,
+    input: setAppOutsideClientsInput,
+    output: outsideClientsView,
+  },
+  'dashboard/get-app-outside-clients': {
+    summary: 'Read which outside apps may reach an app’s API',
+    permission: DASHBOARD_PERM.read,
+    input: getAppOutsideClientsInput,
+    output: outsideClientsView,
+  },
   'dashboard/init-team': {
     summary: 'Seed a new team with its invite-keying org and its owner',
     permission: DASHBOARD_PERM.manageMembers,
@@ -2648,6 +2720,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/delete-app-env': deleteAppEnvOp,
     'dashboard/set-app-auth': setAppAuthOp,
     'dashboard/get-app-auth': getAppAuthOp,
+    'dashboard/set-app-outside-clients': setAppOutsideClientsOp,
+    'dashboard/get-app-outside-clients': getAppOutsideClientsOp,
     'dashboard/init-team': initTeamOp,
     'dashboard/invite-member': inviteMemberOp,
     'dashboard/accept-invite': acceptInviteOp,
