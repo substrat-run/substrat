@@ -10,7 +10,8 @@
  *     in `en-GB`), and always when it is ISO (`2026-04-03`);
  *   - a range is `start/end`, the ISO 8601 interval, and the second pick before the first swaps them;
  *   - a datetime is a wall-clock `YYYY-MM-DDTHH:mm`; `instantOf` makes it the UTC instant an API
- *     takes, in the browser's zone, and `wallOf` goes back.
+ *     takes, in the browser's zone (seconds kept; a skipped hour is null, a repeated one the earlier), and
+ *     `wallOf` goes back. A value that already is an instant stays that instant (`toInstant`).
  */
 
 /** A calendar date, `YYYY-MM-DD`. */
@@ -183,25 +184,43 @@ export function parseTime(text: string): string | null {
   return m ? `${pad(Number(m[1]))}:${m[2]}` : null;
 }
 
-/** A wall-clock datetime split into its date and `HH:mm`, or null when it is not one. */
+const WALL = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?$/;
+const ZONED = /(Z|[+-]\d{2}:?\d{2})$/;
+
+/** A wall-clock datetime split into its date and `HH:mm` (seconds, if any, are left out), or null when it is not one. */
 export function splitWall(wall: string): { date: IsoDate; time: string } | null {
-  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(wall);
+  const m = WALL.exec(wall.trim());
   return m && isDate(m[1]!) && parseTime(m[2]!) ? { date: m[1]!, time: m[2]! } : null;
 }
 
-/** The UTC instant of a wall-clock datetime in the browser's zone (`2026-03-04T14:30Z` in Stockholm is `…13:30:00.000Z`), or null. */
+/**
+ * The UTC instant of a wall-clock datetime in the browser's zone, seconds kept, or null when it
+ * is not one or the zone has no such time (the hour a clock skips in spring: `02:30` on the day
+ * it goes to 03:00). The hour a clock repeats in autumn is the earlier of its two.
+ */
 export function instantOf(wall: string): string | null {
-  const w = splitWall(wall);
-  if (!w) return null;
-  const d = new Date(`${w.date}T${w.time}:00`);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  const m = WALL.exec(wall.trim());
+  if (!m || !splitWall(wall)) return null;
+  const d = new Date(`${m[1]}T${m[2]}${m[3] ?? ':00'}`);
+  if (Number.isNaN(d.getTime())) return null;
+  // A time the zone skips is moved, not refused, by Date: read it back to tell.
+  return wallOf(d.toISOString())!.slice(0, 16) === `${m[1]}T${m[2]}` ? d.toISOString() : null;
+}
+
+/** The instant a datetime value names, exactly as given when it is one, else from the wall clock. Null when it is neither or does not exist. */
+export function toInstant(value: string): string | null {
+  if (ZONED.test(value)) {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  return instantOf(value);
 }
 
 /** The wall-clock datetime, in the browser's zone, of an instant (or of a wall datetime, unchanged). Null when it is neither. */
 export function wallOf(value: string): string | null {
-  if (splitWall(value) && !/(Z|[+-]\d{2}:?\d{2})$/.test(value)) return value.slice(0, 16).replace(' ', 'T');
+  if (splitWall(value) && !ZONED.test(value)) return value.trim().replace(' ', 'T');
   const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
+  if (Number.isNaN(d.getTime()) || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null;
   return `${isoOf(d.getFullYear(), d.getMonth() + 1, d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 

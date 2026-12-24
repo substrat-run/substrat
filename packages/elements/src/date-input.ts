@@ -16,14 +16,27 @@
  *   `min`, `max` — `YYYY-MM-DD`: days outside are not offered, and a typed one is refused
  *   `week-start` — the first day of the week, 0 (Sunday) to 6; default the language's
  * Events: `sub-change` — `{ value }`, plus `instant` (the UTC instant of a datetime, which is what
- *   a form submits for one) or `start` and `end` (a range); then a plain `change`. A range fires
+ *   a form submits for one, or null for a time that does not exist) or `start` and `end` (a range); then a plain `change`. A range fires
  *   once both ends are picked.
  *
  * ## Typing
  *
  * The field is a text input that reads a date in the page's language (`3/4/2026` is 4 March in
  * `en-US`, 3 April in `en-GB`) and always as ISO. It is read when the person leaves the field or
- * presses Enter; one that is not a date keeps what was typed and says so, rather than erasing it.
+ * presses Enter, and the form sees it as it is typed: a submit or `checkValidity()` before that
+ * agrees with the screen. Text that is not a date stays in the box, marked, and **submits nothing**
+ * (`badInput`) until it is fixed or the value is set some other way (a pick, a form reset or
+ * restore, the host); then the box shows the value again. A range with only its start, typed or
+ * half picked, is the same: nothing is submitted, never the earlier range. A date typed into a
+ * datetime keeps its time.
+ *
+ * ## A datetime
+ *
+ * A value given as an instant is submitted as exactly that instant, seconds and the second of a
+ * repeated hour included; it is shown in the browser's zone. Only a wall time the person typed or
+ * picked is turned into one, in the browser's zone: the **earlier** of the two times in the hour a
+ * clock repeats, and a time in the hour it skips (`02:30` the night it goes to 03:00) is refused
+ * (`badInput`, "That time does not exist here"), not moved. `min` and `max` compare the day only.
  *
  * ## The calendar
  *
@@ -40,13 +53,13 @@
  */
 import '@awesome.me/webawesome/dist/components/popup/popup.js';
 import { css, html, nothing, type PropertyValues } from 'lit';
+import { live } from 'lit/directives/live.js';
 import {
   addMonths,
   clamp,
   formatDate,
   formatRange,
   inRange,
-  instantOf,
   isDate,
   isDisabled,
   monthGrid,
@@ -56,6 +69,7 @@ import {
   parseTime,
   pickInRange,
   splitWall,
+  toInstant,
   wallOf,
   weekOrder,
   weekStartOf,
@@ -81,6 +95,10 @@ export interface DateInputLabels {
   required: string;
   notADate: string;
   notARange: string;
+  /** A range with a start and no end. */
+  rangeIncomplete: string;
+  /** A time the clocks skip (the hour they go forward). */
+  skippedTime: string;
   before(min: string): string;
   after(max: string): string;
   /** Announced after a range's first pick. */
@@ -102,6 +120,8 @@ export const DATE_INPUT_LABELS: Readonly<DateInputLabels> = {
   required: 'Choose a date',
   notADate: 'Not a date',
   notARange: 'Not a range of dates',
+  rangeIncomplete: 'Choose the end date',
+  skippedTime: 'That time does not exist here',
   before: (min) => `Not before ${min}`,
   after: (max) => `Not after ${max}`,
   rangeStarted: (start) => `Start ${start}. Choose the end date.`,
@@ -168,6 +188,14 @@ export class SubDateInput extends SubstratElement {
   #focusGrid = false;
   #said = '';
   #defaultValue = '';
+  #defaultRead = false;
+  #formDisabled = false;
+  #flip = false;
+
+  /** Disabled by its own attribute or by a disabled fieldset around it. */
+  get #off(): boolean {
+    return this.disabled || this.#formDisabled;
+  }
 
   constructor() {
     super();
@@ -186,24 +214,34 @@ export class SubDateInput extends SubstratElement {
     return this.internals?.form ?? null;
   }
   get validity(): ValidityState {
+    this.#syncForm();
     return this.internals.validity;
   }
   get validationMessage(): string {
+    this.#syncForm();
     return this.internals.validationMessage;
   }
+  /** What is typed counts at once: the form is brought up to date with the text before it answers. */
   checkValidity(): boolean {
+    this.#syncForm();
     return this.internals.checkValidity();
   }
   reportValidity(): boolean {
+    this.#syncForm();
     return this.internals.reportValidity();
   }
   formResetCallback(): void {
+    this.value = this.#defaultValue; // willUpdate drops what was typed or half picked
     this.#typed = null;
     this.#badInput = false;
-    this.value = this.#defaultValue;
+    this.#partial = null;
+    this.requestUpdate();
   }
+  /** A disabled `<fieldset>` disables it without writing the `disabled` attribute, so enabling the fieldset again can undo it. */
   formDisabledCallback(disabled: boolean): void {
-    this.disabled = disabled;
+    this.#formDisabled = disabled;
+    if (disabled) this.#closeCalendar();
+    this.requestUpdate();
   }
   formStateRestoreCallback(state: string | File | FormData | null): void {
     if (typeof state === 'string') this.value = state;
@@ -211,12 +249,19 @@ export class SubDateInput extends SubstratElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultValue = this.getAttribute('value') ?? '';
+    // `value` reflects, so only the first connection sees the author's own.
+    if (!this.#defaultRead) this.#defaultValue = this.getAttribute('value') ?? '';
+    this.#defaultRead = true;
   }
 
-  /** The UTC instant of a datetime's value, or null for any other type or an incomplete one. */
+  /**
+   * The UTC instant of a datetime, or null for any other type, an incomplete one, or a time the zone
+   * skips. A value given as an instant is that instant exactly (seconds and all, and the second of
+   * a repeated hour stays the second); only a wall time the person chose is turned into one, and
+   * the earlier of a repeated hour's two is taken.
+   */
   get instant(): string | null {
-    return this.type === 'datetime' ? instantOf(wallOf(this.value) ?? '') : null;
+    return this.type === 'datetime' ? toInstant(this.value) : null;
   }
 
   // ----- the value, as the type reads it -----
@@ -263,42 +308,95 @@ export class SubDateInput extends SubstratElement {
     return isDate(this.value) ? formatDate(this.value, lang) : '';
   }
 
-  /** What the form submits: the day, the instant, or the interval. */
-  get #submitted(): string {
-    if (this.type === 'datetime') return this.instant ?? '';
-    if (this.type === 'range') return parseRange(this.value)?.end ? this.value : '';
-    return isDate(this.value) ? this.value : '';
+  /** What the form submits for a value of this type: the day, the instant, or the interval. */
+  #submittedOf(value: string): string {
+    if (this.type === 'datetime') return toInstant(value) ?? '';
+    if (this.type === 'range') return parseRange(value)?.end ? value : '';
+    return isDate(value) ? value : '';
+  }
+
+  /** Read typed text as a value of this type: the value, or null when it is not one. */
+  #parseTyped(text: string): string | null {
+    const lang = this.#lang;
+    const s = text.trim();
+    if (s === '') return '';
+    if (this.type === 'range') {
+      const parts = parseRange(s) ? s.split('/') : s.split(/\s*(?:–|—|\s-\s|\sto\s)\s*/);
+      if (parts.length !== 2) return null; // a start alone is not a range, and a third part is not ignored
+      const [a, b] = parts.map((p) => parseDate(p, lang));
+      if (!a || !b) return null;
+      return formatRange(b < a ? { start: b, end: a } : { start: a, end: b });
+    }
+    if (this.type === 'datetime') {
+      const m = /^(.*?)[\sT]+(\d{1,2}[:.]\d{2})$/.exec(s);
+      const date = parseDate(m ? m[1]! : s, lang);
+      // A date typed alone keeps the time the field already has.
+      const time = m ? parseTime(m[2]!) : (splitWall(wallOf(this.value) ?? '')?.time ?? '00:00');
+      return date && time ? `${date}T${time}` : null;
+    }
+    return parseDate(s, lang);
+  }
+
+  /**
+   * What the form sees now: the typed text read as it stands (so a submit before the field was left
+   * still agrees with what is on screen), else the committed value. A bad entry, a range with only
+   * its start and a time the zone skips submit nothing, never an older value.
+   */
+  #effective(): { value: string; flag: 'bad' | 'incomplete' | 'skipped' | null } {
+    let value = this.value;
+    if (this.#typed !== null) {
+      const parsed = this.#parseTyped(this.#typed);
+      if (parsed === null) return { value: '', flag: 'bad' };
+      value = parsed;
+    } else if (this.#partial) return { value: '', flag: 'incomplete' };
+    if (this.type === 'datetime' && value !== '' && toInstant(value) === null) return { value: '', flag: splitWall(value) ? 'skipped' : 'bad' };
+    return { value, flag: null };
   }
 
   // ----- validity -----
 
   #problem(): { flags: ValidityStateFlags; message: string } | null {
     const w = this.#words;
-    if (this.#badInput) return { flags: { badInput: true }, message: this.type === 'range' ? w.notARange : w.notADate };
-    const days = this.type === 'range' ? [this.#range.start, this.#range.end].filter(Boolean) : this.#selectedDay ? [this.#selectedDay] : [];
-    if (this.required && this.#submitted === '') return { flags: { valueMissing: true }, message: w.required };
+    const { value, flag } = this.#effective();
+    if (flag === 'bad') return { flags: { badInput: true }, message: this.type === 'range' ? w.notARange : w.notADate };
+    if (flag === 'incomplete') return { flags: { badInput: true }, message: w.rangeIncomplete };
+    if (flag === 'skipped') return { flags: { badInput: true }, message: w.skippedTime };
+    if (this.required && this.#submittedOf(value) === '') return { flags: { valueMissing: true }, message: w.required };
+    let days: string[] = [];
+    if (this.type === 'range') days = [parseRange(value)?.start, parseRange(value)?.end].filter((d): d is string => Boolean(d));
+    else if (this.type === 'datetime') days = [splitWall(wallOf(value) ?? '')?.date].filter((d): d is string => Boolean(d));
+    else if (isDate(value)) days = [value];
     const lang = this.#lang;
     if (this.min && isDate(this.min) && days.some((d) => d < this.min!)) return { flags: { rangeUnderflow: true }, message: w.before(formatDate(this.min, lang)) };
     if (this.max && isDate(this.max) && days.some((d) => d > this.max!)) return { flags: { rangeOverflow: true }, message: w.after(formatDate(this.max, lang)) };
     return null;
   }
 
+  /** Hand the form what it should submit and how valid that is. Synchronous, so it can be called from an event handler or a validity read. */
+  #syncForm(): void {
+    const internals = this.internals;
+    if (!internals?.setFormValue) return;
+    const submitted = this.#submittedOf(this.#effective().value);
+    internals.setFormValue(submitted === '' ? null : submitted);
+    const problem = this.#problem();
+    internals.setValidity(problem?.flags ?? {}, problem?.message ?? '', this.renderRoot.querySelector<HTMLElement>('input') ?? undefined);
+  }
+
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
     if (changed.has('value') || changed.has('type')) {
-      // A value set from outside replaces whatever was being typed or half picked.
+      // A value set from outside, or from a form reset or restore, replaces whatever was being typed
+      // or half picked: what is on screen follows the value, and a bad entry does not outlive it.
+      // Our own commits have already cleared them.
       if (changed.has('type')) this.#open = false;
       this.#partial = null;
+      this.#typed = null;
+      this.#badInput = false;
     }
   }
 
   protected updated(): void {
-    const internals = this.internals;
-    if (internals?.setFormValue) {
-      internals.setFormValue(this.#submitted === '' ? null : this.#submitted);
-      const problem = this.#problem();
-      internals.setValidity(problem?.flags ?? {}, problem?.message ?? '', this.renderRoot.querySelector<HTMLElement>('input') ?? undefined);
-    }
+    this.#syncForm();
     if (this.#open && this.#focusGrid) {
       this.#focusGrid = false;
       void this.#focusDay();
@@ -334,33 +432,21 @@ export class SubDateInput extends SubstratElement {
     this.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  /** Read what was typed into the value, or mark it as not a date. */
+  /**
+   * Read what was typed into the value. A text that is not one stays in the box, marked, and
+   * submits nothing, until it is fixed or the value is chosen some other way.
+   */
   #commitTyped(): void {
     const text = this.#typed;
     if (text === null) return;
-    this.#typed = null;
-    this.#badInput = false;
-    const lang = this.#lang;
-    const s = text.trim();
-    if (s === '') {
-      this.#partial = null;
-      this.#set('');
-    } else if (this.type === 'range') {
-      const parts = parseRange(s) ? s.split('/') : s.split(/\s*(?:–|—|\s-\s|\sto\s)\s*/);
-      const [a, b = ''] = parts.map((p) => parseDate(p, lang));
-      const bText = parts[1]?.trim() ?? '';
-      if (a && (b || bText === '')) this.#setRange({ start: a, end: b ?? '' });
-      else this.#badInput = true;
-    } else if (this.type === 'datetime') {
-      const m = /^(.*?)[\sT]+(\d{1,2}[:.]?\d{2})$/.exec(s);
-      const date = parseDate(m ? m[1]! : s, lang);
-      const time = m ? parseTime(m[2]!) : '00:00';
-      if (date && time) this.#set(`${date}T${time}`);
-      else this.#badInput = true;
+    const value = this.#parseTyped(text);
+    if (value === null) {
+      this.#badInput = true;
     } else {
-      const date = parseDate(s, lang);
-      if (date) this.#set(date);
-      else this.#badInput = true;
+      this.#typed = null;
+      this.#badInput = false;
+      this.#partial = null;
+      this.#set(value);
     }
     this.requestUpdate();
   }
@@ -375,7 +461,7 @@ export class SubDateInput extends SubstratElement {
   // ----- the calendar -----
 
   #openCalendar(): void {
-    if (this.#open || this.disabled) return;
+    if (this.#open || this.#off) return;
     this.#commitTyped();
     this.#view = clamp(this.#selectedDay || todayIso(), this.min, this.max);
     this.#open = true;
@@ -406,6 +492,7 @@ export class SubDateInput extends SubstratElement {
       else this.#focusGrid = true;
     } else if (this.type === 'datetime') {
       this.#set(`${day}T${splitWall(this.#wall)?.time ?? '00:00'}`);
+      this.#say(w.picked(formatDate(day, lang)));
       this.renderRoot.querySelector<HTMLElement>('input[type="time"]')?.focus();
     } else {
       this.#set(day);
@@ -422,7 +509,9 @@ export class SubDateInput extends SubstratElement {
   }
 
   #say(text: string): void {
-    this.#said = text;
+    // The same words twice are no change to a live region: alternate an invisible mark.
+    this.#flip = !this.#flip;
+    this.#said = this.#flip ? text : `${text}\u200b`;
     this.requestUpdate();
   }
 
@@ -444,6 +533,10 @@ export class SubDateInput extends SubstratElement {
     if (event.key === 'ArrowDown' && !this.#open) {
       event.preventDefault();
       this.#openCalendar();
+    } else if (event.key === 'Escape' && this.#open) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#closeCalendar(true);
     } else if (event.key === 'Enter') {
       this.#commitTyped();
     }
@@ -553,6 +646,9 @@ export class SubDateInput extends SubstratElement {
         td[data-today] {
           outline: 1px dashed;
         }
+        td[data-in-range] {
+          border-block: 1px solid Highlight;
+        }
       }
       .footer {
         display: flex;
@@ -586,9 +682,9 @@ export class SubDateInput extends SubstratElement {
   render() {
     const words = this.#words;
     const lang = this.#lang;
-    const open = this.#open && !this.disabled;
+    const open = this.#open && !this.#off;
     const problem = this.#problem();
-    const showError = this.#badInput || (problem !== null && !problem.flags.valueMissing);
+    const showError = this.#badInput || (problem !== null && !problem.flags.valueMissing && !problem.flags.badInput) || problem?.message === words.skippedTime;
     const text = this.#typed ?? this.#shown;
     const toggleLabel = this.type === 'range' ? words.chooseRange : words.chooseDate;
     const describedBy = [this.hint ? 'hint' : '', showError ? 'error' : ''].filter(Boolean).join(' ');
@@ -605,12 +701,15 @@ export class SubDateInput extends SubstratElement {
               aria-invalid=${showError ? 'true' : nothing}
               aria-required=${this.required ? 'true' : nothing}
               aria-describedby=${describedBy || nothing}
-              ?disabled=${this.disabled}
-              .value=${text}
+              ?disabled=${this.#off}
+              .value=${live(text)}
               @input=${(e: Event) => {
                 this.#typed = (e.target as HTMLInputElement).value;
                 this.#badInput = false;
+                this.#syncForm();
+                this.requestUpdate();
               }}
+              @focus=${() => this.#closeCalendar()}
               @keydown=${this.#onFieldKeydown}
               @blur=${() => this.#commitTyped()}
             />
@@ -622,7 +721,7 @@ export class SubDateInput extends SubstratElement {
               aria-expanded=${open ? 'true' : 'false'}
               aria-controls="${this.#id}-dialog"
               aria-label=${toggleLabel}
-              ?disabled=${this.disabled}
+              ?disabled=${this.#off}
               @click=${() => (open ? this.#closeCalendar(true) : this.#openCalendar())}
             >
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="2" /><path d="M2 7h12M5 1.5v3M11 1.5v3" /></svg>
@@ -674,7 +773,7 @@ export class SubDateInput extends SubstratElement {
             (week) => html`<tr>
               ${week.map((day) => {
                 const disabled = isDisabled(day, this.min, this.max);
-                const isSelected = range ? day === range.start || day === range.end : day === selected;
+                const isSelected = range ? Boolean(range.start && day >= range.start && day <= (range.end || range.start)) : day === selected;
                 return html`<td
                   role="gridcell"
                   data-date=${day}
@@ -702,7 +801,7 @@ export class SubDateInput extends SubstratElement {
           ? html`<label>${words.time}<input type="time" aria-label=${words.time} .value=${splitWall(this.#wall)?.time ?? ''} @change=${(e: Event) => this.#setTime((e.target as HTMLInputElement).value)} /></label>`
           : nothing}
         ${this.type === 'datetime' ? html`<button type="button" @click=${() => this.#closeCalendar(true)}>${words.done}</button>` : nothing}
-        ${this.required || this.#submitted === '' ? nothing : html`<button type="button" @click=${() => this.#clear()}>${words.clear}</button>`}
+        ${this.required || (this.value === '' && this.#typed === null) ? nothing : html`<button type="button" @click=${() => this.#clear()}>${words.clear}</button>`}
       </div>
     </div>`;
   }

@@ -125,8 +125,14 @@ calendar is drawn here, and it follows the page's theme and language.
   form submits. `range` is the ISO interval `2026-03-01/2026-03-07`, and it fires `sub-change`
   `{ value, start, end }` once both ends are picked.
 - **Typing.** The field reads a date in the page's language (`3/4/2026` is 4 March in `en-US`, 3
-  April in `en-GB`) and always as ISO, when the person leaves it or presses Enter. What is not a
-  date stays as typed and says so, and sets `badInput`.
+  April in `en-GB`) and always as ISO, when the person leaves it or presses Enter, and the form sees it
+  as it is typed. What is not a date stays as typed, marked, and **submits nothing** (`badInput`) until
+  it is fixed or the value is set some other way; a range with only its start submits nothing either.
+  A date typed into a datetime keeps its time.
+- **Clocks.** A datetime given as an instant is submitted as exactly that instant (seconds and a
+  repeated hour's second occurrence included). A wall time the person chose is read in the browser's
+  zone: the earlier of a repeated hour's two times, and a time in the hour a clock skips is refused
+  ("That time does not exist here"), not moved. `min` and `max` compare the day only.
 - **A form control.** It submits `name=value`, takes part in `required`, `min` and `max`
   (`YYYY-MM-DD`) validation, and resets and restores with the form. Days outside `min` and `max`
   are not offered.
