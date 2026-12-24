@@ -33,6 +33,26 @@ export const platformHostSignUp = z
   })
   .strict();
 
+/**
+ * The door options the host takes from the app's door declaration: the door's own, and nothing else.
+ * Everything else a door is given — who may sign up and as what, the service accounts and their roles,
+ * the people, offers and delegations, the store-call principal, the world build, the entitlements the
+ * app declares — the host writes itself from the reviewed declarations, or never takes from an app at
+ * all. An allowlist, so a door option added later is refused until it is named here.
+ */
+export const PLATFORM_HOST_DOOR_OPTIONS: readonly string[] = [
+  'invites',
+  'inviteLinks',
+  'members',
+  'me',
+  'sites',
+  'ownerClaim',
+  'admitByAddress',
+  'unbind',
+  'worldBuildRunningMs',
+  'worldBuildCloseDelaysMs',
+];
+
 /** The data the platform host serves one app version from. */
 export const platformHostData = z
   .object({
@@ -71,6 +91,15 @@ export const platformHostData = z
   .superRefine((d, ctx) => {
     if (d.signUp !== undefined && d.signUp.role === d.ownerRole) {
       ctx.addIssue({ code: 'custom', path: ['signUp', 'role'], message: "a newcomer never takes the owner seat's role" });
+    }
+    // `readDoorDeclaration` judges the envelope; this judges which options it may carry.
+    const door = (d.door as { door?: unknown } | null | undefined)?.door;
+    if (door !== null && typeof door === 'object' && !Array.isArray(door)) {
+      for (const key of Object.keys(door)) {
+        if (!PLATFORM_HOST_DOOR_OPTIONS.includes(key)) {
+          ctx.addIssue({ code: 'custom', path: ['door', 'door', key], message: `the platform host does not take '${key}' from a door declaration` });
+        }
+      }
     }
     if (d.declarations === undefined) ctx.addIssue({ code: 'custom', path: ['declarations'], message: 'required' });
     if (d.operations === undefined) ctx.addIssue({ code: 'custom', path: ['operations'], message: 'required' });
