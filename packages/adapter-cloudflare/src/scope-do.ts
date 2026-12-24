@@ -487,6 +487,8 @@ import {
   facetMoveBackoffMs,
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
+  FACET_MOVE_CALL_HOLD_MAX_MS,
+  FACET_MOVE_CALL_HOLD_MS,
   facetMoveDueAt,
   stalledOnce,
   stalledOut,
@@ -2354,6 +2356,12 @@ export type TogetherAnswerWire =
   /** `token` names a refusal (#4361 row 6). */
   | { readonly id: string; readonly failure: WireFailure; readonly token?: string };
 
+/**
+ * Listed methods `serveCall` never serves: the two doors themselves, and the hold on them (`holdCalls`),
+ * which a call through the door would wait out behind the very hold it means to end.
+ */
+const NOT_SERVED: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
+
 /** What a write into a wiped copy answers (#1722): the scope's data lives in another script now. */
 const CARRIED_AWAY_WRITE_REFUSAL =
   'this copy of the scope was carried to another script and wiped (#1722); it takes no writes — ' +
@@ -3090,6 +3098,26 @@ function scopeClass(
      * write loses its point.
      */
     #scopeWorkPending: ScopeWorkCount[] = [];
+    /**
+     * Track B, a busy scope's move (`FACET_MOVE_CALL_HOLD_MS`): the hold on this object's door, which the
+     * calls the route sends (`serveCall`, `serveSigned`) wait out once each, ended by the move or by its
+     * own timer at the bound. Memory only: a reset ends it, and the calls it held with it, none of them run.
+     */
+    #callHold: { id: string; released: Promise<void>; end: () => void } | null = null;
+    /** The calls past the door and not yet answered, and who waits for there to be none (`holdCalls`). */
+    #callsInside = 0;
+    #callsIdle: (() => void)[] = [];
+
+    /** Run one call that came through the door: after the hold on it, if any, which it waits out once. */
+    async #throughDoor<T>(body: () => Promise<T>): Promise<T> {
+      if (this.#callHold) await this.#callHold.released;
+      this.#callsInside++;
+      try {
+        return await body();
+      } finally {
+        if (--this.#callsInside === 0) for (const idle of this.#callsIdle.splice(0)) idle();
+      }
+    }
     /**
      * #3466: which call a read belongs to. Each supervised call and catch-up pass runs in its own
      * async context holding what it carried, so a read made after an await uses its own call's handle
@@ -14858,7 +14886,12 @@ function scopeClass(
      */
     async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
       this.assertObjectForm('serveCall');
-      if (!SCOPE_RPC.has(method) || method === 'serveCall' || method === 'serveSigned') throw new Error(`scope: no method '${String(method)}' to serve`);
+      if (!SCOPE_RPC.has(method) || NOT_SERVED.has(method)) throw new Error(`scope: no method '${String(method)}' to serve`);
+      return this.#throughDoor(() => this.#serveCallHere(method, args));
+    }
+
+    /** `serveCall` past the door: the record read, then the method run here or the caller sent on. */
+    async #serveCallHere(method: string, args: unknown[]): Promise<ServedCall> {
       if ((await this.scopeClassHere()) === 'supervised') {
         // An erasure or a deletion reaches a copy a rollback left here first, or is refused before the
         // facet runs it (`servingScopeStub` never sends either under a moved hint).
@@ -14884,10 +14917,52 @@ function scopeClass(
      */
     async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown): Promise<ServedCall> {
       this.assertObjectForm('serveSigned');
-      // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
-      // only where this object serves the call, so a moved scope's answer costs no parse.
-      if ((await this.scopeClassHere()) === 'supervised') return this.serveCall(method, args);
-      return this.serveCall(method, argsWithSignedTables(method, args, proof));
+      if (!SCOPE_RPC.has(method) || NOT_SERVED.has(method)) throw new Error(`scope: no method '${String(method)}' to serve`);
+      return this.#throughDoor(async () => {
+        // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
+        // only where this object serves the call, so a moved scope's answer costs no parse.
+        if ((await this.scopeClassHere()) === 'supervised') return this.#serveCallHere(method, args);
+        return this.#serveCallHere(method, argsWithSignedTables(method, args, proof));
+      });
+    }
+
+    /**
+     * Track B, a busy scope's move (`FACET_MOVE_CALL_HOLD_MS`): hold the calls at this object's door for at
+     * most `ms` (capped at `FACET_MOVE_CALL_HOLD_MAX_MS`), from when the calls already inside have finished.
+     * The hold ends at the bound by itself, whoever began it, so a move that stops holding it delays no
+     * call longer. `held: false` when another hold is on, or the calls inside outlasted the bound. Never
+     * through `serveCall`, which would wait on its own hold: the move calls the object form directly.
+     */
+    async holdCalls(holdId: string, ms: number): Promise<{ held: boolean }> {
+      this.assertObjectForm('holdCalls');
+      if (this.#callHold) return { held: this.#callHold.id === holdId };
+      const bound = Math.min(Math.max(ms, 0), FACET_MOVE_CALL_HOLD_MAX_MS);
+      if (bound === 0) return { held: false };
+      let open!: () => void;
+      const released = new Promise<void>((resolve) => (open = resolve));
+      const timer = setTimeout(() => hold.end(), bound);
+      const hold = {
+        id: holdId,
+        released,
+        end: () => {
+          clearTimeout(timer);
+          if (this.#callHold === hold) this.#callHold = null;
+          open();
+        },
+      };
+      this.#callHold = hold;
+      // A call already past the door may still write: the hold counts once it has answered.
+      if (this.#callsInside > 0) await Promise.race([new Promise<void>((idle) => this.#callsIdle.push(idle)), released]);
+      return { held: this.#callHold === hold };
+    }
+
+    /** End the hold `holdId` began (`holdCalls`), letting the calls it held run. */
+    async releaseCalls(holdId: string): Promise<{ released: boolean }> {
+      this.assertObjectForm('releaseCalls');
+      const hold = this.#callHold;
+      if (hold?.id !== holdId) return { released: false };
+      hold.end();
+      return { released: true };
     }
 
     /**
@@ -15448,6 +15523,8 @@ function scopeClass(
           onProgress: (copy) => this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy } satisfies FacetMoveRegistration),
           ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
+          // A busy scope: from this try's first copy again, the calls the route sends here wait at the seal.
+          holdCallsMs: facetMoveWake.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
           beforeAttempt: async () => {
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');

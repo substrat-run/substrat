@@ -1587,11 +1587,11 @@ export interface DashboardClient {
   refreshBillingCard(): Promise<{ saved: boolean; hasCard: boolean }>;
 
   /**
-   * Delete one of this team's apps: deprovision its scope and take its hostname offline
+   * Delete one of this team's apps: deprovision its scope and take its hostname offline. A plugin's is refused (412, `plugin_export_not_offered`) unless `exportOffered` says the export was offered first
    *
    * `DELETE /apps/{id}` — `dashboard/remove-app`
    */
-  removeApp(input: { id: string }): Promise<{ removed: true; dataKept?: string }>;
+  removeApp(input: { id: string; exportOffered?: "true" | "false" }): Promise<{ removed: true; dataKept?: string }>;
 
   /**
    * Take this app off one of the team's connections; the connection, its other apps and what this app received stay
