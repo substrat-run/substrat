@@ -214,6 +214,9 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 }
 
 /** What the person reads in the chat when its work was combined with a change made elsewhere (repositories.ts). */
+/** Unsaved work put back over a version of the chat someone else changed after it was kept. */
+const RESTORED_OVER_NEWER = 'Your unsaved work in this chat was put back from a copy kept before its last container stopped, onto a version of this chat that was changed elsewhere after that copy was made. Where both changed the same file, your copy is shown, so some of those other changes may look undone: check the changes before you save.';
+
 function settledNotice(outcome: Settled): string {
 	const work = 'carried' in outcome && outcome.carried ? ' Your unsaved edits were saved with it.' : '';
 	if (outcome.how === 'merged') {
@@ -593,6 +596,15 @@ export class BuilderAgent extends DurableObject<Env> {
 		// unfinished work in its own snapshot, put back by `restore` when that chat is next opened.
 		// A switch that stopped before its restore finished is repeated whole (#4693).
 		let restored = 0;
+		const notify = async (text: string) => {
+			// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.
+			const state = await this.#state(chat.id);
+			if (state.history.at(-1)?.text !== text) {
+				state.history.push({ role: 'assistant', text });
+				await this.ctx.storage.put(`state:${chat.id}`, state);
+			}
+			told?.(text);
+		};
 		const { fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant), root, chat.branch, entry.repository.branch, {
 			park: async (branch) => {
 				const left = entry.chats?.find((c) => c.branch === branch);
@@ -605,16 +617,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const access = await this.#access(entry, 'write', this.#tenant);
 				await repositoryGit(pair.sb, access, ['push', access.remote, `${commit}:refs/heads/${name}`], root);
 			},
-			settled: async (outcome) => {
-				const text = settledNotice(outcome);
-				// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.
-				const state = await this.#state(chat.id);
-				if (state.history.at(-1)?.text !== text) {
-					state.history.push({ role: 'assistant', text });
-					await this.ctx.storage.put(`state:${chat.id}`, state);
-				}
-				told?.(text);
-			},
+			settled: async (outcome) => { await notify(settledNotice(outcome)); },
 			workHead: async () => workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)))?.head ?? null,
 			carried: async () => { await this.ctx.storage.delete(this.#snapshotKey(chat)); },
 			// The editor and the file pane read this copy without the sandbox. A tree held only here
@@ -624,6 +627,14 @@ export class BuilderAgent extends DurableObject<Env> {
 				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
 				const fits = work && (readOn ? work.head === readOn : await restorableOnto(pair.sb, root, work.head));
 				restored = fits ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+				// Read on a commit this checkout does not have (it went with its container), and put
+				// back whole over one committed after it was read: where both changed a file, the copy
+				// wins, so the other writer's change looks undone among the person's edits.
+				if (restored && work.head && work.generatedAt && !readOn
+					&& (await pair.sb.exec(`git cat-file -e ${shellQuote(`${work.head}^{commit}`)}`, { cwd: root })).exitCode !== 0) {
+					const at = (await pair.sb.exec('git log -1 --format=%cI', { cwd: root })).stdout.trim();
+					if (at && Date.parse(at) > Date.parse(work.generatedAt)) await notify(RESTORED_OVER_NEWER);
+				}
 			},
 		});
 		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });

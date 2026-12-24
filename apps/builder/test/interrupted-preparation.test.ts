@@ -180,3 +180,16 @@ it('keeps a chat started from the base whose edits were merged with the moved ba
 	expect(chat.revision).toBe(w.git('--git-dir', w.remote, 'rev-parse', 'builder/a').trim());
 	expect(chat.startRevision).not.toBe(chat.revision);
 }, 15_000);
+
+it.each([
+	{ name: 'pushed apart', taken: '2000-01-01T00:00:00Z', told: true },
+	{ name: 'unpushed', taken: '2999-01-01T00:00:00Z', told: false },
+] as const)('says when work that went with its container is put back over a later change ($name)', async ({ name, taken, told }) => {
+	const w = world(name);
+	const commit = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	w.kept.set('snapshot:a', JSON.stringify({ work: true, head: commit, generatedAt: taken, files: COMMITTED }));
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	expect(w.tree().files).toEqual(COMMITTED);
+	expect(history(w)).toEqual(told ? [{ role: 'assistant', text: expect.stringContaining('some of those other changes may look undone') }] : []);
+}, 15_000);
