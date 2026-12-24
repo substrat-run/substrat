@@ -531,7 +531,7 @@ async function streamed(call: Parameters<typeof streamText>[0]) {
 /**
  * The adapter's segments, each with the words the model's own answer carries for it (#4008).
  * Matched by position, and only when the answer's `segments` and the adapter's agree in
- * count; a word that is not `{ word: string, start: number, end: number }` is left out;
+ * count and, segment by segment, in text; a word that is not `{ word: string, start: number, end: number }` is left out;
  * the running total never passes `cap`.
  */
 function withWords(
@@ -542,9 +542,13 @@ function withWords(
   const rawSegments = (raw as { segments?: unknown } | null | undefined)?.segments;
   const aligned = Array.isArray(rawSegments) && rawSegments.length === segments.length ? rawSegments : undefined;
   let total = 0;
+  let over = false;
   return segments.map((sg, i) => {
     const base = { text: sg.text, startSecond: sg.startSecond, endSecond: sg.endSecond };
-    const reported = (aligned?.[i] as { words?: unknown } | undefined)?.words;
+    const rawSegment = aligned?.[i] as { text?: unknown; words?: unknown } | undefined;
+    // Words are taken only from the raw segment that is this one: same position, same text.
+    if (over || !rawSegment || (rawSegment.text ?? '') !== sg.text) return base;
+    const reported = rawSegment.words;
     if (!Array.isArray(reported)) return base;
     const words: TranscriptionWord[] = [];
     for (const w of reported as Array<{ word?: unknown; start?: unknown; end?: unknown }>) {
@@ -552,7 +556,12 @@ function withWords(
         words.push({ text: w.word, startSecond: w.start, endSecond: w.end });
       }
     }
-    if (words.length === 0 || total + words.length > cap) return base;
+    if (words.length === 0) return base;
+    // The first segment past the cap ends the words: every later one goes without, however small.
+    if (total + words.length > cap) {
+      over = true;
+      return base;
+    }
     total += words.length;
     return { ...base, words };
   });
