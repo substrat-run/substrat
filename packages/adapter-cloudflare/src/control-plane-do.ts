@@ -6724,9 +6724,12 @@ export class ControlPlaneDO extends DurableObject {
    * gate is that tenant's scope of that app, whether it is active, and whether it is the install, as
    * dispatch decides it (`readGatedCaller`). The router's `PeerCalls.gatedCaller` asks it for the fence,
    * which takes the scope's kind from here and never from the call. A read: nothing is published.
+   *
+   * Brought level first (`whenLevel`): a cut-over tenant's suspension is written in its own object before
+   * this copy, so a copy behind would still read the scope or the tenant as active.
    */
-  gatedCaller(tenantId: string, scopeId: string, app: string): GatedCallerAnswer {
-    return readGatedCaller(this.sql, { tenantId, scopeId, app });
+  gatedCaller(tenantId: string, scopeId: string, app: string): GatedCallerAnswer | Promise<GatedCallerAnswer> {
+    return this.whenLevel(tenantId, () => readGatedCaller(this.sql, { tenantId, scopeId, app }));
   }
 
   /**
