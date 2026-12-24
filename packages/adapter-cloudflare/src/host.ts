@@ -899,6 +899,7 @@ import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   classMoveTarget,
   copyAndSeal,
+  FACET_MOVE_CALL_HOLD_MS,
   definiteMoveFailure,
   FacetMoveError,
   FACET_MOVE_MAX_STALLS,
@@ -15445,7 +15446,8 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async moveScopeIntoFacetLocal(
     scopeId: ScopeId,
-    opts: { tenantId?: TenantId; maxBytes?: number } = {},
+    /** `holdCallsMs`: how long a try that copied again holds the scope's calls at its seal (default `FACET_MOVE_CALL_HOLD_MS`, 0: never). */
+    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
@@ -15464,7 +15466,7 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     from: ScopeStubRpc,
     to: ScopeStubRpc,
-    opts: { tenantId?: TenantId; maxBytes?: number },
+    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number },
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
@@ -15479,6 +15481,8 @@ export class CloudflareScopeHost implements ScopeHost {
         fence,
         beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
         ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+        // A busy scope: from this try's first copy again, the calls the route sends the object form wait at the seal.
+        holdCallsMs: opts.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
       });
       const routed = await from.setScopeClassHere('supervised', fence);
       if ('refused' in routed) throw new FacetMoveError(`the source was sealed but the route did not move (${routed.refused})`);

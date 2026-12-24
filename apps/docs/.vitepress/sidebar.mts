@@ -273,6 +273,7 @@ export function guideSidebar() {
         { text: 'Lifecycles', link: '/concepts/lifecycle' },
         { text: 'Archive & trash', link: '/concepts/archive-and-trash' },
         { text: 'Attachments & upload links', link: '/concepts/attachments' },
+        { text: 'Files at the customer\'s storage', link: '/concepts/files-at-source' },
         { text: 'Modules & the manifest', link: '/concepts/modules' },
         { text: 'What a good API looks like', link: '/concepts/api-design' },
         { text: 'The MCP surface', link: '/concepts/mcp' },

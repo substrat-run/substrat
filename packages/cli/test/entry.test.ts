@@ -222,8 +222,7 @@ describe('substrat entry (#3525)', () => {
   const declarePeople = (patch: (substrat: Record<string, any>) => void) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     delete pkg.substrat.entry.join;
-    pkg.substrat.calls = ['todo'];
-    pkg.substrat.people = { master: 'todo', ttlSeconds: 30 };
+    pkg.substrat.dependencies = [{ app: 'todo', people: { ttlSeconds: 30 } }];
     pkg.substrat.entry.people = { resolve: 'todo/resolve-person' };
     patch(pkg.substrat);
     write(root, 'package.json', JSON.stringify(pkg));
@@ -231,7 +230,7 @@ describe('substrat entry (#3525)', () => {
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
   };
 
-  it("passes a dependent's master, ttl and resolve operation to the emitter, from substrat.people", async () => {
+  it("passes a dependent's master, ttl and resolve operation to the emitter, from substrat.dependencies", async () => {
     declarePeople(() => {});
     await emitEntry(root);
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).people).toEqual({
@@ -241,12 +240,28 @@ describe('substrat entry (#3525)', () => {
     });
   });
 
+  // The old spelling still reads as the dependency does: the same entry, whichever way the app wrote it.
+  it("passes the same master, ttl and resolve operation from the old spelling, substrat.calls and substrat.people", async () => {
+    declarePeople((s) => {
+      delete s.dependencies;
+      s.calls = ['todo'];
+      s.people = { master: 'todo', ttlSeconds: 30 };
+    });
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).people).toEqual({
+      master: 'todo',
+      resolve: 'todo/resolve-person',
+      ttlSeconds: 30,
+    });
+  });
+
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([
-    ['no substrat.people to take the master from', (s) => delete s.people, /takes its master from substrat\.people, which declares none/],
-    ['a master substrat.calls does not name', (s) => (s.calls = []), /from 'todo', which substrat\.calls does not name/],
+    ['no people to take the master from', (s) => (s.dependencies = [{ app: 'todo' }]), /takes its master from substrat\.people, which declares none/],
+    // Only the old spelling can say it: a dependency's people are its app's, so that app is always called.
+    ['a master substrat.calls does not name (old spelling)', (s) => ((s.dependencies = undefined), (s.calls = []), (s.people = { master: 'todo' })), /from 'todo', which substrat\.calls does not name/],
     ['substrat.people with no entry.people', (s) => delete s.entry.people, /but substrat\.entry does not/],
     ['no resolve operation', (s) => (s.entry.people = {}), /names the master's resolve operation/],
-    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.people, delete s.entry.people, (s.calls = [])), /substrat\.calls names no app/],
+    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.dependencies, delete s.entry.people), /substrat\.calls names no app/],
   ])('people (#3161): refuses %s', async (_label, patch, refusal) => {
     declarePeople(patch);
     await expect(emitEntry(root)).rejects.toThrow(refusal);
@@ -260,12 +275,12 @@ describe('substrat entry (#3525)', () => {
 
   // D-96: an app that owns its people takes a call made for one of them from an app it delegates to.
   it.each<[string, string[], string[], RegExp | true | undefined]>([
-    ['on the peer channel, in substrat.calls', ['peer'], ['notes'], true],
+    ['on the peer channel, in substrat.dependencies', ['peer'], ['notes'], true],
     ['on the mcp channel only', ['mcp'], ['notes'], undefined],
-    ['on the peer channel, not in substrat.calls', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.calls does not name it/],
+    ['on the peer channel, not in substrat.dependencies', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.calls does not name it/],
   ])('a delegation %s (D-96)', async (_label, channels, calls, expected) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    pkg.substrat.calls = calls;
+    pkg.substrat.dependencies = calls.map((app) => ({ app }));
     write(root, 'package.json', JSON.stringify(pkg));
     const at = join(root, 'src/provision.ts');
     const delegation = JSON.stringify({ actor: 'notes', permissions: ['desk:read'], channels });
@@ -278,13 +293,13 @@ describe('substrat entry (#3525)', () => {
 
   // #4532: an app that owns its people takes an MCP call made for one of them from an app it delegates to on `mcp`.
   it.each<[string, string[] | undefined, string[], RegExp | true | undefined]>([
-    ['on the mcp channel, in substrat.calls', ['mcp'], ['notes'], true],
+    ['on the mcp channel, in substrat.dependencies', ['mcp'], ['notes'], true],
     ['naming no channel, which is mcp alone', undefined, ['notes'], true],
     ['on the peer channel only', ['peer'], ['notes'], undefined],
-    ['on the mcp channel, not in substrat.calls', ['mcp'], [], /delegates to 'notes' on the mcp channel, and substrat\.calls does not name it/],
+    ['on the mcp channel, not in substrat.dependencies', ['mcp'], [], /delegates to 'notes' on the mcp channel, and substrat\.calls does not name it/],
   ])('a delegation %s hands the door mcpDelegations (#4532)', async (_label, channels, calls, expected) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    pkg.substrat.calls = calls;
+    pkg.substrat.dependencies = calls.map((app) => ({ app }));
     write(root, 'package.json', JSON.stringify(pkg));
     const at = join(root, 'src/provision.ts');
     const delegation = JSON.stringify({ actor: 'notes', permissions: ['desk:read'], ...(channels ? { channels } : {}) });
@@ -297,7 +312,7 @@ describe('substrat entry (#3525)', () => {
 
   it('refuses an emitter that does not render the mcp-channel delegations (#4532)', async () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    pkg.substrat.calls = ['notes'];
+    pkg.substrat.dependencies = [{ app: 'notes' }];
     write(root, 'package.json', JSON.stringify(pkg));
     const at = join(root, 'src/provision.ts');
     write(root, 'src/provision.ts', `${readFileSync(at, 'utf8')}(MODULES as any[])[0].manifest = { delegations: [{ actor: 'notes', permissions: ['desk:read'], channels: ['mcp'] }] };\n`);
@@ -326,7 +341,7 @@ describe('substrat entry (#3525)', () => {
 
   it("passes a master's refreshTokens to the emitter", async () => {
     declarePeople((s) => {
-      delete s.people;
+      s.dependencies = [{ app: 'todo' }];
       delete s.entry.people;
       s.entry.refreshTokens = true;
     });

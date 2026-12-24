@@ -43,9 +43,13 @@ import {
   type VerticalConnectorDeclaration,
   sourcePresignAnswer,
   sourcePresignSampleAnswer,
+  sourceProcessAnswer,
   type SourcePresignAnswer,
   type SourcePresignDeclaration,
   type SourcePresignRequest,
+  type SourceProcessAnswer,
+  type SourceProcessDeclaration,
+  type SourceProcessRequest,
   sourceBindingModeKey,
   sourceBindingModeOf,
   sourceUploadAnswerOf,
@@ -916,6 +920,63 @@ export function verticalConnectorPresigner(deps: VerticalConnectorDeps) {
         await answered.recordUses();
         const answer = sourcePresignSampleAnswer.safeParse(answered.response.result);
         return answer.success ? { ok: true, itemId: answer.data.itemId } : { ok: false };
+      },
+    };
+  };
+}
+
+/** #4315 §4.11: the stored binding and the declared tasks of a connection's `process` role in one scope, and the call; or why not. */
+export type SourceProcessPrepared =
+  | {
+      ok: true;
+      binding: VerticalConnectorBinding;
+      process: SourceProcessDeclaration;
+      /** One call: the connector's answer, or that the call did not complete. Never the connector's own text. */
+      run(request: SourceProcessRequest): Promise<{ ok: true; answer: SourceProcessAnswer } | { ok: false }>;
+    }
+  | { ok: false; why: 'disconnected' | 'unsupported' };
+
+/**
+ * #4315 §4.11: prepare the `process` call for `connection` in `scopeId`: the scope's running version's
+ * declaration, the stored binding, and one call carrying no connector state, through the same exit a
+ * sweep takes, so D-98 admits the typed host for it. Its uses are recorded as every call's are.
+ */
+export function verticalConnectorProcessor(deps: VerticalConnectorDeps) {
+  return async (connection: Connection, scopeId: ScopeId): Promise<SourceProcessPrepared> => {
+    const stored = verticalConnectorBinding.safeParse(
+      await deps.host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId }),
+    );
+    if (!stored.success || stored.data.scopeId !== scopeId) return { ok: false, why: 'disconnected' };
+    const resolved = await deps.resolve({
+      tenantId: connection.tenantId,
+      vertical: connection.vertical,
+      scopeId,
+      provider: connection.provider,
+      connectionOwner: connection.ownerScopeId,
+    });
+    if ('refused' in resolved) return { ok: false, why: 'disconnected' };
+    const process = resolved.declaration.process;
+    if (!process) return { ok: false, why: 'unsupported' };
+    const through = await callThrough(deps, resolved, await openFor(deps, connection));
+    const binding = stored.data;
+    return {
+      ok: true,
+      binding,
+      process,
+      run: async (request) => {
+        const answered = await answerOf(deps, connection, through.target, {
+          role: 'process',
+          provider: connection.provider,
+          connection: through.connection,
+          scopeId,
+          binding,
+          request,
+          state: [],
+        });
+        if (!answered.ok) return { ok: false };
+        await answered.recordUses();
+        const answer = sourceProcessAnswer.safeParse(answered.response.result);
+        return answer.success ? { ok: true, answer: answer.data } : { ok: false };
       },
     };
   };

@@ -813,11 +813,13 @@ export {
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
   verticalConnectorPresigner,
+  verticalConnectorProcessor,
   verticalConnectorUploader,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceUploadPrepared } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared } from './vertical-connectors.js';
 // #4315: a read link for one item at the customer's own storage.
-export { relaySourceItemPresign, sourceReadRefusal, type SourceItemPresignRelayOptions } from './source-item-presign.js';
+export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceReadRelayOptions } from './source-item-presign.js';
+export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
 export {
   cleanUpExpiredSourceUploads,
   readSourceUploadRecord,

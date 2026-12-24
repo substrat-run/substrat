@@ -61,6 +61,7 @@ export {
   FacetMoveError,
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
+  FACET_MOVE_CALL_HOLD_MS,
   SCOPE_FACET_MOVE_SWITCH,
   SCOPE_SUPERVISED_BINDING,
   type CopyAndSealAnswer,
