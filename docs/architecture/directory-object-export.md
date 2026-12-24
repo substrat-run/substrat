@@ -103,11 +103,15 @@ audited in the directory's admin log before it acts (`directory-object-restore.t
    cadence.
 3. **Restore it.** `POST /api/directory-split/objects/:tenantId/restore` with `{"key": "<the export's
    key>"}`, and `"force": true` if the object still holds rows (it is emptied first, in the same
-   transaction). The answer names the rows loaded, the new epoch, and `undo`: the bookmark of the storage
-   just before, which a forced rewind to it undoes.
+   transaction). The answer names the rows loaded, the new epoch, `undo`: the bookmark of the storage
+   just before, which a forced rewind to it undoes, and `refill`: whether the backfill was asked to send
+   what the directory wrote since the export.
 4. **The answer is not the end.** The object now holds what the export held and nothing written since. The
    restore asks the backfill to fill the tenant again from the directory, on the directory's alarm, a second
-   or so later. The restore is complete when both hold:
+   or so later. Only the backfill does that, and only where `DIRECTORY_BACKFILL` is on beside
+   `DIRECTORY_MIRROR`: with either off, the answer says `"refill": {"asked": false, …}`, nothing is sent,
+   and the object stays at the export. Turn the backfill on (a deploy) and restore the same export again
+   with `force`. With `"asked": true`, the restore is complete when both hold:
    - `GET /api/directory-split/backfill` shows the run back at `done`, with the tenant (`tenant:<id>` in
      `backfill.owners`) filled in the current run and no failure;
    - the next comparison, `GET /api/directory-split/verify`, shows the tenant verified. The restore forgets

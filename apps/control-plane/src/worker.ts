@@ -6499,7 +6499,7 @@ interface DirectorySplitDirectory {
   directoryObjectBookmarks(target: string): Promise<unknown>;
   rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
   directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
-  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null }>;
+  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null; refill: { asked: boolean } }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -8600,7 +8600,7 @@ export default {
       }
       const target = c.req.param('object');
       const result = await directorySplit(c.env).restoreDirectoryObject(target, { key, ...(typeof force === 'boolean' ? { force } : {}) }, actor);
-      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo }) }));
+      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo, refillAsked: result.refill.asked }) }));
       return 'refused' in result ? refuse('conflict', result.refused) : c.json(result);
     });
 
