@@ -86,11 +86,20 @@ export {
 export { SubAvatar, type AvatarShow } from './avatar.js';
 export { SubUserMenu, USER_MENU_LABELS, registerUserMenuLabels, type UserMenuLabels } from './user-menu.js';
 export {
+  AUTH_GATE_LABELS,
+  SubAuthGate,
+  registerAuthGateLabels,
+  type AuthErrorCode,
+  type AuthGateLabels,
+  type AuthGatePhase,
+} from './auth-gate.js';
+export {
   HUES,
   SessionStore,
   hueOf,
   initialsOf,
   parseSession,
+  parseSessionState,
   sessionAt,
   signInHref,
   switchUserHref,
@@ -98,4 +107,6 @@ export {
   type Hue,
   type Session,
   type SessionState,
+  type SignInPrompt,
+  type Visitor,
 } from './session.js';

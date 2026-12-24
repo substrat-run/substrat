@@ -34,6 +34,7 @@ import {
   type QueryParams,
   type RowAction,
   type SessionState,
+  type SubAuthGate,
   type SubEntityTable,
   type SubUserMenu,
   type TableFilter,
@@ -68,6 +69,12 @@ declare module 'react' {
       };
       'sub-user-menu': React.DetailedHTMLProps<React.HTMLAttributes<SubUserMenu>, SubUserMenu> & {
         show?: 'avatar' | 'name' | 'email';
+      };
+      'sub-auth-gate': React.DetailedHTMLProps<React.HTMLAttributes<SubAuthGate>, SubAuthGate> & {
+        mode?: 'redirect' | 'landing';
+        layout?: 'card' | 'split';
+        heading?: string;
+        tagline?: string;
       };
     }
   }

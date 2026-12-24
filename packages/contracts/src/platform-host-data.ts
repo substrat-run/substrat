@@ -45,6 +45,7 @@ export const PLATFORM_HOST_DOOR_OPTIONS: readonly string[] = [
   'inviteLinks',
   'members',
   'me',
+  'unbound',
   'sites',
   'ownerClaim',
   'admitByAddress',
