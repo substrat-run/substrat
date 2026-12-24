@@ -685,6 +685,7 @@ import { importSpellingWarning } from './import-spellings.js';
 import type { StoredDeployManifest } from '@substrat-run/contracts';
 import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-spellings.js';
 import { startupHeapWarning } from './startup-heap.js';
+import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
@@ -18072,6 +18073,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (callsSpelling) warnings.push(callsSpelling);
     const startup = startupHeapWarning(built?.startupHeapMB);
     if (startup) warnings.push(startup);
+    // #2931: a hosted build's release is measured by the builder, and a growing one is a finding for staff before it is refused.
+    // Never fails the publish: the release is built and the caller wants it.
+    if (built) {
+      await fileReleaseSizeFinding({ admin: c.var.admin, record: (entry) => recordFailure(entry), actor: c.get('actor'), bytes: built.releaseBytes, now: Date.now })
+        .catch((e: unknown) => console.error('source-build.release-size-unfiled', e));
+    }
     if (manifest.digests.permission !== permissionDigest) {
       warnings.push(
         `the permission digest this push sent (${manifest.digests.permission}) is not the digest of the permission registry it carries; ` +

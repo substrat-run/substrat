@@ -143,7 +143,11 @@
 					{ "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" },
 					{ "name": "GITHUB_REPO_LINK", "class_name": "GithubRepoLinkDO" },
 					{ "name": "SWEEPER", "class_name": "SweeperDO" },
-					{ "name": "ENDED_SESSIONS", "class_name": "EndedSessionsDO" }
+					{ "name": "ENDED_SESSIONS", "class_name": "EndedSessionsDO" },
+					// #1343 phases 3-6, TEST only: the shared directory's own object, the privileged path the
+					// team-record copy and the shadow read use (never a host). Inert until DASHBOARD_TEAM_RECORD_COPY
+					// or DASHBOARD_DIRECTORY is set. Production binds nothing: that is the owner's step.
+					{ "name": "SHARED_CONTROL_PLANE", "class_name": "ControlPlaneDO", "script_name": "substrat-control-plane-test" }
 				]
 			},
 			"migrations": [

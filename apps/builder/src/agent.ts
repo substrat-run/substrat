@@ -855,7 +855,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const asked = Date.now();
 				const collected = await this.#memoryTurns.take();
 				startedWork += Date.now() - asked;
-				const { form, dataLoss, startupHeapMB } = await collectRelease(async (path) => {
+				const { form, dataLoss, startupHeapMB, releaseBytes } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
 				}).finally(collected);
@@ -868,7 +868,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const manifest = JSON.parse(form.get('manifest') as string);
 				manifest.build = { id: buildId, projectId: entry.id, revision, toolchain };
 				form.set('manifest', JSON.stringify(manifest));
-				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, startupHeapMB, usage: { buildId, ms: Date.now() - startedWork } }));
+				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, startupHeapMB, releaseBytes, usage: { buildId, ms: Date.now() - startedWork } }));
 				await this.ctx.storage.put(`build:${buildId}`, { projectId: entry.id, revision, state: 'built', completedAt: new Date().toISOString() });
 				if (accepted) {
 					// What an accepted build hands the control plane besides the release: where it is
