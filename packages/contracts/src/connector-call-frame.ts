@@ -1,4 +1,4 @@
-import { connectorCallOpened } from './vertical-connector.js';
+import { connectorCallOpened, connectorSendMessage } from './vertical-connector.js';
 
 /**
  * One connector call and the bytes of the attachments it declares, as one HTTP body (#3377, D-73).
@@ -146,8 +146,12 @@ export async function readConnectorCallFrame(body: ConnectorCallByteStream): Pro
     const size = await exactly(CALL_LENGTH_BYTES);
     const json = await exactly(new DataView(size.buffer).getUint32(0));
     call = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json));
-    const opened = (call as { opened?: { attachments?: unknown } } | null)?.opened?.attachments ?? [];
-    lengths = connectorCallOpened.shape.attachments.parse(opened).map((a) => a.length);
+    const read = call as { role?: unknown; opened?: { attachments?: unknown }; message?: { attachments?: unknown } } | null;
+    // A send (§5.2) names its attachments in its message, by size; a dispatch declares what was opened for it.
+    lengths =
+      read?.role === 'send'
+        ? connectorSendMessage.shape.attachments.parse(read.message?.attachments ?? []).map((a) => a.size)
+        : connectorCallOpened.shape.attachments.parse(read?.opened?.attachments ?? []).map((a) => a.length);
   } catch (e) {
     await reader.cancel(e).catch(() => {});
     throw e;

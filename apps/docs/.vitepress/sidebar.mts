@@ -360,6 +360,7 @@ export function guideSidebar() {
         { text: '@substrat-run/attachment-extractors', link: '/reference/attachment-extractors' },
         { text: '@substrat-run/vertical-host', link: '/reference/vertical-host' },
         { text: '@substrat-run/vertical-auth', link: '/reference/vertical-auth' },
+        { text: '@substrat-run/platform-host', link: '/reference/platform-host' },
         { text: '@substrat-run/elements', link: '/reference/elements' },
         { text: '@substrat-run/app-client', link: '/reference/app-client' },
         { text: '@substrat-run/control-plane-api', link: '/reference/control-plane-api' },

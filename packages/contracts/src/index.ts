@@ -106,6 +106,7 @@ export * from './egress-deny.js';
 export * from './typed-host.js';
 export * from './outbound-refusal.js';
 export * from './connector-call-target.js';
+export * from './connector-send-nonce.js';
 export * from './connector-call-frame.js';
 export * from './outside-connector-release.js';
 export * from './connection-health.js';
@@ -148,6 +149,7 @@ export * from './reserved-keys.js';
 export * from './delegation-surface.js';
 export * from './scope-types.js';
 export * from './entitlement-namespace.js';
+export * from './payer-standing.js';
 export * from './migration-diff.js';
 export * from './promotion-judgement.js';
 export * from './review-text.js';
@@ -215,3 +217,5 @@ export * from './dependencies.js';
 export * from './provision-reconcile.js';
 // 25d A (scope-facets.md §9): the data the platform's own host serves an app version from.
 export * from './platform-host-data.js';
+// RFC §6.4: the platform host builds the platform trusts, by digest (also at the zod-free ./platform-host-builds subpath).
+export * from './platform-host-builds.js';

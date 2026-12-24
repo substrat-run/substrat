@@ -342,6 +342,10 @@ jobs:
           # on a migration whose SQL changed after it applied it (#2066), so the edit is red in its PR.
           pnpm test:migration-ledger
           pnpm lint:migration-ledger --check
+          # The platform host builds the platform trusts by digest (RFC §6.4): every row well formed, no
+          # digest or version twice. Append-only, revoke-only against the base in the step below.
+          pnpm test:platform-host-builds
+          pnpm lint:platform-host-builds --check
           # The API-surface checkpoint (design/api-surface.md §2.4): re-emit each
           # opted-in vertical's OpenAPI document from its operation catalog and fail
           # on drift — a surface change must appear in the PR diff.
@@ -618,6 +622,9 @@ jobs:
           pnpm lint:export-schemas --base "$base"
           pnpm lint:concept --base "$base"
           pnpm lint:migration-ledger --base "$base"
+          # A trusted host build is never removed, changed or trusted again once revoked, and a new row
+          # is the version this tree releases with the digest this tree builds (the Version PR's).
+          pnpm lint:platform-host-builds --base "$base"
           # Advisory (#2365, S8): an operation new since the base that no test in its package names
           # is a ::warning on the PR, never a failure.
           pnpm test:operation-tests

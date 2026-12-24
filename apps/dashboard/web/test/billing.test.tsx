@@ -493,7 +493,8 @@ it('reads the card from Stripe at once on the way back from saving it, and drops
   try {
     await render();
     expect(cardApi.refreshBillingCard).toHaveBeenCalledTimes(1);
-    expect(cardApi.readBillingCard).not.toHaveBeenCalled();
+    // The stored read has not caught up yet (no card): Stripe's word stands.
+    expect(cardApi.readBillingCard).toHaveBeenCalledTimes(1);
     expect(window.location.search).toBe('');
     const section = container.querySelector('[aria-label="Card on file"]');
     expect(section?.textContent).toContain('Card on file');
@@ -501,4 +502,37 @@ it('reads the card from Stripe at once on the way back from saving it, and drops
   } finally {
     window.history.replaceState(null, '', '/');
   }
+});
+
+it('keeps a mark the stored read carries on the way back from saving a card (D-88 amendment)', async () => {
+  window.history.replaceState(null, '', '/acme-x1/billing?card=saved');
+  cardApi.refreshBillingCard.mockResolvedValue({ saved: true, hasCard: true });
+  cardApi.readBillingCard.mockResolvedValue({ hasCard: false, notBilled: { until: null } });
+  try {
+    await render();
+    const section = container.querySelector('[aria-label="Card on file"]');
+    expect(section?.textContent).toContain('This team is not billed');
+    expect(Array.from(section!.querySelectorAll('wa-button, button')).map((b) => b.textContent)).toEqual(['Manage card']);
+  } finally {
+    window.history.replaceState(null, '', '/');
+  }
+});
+
+it('tells a team staff marked not billed, asks for no card and shows no charge (D-88 amendment)', async () => {
+  // The mark ends on 5 January: it covers January whole, since it is read by UTC month.
+  readAllowance.mockResolvedValue(allowanceReading({ usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: false, notBilled: { until: '2027-01-05T12:00:00.000Z' } }));
+  cardApi.readBillingCard.mockResolvedValue({ hasCard: false, notBilled: { until: '2027-01-05T12:00:00.000Z' } });
+  await render();
+  expect(container.textContent).not.toContain('charged monthly to the card on file');
+  const allowance = container.querySelector('[aria-label="Free allowance"]');
+  expect(allowance?.querySelector('[role="status"]')?.textContent).toContain('This team is not billed.');
+  expect(allowance?.textContent).toContain('This team is not billed, so none of it is charged.');
+  expect(allowance?.textContent).not.toContain('charged monthly to the card on file');
+  const card = container.querySelector('[aria-label="Card on file"]');
+  expect(card?.textContent).toContain('This team is not billed');
+  expect(allowance?.textContent).toContain('through January 2027');
+  expect(card?.textContent).toContain('through January 2027');
+  // A mark is not a card: one may still be added, for a second team, and nothing asks for it.
+  expect(card?.textContent).toContain('A card is optional');
+  expect(Array.from(card!.querySelectorAll('wa-button, button')).map((b) => b.textContent)).toEqual(['Add a card']);
 });

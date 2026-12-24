@@ -81,6 +81,19 @@ describe('foldMeterReading', () => {
     expect(r.perTenant[0]!.entitlements).toEqual({ live: 1, expired: 0 });
   });
 
+  it("counts staff's not-billable mark in no licensing figure, live or lapsed (#3186)", () => {
+    const r = fold({
+      tenants: [{ tenantId: t(1), slug: 'a', status: 'active' }],
+      entitlements: [
+        { tenantId: t(1), entitlementKey: 'workorder', plan: null, expiresAt: null },
+        { tenantId: t(1), entitlementKey: 'not-billable', plan: null, expiresAt: null },
+        { tenantId: t(1), entitlementKey: 'not-billable', plan: null, expiresAt: '2026-08-07T08:00:00.000Z' },
+      ],
+    });
+    expect(r.entitlements).toEqual([{ entitlementKey: 'workorder', plan: null, tenants: 1, expired: 0 }]);
+    expect(r.perTenant[0]!.entitlements).toEqual({ live: 1, expired: 0 });
+  });
+
   it('ignores rows whose tenant is not in the reading — the narrowing rule', () => {
     // What a `{ tenantId }`-narrowed read looks like when the caller narrows only the
     // tenant set: everything else must follow, never leak the rest of the fleet in.

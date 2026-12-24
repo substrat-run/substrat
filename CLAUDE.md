@@ -83,7 +83,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/control-plane-api` | HTTP surface over `HostAdmin` — the audited control-plane transport | AGPL + commercial |
 | `packages/control-plane-client` | The typed HTTP client for the control-plane API — the one transport (credentials, problem documents, `ControlPlaneError`) the CLI, the console and a vertical's connect seam share. Apache-2.0 because the CLI imports it; `lint:deps` refuses an AGPL dependency in it or in the CLI. `control-plane-api` re-exports it | Apache-2.0 |
 | `packages/vertical-host` | The host a deployed vertical runs on — routing, guards, input parsing | AGPL + commercial |
-| `packages/platform-host` | The platform's own host for an app version whose scopes and routes all run in their facets: the generated entry as one function reading the app's declarations as data (`platformHostData` in contracts, made by model-emit's `platformHostDataOf`), so the platform can build the script's main module itself (scope-facets.md §9, broker RFC §6.4). Called by nothing yet | AGPL, private |
+| `packages/platform-host` | The platform's own host for an app version whose scopes and routes all run in their facets: the generated entry as one function reading the app's declarations as data (`platformHostData` in contracts, made by model-emit's `platformHostDataOf`). Published prebuilt: `dist/platform-host.js` is one self-contained module (`build-host.mjs`, deterministic), and the platform trusts a build only by its sha256 in contracts' `PLATFORM_HOST_BUILDS` (`trusted` or `revoked`, `pnpm lint:platform-host-builds`). In the `fixed` group, so it is rebuilt with every kernel release. Its first version is published by hand (`tools/publish-guard.mjs`). Called by nothing yet (scope-facets.md §9, broker RFC §6.4) | AGPL + commercial |
 | `packages/vertical-auth` | One auth composition a vertical mounts (OIDC RP + session + identity) | AGPL + commercial |
 | `packages/oidc-rp` | The relying-party half, shared by the platform apps | AGPL + commercial |
 | `packages/dev-issuer` | A real local OIDC provider you sign into by picking a name — so a vertical needs no dev auth branch. **Published**: the scaffold template imports it, so it must resolve from npm. Its signing key is checked in, which is why it is for dev only | AGPL + commercial |
@@ -930,6 +930,12 @@ in that same call, as the problem helpers do, or is in its `ALLOWED` list — `p
 specification owns (OAuth, JSON-RPC, the store wire, a page for a person), `pending` for a site not yet
 converted, grouped by owner area — with an exact per-file count, so the list only shrinks; a computed
 status is out of its sight),
+`lint:platform-host-builds` (`tools/platform-host-builds.mts`, RFC §6.4, tests via `pnpm test:platform-host-builds`: the
+platform host builds the platform trusts, by the sha256 of `dist/platform-host.js`. Each row is well formed and no digest or
+version appears twice; against the base, rows are only appended, a row never changes but `trusted` → `revoked` (with the
+date and the reason), a revoked build is never trusted again, and a new row is the version this tree releases with the
+digest this tree builds, which `pnpm version-packages` records. Its `--registry` half, post-release and weekly, holds each
+row to the bytes npm serves for its version),
 `lint:store-driver-repository` (#2297: contracts' `*.repo.test.ts` suite, which the package's own run
 excludes. It holds every public workspace manifest's `repository.url` to the platform repository, the
 one a `writtenInRepo` isolation basis admits approvals from. It reads the whole workspace, so it runs in

@@ -1495,19 +1495,17 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
   };
 
   it.each(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'npm-shrinkwrap.json', 'bun.lock'])(
-    'refuses app/%s, naming the file and the way out',
+    'warns about app/%s, naming the file, the way out and that a later version refuses, without throwing',
     (lockfile) => {
       const dir = vertical();
       writeFileSync(join(dir, 'app', lockfile), '{}');
-      let message = '';
-      try {
-        assertNoNestedLockfile(dir);
-      } catch (e) {
-        message = (e as Error).message;
-      }
-      expect(message).toContain(`app/${lockfile}`);
-      expect(message).toContain('vite build app');
-      expect(message).toContain('pnpm-workspace.yaml');
+      const warnings: string[] = [];
+      expect(() => assertNoNestedLockfile(dir, (m) => warnings.push(m))).not.toThrow();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`app/${lockfile}`);
+      expect(warnings[0]).toContain('vite build app');
+      expect(warnings[0]).toContain('pnpm-workspace.yaml');
+      expect(warnings[0]).toContain('a later version of the CLI refuses the push');
     },
   );
 
@@ -1521,6 +1519,8 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
     writeFileSync(join(dir, 'app', 'node_modules', 'vite', 'yarn.lock'), '');
     mkdirSync(join(dir, '.wrangler', 'tmp'), { recursive: true });
     writeFileSync(join(dir, '.wrangler', 'tmp', 'package-lock.json'), '{}');
-    expect(() => assertNoNestedLockfile(dir)).not.toThrow();
+    const warnings: string[] = [];
+    assertNoNestedLockfile(dir, (m) => warnings.push(m));
+    expect(warnings).toEqual([]);
   });
 });

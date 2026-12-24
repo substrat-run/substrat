@@ -17,7 +17,7 @@ const PRIVATE_WORKSPACE_PACKAGES = [
   'demos/notes', 'demos/start', 'demos/ticket0', 'demos/ticket0/app',
   'demos/tock', 'demos/tock/app', 'demos/todo', 'demos/todo/app',
   'packages/adapter-email', 'packages/builder-generator', 'packages/builder-workspace', 'packages/console-data',
-  'packages/engine-test-kit', 'packages/platform-host', 'packages/portal-starter', 'packages/template-check', 'packages/ui',
+  'packages/engine-test-kit', 'packages/portal-starter', 'packages/template-check', 'packages/ui',
 ] as const;
 
 // Enumerate the package-root workspace globs from pnpm-workspace.yaml. The gitignored

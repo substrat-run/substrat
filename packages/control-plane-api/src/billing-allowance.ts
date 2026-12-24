@@ -190,6 +190,13 @@ export function foldTeamAllowance({ window, readAt, platform, models, managed, b
  */
 export const PAYMENT_REQUIRED_REASON = 'payment_required';
 
+/**
+ * The generic entitlement routes' refusal of the `not-billable` mark: it has one door, where a reason
+ * is required and ending it keeps the month it ended in unbilled (`/tenants/:tenantId/billing/not-billable`).
+ */
+export const NOT_BILLABLE_ELSEWHERE =
+  "staff mark a team not billable, with a reason, at /tenants/:tenantId/billing/not-billable (`substrat billing not-billable`), not as a plain entitlement";
+
 /** A decimal string as dollars and cents, cut rather than rounded: a usage that is a lower bound is never overstated. */
 function dollars(usd: string): string {
   const [whole = '0', frac = ''] = usd.split('.');

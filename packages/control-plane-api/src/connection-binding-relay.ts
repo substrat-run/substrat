@@ -371,7 +371,10 @@ export async function relayConnectionSync(
   const scope = await effectScope(host, actor, input, options);
   const sync = options.syncScope(input.provider);
   if (!sync) throw new ConnectionRelayError(`'${input.provider}' bindings cannot be polled on request`, 501);
-  const live = await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, provider: input.provider });
+  const live = (await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, provider: input.provider }))
+    // #4856: one binding, named. A connection the scope cannot poll is then left with nothing bound,
+    // and answered below as no connection at all, whatever it is.
+    .filter((c) => input.connectionId === undefined || c.id === input.connectionId);
   const bound: Connection[] = [];
   for (const connection of live) {
     // #3530 step 6: the tenant's and the scope's own for an install; the scope's own alone for an environment.
@@ -379,6 +382,8 @@ export async function relayConnectionSync(
     const binder = binderOf(options.landings, connection);
     if (binder && (await binder.list(host, connection)).some((b) => b.scopeId === scope.id)) bound.push(connection);
   }
+  // Unknown, revoked, unbound, another scope's, another provider's: the bind relay's own answer.
+  if (input.connectionId !== undefined && bound.length === 0) throw new ConnectionRelayError('unknown connection', 404);
   // Refused, never queued: the poll is idempotent, so a second one a moment later only spends the
   // provider's allowance.
   const now = Date.now();

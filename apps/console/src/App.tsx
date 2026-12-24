@@ -41,6 +41,7 @@ import { TenantDetail } from './views/TenantDetail';
 import { Tenants } from './views/Tenants';
 import { Verticals } from './views/Verticals';
 import { ScopeRunPanel } from './patterns/ScopeRunPanel';
+import { notBilledTenants } from './lib/not-billed';
 
 /**
  * The dev actor. Read from a query param, localStorage, or a build-time default
@@ -309,6 +310,8 @@ export function App() {
   }, [api, authed]);
 
   const tenantMap = useMemo(() => new Map(tenants.map((t) => [t.id, t])), [tenants]);
+  // D-88 amendment (proposed): the tenants whose payer staff marked not billable, by the plane's one rule.
+  const notBilled = useMemo(() => notBilledTenants(tenants, entitlements, new Date().toISOString()), [tenants, entitlements]);
   const notify = useCallback(
     (title: string, detail?: string, status: 'success' | 'danger' = 'success') =>
       setToast({ title, detail, status }),
@@ -620,6 +623,11 @@ export function App() {
             provisionedByName={
               tenantDetail.provisionedByTenant ? tenantMap.get(tenantDetail.provisionedByTenant)?.name : undefined
             }
+            notBilled={notBilled.get(tenantDetail.id)}
+            payerName={(() => {
+              const payer = notBilled.get(tenantDetail.id)?.payer;
+              return payer && payer !== tenantDetail.id ? tenantMap.get(payer)?.name : undefined;
+            })()}
             onOpen={setOpenTenant}
             onBack={() => setOpenTenant(undefined)}
             onChanged={() => void load()}
@@ -631,6 +639,7 @@ export function App() {
             tenants={tenants}
             scopes={scopes}
             entitlements={entitlements}
+            notBilled={notBilled}
             onOpen={setOpenTenant}
             onChanged={() => void load()}
             onToast={notify}
@@ -696,6 +705,7 @@ export function App() {
         <Meters
           api={api}
           tenants={tenantMap}
+          notBilled={fleet.state === 'ok' ? notBilled : undefined}
           onOpenTenant={(id) => {
             setView('tenants');
             setOpenTenant(id);

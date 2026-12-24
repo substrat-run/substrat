@@ -485,6 +485,42 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       expect([row?.outcome, row?.error]).toEqual(['failed', failed.error]);
     });
 
+    it('polls only the binding a connection id names, on its own minute, and refuses alike one the scope cannot poll (#4856)', async () => {
+      const { tenants, ofA } = await boundWorld();
+      const options = syncing(recording({ outcome: 'unchanged', pending: false, errors: [] }));
+      const syncOne = (connection: string, provider = 'planima') =>
+        relayConnectionSync(host, relayActor, { tenantId: t, scopeId: a, provider, connectionId: connection }, options);
+      // The tenant's binding on a was polled just now, which refuses a poll of the provider as a whole.
+      await host.admin.recordSweepRun({ kind: 'connector', unit: tenants, outcome: 'ok', tenantId: t, scopeId: a, connectionId: tenants });
+      expect(await refusal(syncA(options))).toBe(429);
+
+      const { bindings } = await syncOne(ofA);
+
+      expect(polled).toEqual([[ofA, a]]);
+      expect(bindings.map((x) => [x.connectionId, x.outcome])).toEqual([[ofA, 'unchanged']]);
+      expect(await refusal(syncOne(ofA))).toBe(429);
+      expect(await refusal(syncOne(tenants))).toBe(429);
+
+      // Unknown, revoked, unbound, another scope's, or of another provider: one answer, and nothing polled.
+      const account = async (s: ScopeId) => {
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(relayActor, { id, tenantId: t, vertical: SLUG, provider: 'planima', label: 'own', externalAccountRef: `account-${id}`, secret: { token: 'tok' }, ownerScopeId: s });
+        return id;
+      };
+      const unbound = await account(a);
+      const revoked = await account(a);
+      await relayConnectionBind(host, relayActor, bindBody(a, revoked), landings());
+      await host.admin.revokeConnection(relayActor, revoked);
+      const [ofB] = (await host.admin.listConnections(relayActor, { tenantId: t, ownerScopeId: b })).map((c) => c.id);
+      const answers = await Promise.all(
+        [syncOne(ulid()), syncOne(unbound), syncOne(revoked), syncOne(ofB!), syncOne(ofA, 'fortnox')].map((p) =>
+          p.then(() => null, (e: unknown) => (e instanceof ConnectionRelayError ? [e.status, e.message] : e)),
+        ),
+      );
+      expect(new Set(answers.map((x) => JSON.stringify(x)))).toEqual(new Set([JSON.stringify([404, 'unknown connection'])]));
+      expect(polled).toEqual([[ofA, a]]);
+    });
+
     it('refuses an unproven caller and a provider with no scope poll, and answers a provider the scope has no binding of with none', async () => {
       await boundWorld();
       const options = syncing(recording({ outcome: 'unchanged', pending: false, errors: [] }));

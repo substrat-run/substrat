@@ -3236,7 +3236,7 @@ export class SqliteScopeHost implements ScopeHost {
    * A5: each live scope (absent: off); `lake` (A6, #3472) when the lake is its broker's, `relay`
    * (K-74) when its events go to the app's relay as well.
    */
-  private readonly deliveryModes = new Map<string, { lake?: boolean; relay?: boolean }>();
+  private readonly deliveryModes = new Map<string, { lake?: boolean; relay?: boolean; peer?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -10659,6 +10659,8 @@ export class SqliteScopeHost implements ScopeHost {
           ...(mode.lake ? { lake: true } : {}),
           // K-74: the relay is owed each event too, where the broker has one.
           ...(mode.relay ? { relay: true } : {}),
+          // D-90: the broker delivers the scope's queued peer calls itself.
+          ...(mode.peer ? { peer: true } : {}),
         }
       : {};
     // K-74: events owed no receiver are not handed off; the mark moves past them (`pastUnowedEvents`).
@@ -10762,11 +10764,14 @@ export class SqliteScopeHost implements ScopeHost {
     lake?: boolean,
     /** K-74: the scope's events go to its app's relay as well (`DELIVERY_BROKER_RELAY`); kept only beside live. */
     relay?: boolean,
+    /** D-90 (§5): the broker delivers the scope's queued peer calls itself; kept only beside live. */
+    peer?: boolean,
   ): Promise<void> {
     const key = `${tenantId}/${scopeId}`;
     const rt = await this.openActiveScope(tenantId, scopeId);
     const owned = mode === 'live' && lake === true;
     const relayed = mode === 'live' && relay === true;
+    const peered = mode === 'live' && peer === true;
     await rt.actor.enqueue(async () => {
       const prior = this.deliveryModes.get(key);
       if (mode === 'off') {
@@ -10776,6 +10781,7 @@ export class SqliteScopeHost implements ScopeHost {
       if (prior) {
         prior.lake = owned;
         prior.relay = relayed;
+        prior.peer = peered;
         return;
       }
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
@@ -10789,7 +10795,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { lake: owned, relay: relayed });
+      this.deliveryModes.set(key, { lake: owned, relay: relayed, peer: peered });
       await this.handOffCommitted(rt);
     });
   }
@@ -16409,7 +16415,8 @@ export class SqliteScopeHost implements ScopeHost {
             existing &&
             existing.expires_at === next.expiresAt &&
             existing.quota === next.quota &&
-            existing.plan === next.plan
+            existing.plan === next.plan &&
+            input.note === undefined
           ) {
             return false;
           }
@@ -16437,7 +16444,8 @@ export class SqliteScopeHost implements ScopeHost {
           existing
             ? { entitlementKey, expiresAt: existing.expires_at, quota: existing.quota, plan: existing.plan }
             : null,
-          { entitlementKey, ...next },
+          // #3186: a note is the row's alone, never the grant's.
+          { entitlementKey, ...next, ...(input.note !== undefined ? { note: input.note } : {}) },
         ));
       },
       revokeEntitlement: async (actor: PlatformActorId, tenantId: TenantId, entitlementKey: string) => {
