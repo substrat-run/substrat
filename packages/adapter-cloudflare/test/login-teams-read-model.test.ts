@@ -9,12 +9,12 @@ import { readLoginTeams } from '../src/login-teams-read-model.js';
  * entry must parse to exactly what the directory answers, and be absent where it must not exist.
  */
 
-type Membership = { tenant: { id: string; name: string }; principal: string; scope: { id: string } | null };
+type Membership = { tenant: { id: string; name: string }; principal: string; scope: { id: string } | null; linkScopeId?: string | null };
 interface Directory {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: null; at: string; publish?: boolean },
+    access: { id: string; actor: string; onBehalfOf: null; at: string; publish?: boolean; linkScope?: boolean },
   ): { topology: string | null; memberships: Membership[] };
   settleRouteReadModel(): Promise<void>;
 }
@@ -117,5 +117,20 @@ describe('the teams of a login, in the routing read model (K-68)', () => {
     const asked = await read(w.provider, w.sub, true);
     await dir().settleRouteReadModel();
     expect(await readLoginTeams(env.TEST_ROUTES, w.provider, w.sub)).toEqual(asked.memberships);
+  });
+
+  it('names the link\'s own scope only when asked, for a scope this directory holds no row of (#1343 phase 6)', async () => {
+    const w = await seed({ teams: 1 });
+    const elsewhere = ulid();
+    // The dashboard's links name its own scope, which the shared directory holds no row for.
+    await sql((s) => s.exec('UPDATE _substrat_identities SET scope_id = ? WHERE provider = ?', elsewhere, w.provider));
+    const plain = await read(w.provider, w.sub, true);
+    expect(plain.memberships[0]!.scope).toBeNull();
+    expect(plain.memberships[0]).not.toHaveProperty('linkScopeId');
+    const named = await dir().identityMemberships(w.provider, w.sub, { id: ulid(), actor: 'staff:test', onBehalfOf: null, at: AT, linkScope: true });
+    expect(named.memberships[0]).toMatchObject({ scope: null, linkScopeId: elsewhere });
+    // The published entry is the read without it.
+    await dir().settleRouteReadModel();
+    expect(await readLoginTeams(env.TEST_ROUTES, w.provider, w.sub)).toEqual(plain.memberships);
   });
 });

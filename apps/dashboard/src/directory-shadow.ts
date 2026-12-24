@@ -22,6 +22,11 @@
  * rate, shadows nothing and says so once per isolate.
  */
 
+import { newSharedModeMemo, sharedModeStub, type SharedModeDeps, type SharedModeMemo } from './directory-shared.js';
+
+/** The dashboard's vertical: a scope the shared side lands a login in is answered as running it. */
+const DASHBOARD_VERTICAL = 'dashboard';
+
 /** The reads the shadow compares: the stub methods behind login, team selection and scope admission. */
 export const SHADOWED_READS = ['getTenant', 'resolveIdentity', 'identityMemberships', 'identityTenants', 'scopeAccessRefusal'] as const;
 export type ShadowedRead = (typeof SHADOWED_READS)[number];
@@ -40,8 +45,12 @@ export interface DirectoryEnv {
   CONTROL_PLANE: DurableObjectNamespace;
   /** The control plane's directory, through a direct binding the owner adds. Optional; absent shadows nothing. */
   SHARED_CONTROL_PLANE?: DurableObjectNamespace;
-  /** `local` (the default) or `shadow`. */
+  /** `local` (the default), `shadow`, or `shared` (phase 6, `directory-shared.ts`). */
   DASHBOARD_DIRECTORY?: string;
+  /** Phase 4's copy; `shared` refuses unless it is `on`, so the shared side keeps up with local. */
+  DASHBOARD_TEAM_RECORD_COPY?: string;
+  /** The dashboard's scope namespace, where `shared` asks a landing scope for its receipt. */
+  SCOPE?: DurableObjectNamespace;
   /** The fraction of shadowed reads compared, in (0, 1]. Unset or anything else: none. */
   DASHBOARD_DIRECTORY_SHADOW_RATE?: string;
 }
@@ -51,7 +60,13 @@ export interface ShadowDeps {
   random?: () => number;
   log?: (line: Record<string, unknown>) => void;
   timeoutMs?: number;
+  /** `shared` only: what this isolate keeps of the shared side (statuses, receipts), and its clock. */
+  memo?: SharedModeMemo;
+  now?: () => number;
 }
+
+/** The isolate's own memo for `shared`: statuses expire by {@link STATUS_TTL_MS}, receipts never change. */
+const isolateMemo = newSharedModeMemo();
 
 type Membership = { tenant: { id: string }; principal: string };
 type Tenantish = { status: string; name: string } | undefined | null;
@@ -135,10 +150,11 @@ const inertSaid = new Set<string>();
 export function directoryFor(env: DirectoryEnv, deps: ShadowDeps = {}): DurableObjectNamespace {
   const mode = env.DASHBOARD_DIRECTORY?.trim() || 'local';
   if (mode === 'local') return env.CONTROL_PLANE;
-  if (mode !== 'shadow') {
-    throw new Error(`DASHBOARD_DIRECTORY='${mode}' is not a directory mode this deployment has (local, shadow)`);
-  }
   const log = deps.log ?? ((line) => console.log(JSON.stringify(line)));
+  if (mode === 'shared') return sharedDirectory(env, deps, log);
+  if (mode !== 'shadow') {
+    throw new Error(`DASHBOARD_DIRECTORY='${mode}' is not a directory mode this deployment has (local, shadow, shared)`);
+  }
   const rate = shadowRate(env.DASHBOARD_DIRECTORY_SHADOW_RATE);
   const shared = env.SHARED_CONTROL_PLANE;
   if (!shared || rate === 0) {
@@ -155,6 +171,35 @@ export function directoryFor(env: DirectoryEnv, deps: ShadowDeps = {}): DurableO
   return {
     idFromName: (name: string) => local.idFromName(name),
     get: (id: DurableObjectId) => shadowedStub(local.get(id), shared.get(shared.idFromName('control-plane')), { random, rate, timeoutMs, log }),
+  } as unknown as DurableObjectNamespace;
+}
+
+/**
+ * Phase 6: the namespace whose stub lets the shared directory decide (`directory-shared.ts`). Refuses
+ * where what it rests on is missing, so a deployment never runs a cut-over it cannot hold: the shared
+ * binding, and phase 4's copy, which keeps the shared side caught up with every local write made before
+ * the switch and repairs a write cut between its two halves.
+ */
+function sharedDirectory(env: DirectoryEnv, deps: ShadowDeps, log: (line: Record<string, unknown>) => void): DurableObjectNamespace {
+  const shared = env.SHARED_CONTROL_PLANE;
+  const scopes = env.SCOPE;
+  if (!shared || !scopes) throw new Error(`DASHBOARD_DIRECTORY='shared' needs ${!shared ? 'SHARED_CONTROL_PLANE' : 'SCOPE'} bound`);
+  if (env.DASHBOARD_TEAM_RECORD_COPY !== 'on') {
+    throw new Error("DASHBOARD_DIRECTORY='shared' needs DASHBOARD_TEAM_RECORD_COPY='on' (phase 4 running)");
+  }
+  const local = env.CONTROL_PLANE;
+  const sharedDeps: SharedModeDeps = {
+    // Read without migrating: an id nothing provisioned answers `unknown` and stays empty.
+    receipt: async (scope, tenant) =>
+      ((await (scopes.get(scopes.idFromName(scope)) as unknown as { admission(t: string): Promise<{ verdict: string }> }).admission(tenant)).verdict),
+    vertical: DASHBOARD_VERTICAL,
+    memo: deps.memo ?? isolateMemo,
+    now: deps.now ?? Date.now,
+    log,
+  };
+  return {
+    idFromName: (name: string) => local.idFromName(name),
+    get: (id: DurableObjectId) => sharedModeStub(local.get(id), shared.get(shared.idFromName('control-plane')), sharedDeps),
   } as unknown as DurableObjectNamespace;
 }
 
