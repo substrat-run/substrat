@@ -3133,9 +3133,11 @@ export function cloudflareCostsFor(
     : null;
   // Without a credential a day holds no analytics: the catalog's count is all of it.
   if (!cloudflare) return { catalogOnly: true, read: count! };
-  if (!count) return { read: cloudflare };
+  // #3316: R2 alone, for a read day whose R2 is not read yet.
+  if (!count) return { read: cloudflare, readR2: cloudflare.r2 };
   return {
     count,
+    readR2: cloudflare.r2,
     read: async (day) => {
       const usage = await cloudflare(day);
       return { ...usage, catalogScripts: (await count(day)).catalogScripts! };
@@ -3170,13 +3172,18 @@ export function scopeObjectsFor(
 export function cloudflareCostsLogOf(
   objects: ScopeObjectsSweepReport | null | undefined,
   costs: CostRollupSweepReport | null | undefined,
-): { scopeObjects?: ScopeObjectsSweepReport; costs?: { read: number; recorded: number; failing?: FailingRun } } | null {
+): {
+  scopeObjects?: ScopeObjectsSweepReport;
+  costs?: { read: number; recorded: number; failing?: FailingRun; r2?: NonNullable<CostRollupSweepReport['r2']> };
+} | null {
   const objectsActive = objects != null && objects.asked > 0;
-  const costsActive = costs != null && (costs.read > 0 || costs.failed > 0 || costs.streak !== null);
+  // #3316: an R2 re-read that read a day or failed is named on every pass it lasts, so a refused R2 query shows.
+  const r2 = costs?.r2 && (costs.r2.read > 0 || costs.r2.failed > 0) ? costs.r2 : undefined;
+  const costsActive = costs != null && (costs.read > 0 || costs.failed > 0 || costs.streak !== null || r2 !== undefined);
   if (!objectsActive && !costsActive) return null;
   return {
     ...(objectsActive ? { scopeObjects: objects } : {}),
-    ...(costsActive ? { costs: { read: costs.read, recorded: costs.recorded, ...(costs.streak ? { failing: costs.streak } : {}) } } : {}),
+    ...(costsActive ? { costs: { read: costs.read, recorded: costs.recorded, ...(costs.streak ? { failing: costs.streak } : {}), ...(r2 ? { r2 } : {}) } } : {}),
   };
 }
 

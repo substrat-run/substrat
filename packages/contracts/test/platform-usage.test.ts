@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MARKUP_SEED, containerPassCostOf, containerPassPriceOf, listCostOf, listRatesOn, mulDivDecimal, platformQuantityOf, type MarkupRow } from '../src/index.js';
+import { COST_DIMENSION_BILLED, MARKUP_SEED, containerPassCostOf, unbilledListCostOf, containerPassPriceOf, listCostOf, listRatesOn, mulDivDecimal, platformQuantityOf, type MarkupRow } from '../src/index.js';
 
 describe('mulDivDecimal (#3316)', () => {
   it('rounds once, at the end, half-up', () => {
@@ -27,6 +27,18 @@ describe('list cost (#3316)', () => {
     expect(listCostOf('storage', '3000000000', '2026-11-10')).toBe('0.02');
     // 31 GB for one day of a 31-day month is 1 GB-month.
     expect(listCostOf('storage', '31000000000', '2026-12-10')).toBe('0.2');
+  });
+
+  it('costs R2 at list price, Standard storage at $0.015 a GB-month until 2027-03-14 and $0.0185 from 2027-03-15, and bills no tenant for it', () => {
+    // 30 GB for one day of a 30-day month is 1 GB-month; of a 31-day month, 30/31 of one.
+    expect(unbilledListCostOf('r2_storage_bytes', '30000000000', '2026-11-10')).toBe('0.015');
+    expect(unbilledListCostOf('r2_storage_bytes', '31000000000', '2027-03-14')).toBe('0.015');
+    expect(unbilledListCostOf('r2_storage_bytes', '31000000000', '2027-03-15')).toBe('0.0185');
+    // Operations are per million, not per month.
+    expect(unbilledListCostOf('r2_class_a_ops', '2000000', '2027-03-15')).toBe('9');
+    expect(unbilledListCostOf('r2_class_b_ops', '1000000', '2026-11-10')).toBe('0.36');
+    // Measured only: no tenant price, allowance or gate reads it.
+    expect([COST_DIMENSION_BILLED.r2_storage_bytes, COST_DIMENSION_BILLED.r2_class_a_ops, COST_DIMENSION_BILLED.r2_class_b_ops]).toEqual([null, null, null]);
   });
 
   it('knows no rate before the first entry', () => {

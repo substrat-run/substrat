@@ -49,6 +49,18 @@ const DATASETS: Record<string, { key: string; rows: Row[] }> = {
       { dimensions: { instanceId: 'i-1', applicationId: 'app-1', tenant: '01JZ0000000000000000TEN001', app: 'acme/crm' }, sum: { cpuTimeSec: 5, allocatedMemory: 6, allocatedDisk: 7, txBytes: 8 } },
     ],
   },
+  // R2 (#3316): one storage row per bucket, its peak of the day; operations per bucket and action.
+  r2StorageAdaptiveGroups: {
+    key: 'bucketName',
+    rows: ['blob-b', 'blob-a', 'substrat-lake'].map((bucketName, i) => ({ dimensions: { bucketName }, max: { payloadSize: 1000 * (i + 1), metadataSize: i } })),
+  },
+  r2OperationsAdaptiveGroups: {
+    key: 'bucketName',
+    rows: [
+      { dimensions: { bucketName: 'blob-a', actionType: 'PutObject' }, sum: { requests: 3 } },
+      { dimensions: { bucketName: 'blob-a', actionType: 'GetObject' }, sum: { requests: 9 } },
+    ],
+  },
 };
 /** The reader's clock: 2026-11-20 is inside container usage's retention, 2026-10-01 is not. */
 const NOW = () => Date.parse('2026-11-21T12:00:00Z');
@@ -73,7 +85,7 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
 /** The dispatch namespace's script list, in pages of the size asked, by cursor. */
 const SCRIPT_NAMES = ['tenant-a-crm', 'tenant-a-crm-01kq0000000000000000000v01', 'substrat-router'];
 
-function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
+function cloudflare(opts: { refuse?: string; refuseR2?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.includes('/telemetry/query')) {
@@ -95,17 +107,19 @@ function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => 
       calls.push('namespaces');
       return Response.json({ result: [{ id: 'ns-1', script: 'tenant-a-crm', class: 'ScopeDO', name: 'x' }] });
     }
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { after?: string; day: string } };
+    if (opts.refuseR2 && query.includes('r2')) return Response.json({ data: null, errors: [{ message: opts.refuseR2 }] });
     if (opts.refuse) return Response.json({ data: null, errors: [{ message: opts.refuse }] });
-    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { after: string; day: string } };
+    const after = variables.after ?? '';
     const name = Object.keys(DATASETS).find((d) => query.includes(`${d}(`))!;
     const { key, rows } = DATASETS[name]!;
     const limit = Number(/limit: (\d+)/.exec(query)![1]);
     const keyOf = (r: Row) => String((r['dimensions'] as Row)[key]);
     const page = rows
-      .filter((r) => keyOf(r) > variables.after)
+      .filter((r) => keyOf(r) > after)
       .sort((a, b) => keyOf(a).localeCompare(keyOf(b)))
       .slice(0, limit);
-    calls.push(`${name}>${variables.after.slice(0, 1) || '-'}`);
+    calls.push(`${name}>${after.slice(0, 1) || '-'}`);
     return Response.json({ data: { viewer: { accounts: [{ rows: page }] } }, errors: null });
   };
   return { fetch, calls };
@@ -156,9 +170,12 @@ describe('the cost rollup reader', () => {
     expect(none.calls.some((c) => c.startsWith('scripts@'))).toBe(false);
   });
 
-  it('reads a day older than Cloudflare keeps container usage without it, rather than having the day refused (#3316)', async () => {
+  it('reads a day older than Cloudflare keeps container usage and R2 for without them, rather than having the day refused (#3316)', async () => {
     const cf = cloudflare();
     const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW })('2026-10-01');
+    // Nor R2, which answers for 31 days.
+    expect(day.r2).toBeUndefined();
+    expect(cf.calls.filter((c) => c.startsWith('r2'))).toEqual([]);
     expect(day.containers).toBeUndefined();
     expect(day.workers).toHaveLength(2);
     expect(cf.calls.some((c) => c.startsWith('containersUsageAdaptiveGroups'))).toBe(false);
@@ -206,6 +223,29 @@ describe('the cost rollup reader', () => {
     expect(await reader((ask) => telemetryAnswer(ask.parameters.datasets[0] === 'otel' ? [] : [line(1), line(2)]))('2026-11-20')).toEqual({ saturated: true });
     // Still timing out at an hour is a failure, so the cost day is read again later.
     await expect(reader((ask) => (width(ask) <= HOUR ? new Response('', { status: 524 }) : new Response('', { status: 504 })))('2026-11-20')).rejects.toThrow(/timed out/);
+  });
+
+  it('reads each bucket\'s peak stored bytes and its operations per action; a refused R2 read leaves the day without R2, never fails it (#3316)', async () => {
+    const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cloudflare().fetch, pageSize: 2, now: NOW })('2026-11-20');
+    expect(day.r2).toEqual({
+      storage: [
+        { bucket: 'blob-a', payloadBytes: 2000, metadataBytes: 1 },
+        { bucket: 'blob-b', payloadBytes: 1000, metadataBytes: 0 },
+        { bucket: 'substrat-lake', payloadBytes: 3000, metadataBytes: 2 },
+      ],
+      operations: [
+        { bucket: 'blob-a', actionType: 'PutObject', requests: 3 },
+        { bucket: 'blob-a', actionType: 'GetObject', requests: 9 },
+      ],
+    });
+    // The sweep's re-read of a day read without R2 asks R2 alone.
+    const cf = cloudflare();
+    const alone = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW }).r2('2026-11-20');
+    expect(alone).toEqual(day.r2);
+    expect(cf.calls.every((c) => c.startsWith('r2'))).toBe(true);
+    const refused = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cloudflare({ refuseR2: 'not authorized' }).fetch, now: NOW })('2026-11-20');
+    expect(refused.r2).toBeUndefined();
+    expect(refused.workers).toHaveLength(2);
   });
 
   it('fails the day on a GraphQL refusal, rather than reading it as a day without usage', async () => {

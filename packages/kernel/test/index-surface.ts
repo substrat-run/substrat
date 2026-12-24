@@ -838,6 +838,8 @@ export const INDEX_VALUE_EXPORTS = [
   'costDayKeyOf',
   'costDayOfRow',
   'costDayTotaller',
+  // #3316: the R2 re-read of a read day without R2, run by both adapters.
+  'costR2DueRows',
   'countChecks',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'countDumpRows',
@@ -1480,6 +1482,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordConnectorCall',
   'recordCostContainerRows',
   'recordCostDayRows',
+  'recordCostR2Rows',
   // K-68 (directory split), step 3a: a crossing's intent, run by both directory objects.
   'recordCrossingIn',
   'recordJobPassEgress',

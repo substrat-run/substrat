@@ -114,6 +114,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('pruneRequestDays', ROLLUPS, 'lake'),
   row('recordCostDay', ROLLUPS, 'lake', 'none', 'The cost rollup writes L directly.'),
   row('recordCostContainers', ROLLUPS, 'lake'),
+  row('recordCostR2', ROLLUPS, 'lake'),
   row('pruneCostDays', ROLLUPS, 'lake'),
   row('recordScopeObject', ROLLUPS, 'tenant', 'none', 'The object-id map: D, projected to X.'),
   row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69). '
