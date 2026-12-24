@@ -26,7 +26,17 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
-import { bindingsOf, carryAddress, memoryStore, rateLimitsOn, routedStore, type ExactStore, type RateLimitBinding } from './rate-limits.js';
+import {
+  admitPersonExchange,
+  bindingsOf,
+  carryAddress,
+  memoryStore,
+  rateLimitsOn,
+  routedStore,
+  uncountedForClient,
+  type ExactStore,
+  type RateLimitBinding,
+} from './rate-limits.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -93,7 +103,7 @@ import {
   type SocialRelayRefusal,
 } from './social-relay.js';
 import { claimHeal, recordHealResult, type HealClaim, type HealResult } from './social-relay-heal.js';
-import { exchangeToken } from './token-exchange.js';
+import { exchangeToken, reachesOtherAppsAsPerson } from './token-exchange.js';
 import { backfillActivity } from './user-activity.js';
 import { forgetThenRemove, localPeople, type People } from './people.js';
 import { PersonLocks } from './person-locks.js';
@@ -1314,8 +1324,19 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         // The audience Better Auth adds for `openid`, read off the same context it mints from.
         userinfoAudience: `${(await auth.$context).baseURL}/oauth2/userinfo`,
         nowSeconds: Math.floor(Date.now() / 1000),
-        authenticate: (clientId, secret) =>
-          authenticateClient(this.ctx.storage.sql, (r) => auth.handler(carryAddress(r, request)), origin, clientId, secret),
+        // A person exchange's check is counted for its person (`limitPerson`), never in the client's count.
+        authenticate: (clientId, secret, count) =>
+          authenticateClient(
+            this.ctx.storage.sql,
+            (r) => {
+              const carried = carryAddress(r, request);
+              return auth.handler(count === 'person' ? uncountedForClient(carried) : carried);
+            },
+            origin,
+            clientId,
+            secret,
+          ),
+        limitPerson: (clientId, sub) => admitPersonExchange(this.#exactLimits, clientId, sub),
         verify: async (token) => {
           try {
             const { payload } = await compactVerify(token, keys);
@@ -1333,6 +1354,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     );
     const headers: Record<string, string> = { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' };
     if (answer.wwwAuthenticate) headers['www-authenticate'] = answer.wwwAuthenticate;
+    if (answer.retryAfter !== undefined) headers['retry-after'] = String(answer.retryAfter);
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers });
   }
 
@@ -1449,6 +1471,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         return u ? { sub: u.id, email: u.email ?? null, name: u.name ?? null, role: u.role ?? null } : null;
       });
     if (url.pathname === '/__session') return Response.json(await session(request.headers));
+    // #3360: whether the app a consent is for may call the team's other apps as the person, so the
+    // consent screen says so. Only for a signed-in person, the one the screen asks; one boolean.
+    if (url.pathname === '/__consent-reach' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { resource?: unknown } | null;
+      const reaches =
+        (await session(request.headers)) !== null &&
+        typeof body?.resource === 'string' &&
+        reachesOtherAppsAsPerson(this.ctx.storage.sql, body.resource, this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on');
+      return Response.json({ reachesOtherApps: reaches }, { headers: { 'cache-control': 'no-store' } });
+    }
     // A login's places (#1670, `places.ts`). The read takes its subject from the session and
     // nothing else; the report is a vertical's, held to the checks `places.ts` describes.
     if (url.pathname === '/__places' && request.method === 'GET') {

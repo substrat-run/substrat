@@ -287,6 +287,64 @@ export async function personToken(deps: PersonTokenDeps, request: PersonTokenReq
   };
 }
 
+/** How many person tokens a {@link personTokenCache} holds unless told otherwise. */
+export const PERSON_TOKEN_CACHE_SIZE = 1000;
+
+/**
+ * {@link personToken}, reusing a token for the same bearer, app and scope until shortly before it
+ * expires (#3360). A master's MCP endpoint asks for one per app a person reaches on every request;
+ * with this, a person searching their apps again within a few minutes costs the issuer nothing.
+ *
+ * In this isolate's memory only, and never logged or written anywhere: keyed by a SHA-256 digest of
+ * the bearer (the bearer itself is not held), holding at most `maxEntries` tokens and dropping the
+ * one used longest ago. A refusal is not kept. A token is never used past its own expiry, which is
+ * never past the bearer's, so a grant revoked or a person removed at the target ends its use within
+ * one token lifetime, as it does without the cache. Calls for the same key made together share one
+ * exchange. One cache per app's own client: its deps are not part of the key.
+ */
+export function personTokenCache(options: { maxEntries?: number } = {}): (deps: PersonTokenDeps, request: PersonTokenRequest) => Promise<DelegatedToken> {
+  const max = Math.max(1, options.maxEntries ?? PERSON_TOKEN_CACHE_SIZE);
+  const kept = new Map<string, { token: DelegatedToken; until: number }>();
+  const pending = new Map<string, Promise<DelegatedToken>>();
+  return async (deps, request) => {
+    const clock = clockOf(deps);
+    const key = await personTokenKey(request);
+    const hit = kept.get(key);
+    if (hit) {
+      kept.delete(key);
+      if (clock() < hit.until) {
+        kept.set(key, hit);
+        return { ...hit.token, scope: [...hit.token.scope] };
+      }
+    }
+    const inFlight = pending.get(key);
+    if (inFlight) return inFlight;
+    const asked = personToken(deps, request)
+      .then((token) => {
+        const until = Date.parse(token.expiresAt) - EXPIRY_MARGIN_MS;
+        if (until > clock()) {
+          kept.set(key, { token, until });
+          for (const oldest of kept.keys()) {
+            if (kept.size <= max) break;
+            kept.delete(oldest);
+          }
+        }
+        return token;
+      })
+      .finally(() => pending.delete(key));
+    pending.set(key, asked);
+    return asked;
+  };
+}
+
+/** The cache key: a digest of the bearer, the resource and the scope asked for, never the bearer itself. */
+async function personTokenKey(request: PersonTokenRequest): Promise<string> {
+  const scope = [...new Set(request.scope ?? [])].sort().join(' ');
+  const bytes = new TextEncoder().encode(`${request.bearer}\n${request.resource}\n${scope}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** The signed-in person's own live token at this app, for {@link sessionToken}. */
 export interface SessionToken {
   /** The session's `id_token`: issued by the app's issuer to the app's own client, for the person, with no `act`. */

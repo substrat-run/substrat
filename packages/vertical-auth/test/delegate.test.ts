@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { SignJWT, generateKeyPair } from 'jose';
 import { TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
-import { DelegatedTokenError, delegatedToken, personToken, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
+import { DelegatedTokenError, delegatedToken, personToken, personTokenCache, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshStore } from '../src/session-refresh.js';
 import type { RegistrySql } from '../src/site-registry.js';
 
@@ -356,5 +356,47 @@ describe("personToken: the person's bearer at this app's MCP endpoint, for anoth
     expect(await failure(personToken(w.deps, { bearer: 'hub-bearer', resource: TARGET }))).toEqual({ kind: 'refused', step: 'exchange', code: 'invalid_target' });
     w.state.exchange = { status: 200, body: { access_token: 'x', issued_token_type: TOKEN_TYPE.idToken, token_type: 'Bearer' } };
     expect(await failure(personToken(w.deps, { bearer: 'hub-bearer', resource: TARGET }))).toEqual({ kind: 'unavailable', step: 'exchange', code: null });
+  });
+});
+
+describe('personTokenCache: a person token reused for one bearer and one app until shortly before it expires (#3360)', () => {
+  const CRM = 'https://crm.acme.example/api/mcp';
+  const DESK = 'https://desk.acme.example/api/mcp';
+  const exchanges = () => w.state.seen.filter((s) => s.form['grant_type'] === TOKEN_EXCHANGE_GRANT_TYPE).length;
+
+  it('reuses it for the same bearer and app, and asks again for another bearer, another app, or near its expiry', async () => {
+    const tokens = personTokenCache();
+    const a = await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM });
+    expect(await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM })).toEqual(a);
+    expect(exchanges()).toBe(1);
+    await tokens(w.deps, { bearer: 'bearer-bob', resource: CRM });
+    await tokens(w.deps, { bearer: 'bearer-ada', resource: DESK });
+    expect(exchanges()).toBe(3);
+    // Within the margin before it expires, it is not handed out.
+    w.state.now = NOW + 300_000 - 20_000;
+    await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM });
+    expect(exchanges()).toBe(4);
+  });
+
+  it('keeps no refusal, and asks once for calls made together', async () => {
+    const tokens = personTokenCache();
+    w.state.exchange = { status: 400, body: { error: 'invalid_target' } };
+    await expect(tokens(w.deps, { bearer: 'bearer-ada', resource: CRM })).rejects.toThrow(DelegatedTokenError);
+    w.state.exchange = { status: 200, body: { access_token: 'at', issued_token_type: TOKEN_TYPE.accessToken, token_type: 'Bearer', expires_in: 300 } };
+    await Promise.all([1, 2, 3].map(() => tokens(w.deps, { bearer: 'bearer-ada', resource: CRM })));
+    expect(exchanges()).toBe(2);
+  });
+
+  it('holds at most its size, dropping the one used longest ago', async () => {
+    const tokens = personTokenCache({ maxEntries: 2 });
+    await tokens(w.deps, { bearer: 'b1', resource: CRM });
+    await tokens(w.deps, { bearer: 'b2', resource: CRM });
+    await tokens(w.deps, { bearer: 'b1', resource: CRM });
+    await tokens(w.deps, { bearer: 'b3', resource: CRM });
+    expect(exchanges()).toBe(3);
+    await tokens(w.deps, { bearer: 'b1', resource: CRM });
+    expect(exchanges()).toBe(3);
+    await tokens(w.deps, { bearer: 'b2', resource: CRM });
+    expect(exchanges()).toBe(4);
   });
 });

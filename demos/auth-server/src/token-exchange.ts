@@ -83,7 +83,13 @@ import { platformOwnerOf } from './resources.js';
  * The client authenticates before any registry is read, so an unauthenticated caller cannot
  * use the difference between refusals to learn which client ids are places, which apps have
  * grants, or which resources exist (the same reasoning as `places-http.ts`). A refusal is an
- * RFC 6749 §5.2 error whose description names nothing the caller did not send. Each refusal
+ * RFC 6749 §5.2 error whose description names nothing the caller did not send.
+ *
+ * One read comes first: the person exchange is counted for its person before the client
+ * authenticates (`limitPerson`), so one person's exchanges are limited on their own and never
+ * spend the client's own count, which every other person it acts for and its peer calls share.
+ * That needs only the subject token's signature and expiry, read against this issuer's keys, and
+ * no registry: a caller learns nothing it could not learn from the token it sent. Each refusal
  * also writes one log line — the stage it was reached in, the error code and the authenticated
  * client, and nothing else: no token, no subject, no description.
  *
@@ -119,8 +125,17 @@ export interface TokenExchangeDeps {
   issuer: string;
   /** Seconds since the epoch, read once per request from the runtime's clock. */
   nowSeconds: number;
-  /** The token endpoint's own client authentication (`authenticateClient` in the DO). */
-  authenticate(clientId: string, clientSecret: string): Promise<boolean>;
+  /**
+   * The token endpoint's own client authentication (`authenticateClient` in the DO). `count` is
+   * `'person'` for a person exchange already counted for its person (`limitPerson`): the client's
+   * own count then leaves this check out. Anything else counts as every client check does.
+   */
+  authenticate(clientId: string, clientSecret: string, count?: 'client' | 'person'): Promise<boolean>;
+  /**
+   * Count one person exchange by `clientId` for `sub` and answer whether it may go on
+   * (`admitPersonExchange` in `rate-limits.ts`). Absent, nothing is counted.
+   */
+  limitPerson?(clientId: string, sub: string): Promise<{ allowed: boolean; retryAfter: number | null }>;
   /**
    * The payload of a JWS signed by one of this issuer's own keys, or null. Signature ONLY:
    * `iss`, `exp` and `nbf` are judged here, against `nowSeconds`, so one clock decides.
@@ -134,8 +149,10 @@ export interface TokenExchangeDeps {
 
 /** What the HTTP layer sends back. */
 export interface TokenExchangeAnswer {
-  status: 200 | 400 | 401;
+  status: 200 | 400 | 401 | 429;
   body: Record<string, unknown>;
+  /** Set on a 429: the seconds to wait. */
+  retryAfter?: number;
   /** Set on a 401 to a client that tried HTTP Basic (RFC 6749 §5.2). */
   wwwAuthenticate?: string;
 }
@@ -399,8 +416,28 @@ async function decide(
   if ('status' in credentials) return credentials;
   const basic = credentials.method === 'client_secret_basic';
 
-  // Authentication FIRST, before any registry is read (see the header).
-  if (!(await deps.authenticate(credentials.clientId, credentials.clientSecret))) {
+  // The person exchange is counted for its person first (see the header): the form C's MCP form
+  // takes below, with a subject that is a live token of this issuer and no product of an exchange.
+  let early: Record<string, unknown> | null = null;
+  if (deps.personExchange === true && form.get('requested_token_type') === TOKEN_TYPE.accessToken && form.has('resource')) {
+    const token = form.get('subject_token');
+    const verified = token ? await verifiedSubject(deps, token) : null;
+    if (verified && verified['substrat_delegation'] === undefined) {
+      early = verified;
+      progress.stage = 'person';
+      const admitted = deps.limitPerson ? await deps.limitPerson(credentials.clientId, verified['sub'] as string) : null;
+      if (admitted && !admitted.allowed) {
+        return {
+          status: 429,
+          body: { error: 'slow_down', error_description: 'too many exchanges for this person; try again later' },
+          retryAfter: admitted.retryAfter ?? 1,
+        };
+      }
+    }
+  }
+
+  // Authentication before any registry is read (see the header).
+  if (!(await deps.authenticate(credentials.clientId, credentials.clientSecret, early ? 'person' : 'client'))) {
     return refuse('invalid_client', 'client authentication failed', basic);
   }
   // `authenticate` presents the secret the way the client registered to present it; the
@@ -421,7 +458,7 @@ async function decide(
   // nothing here reads.
   if (form.has('actor_token') || form.has('actor_token_type')) return refuse('invalid_request', 'actor_token is not supported');
 
-  const subject = await verifiedSubject(deps, subjectToken);
+  const subject = early ?? (await verifiedSubject(deps, subjectToken));
   if (!subject) return refuse('invalid_grant', 'the subject token is not a live token of this issuer');
 
   // Which exchange this is: a subject with no delegation claim is a login, traded for an
@@ -711,6 +748,27 @@ async function peerFor(
       scope: scope.join(' '),
     },
   };
+}
+
+/**
+ * Whether the app `resource` belongs to may call other apps of its team as a person who connects
+ * an MCP client to it (#3360), so the consent screen can say so: the person exchange is on, and
+ * some app of the same team delegates to it on both channels the exchange asks for. The facts
+ * `personFor` reads, without a subject: a grant that would mint nothing is not mentioned.
+ */
+export function reachesOtherAppsAsPerson(sql: SqlExec, resource: string, personExchange: boolean): boolean {
+  if (!personExchange) return false;
+  const actor = appOfResource(sql, resource);
+  if (!actor) return false;
+  const hosts = sql
+    .exec('SELECT host_app_scope_id FROM delegation_grant WHERE actor_app_scope_id = ?', actor.appScopeId)
+    .toArray() as { host_app_scope_id: string }[];
+  return hosts.some(({ host_app_scope_id: host }) => {
+    if (host === actor.appScopeId) return false;
+    const team = sql.exec('SELECT tenant_id FROM place_app WHERE app_scope_id = ?', host).toArray()[0] as { tenant_id: string } | undefined;
+    const grant = team?.tenant_id === actor.tenantId ? grantFor(sql, host, actor.appScopeId) : undefined;
+    return !!grant && grant.channels.includes('mcp') && grant.channels.includes('peer');
+  });
 }
 
 /** The subject token types C's MCP form accepts: the person's bearer at the actor's endpoint. */

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   answerConsent,
   oauthClient,
+  reachesOtherApps,
   type ClientTheme,
   type ConsentRequest,
   type OAuthClient,
@@ -34,12 +35,18 @@ export function Consent({ request, theme }: { request: ConsentRequest; theme: Cl
   const [client, setClient] = useState<OAuthClient | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // #3360: an app that may call the team's other apps as you says so before you allow it.
+  const [reaches, setReaches] = useState(false);
 
   useEffect(() => {
     void oauthClient(request.clientId, request.oauthQuery)
       .then(setClient)
       .catch(() => setClient(null));
   }, [request.clientId, request.oauthQuery]);
+
+  useEffect(() => {
+    if (request.resource) void reachesOtherApps(request.resource).then(setReaches);
+  }, [request.resource]);
 
   const answer = async (accept: boolean) => {
     setErr(null);
@@ -70,6 +77,7 @@ export function Consent({ request, theme }: { request: ConsentRequest; theme: Cl
             ))}
           </ul>
         )}
+        {reaches && <p className="muted">{t('consent.reachesOtherApps')}</p>}
         {err && <p className="error">{err}</p>}
         <div className="consent-actions">
           <button className="btn primary" disabled={busy} onClick={() => void answer(true)}>

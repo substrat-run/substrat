@@ -16,7 +16,8 @@ import type { SqlExec } from '../src/introspect.js';
 import { grantFor, parseDelegationsEntry, syncDelegations } from '../src/delegations.js';
 import { syncPlaceRegistrations } from '../src/places.js';
 import { syncPlatformResources } from '../src/resources.js';
-import { EXCHANGED_TOKEN_TTL_SECONDS, exchangeToken, type TokenExchangeDeps } from '../src/token-exchange.js';
+import { admitPersonExchange, limitClientAuth, memoryStore, PERSON_EXCHANGE_RULE, uncountedForClient, type ExactStore } from '../src/rate-limits.js';
+import { EXCHANGED_TOKEN_TTL_SECONDS, exchangeToken, reachesOtherAppsAsPerson, type TokenExchangeDeps } from '../src/token-exchange.js';
 
 /**
  * Token exchange (#1824): the platform's delegation grants and the decision the token
@@ -81,6 +82,8 @@ let personSwitch: boolean;
 let logged: string[];
 let issuerKey: { privateKey: CryptoKey; publicKey: CryptoKey };
 let strangerKey: { privateKey: CryptoKey; publicKey: CryptoKey };
+/** Bindings a case puts in place of `deps()`'s own, as the DO binds its real ones. */
+let depsOver: Partial<TokenExchangeDeps>;
 
 const signWith = (key: CryptoKey, payload: Record<string, unknown>) =>
   new SignJWT(payload as never).setProtectedHeader({ alg: 'EdDSA', kid: 'k1' }).sign(key);
@@ -123,7 +126,7 @@ function exchange(client: Client | null, params: Record<string, string | string[
     form.set('client_secret', client.secret);
   }
   for (const [k, v] of Object.entries(params)) for (const one of [v].flat()) form.append(k, one);
-  return exchangeToken(deps(), form, authorization);
+  return exchangeToken({ ...deps(), ...depsOver }, form, authorization);
 }
 
 const stageA = (subject: string, extra: Record<string, string | string[]> = {}, client: Client = CLIENT.desk) =>
@@ -160,6 +163,7 @@ beforeEach(async () => {
   sql = sqlExecOf(db);
   now = T0;
   personSwitch = false;
+  depsOver = {};
   logged = [];
   issuerKey = await generateKeyPair('EdDSA');
   strangerKey = await generateKeyPair('EdDSA');
@@ -915,6 +919,92 @@ describe("token exchange C for the host's MCP endpoint: the person exchange (#33
     expect(claims).not.toHaveProperty('scope');
     expect(claims['substrat_delegation']).toEqual({ stage: 'person', host: DESK, actor: HELP, client: MCP_CLIENT, keys: 'own' });
     expect((await person(await bearerAtHelp(), { scope: 'tickets.read' })).body['scope']).toBe('tickets.read');
+  });
+});
+
+describe('what the consent screen says an MCP connection reaches (#3360)', () => {
+  const HELP_MCP = mcpResourceOf(HELP_ORIGIN);
+  beforeEach(() => syncPlatformResources(sql, { appScopeId: HELP, identifiers: [HELP_MCP] }, now * 1000));
+
+  it("says the app reaches other apps as the person only where the exchange would mint it a token", () => {
+    // The default grant names the mcp channel alone: no person exchange.
+    expect(reachesOtherAppsAsPerson(sql, HELP_MCP, true)).toBe(false);
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp', 'peer'] }]);
+    expect(reachesOtherAppsAsPerson(sql, HELP_MCP, true)).toBe(true);
+    // The switch off, a resource that is the host's own, or no platform resource at all.
+    expect(reachesOtherAppsAsPerson(sql, HELP_MCP, false)).toBe(false);
+    expect(reachesOtherAppsAsPerson(sql, DESK_MCP, true)).toBe(false);
+    expect(reachesOtherAppsAsPerson(sql, 'https://unknown.test/api/mcp', true)).toBe(false);
+    // A host of another team does not count, as the exchange refuses it.
+    delegate(DESK, []);
+    delegate(ELSEWHERE, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp', 'peer'] }]);
+    expect(reachesOtherAppsAsPerson(sql, HELP_MCP, true)).toBe(false);
+  });
+});
+
+describe("the person exchange's own limit (#3360)", () => {
+  const HELP_MCP = mcpResourceOf(HELP_ORIGIN);
+  let store: ExactStore;
+
+  beforeEach(() => {
+    personSwitch = true;
+    syncPlatformResources(sql, { appScopeId: HELP, identifiers: [HELP_MCP] }, now * 1000);
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp', 'peer'] }]);
+    sql.exec("INSERT INTO user (id, name, email, email_verified) VALUES ('user-bob', 'Bob', 'bob@acme.test', 1)");
+    // The issuer's own client check and its count, as the DO binds them: the plugin's introspect
+    // answers 200 for a client's own secret, behind the limiter that counts clients.
+    store = memoryStore(() => now * 1000);
+    const secrets = new Map<string, string>(Object.values(CLIENT).map((c) => [c.id, c.secret]));
+    const plugin = async (r: Request) => {
+      const form = new URLSearchParams(await r.text());
+      return new Response('{}', { status: secrets.get(form.get('client_id') ?? '') === form.get('client_secret') ? 200 : 401 });
+    };
+    const counted = limitClientAuth(plugin as never, { store, exact: store, clientIpHeader: 'cf-connecting-ip' }, '/api/auth');
+    // The DO's `authenticateClient`: an introspect request carrying the client's own credentials.
+    const check = (id: string, secret: string) =>
+      new Request(`${ISSUER}/api/auth/oauth2/introspect`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: 'check', client_id: id, client_secret: secret }).toString(),
+      });
+    depsOver = {
+      authenticate: async (id, secret, count) => {
+        const r = check(id, secret);
+        return (await counted((count === 'person' ? uncountedForClient(r as never) : r) as never)).status === 200;
+      },
+      limitPerson: (client, sub) => admitPersonExchange(store, client, sub),
+    };
+  });
+
+  const bearerOf = (sub: string) =>
+    signWith(issuerKey.privateKey, { iss: ISSUER, sub, aud: HELP_MCP, azp: 'mcp-client', iat: now, exp: now + 3600 });
+  const person = async (sub: string) =>
+    exchange(CLIENT.help, {
+      subject_token: await bearerOf(sub),
+      subject_token_type: TOKEN_TYPE.accessToken,
+      requested_token_type: TOKEN_TYPE.accessToken,
+      resource: DESK_MCP,
+    });
+  const peerAsPerson = async () =>
+    exchange(CLIENT.help, {
+      subject_token: await idTokenFor(CLIENT.help.id),
+      subject_token_type: TOKEN_TYPE.idToken,
+      requested_token_type: TOKEN_TYPE.accessToken,
+      audience: CLIENT.desk.id,
+    });
+
+  it('gives one person a token for each of more than a hundred apps in one go', async () => {
+    for (let i = 0; i < 120; i++) expect((await person('user-ann')).status).toBe(200);
+  });
+
+  it("refuses one person past their own limit, and leaves another person's exchange and the app's peer calls as they were", async () => {
+    for (let i = 0; i < PERSON_EXCHANGE_RULE.max; i++) expect((await person('user-ann')).status).toBe(200);
+    const refused = await person('user-ann');
+    expect(refused.status).toBe(429);
+    expect(refused.body['error']).toBe('slow_down');
+    expect(refused.retryAfter).toBeGreaterThan(0);
+    expect((await person('user-bob')).status).toBe(200);
+    expect((await peerAsPerson()).status).toBe(200);
   });
 });
 
