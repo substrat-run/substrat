@@ -419,6 +419,20 @@ the progress count (`GET /verticals/:slug/reconcile-progress`, the console's app
 watched through several promotes; removing it is a later change. Self-host (`adapter-sqlite`) asks
 nothing on wake and keeps the batched phase.
 
+**The roster's word, held by the scope (K-69).** The roster decides which scopes a pass reaches, and so
+which may act: a copy, a preview or a fork is never noted, a deleted scope is forgotten. A scope's own
+alarm ran its due work once a pass or a provision had handed it over, and asked the roster nothing; the
+roster was its root of trust only through that hand-over, and through the sweeper's `runScopeDue`. With
+`SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` the scope holds the gate itself. Where vertical-host notes a scope on
+the sweeper's roster (provision, seat, reconcile) it also calls the host's `noteServedLocal`, which writes
+the tenant to the scope object's KV (`SCOPE_SERVED_KEY`), only where the scope was provisioned for that
+tenant and is not reaped. KV, so no dump carries it to a copy, and `deleteAll` takes it. The scope's alarm
+then acts on nothing by itself (`ownPathHeld`) without that note, as a copy (`isCopy`), as a store a carry
+moved away from (`carried_away`) or as a reaped one, and a fact it cannot read holds it. Work it refuses
+stays with the pass: asked to take a schedule, a purge, a retry, a first attempt or a freshness check, the
+scope says no, and the pass, which reaches only rostered scopes, runs it. The roster stays platform-fed;
+the gate no longer needs a sweeper to answer. A facet is not gated here: its supervisor asks the sweeper.
+
 Once per version is the rule, unless the answer did not cover the version. A later wake reads the
 scope's own settled ask (no call out) and asks again when it **gave up** (`failed`: the drain's
 attempt ceiling, or a terminal refusal), or when it was answered for **another version**. The second
