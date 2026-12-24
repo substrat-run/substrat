@@ -81,6 +81,7 @@ import { formatPromoteReview, readPromoteReview, refusedReview } from './promote
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
 import { cloneProject, requestClone } from './clone.js';
+import { formatRepoAccess, gitCredential, repoAccess } from './repo-access.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -348,6 +349,12 @@ Usage:
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
   substrat clone <slug> [dir] [--tenant <workspace>] [--json]
+  substrat repo access <slug> [--tenant <workspace>] [--json]
+                                              a ten-minute read credential for the app's own
+                                              repository; the token is printed only with --json
+  substrat git-credential <get|store|erase>   git's credential helper for a hosted project's
+                                              repository: a fresh read token on each get,
+                                              nothing kept on disk
   substrat dashboard deployments --all-workspaces
                                               latest and served versions grouped by workspace
   substrat dashboard deployments [--versions <all|count>]
@@ -1265,6 +1272,46 @@ async function cmdClone(): Promise<void> {
   else if (result.error) console.error(result.error);
   else console.log(`Cloned ${result.slug} into ${result.dir} at ${result.revision}.`);
   if (result.error) process.exitCode = 1;
+}
+
+/** `substrat repo access <slug>` — a read credential for the app's own repository (#4607). */
+async function cmdRepo(): Promise<void> {
+  const sub = positional(0, ['json']);
+  const valid = sub === 'access' && !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
+  if (sub !== 'access') {
+    console.error('usage: substrat repo access <slug> [--tenant <workspace>] [--json]');
+    process.exit(1);
+  }
+  const result = await repoAccess(valid ? positional(1, ['json']) : undefined,
+    async (slug) => requestClone(await dashboardTeam(dashboardLogin()), slug));
+  // The token goes only to a tool that asked for JSON; a person reads where the source is.
+  if (argv.includes('--json')) console.log(JSON.stringify(result));
+  else if ('error' in result) console.error(result.error);
+  else console.log(formatRepoAccess(result));
+  if ('error' in result) process.exitCode = 1;
+}
+
+/**
+ * `substrat git-credential <get|store|erase>` — git's credential helper for a project's hosted
+ * repository, set up once per host:
+ *   git config --global credential.https://<account>.artifacts.cloudflare.net.helper '!substrat git-credential'
+ *   git config --global credential.https://<account>.artifacts.cloudflare.net.useHttpPath true
+ * Prints nothing but the credential, and nothing at all (exit 0) when it has none to give.
+ */
+async function cmdGitCredential(): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const answer = await gitCredential(argv[1] ?? '', Buffer.concat(chunks).toString('utf8'), {
+    deployments: async () => {
+      const { dashboardUrl, bearerToken } = dashboardLogin();
+      return readDashboard({ dashboardUrl, bearerToken, allWorkspaces: true });
+    },
+    access: async (teamId, slug) => {
+      const { dashboardUrl, bearerToken } = dashboardLogin();
+      return requestClone({ dashboardUrl, bearerToken, teamId }, slug);
+    },
+  });
+  process.stdout.write(answer);
 }
 
 /** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
@@ -2725,6 +2772,10 @@ async function main(): Promise<void> {
       return cmdChanges();
     case 'clone':
       return cmdClone();
+    case 'repo':
+      return cmdRepo();
+    case 'git-credential':
+      return cmdGitCredential();
     case 'dashboard':
       return cmdDashboard();
     case 'publish':
