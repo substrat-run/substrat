@@ -14167,7 +14167,7 @@ function scopeClass(
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
         return false;
       }
-      // One wake copies for its budget, then pauses at a page boundary; the next continues (step 4).
+      // One wake copies for its budget, then pauses at the next boundary, the last stage's included; the next continues (step 4).
       const copyUntil = Date.now() + facetMoveWake.budgetMs;
       try {
         await copyAndSeal({
@@ -14179,6 +14179,10 @@ function scopeClass(
           toClass: 'supervised',
           fence: claimed.fence,
           keepCopying: () => Date.now() < copyUntil,
+          // Recorded at every boundary, not only at a pause: a wake evicted between two steps leaves the
+          // next one this copy to continue (or, a step behind the target, to start again), never a
+          // capture and a stage nobody holds.
+          onProgress: (copy) => this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy } satisfies FacetMoveRegistration),
           ...(registration.copy ? { resume: registration.copy } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           beforeAttempt: async () => {
