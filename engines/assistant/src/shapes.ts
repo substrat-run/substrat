@@ -122,6 +122,31 @@ export type SentMessage = z.infer<typeof sentMessage>;
 export const deletedThread = z.object({ deleted: z.boolean() });
 export type DeletedThread = z.infer<typeof deletedThread>;
 
+/**
+ * A sender's messages in the caller's own threads (#4379): what an erasure of that sender would
+ * reach, read before it runs. Paged by thread id; `after` is the last thread id already read.
+ */
+export const senderMessagesInput = z.object({
+  sender: dataSubjectId,
+  after: threadId.optional(),
+  limit: z.number().int().min(1).max(500).default(100),
+});
+export type SenderMessagesInput = z.input<typeof senderMessagesInput>;
+export const senderMessages = z.object({
+  /** One entry per thread holding a message of the sender: how many, and how many list files. */
+  threads: z.array(z.object({ threadId: z.string(), messages: z.number().int(), files: z.number().int() })),
+  /** The last thread id of a full page, to read on after; null when this page was the last. */
+  next: z.string().nullable(),
+});
+export type SenderMessages = z.infer<typeof senderMessages>;
+
+/** Erase one sender's messages in one of the caller's threads. */
+export const eraseSenderInput = z.object({ threadId, sender: dataSubjectId });
+export type EraseSenderInput = z.input<typeof eraseSenderInput>;
+/** How many of the sender's messages went. A repeat answers 0 and changes nothing. */
+export const erasedSender = z.object({ erased: z.number().int() });
+export type ErasedSender = z.infer<typeof erasedSender>;
+
 export const resolveApprovalInput = z.object({
   threadId,
   callId,

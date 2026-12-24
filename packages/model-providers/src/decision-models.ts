@@ -23,6 +23,13 @@ export interface DecisionModel {
 	readonly sources: readonly string[];
 }
 
+/**
+ * Bytes of request taken as one input token when a reply reports no usage and the price is
+ * estimated from the request the host sent (`unit: 'request-byte'`). An estimate, stated here
+ * so a reviewer reads it beside the prices: about four bytes of English text or JSON a token.
+ */
+export const DECISION_BYTES_PER_TOKEN = 4;
+
 const page = (id: string) => `https://developers.cloudflare.com/ai/models/${id}/`;
 
 export const DECISION_MODELS: readonly DecisionModel[] = [

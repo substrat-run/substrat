@@ -22,6 +22,7 @@ import {
   studioBuilderResponse,
   studioInstallResponse,
   studioSignInResponse,
+  studioAdmittedScopesResponse,
   type IdentityTenant,
   type StudioBuilderResponse,
   type StudioInstallResponse,
@@ -190,6 +191,24 @@ export class ControlPlaneClient extends ControlPlaneTransport {
       throw new ControlPlaneError(res.status, `studio-sign-in returned an unexpected shape: ${parsed.error.message}`);
     }
     return parsed.data;
+  }
+
+  /**
+   * #4379: a tenant's scopes with a studio admission on record, the ones whose studio workspace may
+   * hold projects. The studio's purge asks each one's workspace before it deletes a removed project's
+   * record. Service-token gated. A refusal, a team with more scopes than the plane names at once
+   * included, is a `ControlPlaneError`, which the purge reads as "cannot say".
+   */
+  async studioAdmittedScopes(tenantId: TenantId): Promise<ScopeId[]> {
+    const res = await this.send('/internal/builder/studio-admitted-scopes', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId }),
+    });
+    const parsed = studioAdmittedScopesResponse.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ControlPlaneError(res.status, `studio-admitted-scopes returned an unexpected shape: ${parsed.error.message}`);
+    }
+    return parsed.data.scopeIds;
   }
 
   /**

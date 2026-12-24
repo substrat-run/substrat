@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { describe, expect, it } from 'vitest';
-import { errorCodeOf, platformActorId, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
-import { boundMarker, PERSON_CONTRACT_OFFER, seatScopeTuple, ulid } from '@substrat-run/kernel';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { errorCodeOf, platformActorId, principalId, scopeId, tenantId, type ScopeId, type VerticalCaller } from '@substrat-run/contracts';
+import { boundMarker, PERSON_CONTRACT_OFFER, previewScopeSlug, seatScopeTuple, ulid } from '@substrat-run/kernel';
 import { heldVersion, PEER_CALLER, PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 import { assertLiveCaller } from '../src/vertical-broker.js';
@@ -403,5 +403,113 @@ describe('a bound install named by its binding once no `peers` entry names it (p
       await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// D-83 with D-89: a named environment's scope is bound from production's binding (`scopeContractBindingsIn`),
+// so what production's install takes away its environments lose at once: an unbind, a narrowed list, and a
+// caller's running version that stops taking personal data each re-seat the paired environment's scope,
+// and a write queued from the environment before the unbind is refused when the platform places it.
+describe("production's change to a contract binding reaches the environments bound from it (pure adapter, D-83, D-89)", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-env-reseat-'));
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const CONTRACT = '@acme/board.notes@1';
+  const OTHER = '@acme/board.other@1';
+  const BOARD = 'acme/board';
+  const NOTES = 'acme/notes';
+  const [read, write] = [peerMod.manifest.permissions[0]!.key, peerMod.manifest.permissions[1]!.key];
+  const host = new SqliteScopeHost({ dir });
+  host.registerModule({
+    ...peerMod,
+    manifest: {
+      ...peerMod.manifest,
+      peers: undefined,
+      offers: [{
+        contract: CONTRACT, operations: ['peer/note', 'peer/list', 'peer/off-list'], permissions: [read, write],
+        personal: [{ operation: 'peer/off-list', fields: ['reached'] }],
+      }],
+    },
+  });
+  const ends = {} as Record<'board' | 'notes' | 'envBoard' | 'envNotes', ScopeId>;
+  const versions = {} as Record<'personal' | 'none', string>;
+  const live = async (vertical: string, extra: Record<string, unknown> = {}) => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical, ...extra });
+    await host.admin.activateScope(staff, t, s);
+    return s;
+  };
+  const environment = async (vertical: string, install: ScopeId) => {
+    const s = await live(vertical, { kind: 'preview', slug: previewScopeSlug(vertical, 'staging'), forkedFrom: install, forkedAt: new Date().toISOString() });
+    await host.admin.defineEnvironment(staff, { tenantId: t, vertical, name: 'staging' });
+    return s;
+  };
+  const version = async (personalData: boolean) => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, await heldVersion({
+      id, verticalSlug: NOTES, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+      manifestJson: JSON.stringify({
+        version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+        registry: { permissions: [], roles: [], entityGrants: [], uses: [{ contract: CONTRACT, as: 'app', personalData }] },
+      }),
+    }));
+    await host.admin.admitVersion(staff, id);
+    return id;
+  };
+  const fromEnv = (): VerticalCaller => ({ vertical: NOTES, scope: ends.envNotes });
+  const call = (op: string, input?: unknown) =>
+    host.getVerticalScope(fromEnv(), t, ends.envBoard).then((v) => v.invoke(op, input)).then((r) => r, (e: unknown) => errorCodeOf(e));
+  /** Production bound for both contracts, its caller taking personal data, and the environment seated once from it. */
+  const bound = async () => {
+    await host.admin.bindScopeVersion(staff, t, ends.notes, versions.personal);
+    await host.admin.setPeerBinding(staff, t, ends.notes, BOARD, ends.board, [CONTRACT, OTHER]);
+    await host.provisionScope(staff, { tenantId: t, scopeId: ends.envBoard, vertical: BOARD });
+    expect(await call('peer/off-list')).toEqual({ reached: true });
+  };
+
+  beforeAll(async () => {
+    await host.admin.createTenant(staff, { id: t, slug: 'peer-env-reseat', name: 'Peer environments' });
+    await host.admin.grantEntitlement(staff, t, 'peer');
+    await host.admin.registerVertical(staff, { slug: NOTES, name: 'Notes', source: 'cli' });
+    versions.personal = await version(true);
+    versions.none = await version(false);
+    ends.board = await live(BOARD);
+    ends.notes = await live(NOTES);
+    ends.envBoard = await environment(BOARD, ends.board);
+    ends.envNotes = await environment(NOTES, ends.notes);
+    await host.admin.bindScopeVersion(staff, t, ends.envNotes, versions.personal);
+    // Eight scopes and two versions, one after another: about 2 s on a CI runner.
+  }, 30_000);
+
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("an unbind in production refuses the environment's call, and its write queued before the unbind", async () => {
+    await bound();
+    // An environment's queued call is placed through the router at its pair (D-90), and the target judges
+    // it at that door when it is placed: the door taken while bound stands for a write queued then.
+    const door = await host.getVerticalScope(fromEnv(), t, ends.envBoard);
+    await expect(door.invoke('peer/note', { id: ulid(), body: 'placed while bound' })).resolves.toBeDefined();
+    await host.admin.setPeerBinding(staff, t, ends.notes, BOARD, null);
+    expect(await call('peer/list')).toBe('forbidden');
+    expect(await door.invoke('peer/note', { id: ulid(), body: 'queued before the unbind' }).then(() => 'placed', errorCodeOf)).toBe('forbidden');
+  });
+
+  it("a list narrowed in production takes the contract from the environment, and widened gives it back", async () => {
+    await bound();
+    await host.admin.setPeerBinding(staff, t, ends.notes, BOARD, ends.board, [OTHER]);
+    expect(await call('peer/list')).toBe('forbidden');
+    await host.admin.setPeerBinding(staff, t, ends.notes, BOARD, ends.board, [CONTRACT, OTHER]);
+    expect(await call('peer/list')).toEqual(expect.any(Array));
+  });
+
+  it("production's caller moved to a version taking no personal data withholds it from the environment at once", async () => {
+    await bound();
+    await host.admin.bindScopeVersion(staff, t, ends.notes, versions.none);
+    expect(await call('peer/off-list')).toEqual({});
+    await host.admin.bindScopeVersion(staff, t, ends.notes, versions.personal);
+    expect(await call('peer/off-list')).toEqual({ reached: true });
   });
 });

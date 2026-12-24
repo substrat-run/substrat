@@ -1,6 +1,8 @@
-import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, sourceItemPresignResult, sourceItemProcessResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
+import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, sourceItemPresignResult, sourceItemProcessResult, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
 import type {
+  ConnectionBindResult,
   ConnectionBindingsRequest,
+  ConnectionEntityBindRequest,
   ConnectionBindingsResult,
   ConnectionCheckoutResult,
   ConnectionSyncRequest,
@@ -40,6 +42,7 @@ export type ListBindingsRequest = ConnectionReadAccess & ConnectionBindingsReque
 export type ListOwnConnectionsRequest = ConnectionReadAccess & Pick<ConnectionBindingsRequest, 'tenantId' | 'scopeId'>;
 export type SyncConnectionsRequest = ConnectionReadAccess & ConnectionSyncRequest;
 export type CheckoutRequest = ConnectionReadAccess & z.input<typeof connectionCheckoutRequest>;
+export type EntityBindRequest = ConnectionReadAccess & ConnectionEntityBindRequest;
 
 /** The platform refused, or answered something other than its result. Carries the status so a caller can map it. */
 export class ConnectionRequestError extends Error {
@@ -183,4 +186,29 @@ export type ProcessSourceItemRequest = ConnectionReadAccess & SourceItemProcessR
  */
 export function processSourceItem(request: ProcessSourceItemRequest): Promise<SourceItemProcessResult> {
   return relay(request, SOURCE_ITEM_PROCESS_PATH, sourceItemProcessResult, 'process a file at its source');
+}
+
+/**
+ * Bind one of the scope's own connections with its landing key on ONE entity of the scope (#4857),
+ * through `/internal/connections/bind-entity`: the folder a connector files into, say, rather than the
+ * whole scope. A rebind on another entity, or a scope-wide bind, moves the key. The entity's existence
+ * is not checked: the key is held on the reference as given.
+ *
+ * A control plane from before the route answers 404 with no problem code, and has granted nothing; that
+ * is refused here in those words, never read as a bind. Its own refusals (an unknown connection, say)
+ * carry a code and pass through as they are.
+ */
+export async function bindConnectionOnEntity(request: EntityBindRequest): Promise<ConnectionBindResult> {
+  try {
+    return await relay(request, '/internal/connections/bind-entity', connectionBindResult, 'bind the connection on one entity');
+  } catch (err) {
+    if (err instanceof ConnectionRequestError && err.status === 404 && err.problemCode === undefined) {
+      throw new ConnectionRequestError(
+        'this platform cannot bind a connection on one entity yet (it answered 404 for /internal/connections/bind-entity): ' +
+          'nothing was granted, and no scope-wide bind was made; ask again once the platform is updated',
+        404,
+      );
+    }
+    throw err;
+  }
 }

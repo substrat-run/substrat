@@ -11,6 +11,7 @@ const SHIPPED = [
   { type: 'assistant.approval-resolved', schemaVersion: 1 },
   { type: 'assistant.thread-closed', schemaVersion: 1 },
   { type: 'assistant.thread-deleted', schemaVersion: 1 },
+  { type: 'assistant.sender-erased', schemaVersion: 1 },
 ];
 
 const subject = '01J00000000000000000000000';

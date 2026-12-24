@@ -95,7 +95,16 @@ import {
 } from '@substrat-run/contracts';
 import { externalInput, externalResult } from './wire.js';
 import { globalFetch, PermissionDenied, type FetchLike, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
-import { appsCall, appsSearch, MCP_APPS_CALL_TOOL, MCP_APPS_SEARCH_TOOL, MCP_APPS_TOOL_NAMES, type McpAppRoute, type McpAppsLine } from './mcp-apps.js';
+import {
+  appsCall,
+  appsSearch,
+  MCP_APPS_CALL_TOOL,
+  MCP_APPS_LINE_CALLS_MAX,
+  MCP_APPS_SEARCH_TOOL,
+  MCP_APPS_TOOL_NAMES,
+  type McpAppRoute,
+  type McpAppsLine,
+} from './mcp-apps.js';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
@@ -1604,12 +1613,23 @@ export function mountMcp(
         // and the issuer would refuse it, so a delegated caller is not offered the tools at all.
         if (apps !== undefined && ceiling === undefined) {
           let routes: Promise<readonly McpAppRoute[]> | undefined;
+          const tokens = new Map<string, Promise<string>>();
           invocation.apps = {
             // Read once per request, however many calls a batch makes.
             routes: () => (routes ??= Promise.resolve(apps.routes(c))),
-            token: (resource) => apps.token(c, resource),
+            // One token per app for the whole request, a refusal included: a batch asks the issuer
+            // once per app, never once per call. Held for this request only.
+            token: (resource) => {
+              let token = tokens.get(resource);
+              if (token === undefined) {
+                token = Promise.resolve().then(() => apps.token(c, resource));
+                tokens.set(resource, token);
+              }
+              return token;
+            },
             fetch: apps.fetch ?? globalFetch,
             protocolVersion: APPS_LINE_VERSION,
+            reach: { left: MCP_APPS_LINE_CALLS_MAX },
           };
         }
         for (const msg of messages) {

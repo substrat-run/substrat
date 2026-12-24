@@ -1,5 +1,21 @@
 # @substrat-run/model-providers
 
+## 0.8.0
+
+### Minor Changes
+
+- aa2728c: The model host asks decision models with `decide`: typed questions about a state, a probability per allowed answer, under the same guard, usage line and price as `run` (#4821). `scriptedDecisionBinding` answers from a script for tests, and model-providers knows Cloudflare's Clef models and their input-only price.
+
+### Patch Changes
+
+- Updated dependencies [a62439e]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+
 ## 0.7.3
 
 ### Patch Changes

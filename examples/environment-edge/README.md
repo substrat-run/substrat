@@ -7,21 +7,32 @@ environment's calls and events reach its pair, or a recording, and never an inst
 Like `examples/environment-effects`, both install from npm and neither is a workspace member, so no
 workspace gate reads them.
 
-- [`ask`](ask) (`edge-ask`) calls `answer/peek` directly (`POST /api/ask-now`), a query that keeps
-  nothing, and queues `answer/give` (`POST /api/questions`), the write: a write in another app is
-  queued and a synchronous call reads (D-90). It imports `answer.given`. `GET /api/state` shows its own scope id, what
-  became of each queued question, and each event received with the scope that answered.
-- [`answer`](answer) (`edge-answer`) answers, naming **its own scope id**, and exports `answer.given`.
+- [`ask`](ask) (`edge-ask`) uses edge-answer's contract, `@edge-answer/answers@1` (D-89), and names
+  edge-answer only in its one dependency (`substrat.dependencies`, with the use). It calls `answer/peek`
+  directly (`POST /api/ask-now`), a query that keeps nothing, and queues `answer/give`
+  (`POST /api/questions`), the write: a write in another app is queued and a synchronous call reads
+  (D-90). It takes the contract's `given` event through the use (`events.uses`). `GET /api/state` shows
+  its own scope id, what became of each queued question, and each event received with the scope that answered.
+- [`answer`](answer) (`edge-answer`) offers the contract and names no app: no `peers`. It answers,
+  naming **its own scope id**, and exports `answer.given`, the contract's `given`.
   `answer/peek` names it too, and writes nothing. It is a declared query only on a release that reads `query: true`
   (#4508), which is why both apps depend on one: an edge-answer pushed before that answers the same call
   but the door cannot say it reads.
 - [`recordings/edge-answer.json`](recordings/edge-answer.json) is a recording for an environment with
   no pair. It answers the text `recorded` and nothing else.
 
-Both keep the by-name spelling on purpose (`consumes[].from` and `peers`, not a contract). The last row below proves that a named environment's event relay is keyed on the sender's name, and a contract's events are delivered to the install a tenant bound, which an environment does not have; written as a contract the fixture would no longer prove the row. It moves when an environment can bind a contract (D-83, D-89).
+Neither keeps an old spelling (no `consumes[].from`, no `peers`). What admits each call, queued write and
+event is the contract binding: edge-ask's install is bound to edge-answer's install at install, and a named
+environment is bound as its app's install is, to its pair (the same name, or the environment a person
+paired it with) and never to production (D-83 with D-89). An environment binds a contract only where its
+install is bound for it.
 
-In each directory: `pnpm install`, `pnpm typecheck`, `pnpm run push`. Each has a `pnpm-workspace.yaml`, so a push packs that app and not this repo. Push and install `answer` first.
-Then, in both apps, `substrat preview create --tag edge --ttl none` and `substrat environment add edge`.
+In each directory: `pnpm install`, `pnpm typecheck`, `pnpm run push`. Each has a `pnpm-workspace.yaml`, so a push packs that app and not this repo. Push and install `answer` first,
+then `ask`, whose install binds its use to edge-answer's install.
+Then, in both apps, `substrat preview create --tag edge --ttl none` and `substrat environment add edge`,
+in edge-ask first: an environment's binding is seated when its scope is (a define, a serve, a
+`substrat scope provision`), so edge-answer's `edge` is seated once edge-ask's exists. Taken the other way
+round, `substrat scope provision` on edge-answer's `edge` scope seats it.
 
 ## What each step proves
 
@@ -29,9 +40,9 @@ Then, in both apps, `substrat preview create --tag edge --ttl none` and `substra
 |---|---|---|
 | Ask now | none | `answer.scope_id` is `edge`'s scope of edge-answer |
 | Queue | `ENVIRONMENT_QUEUED_PEER_CALLS` | `done`, answered by the same scope; off: not delivered |
-| Ask now, after `substrat environment pair edge edge-answer other` | `ENVIRONMENT_PAIRED_PEER_CALLS` | answered by `other`'s scope |
+| Ask now, after `substrat environment pair edge edge-answer other` and a `substrat scope provision` of `other`'s scope, which seats its binding | `ENVIRONMENT_PAIRED_PEER_CALLS` | answered by `other`'s scope |
 | Ask now with `recorded`, from an environment with no pair, after `substrat environment record` | `ENVIRONMENT_RECORDED_PEER_CALLS` | the recording; any other text is refused |
-| State, after a queued question is answered | `ENVIRONMENT_BROKER_RELAY` in the router and the control plane, with the relay on for both apps | `received` holds the answer's id |
+| State, after a queued question is answered | `ENVIRONMENT_BROKER_RELAY` in the router and the control plane, with the relay on for both apps | `received` holds the answer's id, taken as the contract's `given` from `edge`'s pair |
 
 The last row needs `substrat environment effects edge own-connections` on edge-answer: an environment
 runs a broker only when it was given connections of its own. It needs no connection stored.

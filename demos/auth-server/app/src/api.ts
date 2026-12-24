@@ -453,6 +453,8 @@ export interface ConsentRequest {
   oauthQuery: string;
   clientId: string;
   scopes: string[];
+  /** The resource the client asks a token for (RFC 8707), when the request names one. */
+  resource?: string;
 }
 
 /** The relying party as the issuer knows it — what the consent screen names. */
@@ -467,11 +469,33 @@ export function pendingConsent(url: URL): ConsentRequest | null {
   const oauthQuery = pendingOAuthQuery(url);
   const clientId = url.searchParams.get('client_id');
   if (!oauthQuery || !clientId) return null;
+  const resource = url.searchParams.get('resource');
   return {
     oauthQuery,
     clientId,
     scopes: (url.searchParams.get('scope') ?? '').split(' ').filter(Boolean),
+    ...(resource ? { resource } : {}),
   };
+}
+
+/**
+ * Whether the app the pending consent is for may call the team's other apps as the signed-in
+ * person (#3360), which the consent screen then says. The issuer reads the client and the resource
+ * from the signed authorize request alone. Anything but a clear yes reads as no.
+ */
+export async function reachesOtherApps(oauthQuery: string): Promise<boolean> {
+  try {
+    // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
+    const res = await fetch('/api/consent-reach', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ oauthQuery }),
+    });
+    // boundary-lint-end R14
+    return res.ok && ((await res.json()) as { reachesOtherApps?: unknown }).reachesOtherApps === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -119,7 +119,7 @@ describe("a removed project's record, and a message's sender", () => {
 
 		expect(await retention.purgeRemovedRecords(env, unlisted, { calls: 1, threadsPerCall: 2 })).toEqual({ purged: ['P1'], kept: [], skipped: [], pending: false });
 		expect(await turnsOf('P1')).toEqual([]);
-		expect(retention.PURGE_DEFAULTS).toEqual({ calls: 20, threadsPerCall: 10 });
+		expect(retention.PURGE_DEFAULTS).toEqual({ calls: 20, threadsPerCall: 10, pageSize: 100, pages: 10 });
 	});
 
 	it('a repeated mark keeps the first removal date and adds the threads it names', async () => {
@@ -151,7 +151,7 @@ describe("a removed project's record, and a message's sender", () => {
 		const asked: unknown[] = [];
 		const listing = async (p: { projectId: string; agentId: string; tenantId: string }) => (asked.push(p), listed.has(p.projectId));
 		expect(await retention.purgeRemovedRecords(env, listing)).toEqual({ purged: [], kept: ['P1'], skipped: [], pending: false });
-		expect(asked).toEqual([{ projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT }]);
+		expect(asked).toEqual([{ projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, purgeAfter: expect.any(String) }]);
 		expect(await turnsOf('P1')).toEqual(['T1']);
 		expect((await rec.readRecord(env, a1, 0)).events.length).toBeGreaterThan(0);
 

@@ -50,6 +50,8 @@ export const connectionBindIntent = z
   .object({
     connectionId,
     options: z.record(z.string().min(1), z.unknown()).optional(),
+    /** #4857: the landing key on this one entity of the scope, not the whole scope (`connectionBindRequest`). */
+    entity: entityRef.optional(),
   })
   .strict();
 export type ConnectionBindIntent = z.infer<typeof connectionBindIntent>;

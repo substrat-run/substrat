@@ -4,6 +4,7 @@ import {
   ConnectLinkRequestError,
   ConnectionRequestError,
   MailInAddressError,
+  bindConnectionOnEntity,
   listBindings,
   listConnectLinks,
   listOwnConnections,
@@ -163,5 +164,32 @@ describe("a worker's calls to the platform", () => {
 
     // A 2xx without the answer it promised is no success.
     await expect(run(answering(200, {}).fetchImpl)).rejects.toThrow();
+  });
+
+  // #4857: a bind on one entity has a route of its own, so a control plane from before it answers 404
+  // (Hono's plain-text page, no problem code) and has granted nothing; the platform's own 404 refusals
+  // carry a code. Only the first is read as "this platform cannot yet", and never as a bind.
+  describe('bindConnectionOnEntity', () => {
+    const bind = { ...ids, connectionId: conn, entity: { entityType: 'folder', entityId: 'inbox' }, boundBy: 'person-1' };
+    const notFound = (fetchImpl = (async () => new Response('404 Not Found', { status: 404, headers: { 'content-type': 'text/plain' } })) as typeof fetch) =>
+      refusal(bindConnectionOnEntity({ ...access, ...bind, fetchImpl }));
+
+    it('posts the bind to its own route', async () => {
+      const answer = { connectionId: conn, scopeId: ids.scopeId, options: {}, boundAt: '2026-11-15T11:00:00.000Z' };
+      const s = answering(200, answer);
+      expect(await bindConnectionOnEntity({ ...access, ...bind, fetchImpl: s.fetchImpl })).toEqual(answer);
+      expect(s.sent).toEqual([{ url: 'https://cp.example/internal/connections/bind-entity', headers: ['content-type'], body: bind }]);
+    });
+
+    it('reads a control plane that predates the route as nothing granted, and passes its own refusals through', async () => {
+      const old = await notFound();
+      expect(old).toBeInstanceOf(ConnectionRequestError);
+      expect(old).toMatchObject({ status: 404, message: expect.stringContaining('nothing was granted, and no scope-wide bind was made') });
+      const coded = await refusal(bindConnectionOnEntity({
+        ...access, ...bind,
+        fetchImpl: answering(404, { type: problemTypeFor('not_found'), title: 'Not found', status: 404, detail: 'unknown connection', code: 'not_found' }, PROBLEM_CONTENT_TYPE).fetchImpl,
+      }));
+      expect(coded).toMatchObject({ status: 404, problemCode: 'not_found', message: expect.stringContaining('unknown connection') });
+    });
   });
 });

@@ -792,7 +792,8 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   }
   const scopeId = scopeIdSchema.parse(rawScope);
   const grants = await host.connectionGrantsInScope(connection.tenantId, scopeId);
-  if (!grants.some((g) => g.connectionId === connection.id && g.permission === permission)) {
+  // #4857: held on the whole scope; a key on one entity of it is not.
+  if (!grants.some((g) => g.connectionId === connection.id && g.permission === permission && !g.entity)) {
     throw new Error(
       `connection ${connection.id} does not hold '${permission}' on scope ${scopeId} — what it read could not land. ` +
         'Grant it first (grantToConnection), then bind.',
