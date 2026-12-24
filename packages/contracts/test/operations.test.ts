@@ -1009,6 +1009,7 @@ describe('an MCP hint against the method', () => {
     ['POST', { readOnly: true, destructive: true }, /contradict each other/],
     ['DELETE', { readOnly: true }, /which removes/],
     ['GET', { readOnly: true }, /already read-only/],
+    ['GET', { readOnly: false }, /declares `mcp\.readOnly`/],
     ['POST', { readOnly: 'yes' }, /mcp\.readOnly` as "yes"; it is true or false/],
   ] as const)('refuses %s declaring %o', (method, mcp, message) => {
     expect(declared(method, mcp)).toThrow(message);

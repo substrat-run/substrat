@@ -72,6 +72,17 @@ describe('mcpClientOf', () => {
     expect(res.headers.get(MCP_SESSION_HEADER)!.length).toBeLessThan(1024);
   });
 
+  it('keeps the echoed session when _meta names the client, and a revision with no name', async () => {
+    const { app, seen } = desk();
+    const id = (await post(app, init({ name: '\uD800'.repeat(128), version: '1' }))).headers.get(MCP_SESSION_HEADER)!;
+    expect(id.length).toBeLessThan(400);
+    const meta = { 'io.modelcontextprotocol/clientInfo': { name: 'modern', version: '9' } };
+    await post(app, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: meta } }, { [MCP_SESSION_HEADER]: id });
+    expect(seen[1]).toMatchObject({ sessionId: id, clientInfo: { name: 'modern', version: '9' } });
+    await post(app, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } });
+    expect(seen[2]).toEqual({ protocolVersion: '2026-07-28' });
+  });
+
   it('does not read an id it did not issue, a forged one, or an oversized one', async () => {
     const { app, seen } = desk();
     for (const bad of ['abc', 'm1.!!!not-base64', `m1.${btoa('{"n":"x"}')}`, `m1.${'A'.repeat(5000)}`]) {

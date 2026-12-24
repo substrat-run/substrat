@@ -40,7 +40,10 @@ const objectOf = (v: unknown): Record<string, unknown> | undefined =>
 function textOf(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
   // eslint-disable-next-line no-control-regex
-  const clean = v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').trim().slice(0, max);
+  // Lone surrogates go too: JSON writes each as a six-character escape, which would outgrow `MAX_ID`.
+  const clean = v
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').trim().slice(0, max);
   return clean === '' ? undefined : clean;
 }
 
@@ -75,16 +78,24 @@ export function clientOfRequest(header: string | undefined, body: unknown): McpC
   const first = objectOf(Array.isArray(body) ? body[0] : body);
   const meta = objectOf(objectOf(first?.['params'])?.['_meta']);
   const named = clientInfoOf(meta?.[META_CLIENT_INFO]);
-  if (named) return { clientInfo: named, ...(textOf(meta?.[META_VERSION], MAX_REVISION) ? { protocolVersion: textOf(meta?.[META_VERSION], MAX_REVISION)! } : {}) };
-  if (header === undefined || header.length > MAX_ID || !header.startsWith(PREFIX)) return {};
-  try {
-    const o = objectOf(JSON.parse(unb64(header.slice(PREFIX.length))));
-    const id = textOf(o?.['i'], 64);
-    if (id === undefined) return {};
-    const clientInfo = o?.['n'] === undefined ? undefined : clientInfoOf({ name: o['n'], version: o['v'] });
-    const protocolVersion = textOf(o?.['p'], MAX_REVISION);
-    return { sessionId: header, ...(clientInfo ? { clientInfo } : {}), ...(protocolVersion ? { protocolVersion } : {}) };
-  } catch {
-    return {};
+  const revision = textOf(meta?.[META_VERSION], MAX_REVISION);
+  let echoed: McpClient = {};
+  if (header !== undefined && header.length <= MAX_ID && header.startsWith(PREFIX)) {
+    try {
+      const o = objectOf(JSON.parse(unb64(header.slice(PREFIX.length))));
+      if (textOf(o?.['i'], 64) !== undefined) {
+        const clientInfo = o?.['n'] === undefined ? undefined : clientInfoOf({ name: o['n'], version: o['v'] });
+        const protocolVersion = textOf(o?.['p'], MAX_REVISION);
+        echoed = { sessionId: header, ...(clientInfo ? { clientInfo } : {}), ...(protocolVersion ? { protocolVersion } : {}) };
+      }
+    } catch {
+      // not an id this endpoint issued
+    }
   }
+  // What the request itself says wins over what the session carried.
+  return {
+    ...echoed,
+    ...(named ? { clientInfo: named } : {}),
+    ...(revision ? { protocolVersion: revision } : {}),
+  };
 }

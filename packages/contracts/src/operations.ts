@@ -1700,7 +1700,7 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
     }
     if (method === 'GET') {
       throw new Error(
-        `model: '${name}' is served as GET, which is read-only, and declares \`mcp.${mcp.destructive !== undefined ? 'destructive' : 'idempotent'}\`, ` +
+        `model: '${name}' is served as GET, which is read-only, and declares \`mcp.${mcp.destructive !== undefined ? 'destructive' : mcp.idempotent !== undefined ? 'idempotent' : 'readOnly'}\`, ` +
           'which describes a write; drop it, or serve the operation with the method of the write it does',
       );
     }
