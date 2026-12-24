@@ -845,7 +845,7 @@ export interface OperationContext {
    */
   pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total' | 'position'>): Promise<Page<T>>;
   /** `ctx.search` over the trash, the declared trash key checked per hit (#119). */
-  searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view'>): Promise<SearchHit[]>;
+  searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view' | 'where'>): Promise<SearchHit[]>;
   /**
    * Narrow a permission the CALLER ALREADY HOLDS onto one entity — how an app
    * expresses user-initiated sharing.

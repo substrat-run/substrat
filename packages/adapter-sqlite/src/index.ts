@@ -1298,7 +1298,15 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
-import { declaredRoleSource, declaredRolesRefusal, releaseScopeHostnames, type DeclaredRoleSource } from '@substrat-run/kernel';
+import {
+  declaredEntitlementHeld,
+  declaredEntitlementSource,
+  declaredRoleSource,
+  declaredRolesRefusal,
+  releaseScopeHostnames,
+  type DeclaredEntitlementSource,
+  type DeclaredRoleSource,
+} from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
@@ -1748,6 +1756,15 @@ export interface SqliteScopeHostOptions {
    * `defineRole` applies, against `permissions.modules`. Default: stored definitions, as before.
    */
   declaredRoles?: { roles: readonly RoleDefinition[]; when?: () => boolean };
+  /**
+   * K-82, #1343 phase 2b: this host's entitlements as its code declares them. While `when()` answers
+   * true (read at every gate; omitted, always), the §4.3 gate answers from `keys` alone: a key they
+   * name is held, and any other key is NOT, whatever `_substrat_entitlements` holds, which is not read.
+   * A switch that throws refuses the call. Off: the stored grants, as before, and nothing was written
+   * while on, so off needs no copy. `keys` is judged at construction. Default: stored grants.
+   * For the platform's own apps only (the dashboard): an app that passes it calls itself entitled to whatever it names, so it is not a supported option for a pushed app, and a generated entry never emits it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
+   */
+  declaredEntitlements?: { keys: readonly string[]; when?: () => boolean };
   /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
@@ -3055,6 +3072,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly declaredRoles: readonly RoleDefinition[] | undefined;
   /** #1343 2b: what a check, and a role door's bound, inside a scope reads a role from while its switch is on. */
   private declaredRoleSource: DeclaredRoleSource | undefined;
+  /** #1343 2b: what the entitlement gate answers from while its switch is on (`declaredEntitlements`). */
+  private readonly declaredEntitlements: DeclaredEntitlementSource | undefined;
   /** #2993: which modules a scope of each declared type runs; `declared: false` runs every module. */
   private readonly scopeTypePlan: ScopeTypePlan;
   /** #2993: a provisioned scope's type, read once from its directory row. A type never changes. */
@@ -3253,6 +3272,9 @@ export class SqliteScopeHost implements ScopeHost {
     this.migrationsDigest = options.migrationsDigest;
     this.permissions = options.permissions;
     this.declaredRoles = options.declaredRoles?.roles;
+    this.declaredEntitlements = options.declaredEntitlements
+      ? declaredEntitlementSource(options.declaredEntitlements.keys, options.declaredEntitlements.when ?? (() => true))
+      : undefined;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
     for (const m of options.permissions?.modules ?? []) {
@@ -11475,6 +11497,9 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   private tenantHoldsEntitlement(tenantId: TenantId, key: string): boolean {
+    // #1343 2b: while the host's declared entitlements are on, they are the whole answer.
+    const declared = declaredEntitlementHeld(this.declaredEntitlements, key);
+    if (declared !== undefined) return declared;
     // An expired grant fails closed, exactly as if revoked (#33) — evaluated
     // lazily at check time like tuple expiry (never swept; the row survives for
     // renewal). ISO instants compare lexically.
@@ -11491,6 +11516,8 @@ export class SqliteScopeHost implements ScopeHost {
 
   /** Every key the tenant is granted, expiry flagged — the denial's server-side line (#691, #3105). */
   private heldEntitlements(tenantId: TenantId): { key: string; expired: boolean }[] {
+    // #1343 2b: what the gate just answered from, so the operator's line names what was judged.
+    if (this.declaredEntitlements?.active()) return this.declaredEntitlements.keys.map((key) => ({ key, expired: false }));
     const now = this.clock();
     return (
       this.directory
@@ -19096,6 +19123,7 @@ export class SqliteScopeHost implements ScopeHost {
           searchLimit(options?.limit),
           // #119: active rows unless the archive is asked for.
           searchStateWhere(statePlans, entityType, options?.view),
+          options?.where,
         );
         return seen(rt.db.prepare(q.sql).all(...q.params) as { id: string; rank: number }[]).map(
           (row) => ({ entityType, id: row.id, rank: row.rank }),

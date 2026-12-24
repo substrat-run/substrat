@@ -66,6 +66,7 @@ import {
   type ModuleRegistration,
   type OperationContext,
   type OperationHandler,
+  type SearchWhere,
 } from '@substrat-run/kernel';
 import { testOperations } from './test-operations.js';
 
@@ -2280,8 +2281,11 @@ export const searchMod: ModuleRegistration = {
     // The read under test. Returns hits verbatim — the suite asserts on ids and
     // on the ORDER, which is the half a naive implementation gets wrong.
     'search/find': (async (ctx, input) => {
-      const i = input as { entityType: string; term: string; limit?: number };
-      return ctx.search(i.entityType, i.term, i.limit === undefined ? undefined : { limit: i.limit });
+      const i = input as { entityType: string; term: string; limit?: number; where?: SearchWhere };
+      return ctx.search(i.entityType, i.term, {
+        ...(i.limit === undefined ? {} : { limit: i.limit }),
+        ...(i.where === undefined ? {} : { where: i.where }),
+      });
     }) as OperationHandler<never, unknown>,
     // Write and read back INSIDE one operation: the read-after-write guarantee
     // that picking triggers over event-sourced indexing exists to buy.

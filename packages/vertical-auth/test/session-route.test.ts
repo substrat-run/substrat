@@ -22,7 +22,9 @@ const seat = (state: OwnerSeat['state'], open = false): OwnerSeat => ({
   claimLink: null,
 });
 
-function harness(caller: Partial<ResolvedCaller<typeof NODE>>, opts: { seat?: OwnerSeat; extra?: SessionRouteDeps<object, typeof NODE>['extra'] } = {}) {
+type Deps = SessionRouteDeps<object, typeof NODE>;
+
+function harness(caller: Partial<ResolvedCaller<typeof NODE>>, opts: { seat?: OwnerSeat; extra?: Deps['extra']; unbound?: Deps['unbound'] } = {}) {
   const asked: string[] = [];
   const app = new Hono<{ Bindings: object }>();
   mountSession(app, {
@@ -34,6 +36,7 @@ function harness(caller: Partial<ResolvedCaller<typeof NODE>>, opts: { seat?: Ow
       },
     }),
     ...(opts.extra ? { extra: opts.extra } : {}),
+    ...(opts.unbound ? { unbound: opts.unbound } : {}),
   });
   app.onError((err, c) => (err instanceof HTTPException ? c.json({ error: err.message }, err.status) : c.json({ error: String(err) }, 500)));
   const get = () =>
@@ -87,5 +90,30 @@ describe('mountSession', () => {
     const notAPlace = harness({ subject: SUBJECT, principal: ADA, place: false });
     await notAPlace.get();
     expect(notAPlace.asked).toEqual([]);
+  });
+
+  describe('unbound, opted in (#4640, #4651)', () => {
+    it.each([
+      ['nobody signed in is signed-out, and says nothing else', {}, { status: 'signed-out' }],
+      [
+        'a signed-in person with no seat is no-access: who they are, and the vertical\'s own fields beside',
+        { subject: SUBJECT },
+        { status: 'no-access', principal: null, display: 'Ada Lovelace', email: 'ada@example.com', publishers: ['p1'] },
+      ],
+    ])('a claimed seat: %s', async (_name, who, body) => {
+      const { get } = harness(who, {
+        unbound: { extra: async (_c, { subject }) => ({ publishers: ['p1'], status: 'forged', display: `not-${subject.sub}` }) },
+      });
+      const res = await get();
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(body);
+    });
+
+    it('an unclaimed seat still answers needs-setup, signed in or not', async () => {
+      for (const who of [{}, { subject: SUBJECT }]) {
+        const { get } = harness(who, { seat: seat('unclaimed', true), unbound: {} });
+        expect(await (await get()).json()).toEqual({ status: 'needs-setup', firstSignInOpen: true });
+      }
+    });
   });
 });

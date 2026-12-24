@@ -232,6 +232,59 @@ export function searchContractSuite(
       expect(later.map((h) => h.id)).toEqual(['c9']);
     });
 
+    // -- a condition on the source row (#4982) ---------------------------------
+
+    describe('where', () => {
+      const where = (w: { sql: string; params?: unknown[] }, limit?: number) =>
+        stub.invoke<Hit[]>('search/find', { entityType: 'searchcustomer', term: 'andersson', limit, where: w });
+
+      it('is applied BEFORE the limit, so hidden rows never shorten a ranked page', async () => {
+        const [top, second] = (await find('searchcustomer', 'andersson')).map((h) => h.id);
+        // One hit asked for; the best-ranked match is the one the condition hides.
+        // Filtering after the limit would answer nothing — this answers the next one.
+        const hits = await where({ sql: 'src.id <> ?', params: [top] }, 1);
+        expect(hits.map((h) => h.id)).toEqual([second]);
+      });
+
+      it('binds its parameters: a value that looks like SQL is data', async () => {
+        await expect(where({ sql: 'src.id = ?', params: ["c1' OR '1'='1"] })).resolves.toEqual([]);
+        await expect(where({ sql: 'src.id = ? OR src.id = ?', params: ['c1', 'c3'] })).resolves.toHaveLength(2);
+      });
+
+      it('may use a subquery over the module’s own tables', async () => {
+        const hits = await where({ sql: 'src.id IN (SELECT id FROM search_customers WHERE number = ?)', params: ['1003'] });
+        expect(hits.map((h) => h.id)).toEqual(['c3']);
+      });
+
+      it('gives the same answer as no condition when absent', async () => {
+        await expect(ids('searchcustomer', 'andersson')).resolves.toEqual(
+          (await where({ sql: '1 = 1' })).map((h) => h.id),
+        );
+      });
+
+      it.each([
+        ['a string literal', { sql: "src.name = 'x'" }],
+        ['a double-quoted identifier or literal', { sql: 'src."name" = ?', params: ['x'] }],
+        ['a statement separator', { sql: '1 = 1; DROP TABLE search_customers' }],
+        ['a line comment', { sql: '1 = 1 --' }],
+        ['a block comment', { sql: '1 = 1 /* x */' }],
+        ['a numbered placeholder', { sql: 'src.id = ?1', params: ['c1'] }],
+        ['a named placeholder', { sql: 'src.id = :id', params: ['c1'] }],
+        ['fewer parameters than placeholders', { sql: 'src.id = ?', params: [] }],
+        ['more parameters than placeholders', { sql: 'src.id = ?', params: ['c1', 'c2'] }],
+        ['an empty condition', { sql: '  ' }],
+        ['an unbalanced parenthesis', { sql: '1 = 1) OR (1 = 1' }],
+        ['a parameter that is not text, a number or null', { sql: 'src.id = ?', params: [{ a: 1 }] }],
+      ])('refuses %s', async (_name, w) => {
+        await expect(where(w)).rejects.toThrow(/search: where/);
+      });
+
+      it('cannot widen the match: an OR inside the condition stays inside it', async () => {
+        // Were the condition spliced bare, `... MATCH ? AND 1 = 0 OR 1 = 1` would list every row.
+        await expect(where({ sql: '1 = 0 OR src.id = ?', params: ['c2'] })).resolves.toEqual([]);
+      });
+    });
+
     // -- the cap is the pagination story --------------------------------------
 
     it('caps the result set rather than pretending to paginate a ranked read', async () => {

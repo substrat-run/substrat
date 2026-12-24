@@ -365,6 +365,12 @@ export type PeerCoverage = z.infer<typeof peerCoverage>;
 export const peerGrantsEntry = z.object({
   vertical: verticalSlug,
   calls: z.enum(['on', 'off', 'ungranted']),
+  /**
+   * D-83: the keys the peer holds live on the scope, as the status bounds them. What a named
+   * environment of the app may be seated with at most. Absent from a deployment built before it,
+   * which a named environment reads as holding nothing.
+   */
+  held: z.array(z.string().min(1).max(200)).max(256).optional(),
 });
 export type PeerGrantsEntry = z.infer<typeof peerGrantsEntry>;
 
@@ -373,7 +379,8 @@ export type PeerGrantsEntry = z.infer<typeof peerGrantsEntry>;
  * one thing only the platform can add — while a peer is off, WHO switched it off, when and
  * why, from the admin log's `revokeFromPeer` intent row still in force.
  */
-export const peerGrantsStatusEntry = peerGrantsEntry.extend({
+// `held` is the deployment's answer to the platform alone (D-83): the tenant's status read names no keys.
+export const peerGrantsStatusEntry = peerGrantsEntry.omit({ held: true }).extend({
   switchedOff: z
     .object({
       actor: platformActorId,

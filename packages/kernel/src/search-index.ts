@@ -36,7 +36,7 @@
 import type { DerivedObject } from './derived-object.js';
 import type { SqlMigration } from './scope-host.js';
 import { assertSqlIdentifier } from './sql-identifier.js';
-import type { EntityStateName } from '@substrat-run/contracts';
+import { substratError, type EntityStateName } from '@substrat-run/contracts';
 
 /** How a declared searchable is matched. `prefix` unless it says otherwise. */
 export type SearchTokenizer = 'prefix' | 'substring';
@@ -85,6 +85,70 @@ export interface SearchOptions {
    * `ctx.searchTrashed` reads it, checking the declared trash key per hit.
    */
   readonly view?: Exclude<EntityStateName, 'trashed'>;
+  /**
+   * A further condition on the source row, applied BEFORE the limit (#4982) — so rows the caller
+   * may not see never fill the ranked page and leave the visible ones out. The module still
+   * checks the permission; this only narrows what the page is drawn from.
+   *
+   * The row is aliased **`src`**: write `src.folder_id IN (SELECT id FROM folders WHERE …)`.
+   * Archive and trash filtering still applies, and the condition can only narrow it: it is
+   * wrapped in parentheses and ANDed on, so an `OR` inside it stays inside it.
+   *
+   * Every value is a bound parameter. The text is for the module's own code, so it takes
+   * `?` placeholders only, no quotes (a literal is a parameter), no comments, no `;`.
+   */
+  readonly where?: SearchWhere;
+}
+
+/** A value a `SearchWhere` binds. */
+export type SearchWhereParam = string | number | null;
+
+/** A parameterised condition over the source row, aliased `src` (#4982). */
+export interface SearchWhere {
+  readonly sql: string;
+  readonly params?: readonly SearchWhereParam[];
+}
+
+/** The longest condition text a search takes: a filter, not a program. */
+export const MAX_SEARCH_WHERE_LENGTH = 1000;
+
+/**
+ * Judge a `SearchWhere` and return the text to AND on, parenthesised. Refuses what could not
+ * be a plain predicate with bound values — a string or identifier quote, a comment, a `;`, a
+ * placeholder that is not a bare `?`, an unbalanced parenthesis, or a placeholder count that
+ * differs from the parameters. Quoting is refused outright rather than parsed: a literal in
+ * the text is a value that should have been a parameter.
+ */
+export function searchWhereOf(where: SearchWhere): { sql: string; params: SearchWhereParam[] } {
+  const refuse = (why: string): never => {
+    throw substratError('validation_failed', `search: where ${why}`, {
+      errors: [{ path: 'where', message: why }],
+    });
+  };
+  const sql = typeof where?.sql === 'string' ? where.sql.trim() : '';
+  if (sql === '') return refuse('needs a condition');
+  if (sql.length > MAX_SEARCH_WHERE_LENGTH) return refuse(`is longer than ${MAX_SEARCH_WHERE_LENGTH} characters`);
+  if (/['"`\[\]]/.test(sql)) return refuse('takes no quotes — pass a literal as a parameter');
+  if (sql.includes(';')) return refuse('is one condition, not a statement');
+  if (sql.includes('--') || sql.includes('/*')) return refuse('takes no comments');
+  if (/[:@$]|\?\d/.test(sql)) return refuse('takes bare ? placeholders only');
+  let depth = 0;
+  for (const c of sql) {
+    if (c === '(') depth += 1;
+    else if (c === ')' && --depth < 0) break;
+  }
+  if (depth !== 0) return refuse('has unbalanced parentheses');
+  const params = [...(where.params ?? [])];
+  for (const p of params) {
+    if (!(p === null || typeof p === 'string' || (typeof p === 'number' && Number.isFinite(p)))) {
+      return refuse('binds text, numbers and null only');
+    }
+  }
+  const placeholders = sql.split('?').length - 1;
+  if (placeholders !== params.length) {
+    return refuse(`has ${placeholders} placeholders for ${params.length} parameters`);
+  }
+  return { sql: `(${sql})`, params };
 }
 
 /**
@@ -397,17 +461,21 @@ export function searchQuery(
   limit: number,
   /**
    * A further predicate over the source row, aliased `src` — the archive/trash view (#119).
-   * Applied BEFORE the limit, so hiding rows never shortens a ranked top-N.
+   * Applied BEFORE the limit, so hiding rows never shortens a ranked top-N. Written by the
+   * kernel, never by a caller, so it is not judged.
    */
   where?: string,
-): { sql: string; params: [string, number] } {
+  /** A module's own condition (#4982), judged by `searchWhereOf`, applied the same way. */
+  extra?: SearchWhere,
+): { sql: string; params: (string | number | null)[] } {
   const idx = plan.indexTable;
+  const more = extra ? searchWhereOf(extra) : undefined;
   return {
     sql:
       `SELECT src.${plan.idColumn} AS id, bm25(${idx}) AS rank ` +
       `FROM ${idx} JOIN ${plan.table} src ON src.rowid = ${idx}.rowid ` +
-      `WHERE ${idx} MATCH ?${where ? ` AND ${where}` : ''} ORDER BY rank LIMIT ?`,
-    params: [match, limit],
+      `WHERE ${idx} MATCH ?${where ? ` AND ${where}` : ''}${more ? ` AND ${more.sql}` : ''} ORDER BY rank LIMIT ?`,
+    params: [match, ...(more?.params ?? []), limit],
   };
 }
 

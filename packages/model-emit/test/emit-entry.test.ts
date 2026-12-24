@@ -8,7 +8,7 @@
  * So the order is asserted here, with what each optional declaration adds.
  */
 import { describe, expect, it } from 'vitest';
-import { EntryEmitError, renderEntry, renderScopeFacet, type EntryConfig } from '../src/index.js';
+import { EntryEmitError, PLATFORM_ONLY_HOST_OPTIONS, renderEntry, renderScopeFacet, type EntryConfig } from '../src/index.js';
 
 const BASE: EntryConfig = {
   name: 'Todo',
@@ -20,6 +20,14 @@ const BASE: EntryConfig = {
 };
 
 describe('renderEntry', () => {
+  // K-82, #1343 2b: a platform-only host option is never taken from an app's declarations.
+  it.each(PLATFORM_ONLY_HOST_OPTIONS)('refuses a config carrying %s, and never emits it', (option) => {
+    const carrying = { ...BASE, [option]: { keys: ['paid-module'] } } as EntryConfig;
+    expect(() => renderEntry(carrying)).toThrow(EntryEmitError);
+    expect(() => renderEntry(carrying)).toThrow(`${option}: a platform-only host option`);
+    expect(renderEntry(BASE)).not.toContain(option);
+  });
+
   it('registers the log first, the platform contract before the catch-alls, and names its sources', () => {
     const out = renderEntry(BASE);
     expect(out.split('\n')[0]).toBe(

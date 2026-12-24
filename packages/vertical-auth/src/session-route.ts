@@ -28,6 +28,15 @@
  *     address itself is not in the answer.
  *   - **401** — nobody bound, seat claimed (or never provisioned here). An `HTTPException`, so
  *     the vertical's own `onError` renders it, as `mountOwnerClaim`'s refusals are.
+ *
+ * A vertical that passes `unbound` gets two answers in place of that 401 (#4640, #4651), because
+ * a page that sends a signed-out visitor straight to the issuer must not do the same to a person
+ * the issuer has already signed in — that loops, or signs them back in:
+ *   - **200 `{ status: 'signed-out' }`** — no session. Nothing else.
+ *   - **200 `{ status: 'no-access', principal: null, display, email?, …unbound.extra }`** — the
+ *     issuer signed this person in, and they have no principal in this scope. `display` and
+ *     `email` are their own, as above, and say nothing of the tenant a 401 did not.
+ * `needs-setup` keeps its place before both. Without `unbound` the route answers as it always has.
  */
 
 import type { Context, Hono } from 'hono';
@@ -77,6 +86,20 @@ export interface SignedIn<N> {
   subject: AuthSubject;
 }
 
+/** A signed-in caller with no principal here, as `unbound.extra` is told about it. */
+export interface SignedInUnbound<N> {
+  node: N;
+  subject: AuthSubject;
+}
+
+/** The answer for a signed-in person with no seat here. */
+export interface NoAccessAnswer {
+  status: 'no-access';
+  principal: null;
+  display: string;
+  email?: string;
+}
+
 /** What the vertical supplies. `E` is its worker's bindings; `N` what a request resolves to. */
 export interface SessionRouteDeps<E extends object, N extends { tenantId: TenantId; scopeId: ScopeId }> {
   /** Who this request is, in which scope. Resolved once; the route reads nothing else for it. */
@@ -85,6 +108,15 @@ export interface SessionRouteDeps<E extends object, N extends { tenantId: Tenant
   directory: (env: E, node: N) => Pick<IdentityStub, 'ownerSeat'>;
   /** The vertical's own fields, beside the standard ones. A standard field of the same name wins. */
   extra?: (c: Context<{ Bindings: E }>, signedIn: SignedIn<N>) => Promise<Record<string, unknown>>;
+  /**
+   * Opt in to telling "signed out" from "signed in, no seat here" (see the header): both answer
+   * 200 with a `status` instead of 401. `extra` adds the vertical's own fields to `no-access` —
+   * a site picker, a sign-up state — which a standard field of the same name overrides. Whatever
+   * it adds is shown to a person who holds nothing here, so it must hold nothing of the tenant's.
+   */
+  unbound?: {
+    extra?: (c: Context<{ Bindings: E }>, signedIn: SignedInUnbound<N>) => Promise<Record<string, unknown>>;
+  };
 }
 
 /** Mount `GET /api/me` on a vertical's Hono app. What its deps throw is passed through untouched. */
@@ -109,7 +141,12 @@ export function mountSession<E extends object, N extends { tenantId: TenantId; s
           ...(seat.addressReserved ? { ownerAddressReserved: true as const } : {}),
         });
       }
-      throw new HTTPException(401, { message: 'unauthorized' });
+      if (!deps.unbound) throw new HTTPException(401, { message: 'unauthorized' });
+      if (!subject) return c.json({ status: 'signed-out' as const });
+      const own = deps.unbound.extra ? await deps.unbound.extra(c, { node, subject }) : {};
+      const { display, email } = sessionAnswer('', subject);
+      const answer: NoAccessAnswer = { status: 'no-access', principal: null, display, ...(email ? { email } : {}) };
+      return c.json({ ...own, ...answer });
     }
     const own = deps.extra ? await deps.extra(c, { node, principal, subject }) : {};
     return c.json({ ...own, ...sessionAnswer(principal, subject) });

@@ -44,7 +44,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -170,11 +170,14 @@ const teamCookieOpts = (origin: string) => ({
 // customer's app is its own deployment reached through the control plane; the
 // verticals an app can run are never bundled here (#978, D-33).
 // K-82, #1343 step 3: the dashboard scope's roles are its own while `DASHBOARD_SCOPE_MEMBERSHIP` is on.
-// #1343 2b: and it reads their definitions from `ROLES` while `DASHBOARD_SCOPE_ROLE_DEFINITIONS` is on.
+// #1343 2b: and it reads their definitions from `ROLES` while `DASHBOARD_SCOPE_ROLE_DEFINITIONS` is on,
+// and its entitlements from `DECLARED_ENTITLEMENTS` while `DASHBOARD_SCOPE_ENTITLEMENTS` is on.
 export const ScopeDO: ReturnType<typeof defineScopeDO> = defineScopeDO(MODULES, {}, {
   permissions,
-  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string; DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string }) => scopeMembershipOn(env),
+  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string; DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string; DASHBOARD_SCOPE_ENTITLEMENTS?: string }) =>
+    scopeMembershipOn(env),
   declaredRoles: DECLARED_ROLES,
+  declaredEntitlements: DECLARED_ENTITLEMENTS,
 });
 /**
  * The dashboard's own directory. K-68: it sees its read model's namespace (`ROUTES`) only while
@@ -275,6 +278,11 @@ interface Env extends SessionEnv, EmailIdentityEnv {
   DASHBOARD_SCOPE_MEMBERSHIP?: string;
   /** #1343 2b: `'on'` makes the dashboard scope read its role definitions from `ROLES` (`DECLARED_ROLES`). Off by default. */
   DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string;
+  /**
+   * #1343 2b: `'on'` makes the entitlement gate, in the coordinator and in the dashboard scope, answer
+   * from `DECLARED_ENTITLEMENTS` (`dashboard`, `invites`) instead of the stored grants. Off by default.
+   */
+  DASHBOARD_SCOPE_ENTITLEMENTS?: string;
   /**
    * #1343 phase 2c: `on` makes the team's dashboard scope hold its GitHub connections. Each read
    * first copies into the scope what the dashboard's own directory holds and the scope lacks, and
@@ -865,6 +873,8 @@ function hostFor(env: Env, opts: { membership?: boolean; teamDeletion?: 'now' | 
     publishLoginTeams: publishedTeamsOn(env),
     permissions,
     ownRoles,
+    // #1343 2b: the coordinator's gate holds the same constant the scope object does, behind the same switch.
+    declaredEntitlements: { keys: DECLARED_ENTITLEMENTS.keys, when: () => DECLARED_ENTITLEMENTS.when(env) },
   });
   for (const m of MODULES) host.registerModule(m);
   if (opts.membership) registerDashboardMembership(host, { ownRoles });

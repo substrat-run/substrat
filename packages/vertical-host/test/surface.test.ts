@@ -1690,6 +1690,44 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
    * twins: without `ownerless` the refusal is what it always was (an entitlements delivery must
    * never read a seat as its projection), and a host built before `seatScopeLocal` refuses too.
    */
+  /**
+   * D-83: a named environment's scope is seated through its own route, with its peers capped. A host
+   * that cannot apply the cap is refused before anything is seated, so no declared peer is seated
+   * uncapped; the reconcile route no longer carries a cap at all.
+   */
+  describe('the environment seat (D-83)', () => {
+    const seat = (host: VerticalScopeHost, body: Record<string, unknown>) =>
+      appWith(host, { resolveOwner: async () => null }).request(
+        '/internal/environment-seat',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      );
+    const peerCap = { 'acme/notes': ['doc:read'] };
+
+    it('seats ownerless with the cap and its own sealing keys, and runs no provision', async () => {
+      const key = { connectionId: 'conn-own', provider: 'acme', keyId: 'k1', publicKey: 'pk' };
+      const seen: Parameters<NonNullable<VerticalScopeHost['seatScopeLocal']>>[0][] = [];
+      const host = fakeHost({
+        appliesPeerCap: true,
+        seatScopeLocal: async (input) => (seen.push(input), { sealingKeys: input.connectionKeys?.length, peerCapped: true as const }),
+      });
+      const res = await seat(host, { peerCap, connectionKeys: [key] });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ scopeId: SCOPE, owner: null, peerCapped: true, sealingKeys: 1 });
+      expect(seen.map((s) => [s.peerCap, s.connectionKeys])).toEqual([[peerCap, [key]]]);
+      expect(host.calls).not.toContain('provisionScopeLocal');
+    });
+
+    it('refuses, seating nothing, a host that cannot apply the cap, and a body with no cap', async () => {
+      const seen: unknown[] = [];
+      const old = fakeHost({ seatScopeLocal: async (input) => void seen.push(input) });
+      expect((await seat(old, { peerCap })).status).toBe(501);
+      const capable = fakeHost({ appliesPeerCap: true, seatScopeLocal: async (input) => (seen.push(input), { peerCapped: true as const }) });
+      expect((await seat(capable, {})).status).toBeGreaterThanOrEqual(400);
+      expect(seen).toEqual([]);
+    });
+  });
+
   describe('the ownerless reconcile (#2263)', () => {
     const reconcile = (host: VerticalScopeHost, deps: Parameters<typeof appWith>[1], extra: Record<string, unknown> = {}) =>
       appWith(host, deps).request(

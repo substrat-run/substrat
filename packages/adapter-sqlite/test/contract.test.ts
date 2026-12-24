@@ -19,6 +19,8 @@ import {
   membershipExecutorContractSuite,
   scopeMembershipContractSuite,
   declaredRolesContractSuite,
+  declaredEntitlementsContractSuite,
+  DECLARED_ENTITLEMENTS_FIXTURE,
   DECLARED_ROLES_FIXTURE,
   findingsContractSuite,
   supportGrantContractSuite,
@@ -1749,6 +1751,23 @@ processContractSuite('adapter-sqlite', async () => {
   });
   return {
     host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #1343 2b: a host holding its entitlements as a constant of its code, behind a switch.
+declaredEntitlementsContractSuite('adapter-sqlite', async ({ declared }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-declared-entitlements-'));
+  let on = declared;
+  const host = new SqliteScopeHost({ dir, declaredEntitlements: { keys: DECLARED_ENTITLEMENTS_FIXTURE, when: () => on } });
+  return {
+    host,
+    setDeclared: (value) => {
+      on = value;
+    },
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

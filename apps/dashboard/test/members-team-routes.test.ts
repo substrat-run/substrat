@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, orgId, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin, type ScopeHost } from '@substrat-run/kernel';
-import { DECLARED_ROLES, MODULES, provisionDashboard } from '../src/index.js';
+import { DECLARED_ENTITLEMENTS, DECLARED_ROLES, MODULES, provisionDashboard } from '../src/index.js';
 import { permissions } from '../src/provision.js';
 import { registerDashboardMembership } from '../src/membership.js';
 import { dashboardRoutes } from '../src/routes.js';
@@ -129,7 +129,13 @@ function removeSeam(real: SqliteScopeHost): ScopeHost {
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'substrat-members-team-'));
   // #1343 2b: the scope class's declaration, its switch read from this test's env as the object reads its own.
-  host = new SqliteScopeHost({ dir, permissions, declaredRoles: { roles: DECLARED_ROLES.roles, when: () => DECLARED_ROLES.when(env) } });
+  // And its declared entitlements, the same constant the worker hands the coordinator and the scope class.
+  host = new SqliteScopeHost({
+    dir,
+    permissions,
+    declaredRoles: { roles: DECLARED_ROLES.roles, when: () => DECLARED_ROLES.when(env) },
+    declaredEntitlements: { keys: DECLARED_ENTITLEMENTS.keys, when: () => DECLARED_ENTITLEMENTS.when(env) },
+  });
   shared.host = host;
   shared.sessions.clear();
   shared.scopesOpened.length = 0;
@@ -663,6 +669,32 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       setDefinitions(false);
       expect([await canList(t, rae), await canList(t, sam)]).toEqual([false, false]);
       expect((await req('GET', inTeam(t, '/members'), { sub: 'sub-sam' })).status).toBe(401);
+    });
+  });
+
+  describe('entitlements the dashboard holds as a constant of its host (#1343 2b)', () => {
+    it('are exactly its modules\' keys', () => {
+      expect([...DECLARED_ENTITLEMENTS.keys].sort()).toEqual(['dashboard', 'invites']);
+      expect(DECLARED_ENTITLEMENTS.when({})).toBe(false);
+    });
+
+    it('with the switch on, the stored grants revoked by hand deny nothing; off, they deny again', async () => {
+      const t = await team('sub-owner');
+      for (const key of DECLARED_ENTITLEMENTS.keys) await host.admin.revokeEntitlement(staff, t.tenant, key);
+      const roster = () => req('GET', inTeam(t, '/members'), { sub: 'sub-owner' });
+      const inviteRefused = async () =>
+        (await req('POST', inTeam(t, '/members/invites'), { sub: 'sub-owner', body: { email: `x-${ulid().toLowerCase()}@team.test`, roleKey: 'member' } }))
+          .status !== 201;
+      expect((await roster()).status).not.toBe(200);
+      expect(await inviteRefused()).toBe(true);
+
+      env.DASHBOARD_SCOPE_ENTITLEMENTS = 'on';
+      expect((await roster()).status).toBe(200);
+      expect(await inviteRefused()).toBe(false);
+
+      env.DASHBOARD_SCOPE_ENTITLEMENTS = 'off';
+      expect((await roster()).status).not.toBe(200);
+      expect(await inviteRefused()).toBe(true);
     });
   });
 
