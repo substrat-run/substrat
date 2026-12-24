@@ -100,7 +100,7 @@ import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
 import { MemoryTurns, stageSnapshot } from './submitted-source.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote } from './repositories.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote, type Settled } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
@@ -211,6 +211,18 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 				url: string;
 			},
 	};
+}
+
+/** What the person reads in the chat when its work was combined with a change made elsewhere (repositories.ts). */
+function settledNotice(outcome: Settled): string {
+	const work = 'carried' in outcome && outcome.carried ? ' Your unsaved edits were saved with it.' : '';
+	if (outcome.how === 'merged') {
+		return `Changes made to this chat elsewhere were combined with your work in it, so some files may have changed on their own. Nothing was lost.${work}`;
+	}
+	if (outcome.how === 'set-aside') {
+		return `Your work in this chat could not be combined with a change made to the same chat elsewhere. Nothing was deleted: your work is kept on the branch "${outcome.branch}", and this chat now goes on from the other version.${work}`;
+	}
+	return 'Changes were made to this chat elsewhere, and your unsaved edits could not be saved to combine them yet. Your edits are still here, and nothing was lost; they are combined the next time the chat opens with everything saved.';
 }
 
 export class BuilderAgent extends DurableObject<Env> {
@@ -589,7 +601,9 @@ export class BuilderAgent extends DurableObject<Env> {
 			setAside: async (commit, name) => {
 				const access = await this.#access(entry, 'write', this.#tenant);
 				await repositoryGit(pair.sb, access, ['push', access.remote, `${commit}:refs/heads/${name}`], root);
-				const text = `Your last saved change in this chat could not be combined with a change made to the same chat elsewhere. Nothing was deleted: your change is kept on the branch "${name}", and this chat now goes on from the other version.`;
+			},
+			settled: async (outcome) => {
+				const text = settledNotice(outcome);
 				// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.
 				const state = await this.#state(chat.id);
 				if (state.history.at(-1)?.text !== text) {
@@ -598,9 +612,12 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				told?.(text);
 			},
-			restore: async () => {
+			workHead: async () => workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)))?.head ?? null,
+			carried: async () => { await this.ctx.storage.delete(this.#snapshotKey(chat)); },
+			restore: async (readOn) => {
 				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
-				restored = work && await restorableOnto(pair.sb, root, work.head) ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+				const fits = work && (readOn ? work.head === readOn : await restorableOnto(pair.sb, root, work.head));
+				restored = fits ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
 			},
 		});
 		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });

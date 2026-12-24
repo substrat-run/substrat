@@ -163,15 +163,37 @@ const PREPARING = '.git/substrat-preparing';
 export interface BranchPreparation {
   /** Save the unsaved work of the chat branch the checkout is leaving: it is discarded next. */
   park?: (from: string) => Promise<void>;
-  /** Put the chat's own saved work back on the tree the checkout just made. */
-  restore?: () => Promise<void>;
   /**
-   * Keep `commit`, a local commit of the chat that cannot be merged with its remote branch, on a
-   * branch of its own named `name` (push it), and tell the person where it is. The chat then goes
-   * on from the remote branch. Without it, the local commit stays checked out as it is.
+   * Put the chat's own saved work back on the tree the checkout just made; with `readOn`, only
+   * work read on exactly that commit.
+   */
+  restore?: (readOn?: string) => Promise<void>;
+  /**
+   * Push `commit`, a local commit of the chat that cannot be merged with its remote branch, to a
+   * branch of its own named `name`. The chat then goes on from the remote branch. Without it, the
+   * local commit stays checked out as it is.
    */
   setAside?: (commit: string, name: string) => Promise<void>;
+  /** Tell the person how a commit of the chat's was combined with a start that moved on. */
+  settled?: (outcome: Settled) => Promise<void>;
+  /** The commit the chat's stored unsaved work was read on, if any. */
+  workHead?: () => Promise<string | null>;
+  /** The stored work went into a commit: drop the stored copy. */
+  carried?: () => Promise<void>;
 }
+
+/**
+ * How a commit of the chat's was combined with a start that moved on: merged with it, or kept on
+ * a branch of its own; `carried` when the chat's unsaved work went with it. `held` when that work
+ * could not be committed: nothing was combined, the commit and the work stay as they were.
+ */
+export type Settled =
+  | { how: 'merged'; carried: boolean }
+  | { how: 'set-aside'; branch: string; carried: boolean }
+  | { how: 'held' };
+
+/** The commit that takes a chat's unsaved work along with the local commit it was read on. */
+export const CARRIED_WORK = 'Unsaved work in this chat, kept with its change';
 
 /** Where a chat's local commit goes when its remote branch moved away from it and they conflict. */
 export const setAsideBranch = (branch: string, commit: string): string => `${branch}-kept-${commit.slice(0, 12)}`;
@@ -236,29 +258,81 @@ export async function checkoutBranch(
   const start = (await remoteTip(sb, access, root, branch)) ? branch : (await remoteTip(sb, access, root, base)) ? base : null;
   if (start) await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
   const keep = local !== null && (!start || !(await isAncestor(sb, root, local, 'FETCH_HEAD')));
+  let outcome: Settled | null = null;
   if (keep || start) {
-    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
-    // Kept, but the chat's own remote branch moved too (a push refused): an ordinary merge, and
-    // when that conflicts, the commit goes to a branch of its own and the chat takes the remote's.
-    if (keep && start === branch && !carry && !(await isAncestor(sb, root, 'FETCH_HEAD', local!)) && prepare.setAside) {
-      const merged = await sb.exec(
-        `git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid merge --no-ff --no-edit -m ${shellQuote(`Merge the remote ${branch}`)} FETCH_HEAD`,
-        { cwd: root },
-      );
-      if (merged.exitCode !== 0) {
-        await checkedExec(sb, 'git merge --abort', root);
-        await prepare.setAside(local!, setAsideBranch(branch, local!));
-        await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+    // A commit of the chat's that the checkout must combine with FETCH_HEAD, not just leave:
+    // - kept, but the chat's own remote branch moved too (a push refused);
+    // - the commit the chat's stored work was read on, which start moved on from (another writer,
+    //   or the base). A full tree read on one commit cannot be written over a later one, so the
+    //   work goes in as a commit on the one it was read on. Not when a later commit of the chat's
+    //   own already holds it: every turn and editor save commits the whole tree.
+    let combine: string | null = null;
+    if (start && !carry && prepare.setAside) {
+      if (keep) {
+        if (start === branch && !(await isAncestor(sb, root, 'FETCH_HEAD', local!))) combine = local;
+      } else {
+        const read = await prepare.workHead?.();
+        if (read && (local === null || local === read) && (await sb.exec(`git cat-file -e ${shellQuote(`${read}^{commit}`)}`, { cwd: root })).exitCode === 0
+          && !(await isAncestor(sb, root, 'FETCH_HEAD', read))) combine = read;
       }
+    }
+    if (combine) {
+      outcome = await combineWithStart(sb, root, branch, combine, prepare);
+    } else {
+      await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
     }
   } else {
     // Named, not `checkout --orphan`: a resumed switch can be on this unborn branch already. An
     // orphan keeps the old branch's files staged; an empty base starts empty.
     await checkedExec(sb, `git symbolic-ref HEAD ${shellQuote(`refs/heads/${branch}`)} && git read-tree --empty && git clean -fdq`, root);
   }
-  await prepare.restore?.();
+  // Settled, the chat's work went into what was settled: restored again it would revert that.
+  if (!outcome || outcome.how === 'held') await prepare.restore?.();
+  if (outcome) await prepare.settled?.(outcome);
   await checkedExec(sb, `rm -f ${marker}`);
   return { fresh, from: current, fromBase: !keep && start !== branch };
+}
+
+/**
+ * Combine `from`, a commit of the chat's, with FETCH_HEAD, and leave `branch` on the result. The
+ * chat's unsaved work read on `from` is committed onto it first, so it goes into the merge or onto
+ * the kept branch, rather than staying in a stored copy no later tree takes back. Then: nothing to
+ * combine, FETCH_HEAD is taken; otherwise an ordinary merge, and when that conflicts the commit is
+ * set aside on a branch of its own and the chat goes on from FETCH_HEAD. Work that cannot be
+ * committed holds it all: the chat stays on `from` with the work back, and a clean request later
+ * tries again. Runs inside the marked switch, so a stop anywhere is undone and repeated.
+ */
+async function combineWithStart(sb: SandboxLike, root: string, branch: string, from: string, prepare: BranchPreparation): Promise<Settled | null> {
+  const git = 'git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid';
+  await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${shellQuote(from)}`, root);
+  let tip = from;
+  // A stop after the work was committed: it went with the commit already.
+  let carried = (await checkedExec(sb, `git log -1 --format=%s ${shellQuote(from)}`, root)) === CARRIED_WORK;
+  try {
+    await prepare.restore?.(from);
+    if (await checkedExec(sb, 'git status --porcelain', root)) {
+      await checkedExec(sb, `git add -A && ${git} commit -q -m ${shellQuote(CARRIED_WORK)}`, root);
+      tip = await checkedExec(sb, 'git rev-parse HEAD', root);
+      carried = true;
+      // In the commit now: a stored copy would carry it a second time.
+      await prepare.carried?.();
+    }
+  } catch (err) {
+    console.error('chat.combine.held', { branch }, err);
+    await checkedExec(sb, `git -c core.hooksPath=/dev/null reset -q --hard ${shellQuote(from)} && git clean -fdq`, root);
+    return { how: 'held' };
+  }
+  if (await isAncestor(sb, root, tip, 'FETCH_HEAD')) {
+    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+    return null;
+  }
+  const merged = await sb.exec(`${git} merge --no-ff --no-edit -m ${shellQuote(`Merge the remote ${branch}`)} FETCH_HEAD`, { cwd: root });
+  if (merged.exitCode === 0) return { how: 'merged', carried };
+  await checkedExec(sb, 'git merge --abort', root);
+  const name = setAsideBranch(branch, tip);
+  await prepare.setAside!(tip, name);
+  await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+  return { how: 'set-aside', branch: name, carried };
 }
 
 /** Every chat branch starts with this; the base never does. */
