@@ -48,8 +48,10 @@ export type PickerPhase = 'idle' | 'loading' | 'ready' | 'forbidden' | 'failed';
 
 export interface PickerState<T> {
   phase: PickerPhase;
-  /** The term the rows answer. */
+  /** The term the latest read was made for; while `phase` is `loading` the rows are still the previous answer's. */
   term: string;
+  /** The term the rows on screen answer, or null while none is. Only a row of an answer to what is typed may be chosen. */
+  answered: string | null;
   rows: T[];
   next: string | null;
   /** A search that stopped at its cap. */
@@ -104,7 +106,7 @@ export class ReferencePickerModel<T> {
     this.minSearch = options.minSearch ?? 2;
     this.#pageSize = options.pageSize ?? null;
     this.#filters = options.filters ?? {};
-    this.state = { phase: 'idle', term: '', rows: [], next: null, capped: false, loadingMore: false, message: null, active: null };
+    this.state = { phase: 'idle', term: '', answered: null, rows: [], next: null, capped: false, loadingMore: false, message: null, active: null };
   }
 
   /** The term the person typed: reads for it and replaces the rows when the answer is the newest. */
@@ -130,10 +132,10 @@ export class ReferencePickerModel<T> {
         next = page.next;
       }
       if (mine !== this.#sequence) return;
-      this.#set({ phase: 'ready', rows, next, capped, active: this.#keep(rows) });
+      this.#set({ phase: 'ready', answered: term, rows, next, capped, active: this.#keep(rows) });
     } catch (error) {
       if (mine !== this.#sequence) return;
-      this.#set({ ...this.#failure(error), rows: [], next: null, capped: false, active: null });
+      this.#set({ ...this.#failure(error), answered: null, rows: [], next: null, capped: false, active: null });
     }
   }
 
@@ -180,7 +182,7 @@ export class ReferencePickerModel<T> {
   /** Forget the rows, so a closed list opens on a fresh read. */
   reset(): void {
     this.#sequence++;
-    this.#set({ phase: 'idle', term: '', rows: [], next: null, capped: false, loadingMore: false, message: null, active: null });
+    this.#set({ phase: 'idle', term: '', answered: null, rows: [], next: null, capped: false, loadingMore: false, message: null, active: null });
   }
 
   #query(q: string): ReferenceQuery {

@@ -70,7 +70,7 @@ describe('ReferencePickerModel', () => {
     await a;
     const old = model.search('an');
     const newer = model.search('ann');
-    expect(model.state).toMatchObject({ phase: 'loading', term: 'ann' });
+    expect(model.state).toMatchObject({ phase: 'loading', term: 'ann', answered: '' }); // still the old rows
     expect(model.state.rows).toHaveLength(1);
     calls[2]!.resolve({ results: [row('z')], capped: false });
     await newer;
