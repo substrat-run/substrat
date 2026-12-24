@@ -43,6 +43,7 @@ const FIELDS: readonly (readonly [field: keyof ClientConfig, ok: (v: unknown) =>
   ['entities', isTextOrTexts, 'a string or a list of them'],
   ['schemas', (v) => isTextMap(v) && Object.keys(v).every(isTypeName), 'type names, each with the export that holds its schema'],
   ['types', isTextMap, 'paths, each with a type'],
+  ['authRoutes', isTextOrTexts, 'a string or a list of them'],
   [
     'session',
     (v) => v === true || (typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === 1 && (v as { unbound?: unknown }).unbound === true),
@@ -165,8 +166,21 @@ export function renderClientFrom(app: string, config: ClientConfig, modules: rea
   const extras: Record<string, unknown> = {};
   for (const exportName of Object.values(config.schemas ?? {})) extras[exportName] = named(exportName);
 
+  // Declared auth routes (#4651), each what `defineAuthRoutes` made: read by its mark rather than
+  // imported, so this stays free of a runtime dependency on contracts.
+  const authRoutes: Record<string, unknown> = {};
+  for (const bagName of list(config.authRoutes)) {
+    for (const [name, route] of Object.entries(bag(bagName))) {
+      if ((route as { kind?: unknown } | null)?.kind !== 'substrat.auth-route') {
+        fail(`${bagName}.${name} is not a route defineAuthRoutes declared.\n  Remedy: declare it with defineAuthRoutes from @substrat-run/contracts.`);
+      }
+      if (authRoutes[name] !== undefined) fail(`auth route '${name}' is declared by two bags in substrat.client.authRoutes`);
+      authRoutes[name] = route;
+    }
+  }
+
   return {
-    content: renderClient(app, config, source, entities, operations, extras),
+    content: renderClient(app, config, source, entities, operations, extras, authRoutes),
     operations: Object.values(operations).filter((op) => (op as { http?: unknown } | null)?.http).length,
   };
 }

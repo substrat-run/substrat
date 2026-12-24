@@ -249,6 +249,8 @@ is and where the file goes:
 | `name` | the interface becomes `<name>Client` |
 | `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds. `{ "unbound": true }`: the route is mounted with `mountSession`'s `unbound`, so `me()` answers `SignedOut` (also on a 401) or `NoAccess` (signed in, no seat here) instead of `null`. `me<Extra, Unbound>()` types the fields your route adds to each |
 
+| `authRoutes` | the export, or exports, holding routes declared with `defineAuthRoutes` (`@substrat-run/contracts`): routes that are not operations, such as a sign-up for a caller with no principal yet. Each gets a typed method named after the route (`claim-owner` → `claimOwner`). None is batched with the reads |
+
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 
 ```ts
