@@ -64,7 +64,7 @@ import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBroke
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
-import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
+import type { DriveHandler, LakeShipAsk, PeerDeliverHandler } from '@substrat-run/contract-tests';
 import type { ReadSignalLimits } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
@@ -1034,6 +1034,11 @@ export interface BrokerShadowTestState {
    */
   lakeAsks: { ask: LakeShipAsk; answer: LakeShipAnswer }[];
   lakeAnswer: (ask: LakeShipAsk) => LakeShipAnswer;
+  /**
+   * D-90 (§5): the platform's delivery of one queued peer call, the suite's own, made with no I/O
+   * (`PeerDeliverHandler`). Unset: the platform will not deliver it here, and the live receiver takes it.
+   */
+  peer?: PeerDeliverHandler;
 }
 export const brokerShadowTest = (): BrokerShadowTestState =>
   ((globalThis as Record<symbol, BrokerShadowTestState>)[BROKER_SHADOW_TEST] ??= { asks: [], lakeAsks: [], lakeAnswer: () => 'not-owned' });
@@ -1051,6 +1056,10 @@ const ShadowDeliveryBrokerBase = definePlatformDeliveryBrokerDO<ShadowBrokerEnv>
     const answer = state.lakeAnswer(ask);
     state.lakeAsks.push({ ask, answer });
     return answer;
+  },
+  peerDeliver: async (_env, m, request) => {
+    const handler = brokerShadowTest().peer;
+    return handler ? handler({ tenantId: m.tenantId, scopeId: m.scopeId, request }) : { owned: false };
   },
 });
 export class ShadowDeliveryBrokerDO extends ShadowDeliveryBrokerBase {
