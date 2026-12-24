@@ -705,6 +705,13 @@ export interface PeerSeat {
  * holds more than production does. A peer the install holds nothing for, or holds switched off, is
  * absent, and an absent peer seats nothing.
  */
+/**
+ * D-83: the `_substrat_meta` key a hosted scope stores a named environment's `PeerSeatCap` under (JSON).
+ * Store-local (`STORE_LOCAL_META_KEYS`): no dump carries it and a load keeps the destination's own, so
+ * an install restored from an environment's data takes no cap, and an environment restored into keeps its.
+ */
+export const ENVIRONMENT_PEER_CAP_META_KEY = 'environment_peer_cap';
+
 export type PeerSeatCap = Readonly<Record<string, readonly string[]>>;
 
 /**

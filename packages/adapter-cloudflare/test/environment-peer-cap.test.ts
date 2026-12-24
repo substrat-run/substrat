@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { errorCodeOf, permissionKey, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ENVIRONMENT_PEER_CAP_META_KEY, ulid } from '@substrat-run/kernel';
 import { PEER_CALLER, PEER_LISTENER, peerMod } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -52,5 +52,39 @@ describe("an environment's peers are seated no further than its cap (D-83)", () 
     await seat({ [PEER_CALLER]: ['peer:read', 'peer:write'] });
     expect(await calls('peer/list')).toBe('admitted');
     expect(await calls('peer/note', { id: ulid(), body: 'x' })).toBe('admitted');
+  });
+
+  // A load never carries a cap from its source and never drops the destination's: an install restored
+  // from an environment's data stays uncapped, and an environment restored into stays capped.
+  it("keeps a cap out of an install restored from an environment's data, and in an environment restored into", async () => {
+    const READ = permissionKey.parse('peer:read');
+    const provision = (scope: typeof s) =>
+      hostFor().provisionScopeLocal({
+        tenantId: t, scopeId: scope, owner: principalId.parse(ulid()),
+        roles: [{ key: 'office-admin', permissions: [READ], source: 'vertical' }], ownerRoleKey: 'office-admin',
+      });
+    const writes = (scope: typeof s) =>
+      hostFor().verticalInvokeLocal(board, t, scope, 'peer/note', { id: ulid(), body: 'x' }).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    const environment = scopeId.parse(ulid());
+    const install = scopeId.parse(ulid());
+    await provision(environment);
+    await provision(install);
+    await hostFor().seatScopeLocal({ tenantId: t, scopeId: environment, peerCap: { [PEER_CALLER]: ['peer:read'] } });
+    expect(await writes(environment)).toBe('permission_denied');
+
+    const dump = await hostFor().exportScopeLocal(environment);
+    const meta = dump.find((table) => table.name === '_substrat_meta')!;
+    const keyAt = meta.columns.indexOf('key');
+    expect(meta.rows.some((row) => row[keyAt] === ENVIRONMENT_PEER_CAP_META_KEY)).toBe(false);
+    // A dump that does carry one (written by hand, or by another store) is overruled all the same.
+    const planted = meta.columns.map((c) => (c === 'key' ? ENVIRONMENT_PEER_CAP_META_KEY : c === 'value' ? '{}' : null));
+    const tables = dump.map((table) => (table === meta ? { ...table, rows: [...table.rows, planted] } : table));
+
+    await hostFor().restoreScopeLocal(install, tables, { sourceScopeId: environment, tenantId: t });
+    expect(await writes(install)).toBe('admitted');
+
+    const installDump = await hostFor().exportScopeLocal(install);
+    await hostFor().restoreScopeLocal(environment, installDump, { sourceScopeId: install, tenantId: t });
+    expect(await writes(environment)).toBe('permission_denied');
   });
 });

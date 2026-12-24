@@ -509,6 +509,7 @@ import {
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   capPeerDeclarations,
+  ENVIRONMENT_PEER_CAP_META_KEY,
   type PeerSeatCap,
   collectOffers,
   collectPeers,
@@ -1097,14 +1098,6 @@ const PROVISIONED_FOR_KEY = 'provisioned_for';
  */
 const WORLD_BUILD_META_KEY = 'world_build';
 
-/**
- * D-83: the `_substrat_meta` key of a named environment's peer cap (kernel `PeerSeatCap`, as JSON): the
- * keys the app's install held for each peer when the environment was last seated. It bounds the
- * declarations every check and admission reads here (`capPeerDeclarations`), and each seat replaces
- * it, so a key the install lost stops counting then. No key is no cap: an install, or a scope never
- * seated as an environment. It is data, so a dump carries it and the environment's next script reads it.
- */
-const ENVIRONMENT_PEER_CAP_META_KEY = 'environment_peer_cap';
 
 /** #3316, #3466: at most this many of a facet's counts wait for a call to carry them. */
 const SCOPE_WORK_PENDING_CAP = 64;
@@ -13221,6 +13214,10 @@ function scopeClass(
         const typeBefore = this.metaValue(SCOPE_TYPE_META_KEY);
         // #2995: and the parent it fixed, which a load never changes either: a copy carries none.
         const parentBefore = this.metaValue(PARENT_SCOPE_META_KEY);
+        // D-83: and the peer cap an environment's seat stored, which a load never changes: no dump
+        // carries one, so an install loaded from an environment's data stays uncapped, and an
+        // environment loaded into keeps its own until its next seat.
+        const capBefore = this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY);
         // #2555: this store's own permission flags, read before the drops take them.
         const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
         if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
@@ -13330,6 +13327,10 @@ function scopeClass(
           this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PARENT_SCOPE_META_KEY);
           if (parentBefore !== null) {
             this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PARENT_SCOPE_META_KEY, parentBefore);
+          }
+          this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, ENVIRONMENT_PEER_CAP_META_KEY);
+          if (capBefore !== null) {
+            this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, ENVIRONMENT_PEER_CAP_META_KEY, capBefore);
           }
           // Read again from what the load left, as a wake would: the store is the type's only record.
           this.scopeTypeHeld = undefined;

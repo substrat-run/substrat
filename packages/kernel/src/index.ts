@@ -1329,6 +1329,7 @@ export {
   platformCalledOffererOf,
   peerGrantsStatus,
   capPeerDeclarations,
+  ENVIRONMENT_PEER_CAP_META_KEY,
   peerSeatCapOf,
   peerSeats,
   boundToPeerDeclarations,
