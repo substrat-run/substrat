@@ -905,6 +905,33 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
   });
 
+  it('D-90 (§5): a stored return keeps its time and gains what a later pass names, or reports it keeps', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    const note = (l: string) => (env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void> }).record(l);
+    const later = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ later?: { at: number; wants: string[] } }>('state'))?.later);
+    const reach = (n: number) => vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(n));
+    const named = (wants: string[]) => (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), wants);
+    await named(['waiting', 'named:a']);
+    await runDurableObjectAlarm(stub);
+    await reach(1);
+    const first = (await later())!;
+    expect(first.wants).toEqual(['waiting', 'named:a']);
+    await windowOver(stub);
+    await named(['waiting', 'named:b']);
+    await runDurableObjectAlarm(stub);
+    await reach(2);
+    expect(await later()).toEqual({ ...first, wants: ['named:a', 'named:b', 'waiting'] });
+    await note(`keep:${s}`);
+    await windowOver(stub);
+    await named(['waiting']);
+    await runDurableObjectAlarm(stub);
+    await reach(3);
+    await vi.waitFor(async () => expect((await later())!.wants).toEqual(['named:a', 'named:b', 'named:kept', 'waiting']));
+    expect((await later())!.at).toBe(first.at);
+  });
+
   it('two producers do not coalesce with each other', async () => {
     const t = ulid();
     const [a, b] = [ulid(), ulid()];

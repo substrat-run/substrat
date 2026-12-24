@@ -57,6 +57,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   brokerPeerAnswerOf,
+  PEER_INVOKE_KIND,
   PLATFORM_DELIVERY_BROKER_KEY,
   type BrokerPeerAsk,
   platformRequestId,
@@ -149,8 +150,15 @@ function askOf(env: PlatformBrokerEnv): ScopePrompt {
  * `not-live` when the control plane says the tenant is not live: the intent is the drain's again.
  * `kept` when it says it comes back for what the drain leaves pending; one from before never says so.
  */
-export async function askControlPlaneToDrain(env: PlatformBrokerEnv, m: Pick<BrokerMessage, 'tenantId' | 'scopeId'>): Promise<DriveAnswer> {
-  const res = await askOf(env)({ tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: true, events: false, broker: true });
+export async function askControlPlaneToDrain(
+  env: PlatformBrokerEnv,
+  m: Pick<BrokerMessage, 'tenantId' | 'scopeId'> & Partial<Pick<BrokerMessage, 'id' | 'type'>>,
+): Promise<DriveAnswer> {
+  // D-90 (§5): a queued peer call delivered this way names itself (`peerCall`): the way back from the
+  // broker's peer receiver, or a call handed off before the scope was told `peer`. Where the control plane
+  // gives the scope's peer calls to the broker, its drain runs no other young one, which the peer receiver owns.
+  const peerCall = m.type === PEER_INVOKE_KIND && m.id ? { peerCall: m.id } : {};
+  const res = await askOf(env)({ tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: true, events: false, broker: true, ...peerCall });
   if (!res.ok) {
     await res.body?.cancel();
     throw new DeliveryFailure(`the control plane answered ${res.status} to the broker's drain`, { status: res.status });

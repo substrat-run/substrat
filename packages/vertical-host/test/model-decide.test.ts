@@ -7,12 +7,10 @@
  */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { scopeId, tenantId, type ModelUsageLine } from '@substrat-run/contracts';
-import {
-  createModelHost,
-  DecisionReplyError,
-  scriptedDecisionBinding,
-  type DecisionQuestions,
-} from '../src/model.js';
+import { listCostOfUnits } from '@substrat-run/model-providers';
+import * as modelEntry from '../src/model.js';
+import { createModelHost, DecisionReplyError, type DecisionQuestions } from '../src/model.js';
+import { scriptedDecisionBinding } from '../src/model-testing.js';
 
 const attribution = {
   tenant: tenantId.parse('01ARZ3NDEKTSV4RRFFQ69G5FAV'),
@@ -124,10 +122,26 @@ describe('decide (#4821)', () => {
     }
   });
 
-  it('never estimates: a reply with no usage is reported:false and unpriced', async () => {
-    const out = await hostWith(binding(() => clefReply(null))).decide({ spec, attribution, state: 'x', questions });
-    expect(out.line).toMatchObject({ reported: false, inputTokens: 0, outputTokens: 0, listUsd: null });
+  it('a reply with no usage is not free: it is a unit line of the request bytes sent, priced as an estimate', async () => {
+    const seen: Array<{ input: unknown }> = [];
+    const lines: ModelUsageLine[] = [];
+    const out = await hostWith(binding(() => clefReply(null), seen), lines).decide({ spec, attribution, state: 'x'.repeat(4_000), questions });
+    const bytes = new TextEncoder().encode(JSON.stringify(seen[0]!.input)).byteLength;
+    expect(lines).toEqual([out.line]);
+    // Token counts stay what the provider reported: none. The bytes are the host's own count.
+    expect(out.line).toMatchObject({ reported: true, inputTokens: 0, outputTokens: 0, unit: 'request-byte', quantity: bytes, listUsdPer1TUnits: '60000' });
+    expect(out.line.listUsd).toBe(listCostOfUnits(spec, 'request-byte', bytes));
+    expect(Number(out.line.listUsd)).toBeGreaterThan(0);
     expect(out.mayBeTruncated).toBe(false);
+  });
+
+  it('caps the estimate at the context window, since the provider reads no more than that', async () => {
+    const flash = 'cloudflare:@cf/cloudflare/clef-flash';
+    const out = await hostWith(binding(() => clefReply(null))).decide({ spec: flash, attribution, state: 'x'.repeat(200_000), questions });
+    // 24 576 tokens × 4 bytes a token.
+    expect(out.line).toMatchObject({ unit: 'request-byte', quantity: 98_304 });
+    expect(out.line.listUsd).toBe(listCostOfUnits(flash, 'request-byte', 98_304));
+    expect(out.mayBeTruncated).toBe(true);
   });
 
   it('says when the input filled the context window, where the provider cuts a text state', async () => {
@@ -222,6 +236,10 @@ describe('decide (#4821)', () => {
 });
 
 describe('scriptedDecisionBinding', () => {
+  it('is only on the testing subpath, so a production entry cannot wire it in by mistake', () => {
+    expect('scriptedDecisionBinding' in modelEntry).toBe(false);
+  });
+
   it('answers scripted probabilities through the real host, so a threshold is tested with its line and guard', async () => {
     const fake = scriptedDecisionBinding(({ state }) => ({
       spam: { probability: String(state).includes('WIN') ? 0.97 : 0.02 },

@@ -39,6 +39,7 @@ export async function reconcileNow(
       entitlements: payload.entitlements,
       identityLinks: payload.identityLinks as never,
       connectionGrants: payload.connectionGrants as never,
+      connectionEntityGrants: payload.connectionEntityGrants as never,
       connectionKeys: payload.connectionKeys as never,
       ...(payload.entityGrants ? { entityGrants: payload.entityGrants } : {}),
       // As the provision route: a vertical with no owner of record still seats what its version declares.

@@ -22,6 +22,7 @@
     "src/record.ts",
     "src/record-retention.ts",
     "src/record-backfill-input.ts",
+    "src/sender-erasure.ts",
     "src/repositories.ts"
   ]
 }

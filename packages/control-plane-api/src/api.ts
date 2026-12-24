@@ -8,7 +8,7 @@ import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } fr
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
-import type { BuilderTurnsService } from './builder-turns.js';
+import { builderSenderErasureInput, type BuilderTurnsService } from './builder-turns.js';
 import { backfillStudioRecords, keepStudioRemovedProject, STUDIO_RECORD_BACKFILL_PAGE_MAX, type StudioRecordBackfillService } from './studio-record-backfill.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -273,7 +273,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
+import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -359,7 +359,7 @@ import { PersonInstallRefused, personInstallFor, personUpdateFor } from './perso
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
-import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -1217,6 +1217,13 @@ export interface ControlPlaneApiOptions {
    * refused, and an environment that already has it keeps answering from its recordings.
    */
   environmentRecordedConnections?: boolean;
+  /**
+   * D-83 with D-89: the directory binds a named environment for the contracts its app's install is bound
+   * for, which it does only where the tenant's reconciles run from its alarm (K-69, `RECONCILE_OWNER`).
+   * Absent ⇒ off: a push to an environment, or its definition, of an app taking part in a contract binding
+   * says that its environments' contract bindings wait for that switch (`ENVIRONMENT_CONTRACT_BINDINGS_WAIT`).
+   */
+  environmentContractBindings?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
   /** #4379: the builder studio's backfill of projects removed before removals were marked. */
@@ -6636,7 +6643,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const scope = scopeIdSchema.parse(binding.scopeId);
       try {
         const grants = await c.var.host.connectionGrantsInScope(row.tenantId, scope);
-        return { ...binding, permissionHeld: grants.some((g) => g.connectionId === row.id && g.permission === binding.permission), permissionInspectionError: undefined };
+        return { ...binding, // #4857: held on the whole scope; a key on one entity of it is not.
+        permissionHeld: grants.some((g) => g.connectionId === row.id && g.permission === binding.permission && !g.entity), permissionInspectionError: undefined };
       } catch (error) {
         // A stored target remains inspectable when its scope is inactive or its
         // deployment is unavailable. Unknown authority must not read as a missing grant.
@@ -6665,7 +6673,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const optionsRefused = bindingOptionsRefusal(row.provider, input as { kind?: string; form?: string; years?: unknown; firstPass?: unknown; writeback?: unknown });
     if (optionsRefused) return refuseStatus(c, 422, optionsRefused);
     const grants = await c.var.host.connectionGrantsInScope(row.tenantId, scopeId);
-    if (!grants.some((g) => g.connectionId === row.id && g.permission === input.permission)) {
+    // #4857: held on the whole scope; a key on one entity of it is not.
+    if (!grants.some((g) => g.connectionId === row.id && g.permission === input.permission && !g.entity)) {
       return refuseStatus(c, 409, `connection does not hold '${input.permission}' on scope ${scopeId}; grant it through the tenant's authorized connection flow, then bind`);
     }
     // A change the held binding cannot take in place is the operator's to act on, not a failed write.
@@ -7412,6 +7421,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         trigger: 'hostname-active',
         detail: e instanceof Error ? e.message : String(e),
       });
+    }
+  };
+
+  /**
+   * D-83 with D-89: the note a push to a named environment, or its definition, carries while the directory
+   * binds environments for no contract: only for an app whose install takes part in a contract binding.
+   */
+  const environmentContractNote = async (c: ReqCtx, tenantId: TenantId, slug: string): Promise<string | null> => {
+    if (options.environmentContractBindings === true) return null;
+    const actor = c.get('actor');
+    try {
+      const install = await c.var.admin.homeScopeOf(actor, tenantId, slug);
+      if (install === null) return null;
+      const bound = (await c.var.admin.contractBindingsTo(actor, tenantId, install)).length > 0 ||
+        (await c.var.admin.peerBindings(actor, tenantId, install)).some((b) => (b.contracts?.length ?? 0) > 0);
+      return bound ? ENVIRONMENT_CONTRACT_BINDINGS_WAIT : null;
+    } catch {
+      // A note, never a refusal: a read that fails leaves the answer as it was.
+      return null;
     }
   };
 
@@ -9418,11 +9446,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch {
       // The next reconcile tries again; the read-back still shows what is missing.
     }
-    const connectionGrants = connectionGrantsForScope(
-      await c.var.admin.listConnectionGrants(actor, tenantId),
-      scope.vertical,
-      scopeId,
-    );
+    const grantRecords = await c.var.admin.listConnectionGrants(actor, tenantId);
+    const connectionGrants = connectionGrantsForScope(grantRecords, scope.vertical, scopeId);
+    const connectionEntityGrants = connectionEntityGrantsForScope(grantRecords, scope.vertical, scopeId); // #4857
     // #687: connection sealing keys ride the same gather — the back-fill for a scope
     // provisioned before its connection existed, and the channel a connection made AFTER
     // provision rides. Minted on first ask, so this is also how a connection older than
@@ -9554,6 +9580,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               scopeId,
               entitlements,
               connectionGrants,
+              connectionEntityGrants,
               // D-83: this is how an environment's own sealing keys are delivered again by hand.
               ...(ownEnvironment ? { connectionKeys } : {}),
               peerCap,
@@ -9565,6 +9592,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               entitlements,
               identityLinks,
               connectionGrants,
+              connectionEntityGrants,
               connectionKeys,
               ...(entityGrants ? { entityGrants } : {}),
               // #2263: a vertical with no owner of record still seats what its version declares, and
@@ -14390,11 +14418,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch {
       // Best-effort, exactly as on the reconcile route.
     }
-    const connectionGrants = connectionGrantsForScope(
-      await c.var.admin.listConnectionGrants(c.get('actor'), input.tenantId),
-      slug,
-      input.scopeId,
-    );
+    const grantRecords = await c.var.admin.listConnectionGrants(c.get('actor'), input.tenantId);
+    const connectionGrants = connectionGrantsForScope(grantRecords, slug, input.scopeId);
+    const connectionEntityGrants = connectionEntityGrantsForScope(grantRecords, slug, input.scopeId); // #4857
     // #687: and the public sealing keys of this tenant's live connections for the same
     // vertical, so the new install can seal a value TO a connector from its first
     // operation — before this, a scope could only receive a connector's answer, never
@@ -14441,6 +14467,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           entitlements,
           identityLinks,
           connectionGrants,
+          connectionEntityGrants,
           connectionKeys,
           ...(tenantStores.length ? { tenantStores } : {}),
           ...switches,
@@ -20021,6 +20048,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // was answered 403. A fork's copy came with production's grants, which this only tops up within the same
     // bound. A failure leaves the environment served, and the push's notes say so.
     let seatNote: string | null = null;
+    let contractNote: string | null = null;
     const seatEnvironment = async (previewId: ScopeId): Promise<void> => {
       if (!environment) return;
       try {
@@ -20034,6 +20062,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `Grants: the environment '${opts.tag}' could not be seated with what its version declares, so a call from ` +
           'another app may be refused. `substrat scope provision` on its scope seats it again.';
       }
+      contractNote = await environmentContractNote(c, tenantId, slug);
     };
 
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
@@ -20246,6 +20275,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : []),
       ...(servicesNote ? [servicesNote] : []),
       ...(seatNote ? [seatNote] : []),
+      ...(contractNote ? [contractNote] : []),
     ];
 
     // The `--<tag>` URL's base — the source's canonical hostname (fork) or the tenant-app
@@ -21253,6 +21283,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           );
         }
       }
+      const contractNote = await environmentContractNote(c, gate.tenantId, gate.slug);
+      if (contractNote) notes.push(contractNote);
     }
     return c.json(notes.length ? { ...out, notes } : out, out.created ? 201 : 200);
   });
@@ -22427,6 +22459,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const projectId = z.string().min(1).max(64).safeParse(c.req.param('projectId'));
     if (!projectId.success) return refuse(c, 'validation_failed', 'projectId is 1 to 64 characters');
     return c.json(await keepStudioRemovedProject({ admin: c.var.admin, actor: c.get('actor'), studio: options.studioRecordBackfill }, projectId.data));
+  });
+
+  // -- erasing one person's messages from the builder studio's record (#4379) ----
+  // Staff only, like the turns: a dry run (counts per project, nothing changed) unless the body
+  // says `apply`. The builder erases a bounded share per call and answers `more` while some are
+  // left, so staff run it again. The staff actor is sent along: the builder's audit names who
+  // asked, and never whom.
+  app.post('/builder-erasures', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.builderTurns) return refuseStatus(c, 501, 'the builder studio is not configured');
+    const input = builderSenderErasureInput.parse(await c.req.json());
+    const run = await options.builderTurns.eraseSender(input, c.get('actor'));
+    // The admin log keeps every run, the dry run included: who asked, and how much. Never whom.
+    const sum = (k: 'threads' | 'messages' | 'historyEntries' | 'titles') => (run.dryRun ? run.projects.reduce((n, p) => n + p[k], 0) : run.erased[k]);
+    await c.var.admin.recordBuilderSenderErasure(c.get('actor'), {
+      runId: run.runId,
+      dryRun: run.dryRun,
+      projects: run.projects.length,
+      threads: sum('threads'),
+      messages: sum('messages'),
+      historyEntries: sum('historyEntries'),
+      titles: sum('titles'),
+      unattributed: run.unattributed,
+      agents: run.agents,
+      more: run.more,
+    });
+    return c.json(run);
   });
 
   // -- source build records (#2931): how far one build got, and what stopped it ---

@@ -356,6 +356,20 @@ token is one permission on one app's data, readable in a diff. A key reserved to
 system principal is never granted to a connection, and `lint:connector-grants` refuses a
 connector whose standing grants name one.
 
+A connection's grant in a scope can name **one entity** of it instead of the whole scope —
+a connector that files into one folder holds its key on that folder, and reaches what lies
+beneath it by the same walk a person's narrowed grant takes, and nothing else in the scope.
+A connection holds a key in a scope on one target at a time: granting it again on another
+entity, or on the whole scope, moves it. The entity is not checked to exist; the key is held
+on the reference as given. A platform rolled back to a version from before this cannot
+see such a grant: its revoke finds nothing and leaves the key live on its one entity, never
+wider, until a current one takes it back. An app binds a connection this way through its own route,
+`/internal/connections/bind-entity` (`bindConnectionOnEntity` in `@substrat-run/vertical-host`).
+A platform that predates the route answers 404 and grants nothing, and the helper says so
+rather than reading it as a bind. The platform's own checks before a sweep or a write-back
+ask for the key on the whole scope, so a binding whose key is held on one entity is refused
+there.
+
 A **module's system principal** is the third such subject — the caller behind
 [scheduled work](/concepts/modules#recurring-work-schedules). A schedule runs an operation
 on a timer, and it is not a person either; `host.admin.grantToSystem(...)` gives

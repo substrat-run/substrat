@@ -14,8 +14,13 @@
  * the route, never from the caller's arguments. A caller that is itself delegated is offered
  * neither tool: an exchanged token is never exchanged again.
  *
- * Nothing is kept. A search costs one token and one `tools/list` per app searched; a call costs one
- * token and one `tools/call`. No error carries a token.
+ * What one request may cost is bounded. It asks for one token per app however many calls it makes,
+ * a refusal included (the mount keeps them for the request), and it reaches other apps at most
+ * `MCP_APPS_LINE_CALLS_MAX` times: a search costs one per app searched, a call one. Past that a call
+ * is refused, and a search wider than what is left is refused whole, never cut short. What a person
+ * may cost across requests is the issuer's to limit (the person exchange's own count). A token may
+ * be reused across requests where the master keeps one per bearer and app (`personTokenCache` in
+ * vertical-auth). No error carries a token.
  */
 import { MCP_LINE_RESOURCE_HEADER, MCP_LINE_URL } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
@@ -27,6 +32,9 @@ import {
   searchMatchOf,
   type McpSearchable,
 } from './mcp-search.js';
+
+/** How many times one request may reach the person's other apps: a search per app searched, a call once. */
+export const MCP_APPS_LINE_CALLS_MAX = 200;
 
 /** One app the person reaches through the master, as the master's register says. */
 export interface McpAppRoute {
@@ -46,6 +54,8 @@ export interface McpAppsLine {
   fetch: FetchLike;
   /** The MCP revision the line speaks to the target. */
   protocolVersion: string;
+  /** What is left of this request's reach (`MCP_APPS_LINE_CALLS_MAX`); unbounded when absent. */
+  reach?: { left: number };
 }
 
 export const MCP_APPS_SEARCH_TOOL = {
@@ -160,6 +170,19 @@ function listedToolsOf(result: Record<string, unknown>): McpSearchable[] {
   return out;
 }
 
+/** Spend `count` of the request's reach, or say why not. */
+function spend(line: McpAppsLine, count: number, wider: string): ToolAnswer | null {
+  if (!line.reach) return null;
+  if (count > line.reach.left) {
+    return failed(
+      `This request may reach your other apps ${MCP_APPS_LINE_CALLS_MAX} times and has ${line.reach.left} left; ` +
+        `this needs ${count}. ${wider}Ask again in a new request.`,
+    );
+  }
+  line.reach.left -= count;
+  return null;
+}
+
 const argumentsOf = (params: Record<string, unknown> | undefined): Record<string, unknown> => objectOf(params?.['arguments']) ?? {};
 
 /** `apps_search`: rank each app's own `tools/list` (what the person may call there) against the query. */
@@ -182,6 +205,8 @@ export async function appsSearch(line: McpAppsLine, params: Record<string, unkno
     return failed(`No app ${JSON.stringify(only)} here. Your apps: ${apps.join(', ') || '(none)'}.`);
   }
   const searched = only === undefined ? routes : routes.filter((r) => r.app === only);
+  const over = spend(line, searched.length, only === undefined ? 'Name one "app" to search it alone, or ' : '');
+  if (over) return over;
   const answers = await Promise.all(searched.map(async (route) => ({ route, answer: await overLine(line, route, 'tools/list', {}) })));
   // Every app's tools in ONE index, ranked together before the limit cuts, so the best match wins
   // the slot whichever app lists it. Each entry is keyed by its app and its name, so a name two
@@ -217,6 +242,8 @@ export async function appsCall(line: McpAppsLine, params: Record<string, unknown
   // The register decides: an app it does not give this person is not reached, whatever is asked.
   const route = typeof app === 'string' ? routes.find((r) => r.app === app) : undefined;
   if (!route) return failed(`No app ${JSON.stringify(app)} here. Your apps: ${routes.map((r) => r.app).join(', ') || '(none)'}.`);
+  const over = spend(line, 1, '');
+  if (over) return over;
   const answer = await overLine(line, route, 'tools/call', { name: tool, arguments: toolArguments });
   if ('reason' in answer) return failed(`${route.app}: ${answer.reason}`);
   return answer.result;

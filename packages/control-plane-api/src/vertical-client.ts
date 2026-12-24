@@ -658,6 +658,8 @@ export interface ProvisionInstanceInput {
    * the field ignores it (its body parse strips unknown keys).
    */
   connectionGrants?: ProjectedConnectionGrant[];
+  /** #4857: narrowed to one entity each — a deployment built before it ignores them. */
+  connectionEntityGrants?: ProjectedConnectionGrant[];
   /**
    * Live connections' PUBLIC sealing keys for this scope's vertical (#687), on the same
    * trust line as everything above it: the platform gathers them itself
@@ -836,6 +838,8 @@ export interface ReconcileInstanceInput {
    *  ran, and the channel a grant AFTER provision rides. A revoked connection's grants are
    *  absent from the gather, so they stop being delivered. */
   connectionGrants?: ProjectedConnectionGrant[];
+  /** #4857: narrowed to one entity each — a deployment built before it ignores them. */
+  connectionEntityGrants?: ProjectedConnectionGrant[];
   /** Live connections' public sealing keys, gathered and re-delivered exactly as at provision
    *  (#687) — the back-fill for a scope provisioned before the connection existed, and the
    *  channel a connection made AFTER provision rides. A revoked connection's key is absent
@@ -906,10 +910,33 @@ export function connectionGrantsForScope(
 ): ProjectedConnectionGrant[] {
   if (!vertical) return [];
   return grants
-    .filter((g) => g.vertical === vertical && (g.scopeId === null || g.scopeId === scopeId))
+    // #4857: a grant narrowed to one entity never rides here — see `connectionEntityGrantsForScope`.
+    .filter((g) => !g.entity && g.vertical === vertical && (g.scopeId === null || g.scopeId === scopeId))
     .map((g) => ({
       connectionId: g.connectionId,
       permission: g.permission,
+      ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}),
+    }));
+}
+
+/**
+ * #4857: the tenant's connection grants narrowed to one entity of THIS scope, delivered as
+ * `connectionEntityGrants`, apart from {@link connectionGrantsForScope}'s. A deployment built before
+ * the field ignores it and seats nothing, where it would read an entity in `connectionGrants` as
+ * absent and seat the key on the whole scope. Always scope-targeted: an entity grant names a scope.
+ */
+export function connectionEntityGrantsForScope(
+  grants: ConnectionGrantRecord[],
+  vertical: string | null | undefined,
+  scopeId: ScopeId,
+): ProjectedConnectionGrant[] {
+  if (!vertical) return [];
+  return grants
+    .filter((g) => g.entity && g.vertical === vertical && g.scopeId === scopeId)
+    .map((g) => ({
+      connectionId: g.connectionId,
+      permission: g.permission,
+      entity: g.entity!,
       ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}),
     }));
 }
@@ -1934,6 +1961,22 @@ export class VerticalClient {
     tenantId?: TenantId;
   }): Promise<void> {
     await this.postInternal<unknown>('/internal/connector-grant', input, 'connector-grant');
+  }
+
+  /**
+   * #4857: `connectorGrant` on ONE entity of the scope, on a route of its own. A deployment built
+   * before it answers 404 and seats nothing, where `/internal/connector-grant` would drop the entity
+   * and seat the key scope-wide, so a narrowed grant is never sent there.
+   */
+  async connectorEntityGrant(input: {
+    connectionId: ConnectionId;
+    scopeId: ScopeId;
+    permission: PermissionKey;
+    entity: EntityRef;
+    expiresAt?: string;
+    tenantId?: TenantId;
+  }): Promise<void> {
+    await this.postInternal<unknown>('/internal/connector-entity-grant', input, 'connector-entity-grant');
   }
 
   /**

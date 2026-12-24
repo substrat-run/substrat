@@ -20,6 +20,11 @@ The package exports test *suites* built on [Vitest](https://vitest.dev); it runs
 itself. Each adapter calls them from its own `test/` folder, passing a factory that returns
 a fresh host.
 
+The table names the founding suites, not every one: the package exports more than a hundred,
+each a narrower claim added beside the feature it holds (environments, brokers, stores, erasure,
+scope types and more). `packages/contract-tests/src/index.ts` is the full list, and each suite's
+own header says what it holds.
+
 | suite | what it holds the adapter to | runs against |
 |---|---|---|
 | `scopeHostContractSuite` | the scope-host contract — isolation, serialization, the spine, snapshots, connectors | `UNSAFE_allowAllChecker`, so a failure is never a permission failure in disguise |
@@ -45,7 +50,7 @@ a fresh host.
 | `jobRunContractSuite` | the resumable-run driver — a run stops and carries on: a step that committed before an interrupted pass is not repeated, starting a live run returns that run, and a subject erasure reaches a run's payload, cursor and step output (#1577, #1632) | the **default** checker; a job's steps act through the system door |
 | `systemSwitchContractSuite` | the schedule kill switch — `revokeFromSystem` turns one module's scheduled work off on one scope, and `restoreToSystem` makes it fire again on the next pass (#1666) | the **default** checker; what the switch stops is a system principal's own `ctx.check` |
 | `peerContractSuite` | the peer door — one app of a tenant calling another's operations as `{ vertical, scope }`: exactly the keys the target declared, on the spine as itself, refused on the next call after a revoke, tenant-bound, and no person crossing (#1706) | the **default** checker; a peer holding exactly its declared keys is the claim |
-| `verticalResolutionContractSuite` | `HostAdmin.resolveVerticalInstance` — the kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory (#1706) | the **default** checker |
+| `verticalResolutionContractSuite` | `HostAdmin.resolveVerticalInstance` and `resolvePeerInstance` — the kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory (#1706), a tenant-pinned registration (#2252), and an edge per environment (D-83): a named environment calls its pair and never production, and is bound for a contract as its app's install is, to its pair, never taking more personal data or acting as the person more than production's install | the **default** checker |
 | `verticalEventsContractSuite` | cross-app event delivery between two deployments — same tenant only, exported types only, only `piiClass: 'none'` carried, one effect per event and module, a watermark that only moves forward, backfill, a cut at the hop cap (#1705), and an app that keeps a copy of another app's entity (K-75) | the **default** checker on both deployments; its authority claims are about real grants |
 | `deliveryPolicyContractSuite` | K-74's delivery policy, on the broker itself — retries as each receiver's policy, the pause after a run of failures with one probe after it, a 429's slow-down that spends no attempt, dead letter with resend, discard and expiry, ordering per receiver and key so a poisoned message stops only its own lane, the queue read that says per receiver and per delivery what is owed and why it waits, and its two moves: a waiting message sent now never past its lane, and a pause ended now still with one probe (#3470, #3877) | no checker: the broker is driven directly, on a clock the fixture moves, so a pause or an expiry is judged without a real wait |
 | `emittedReportContractSuite` | the per-request record's scope half — `onEmitted` reports only what the operation itself emitted, not its consumers' events, a rolled-back sub-transaction's, a failed call's or a replay's; and `ScopeStub.subjectKind` (#1746) | the **default** checker |
@@ -239,7 +244,14 @@ adapter gets it wrong:
   roles, a grant is a separate act;
 - it cannot reach a scope outside its own tenant or app, and stops working the moment
   it is revoked;
-- credentials seal at rest and never come back out.
+- credentials seal at rest and never come back out;
+- a connection's key can be held on one entity of a scope (#4857): it reaches that entity
+  and what lies beneath it and nothing else in the scope, a re-grant on another target moves
+  it, a revoke takes it from whichever target holds it, and a key reserved to a system
+  principal is refused there too (`permissionContractSuite`, `reservedRoleContractSuite`);
+- such a grant is recorded apart from the scope-wide ones, so the directory's
+  `_substrat_connection_grants` never holds a live row for it — the table code from before
+  the entity reads alone (`directoryAdminAuditTransactionSuite`).
 
 **Permissions** (the second suite)
 - deny by default, reporting the checked permission and node;

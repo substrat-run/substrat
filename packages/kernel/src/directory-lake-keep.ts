@@ -157,6 +157,11 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   provisionBlobStore: after('binding', 'kind', 'ref'),
   moveImportCursor: after(...PHASE, 'replayId', 'mode', 'from', 'source', 'cursor', 'previous', 'archived'),
   redriveDelivery: after('intentId', 'eventId', 'executorId', 'moved'),
+  eraseBuilderSender: after(
+    'runId', 'dryRun', 'projects', 'threads', 'messages', 'historyEntries', 'titles',
+    'unattributed.messages', 'unattributed.historyEntries', 'unattributed.titles',
+    'agents.visited', 'agents.busy', 'agents.failed', 'more',
+  ),
   requestScopeFacetMove: after('outcome', 'class'),
   withdrawScopeFacetMove: after('outcome', 'class'),
   rollBackScopeFacet: after('outcome', 'class'),
