@@ -337,8 +337,14 @@ function attestedApp(value: string | undefined, vertical: string): boolean {
  * own record), and an app cannot answer it for itself. Refused unsent, as a call with no live proof is:
  * a script with no record or no host, a record for another app, and a build this router does not
  * trust. A directory that cannot be read refuses too, rather than sending the call unattested. The
- * record is read for every call, with no memory: a serving script re-uploaded with the app's own entry
- * is not believed for a moment longer.
+ * record is read for every call, with no memory, and it never names more than the script runs: an
+ * upload that drops or changes the host the record names writes the record without it before anything
+ * is sent, and is refused when that write fails (`withdrawPlatformHostBefore` in control-plane-api);
+ * a new host is named only after its upload.
+ *
+ * What this attests: that platform code asked the scope. The answer still comes from the scope
+ * facet's kernel, which `substrat push` builds from the app's dependencies, so an app shipping a
+ * modified adapter in its facet can still confirm a forged proof.
  */
 async function attestationRefusal(
   env: StoreCallEnv,
