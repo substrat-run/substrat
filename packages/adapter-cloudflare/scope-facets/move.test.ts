@@ -18,6 +18,8 @@ import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import {
   copyAndSeal,
   FACET_MOVE_KEY,
+  FACET_MOVE_MAX_RESTARTS,
+  FacetMoveError,
   FacetMovePaused,
   SCOPE_CLASS_KEY,
   facetMoveBackoffMs,
@@ -629,6 +631,42 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect([await count(facetOnly, t, s), await sum(facetOnly)]).toEqual([5, 8]);
     expect([await count(routed, t, s), await sum(routed)]).toEqual([5, 8]);
     await expect(invoke(objectOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
+  });
+
+  it('gives up, readably and with the source whole, on a scope written after every final batch, across pauses too', async () => {
+    const { t, s } = await existingScope();
+    const from = side(e.OBJECT_SCOPE, s);
+    let writes = 0;
+    // A busy scope: a write lands between each copy's final batch and its seal, every time.
+    const busy: FacetMoveSide = {
+      ...bound(from),
+      async wipeCarried(scope, stamp, away, opts) {
+        await invoke(objectOnly, t, s, 'facets/touch', { noteId: `w${writes++}` });
+        return from.wipeCarried(scope, stamp, away, opts);
+      },
+    };
+    let progress: FacetMoveCopyProgress | undefined;
+    let failure: unknown;
+    // Paused at every boundary: each copy again pauses before it could fail, so only a count the
+    // progress carries can end it.
+    for (let run = 0; run < 50 && failure === undefined; run++) {
+      try {
+        await copyAndSeal({
+          scopeId: s, tenantId: t, from: busy, to: side(e.SCOPE, s), toClass: 'supervised',
+          keepCopying: () => false, ...(progress ? { resume: progress } : {}),
+        });
+        throw new Error('sealed a scope written after its final batch');
+      } catch (err) {
+        if (err instanceof FacetMovePaused) progress = err.progress;
+        else failure = err;
+      }
+    }
+    expect(failure).toBeInstanceOf(FacetMoveError);
+    expect((failure as Error).message).toMatch(/copied again from the start 3 times and did not seal \(a write landed after the final batch/);
+    expect(writes).toBe(FACET_MOVE_MAX_RESTARTS + 1);
+    // Never moved: the source serves every note, the ones written during the tries included.
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await count(routed, t, s)).toBe(2 + writes);
   });
 
   it('moves a scope too large for one wake over several wakes', async () => {

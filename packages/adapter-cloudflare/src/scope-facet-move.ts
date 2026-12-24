@@ -175,6 +175,8 @@ export interface FacetMoveCopyProgress {
   revision?: string | null;
   /** The load committed: the target's load marker after it. The check and the seal are next. */
   loaded?: LoadMarker;
+  /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
+  restarts?: number;
 }
 
 /**
@@ -298,6 +300,14 @@ export function servingScopeStub<T extends object>(
     },
   ) as T;
 }
+
+/**
+ * How many times one registered try copies a scope again from the start before it gives up. A write
+ * that lands between a copy's final batch and its seal moves the source's revision, and the copy starts
+ * again (its capture ended with the final batch). A copy again pauses like any copy, so without a count
+ * carried across the pauses a scope written that often would be copied for ever, with no failure to read.
+ */
+export const FACET_MOVE_MAX_RESTARTS = 3;
 
 /** How long a wake waits after a failed move before it tries again, by attempts so far, ms. */
 export const FACET_MOVE_BACKOFF_MS: readonly number[] = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000];
@@ -546,6 +556,18 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
   }
 
   async function attemptCopies(): Promise<CopyAndSealAnswer> {
+    let restarts = input.resume?.restarts ?? 0;
+    /** The attempt copies again from the start, unless this try has done so as often as it may. */
+    const copyAgain = (reason: string): void => {
+      lastReason = reason;
+      restarts++;
+      if (restarts > FACET_MOVE_MAX_RESTARTS) {
+        throw new FacetMoveError(
+          `the scope was copied again from the start ${FACET_MOVE_MAX_RESTARTS} times and did not seal (${reason}); ` +
+            'the source still serves it, whole',
+        );
+      }
+    };
     for (let attempt = 1; attempt <= attempts; attempt++) {
       if (input.beforeAttempt) await input.beforeAttempt();
       // A source this move already sealed (a retry after the answer was lost): nothing to copy again.
@@ -602,6 +624,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         ...(batches > 0 ? { batches } : {}),
         ...(final ? { final: true as const, revision } : {}),
         ...(loadedAs ? { loaded: loadedAs } : {}),
+        ...(restarts > 0 ? { restarts } : {}),
       });
       const boundary = async (): Promise<void> => {
         if (input.onProgress) await input.onProgress(progressNow());
@@ -698,11 +721,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         continue;
       }
       if (replaced) {
-        lastReason = 'the target changed since the attempt began (another move loaded it, or it took a write)';
+        copyAgain('the target changed since the attempt began (another move loaded it, or it took a write)');
         continue;
       }
       if (behind) {
-        lastReason = `the paused copy could not be continued (${behind})`;
+        copyAgain(`the paused copy could not be continued (${behind})`);
         continue;
       }
 
@@ -712,7 +735,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       if (!checksAgree(a, b)) {
         // A write after the final batch is a reason to copy again; anything else is a fault.
         if (a.revision !== revision) {
-          lastReason = `a write landed after the final batch (${checkDiff(a, b)})`;
+          copyAgain(`a write landed after the final batch (${checkDiff(a, b)})`);
           continue;
         }
         throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
@@ -732,7 +755,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         { expectRevision: revision, ...(input.fence !== undefined ? { transitionFence: input.fence } : {}) },
       );
       if (sealed) return { attempt, pages, batches, check: b };
-      lastReason = 'a write landed after the final batch, so the fenced tombstone was refused';
+      copyAgain('a write landed after the final batch, so the fenced tombstone was refused');
     }
     throw new FacetMoveError(`the scope was not sealed after ${attempts} attempts (${lastReason}); the source still serves it`);
   }

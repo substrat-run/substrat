@@ -384,6 +384,19 @@ start in the same wake. It never skips what the target holds, since a change bat
 afresh, and skipping it would drop the writes in it. Shown per eviction point in local workerd
 (`move.test.ts`), with writes landing during the copy and between the wakes.
 
+**A busy scope.** The capture ends with the final batch, so a write that lands between it and the seal
+(across the load, the check and, when the budget pauses them, the wakes between) moves the source's
+revision: the check or the fenced tombstone refuses, and the copy starts again from the first page. A
+copy again pauses like any copy, so a scope written that often would be copied for ever with nothing to
+read. One registered try copies again at most `FACET_MOVE_MAX_RESTARTS` (3) times, counted in the
+registration's copy progress across its pauses, and then fails: the scope stays where it was, whole, and
+the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-move`) shows it `retrying`
+with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
+write landed after the final batch …); the source still serves it, whole". The wake tries again after the
+failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals or the move
+is withdrawn: nothing stops it for good. A scope never quiet for one load, check and seal does not move,
+and costs a full copy an hour while registered; that is a condition before the switch goes on anywhere.
+
 **Not built.** One step larger than a wake: a page and a change batch are bounded by their bytes, but the
 load is one transaction on the target, in the target's own request, and the check counts each table in
 one call, so a scope whose load alone exceeds one request is not moved. And the cost of the record's read
