@@ -31,7 +31,10 @@
  *
  *   ↓ / ↑      open the list; then move the highlight, wrapping. ↓ on the last row asks for
  *              the next page.
- *   Enter      choose the highlighted row (it never submits the form while the list is open)
+ *   Enter      choose the highlighted row (it never submits the form while the list is open). Only a
+ *              row of the answer to what is typed: while a new term waits out its debounce or its read,
+ *              the rows shown are the previous term's and Enter does nothing, so it never stores a
+ *              stale row. A click chooses the row clicked, which is what the person was looking at.
  *   Escape     close the list and put the chosen label back, leaving a dialog open
  *   Tab        close, choosing nothing
  *
@@ -155,6 +158,7 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #composition: CompositionState = { composing: false, endedAt: null };
   #defaultValue = '';
+  #defaultRead = false;
 
   constructor() {
     super();
@@ -198,7 +202,9 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultValue = this.getAttribute('value') ?? '';
+    // `value` reflects, so only the first connection sees the author's own.
+    if (!this.#defaultRead) this.#defaultValue = this.getAttribute('value') ?? '';
+    this.#defaultRead = true;
   }
 
   disconnectedCallback(): void {
@@ -287,8 +293,15 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
     this.requestUpdate();
   }
 
+  /** True when the rows on screen answer what is typed: nothing is debounced or in flight, and the last read was for this term. */
+  get #current(): boolean {
+    const state = this.#model?.state;
+    return this.#timer === undefined && state?.phase === 'ready' && state.answered === (this.#typed ?? '').trim();
+  }
+
   #closeList(): void {
     clearTimeout(this.#timer);
+    this.#timer = undefined;
     if (!this.#open && this.#typed === null) return;
     this.#open = false;
     this.#typed = null;
@@ -325,7 +338,10 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
     this.#typed = text;
     this.#open = true;
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => void this.#model?.search(text), this.debounce);
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      void this.#model?.search(text);
+    }, this.debounce);
     this.requestUpdate();
   }
 
@@ -341,7 +357,10 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
         const last = rows.length > 0 && model?.state.active === this.#key(rows[rows.length - 1]!);
         if (down && last && model?.state.next) {
           // Past the last row with more to come: stay, and land on the first new row once it is here.
-          void model.more().then(() => model.move(1));
+          const had = rows.length;
+          void model.more().then(() => {
+            if (model.state.rows.length > had) model.move(1);
+          });
           return;
         }
         model?.move(down ? 1 : -1);
@@ -349,7 +368,11 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
       }
       case 'Enter': {
         if (!this.#open || isComposingEnter(event, this.#composition)) return;
+        // Never submits a form while the list is open. And only a row of an answer to what is typed is
+        // chosen: while a new term waits out its debounce or its read, the rows are the old term's, so
+        // Enter does nothing until they are replaced.
         event.preventDefault();
+        if (!this.#current) return;
         const row = model?.state.rows.find((r) => this.#key(r) === model.state.active);
         if (row) this.#choose(row);
         return;
@@ -463,7 +486,8 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
     const listId = `${this.#id}-list`;
     const text = this.#typed ?? this.#shown;
     const showClear = this.clearable && !this.required && !this.disabled && this.value !== '';
-    const activeId = open && state?.active ? `${this.#id}-o-${state.active}` : undefined;
+    const activeAt = open && state?.active ? state.rows.findIndex((r) => this.#key(r) === state.active) : -1;
+    const activeId = activeAt >= 0 ? `${this.#id}-o-${activeAt}` : undefined;
     return html`
       <div class="field" part="field">
         ${this.label ? html`<label class="label" part="label" for="input">${this.label}</label>` : nothing}
@@ -510,13 +534,13 @@ export class SubReferencePicker<T = unknown> extends SubstratElement {
               ${repeat(
                 state?.rows ?? [],
                 (row) => this.#key(row),
-                (row) => {
+                (row, index) => {
                   const key = this.#key(row);
                   return html`<li
                     class="option"
                     part="option"
                     role="option"
-                    id="${this.#id}-o-${key}"
+                    id="${this.#id}-o-${index}"
                     aria-selected=${key === this.value ? 'true' : 'false'}
                     ?data-active=${key === state?.active}
                     @mousemove=${() => this.#model?.highlight(key)}

@@ -140,7 +140,9 @@ picker.addEventListener('sub-change', (e) => save(e.detail.value));
   `sub-change` `{ value, row }` fires when the person chooses or clears, then a plain `change`.
 - **Keyboard and screen readers.** The ARIA combobox with a list popup: focus stays in the text
   field and the highlighted option is `aria-activedescendant`. ↓ and ↑ open the list and move the
-  highlight (↓ on the last row asks for the next page), Enter chooses without submitting the form,
+  highlight (↓ on the last row asks for the next page), Enter chooses without submitting the form (only a row
+  of the answer to what is typed: while a new term waits out its debounce or its read the rows shown are
+  the previous term's, and Enter does nothing until they are replaced; a click chooses the row clicked),
   Escape closes the list and leaves a dialog around it open, Tab closes without choosing. A polite
   live region says "Loading…", "3 results" or "No matches".
 - **Words** are `labels` (`ReferencePickerLabels`), resolved by `lang` as the table's are

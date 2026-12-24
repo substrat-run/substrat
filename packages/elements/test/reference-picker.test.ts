@@ -198,3 +198,119 @@ describe('<sub-reference-picker>', () => {
     expect(input(p).getAttribute('aria-required')).toBe('true');
   });
 });
+
+describe('<sub-reference-picker> choosing while a term is still being read', () => {
+  /** A source whose answer to each `q` the test releases. */
+  function held() {
+    const waiting = new Map<string, (page: ReferencePage<Row>) => void>();
+    const source: ReferenceSource<Row> = {
+      read: (query) => new Promise((resolve) => waiting.set(query.q, resolve)),
+      follow: async () => ({ entries: [], next: null, total: null }),
+    };
+    const answer = async (p: Picker, q: string, names: string[]) => {
+      waiting.get(q)!({ entries: rows(...names), next: null, total: null });
+      await flush(p);
+    };
+    return { source, answer };
+  }
+
+  it('does not choose the old term’s highlighted row on Enter typed before the debounce, or before the read lands', async () => {
+    const { source, answer } = held();
+    const p = await pickerWith({ debounce: 20 }, source);
+    await key(p, 'ArrowDown');
+    await answer(p, '', ['Alpha', 'Beta']);
+    const changes: unknown[] = [];
+    p.addEventListener('sub-change', (e) => changes.push((e as CustomEvent).detail));
+
+    // typed and Enter within the debounce
+    input(p).value = 'acme';
+    input(p).dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    const early = await key(p, 'Enter');
+    expect(early.defaultPrevented).toBe(true); // a form is still not submitted
+    expect(changes).toEqual([]);
+    expect(p.value).toBe('');
+
+    // the debounce fired, the read is in flight: still the old rows
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await key(p, 'Enter');
+    expect(changes).toEqual([]);
+    expect(options(p).map((o) => o.textContent!.trim())).toEqual(['Alpha', 'Beta']);
+
+    // once the answer to "acme" is on screen, Enter chooses from it
+    await answer(p, 'acme', ['Acme Corp']);
+    await key(p, 'Enter');
+    expect(p.value).toBe('acme corp');
+  });
+
+  it('does not choose on Tab, and a click chooses the row clicked', async () => {
+    const { source, answer } = held();
+    const p = await pickerWith({ debounce: 0 }, source);
+    await key(p, 'ArrowDown');
+    await answer(p, '', ['Alpha', 'Beta']);
+    await key(p, 'Tab');
+    expect(p.value).toBe('');
+    await key(p, 'ArrowDown');
+    await answer(p, '', ['Alpha', 'Beta']);
+    options(p)[1]!.click();
+    await flush(p);
+    expect(p.value).toBe('beta');
+  });
+});
+
+describe('<sub-reference-picker> as a form control', () => {
+  async function inForm(props: Partial<Picker>) {
+    const { source } = sourceOf(rows('Alpha', 'Beta'));
+    const form = document.createElement('form');
+    document.body.append(form);
+    const p = document.createElement('sub-reference-picker') as Picker;
+    Object.assign(p, { source, name: 'list', debounce: 0, ...props });
+    form.append(p);
+    await p.updateComplete;
+    return { form, p };
+  }
+
+  // jsdom does not implement form-associated custom elements, so what the element hands to its
+  // ElementInternals is recorded here; that a real form then submits it is read in a browser.
+  function record(p: Picker) {
+    const calls = { value: [] as unknown[], validity: [] as { flags: ValidityStateFlags; message: string }[] };
+    const internals = p.internals;
+    internals.setFormValue = ((v: unknown) => void calls.value.push(v)) as ElementInternals['setFormValue'];
+    internals.setValidity = ((flags: ValidityStateFlags, message?: string) => void calls.validity.push({ flags, message: message ?? '' })) as ElementInternals['setValidity'];
+    return calls;
+  }
+
+  it('hands its value to the form, or nothing when empty, and is valueMissing while required and empty', async () => {
+    const { p } = await inForm({ required: true });
+    const calls = record(p);
+    p.value = 'alpha';
+    await flush(p);
+    expect(calls.value.at(-1)).toBe('alpha');
+    expect(calls.validity.at(-1)).toEqual({ flags: {}, message: '' });
+    p.value = '';
+    await flush(p);
+    expect(calls.value.at(-1)).toBeNull();
+    expect(calls.validity.at(-1)).toEqual({ flags: { valueMissing: true }, message: 'Choose one' });
+    p.required = false;
+    await flush(p);
+    expect(calls.validity.at(-1)).toEqual({ flags: {}, message: '' });
+  });
+
+  it('resets to the value it was written with, restores a saved one, and follows the form’s disabled state', async () => {
+    const { p } = await inForm({});
+    p.setAttribute('value', 'beta');
+    p.remove();
+    document.querySelector('form')!.append(p); // reconnected: the default is still the first one read
+    await flush(p);
+    p.value = 'alpha';
+    p.formResetCallback();
+    await flush(p);
+    expect(p.value).toBe('');
+    p.formStateRestoreCallback('beta');
+    await flush(p);
+    expect(p.value).toBe('beta');
+    p.formDisabledCallback(true);
+    await flush(p);
+    expect(p.disabled).toBe(true);
+    expect(input(p).disabled).toBe(true);
+  });
+});
