@@ -64,3 +64,46 @@ test('the directory is held to the ceiling above its own hour before, the object
   assert.equal(v.namespaces.TenantDirectoryDO.hours[0].verdict, 'stop');
   assert.equal(judge({ rows: rows('ControlPlaneDO', { 8: 62_000_000, 9: 87_000_000 }), switchedAt: at, now: '2026-12-22T09:59:00.000Z', rule: { aboveBaseline: [] } }).stop, true);
 });
+
+test('an hour is priced: rows written cost a thousand times a row read, and what the switch adds is projected to a day', () => {
+  const v = judge({
+    rows: [
+      { namespace: 'ControlPlaneDO', hour: hr(8), rowsRead: 20_000_000, rowsWritten: 100_000, requests: 50_000, durationGbS: 1_000, cpuTimeUs: 5_000_000 },
+      { namespace: 'ControlPlaneDO', hour: hr(9), rowsRead: 20_000_000, rowsWritten: 200_000, requests: 50_000, durationGbS: 1_000, cpuTimeUs: 5_000_000 },
+      { namespace: 'ControlPlaneDO', hour: hr(10), rowsRead: 21_000_000, rowsWritten: 300_000, requests: 60_000, durationGbS: 1_000, cpuTimeUs: 6_000_000 },
+      { namespace: 'TenantDirectoryDO', hour: hr(10), rowsRead: 1_000_000, rowsWritten: 400_000, requests: 40_000, durationGbS: 0, cpuTimeUs: 400_000 },
+    ],
+    switchedAt: at,
+    now: '2026-12-22T11:10:00.000Z',
+  });
+  assert.equal(v.stop, false, 'writes are measured, never judged: the rule is rows read');
+  const ten = v.namespaces.ControlPlaneDO.hours[1];
+  assert.equal(ten.rowsReadPerCall, 350);
+  assert.equal(ten.cpuMsPerCall, 0.1);
+  // 21 M read 0.021 + 0.3 M written 0.30 + 1 000 GB-s 0.0125 + 60 000 calls 0.009
+  assert.ok(Math.abs(ten.usd - 0.3425) < 1e-9);
+  // The hour before: 0.02 + 0.10 + 0.0125 + 0.0075 = 0.14 for the directory, nothing for the objects.
+  assert.equal(v.cost.hour, hr(10));
+  assert.ok(Math.abs(v.cost.addedUsdPerDay - (0.3425 - 0.14 + 0.407) * 24) < 1e-9);
+  assert.match(report(v).join('\n'), /of which the switch adds 14\.\d\d USD/);
+});
+
+test('a figure Cloudflare did not answer is null, not 0, and the cost says what it counted', () => {
+  const v = judge({ rows: rows('ControlPlaneDO', { 8: 1_000_000, 9: 1_000_000, 10: 1_000_000 }), switchedAt: at, now: '2026-12-22T11:10:00.000Z' });
+  const h = v.namespaces.ControlPlaneDO.hours[1];
+  assert.deepEqual([h.rowsWritten, h.requests, h.rowsReadPerCall, h.cpuMsPerCall, h.memoryP999], [null, null, null, null, null]);
+  assert.deepEqual(v.cost.counted, ['rowsRead']);
+  assert.equal(judge({ rows: rows('ControlPlaneDO', { 8: 1, 9: 1 }), switchedAt: at, now: '2026-12-22T09:59:00.000Z' }).cost.usdPerDay, null);
+});
+
+test('memory near the isolate is noted on the hour, and is no STOP', () => {
+  const v = judge({
+    rows: [{ namespace: 'ControlPlaneDO', hour: hr(8), rowsRead: 1, memoryP999: 40e6 }, { namespace: 'ControlPlaneDO', hour: hr(9), rowsRead: 1, memoryP999: 110e6 }, { namespace: 'ControlPlaneDO', hour: hr(9), rowsRead: 1, memoryP999: 30e6 }],
+    switchedAt: at,
+    now: '2026-12-22T09:59:00.000Z',
+  });
+  const h = v.namespaces.ControlPlaneDO.hours[0];
+  assert.equal(h.memoryP999, 110e6, 'the largest object, not the sum');
+  assert.match(h.notes.join(), /memory p99\.9 105 MB, over 75 % of the 128 MB isolate/);
+  assert.equal(v.stop, false);
+});
