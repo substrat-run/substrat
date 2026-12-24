@@ -48,6 +48,7 @@ import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, 
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
+import { machineClientsReconcile, reconcileMachineClients, removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { PROVIDERS, parseProviderSecret, liveConnectionFor, liveConnectionsFor, providerSpecsFor, servesApp, undeclaredConnectorSpec, upsertLocalConnection, type ProviderSpec } from './integrations.js';
 import { deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from './schedules.js';
 import { declaredCallState, heldTargetsOf, peerChoicesOf, targetScopeOf } from './peers.js';
@@ -1998,6 +1999,22 @@ async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScope
     c.executionCtx.waitUntil(
       pass.catch((e: unknown) =>
         console.error('dashboard: MCP resource reconcile failed', e instanceof Error ? e.message : String(e)),
+      ),
+    );
+  }
+  // Settle every app's MACHINE client at its own team auth-server (#3134, `machine-clients.ts`): how
+  // installs that predate it get one, and how a version's changed declaration reaches it. Its own
+  // gate, once per isolate per team, after the response, like the pass above.
+  const machinePass = machineClientsReconcile.run(node.tenantId, async () => {
+    const all = await allApps(dash);
+    const slugs = await oidcProviderSlugsFor(host, cp);
+    const outcome = await reconcileMachineClients({ apps: all, isIssuer: (a) => slugs.has(a.vertical_slug), controlPlane: cp });
+    return outcome.failed.length === 0;
+  });
+  if (machinePass) {
+    c.executionCtx.waitUntil(
+      machinePass.catch((e: unknown) =>
+        console.error('dashboard: machine client reconcile failed', e instanceof Error ? e.message : String(e)),
       ),
     );
   }
@@ -4989,6 +5006,10 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   if (previousIssuer && previousIssuer !== nextIssuer) {
     await settleClientRedirects(cp, { appScopeId: appScope, issuerScopeId: previousIssuer, clientId: null });
   }
+  // The machine client moves too (#3134): removed at the auth-server the app left, and settled where
+  // it signs in now, which the delivery above recorded, so only once that landed.
+  if (previousIssuer && previousIssuer !== nextIssuer) await removeMachineClientAt(cp, appScope, previousIssuer);
+  if (delivered) await settleMachineClient(cp, appScope);
   return { delivered, ...(note ? { note } : {}) };
 }
 

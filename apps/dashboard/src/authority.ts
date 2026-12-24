@@ -1,5 +1,6 @@
 import type {
   AdminLogEntry,
+  AppMachineClientOutcome,
   LakeEventsInput,
   LakeEventsPage,
   TraceView,
@@ -580,6 +581,20 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   /** Request, rotate or revoke one app's mail-in address (#2611); the answer is the address after it, null once revoked. */
   async actOnMailIn(scopeId: ScopeId, act: MailInAddressAct): Promise<MailInAddress | null> {
     return (await this.post<{ address: MailInAddress | null }>(`/tenants/${this.tenantId}/scopes/${scopeId}/mail-in`, act)).address;
+  }
+
+  /**
+   * Converge one app's machine client at its own team auth-server on what its running version
+   * declares (#3134). The control plane picks the scopes and the issuer and delivers the secret to
+   * the app; the answer carries none.
+   */
+  settleAppMachineClient(scopeId: ScopeId, opts: { rotate?: boolean } = {}): Promise<AppMachineClientOutcome> {
+    return this.post<AppMachineClientOutcome>(`/tenants/${this.tenantId}/scopes/${scopeId}/machine-client`, opts.rotate ? { rotate: true } : {});
+  }
+
+  /** Remove one app's machine client at the team auth-server named (#3134): the one it left, or signed in at before a delete. */
+  removeAppMachineClient(scopeId: ScopeId, issuerScopeId: ScopeId): Promise<{ removed: string | null }> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/machine-client`, { method: 'DELETE', body: JSON.stringify({ issuerScopeId }) });
   }
 
   /**

@@ -453,9 +453,16 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const acme = await bootstrap('acme-mcp-resources');
     const issuerScope = scopeId.parse(ulid());
     const configured: Array<{ scopeId: string; entries: Array<{ key: string; value: string }> }> = [];
+    const settled: string[] = [];
     const cp = (opts: { refuseIssuer?: boolean } = {}) =>
       ({
         tenantId: acme.tenantId,
+        // #3134: the app's machine client, settled by the control plane once its sign-in is delivered.
+        settleAppMachineClient: async (sid: string) => {
+          if (opts.refuseIssuer) throw new Error('issuer unreachable');
+          settled.push(sid);
+          return { status: 'none', reason: 'test' };
+        },
         ensureTenant: async () => {},
         grantEntitlement: async () => {},
         provisionScope: async () => {},
@@ -509,6 +516,9 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       },
     ]);
 
+    // Its machine client is settled after the identity, by the control plane, which picks the scopes and the issuer.
+    expect(settled).toEqual([appScope]);
+
     // An EXTERNAL issuer is not ours to register anything at.
     configured.length = 0;
     const extScope = ulid();
@@ -552,7 +562,13 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
           if (refuse) throw new Error('issuer unreachable');
           configured.push({ scopeId: sid, entries });
         },
+        removeAppMachineClient: async (sid: string, issuer: string) => {
+          if (refuse) throw new Error('issuer unreachable');
+          removedMachine.push({ sid, issuer });
+          return { removed: 'mc-1' };
+        },
       }) as unknown as Parameters<typeof deprovisionApp>[1]['controlPlane'];
+    const removedMachine: Array<{ sid: string; issuer: string }> = [];
 
     await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(), mcpIssuerScopeId: issuerScope });
     expect(configured).toEqual([
@@ -562,6 +578,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       // Its client's URIs come off too (#2904): the hostnames are about to be released.
       { scopeId: issuerScope, entries: [{ key: `substrat:redirects:${appScopeId}`, value: '' }] },
     ]);
+    // And its machine client there (#3134).
+    expect(removedMachine).toEqual([{ sid: appScopeId, issuer: issuerScope }]);
     expect(archived).toEqual([appScopeId]);
 
     // The twin: the issuer is down, and the app is still deleted.
