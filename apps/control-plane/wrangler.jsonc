@@ -105,6 +105,9 @@
 		// both envs and defaulted nowhere (#962): TEST once inherited prod's name through
 		// a code default and pushed every vertical into prod's namespace.
 		"DISPATCH_NAMESPACE": "substrat-verticals",
+		// #2931: the builder's own script, whose Durable Objects' memory resets the daily pass reads from Cloudflare's
+		// analytics and files for staff. Stated in both envs and defaulted nowhere, as DISPATCH_NAMESPACE is. Must match `name` in apps/builder/wrangler.jsonc.
+		"BUILDER_SCRIPT": "substrat-builder",
 		// #1544: the social sign-in relay's PUBLIC origin. Every issuer and redirect URI an Auth
 		// Server install is registered with is built from it, so it is stated, never read off the
 		// SOCIAL_RELAY service binding below (whose requests carry no meaningful host).
@@ -608,6 +611,7 @@
 				"VERTICAL_TRACE_SAMPLING": "1",
 				// Must match the test `dispatch_namespaces` binding below — see its hazard note.
 				"DISPATCH_NAMESPACE": "substrat-verticals-test",
+				"BUILDER_SCRIPT": "substrat-builder-test", // differs: wrangler names the test env's script after it
 				// #2614, TEST only (owner decision 2026-12-17): a person may upload and approve an outside
 				// connector release, and an approved one goes up as its own script in the namespace named here,
 				// which must be the `OUTSIDE_CONNECTORS` binding's below and never the verticals'. Production

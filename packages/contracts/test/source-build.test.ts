@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkRunExternalId, deployClientHeader, deployClientOf, inlineSourceBytes, parseCheckRunExternalId, sourceBuildRequest, sourceSnapshot } from '../src/source-build.js';
+import { RELEASE_BYTES_MAX, RELEASE_BYTES_WARN, checkRunExternalId, deployClientHeader, deployClientOf, inlineSourceBytes, parseCheckRunExternalId, sourceBuildRequest, sourceBuildResult, sourceSnapshot } from '../src/source-build.js';
 
 const file = (path: string) => ({ path, base64: 'e30=' });
 describe('source trust boundary', () => {
@@ -55,5 +55,18 @@ describe('a deploy client\'s name (D-66)', () => {
     for (const v of ['curl/8', 'cli/1 0', `cli/${'1'.repeat(65)}`]) {
       expect(deployClientOf(v), v).toEqual({ client: 'unrecognised', version: null });
     }
+  });
+});
+
+describe('a build result\'s release size (#2931)', () => {
+  const base = { projectId: 'p', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } };
+  it('carries the measured bytes, and reads a value that is no size as none rather than refusing the release', () => {
+    expect(sourceBuildResult.parse({ ...base, releaseBytes: 18_000_000 }).releaseBytes).toBe(18_000_000);
+    expect(sourceBuildResult.parse(base).releaseBytes).toBeUndefined();
+    expect(sourceBuildResult.parse({ ...base, releaseBytes: -1 }).releaseBytes).toBeUndefined();
+    expect(sourceBuildResult.parse({ ...base, releaseBytes: 'big' }).releaseBytes).toBeUndefined();
+  });
+  it('warns at half of what the builder accepts', () => {
+    expect(RELEASE_BYTES_WARN).toBe(RELEASE_BYTES_MAX / 2);
   });
 });
