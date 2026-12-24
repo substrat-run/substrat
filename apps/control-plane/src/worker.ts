@@ -521,7 +521,7 @@ import {
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
-import { sourceReadInstallCap } from './source-reads.js';
+import { sourceReadInstallCap, sourceReadPersonCap } from './source-reads.js';
 import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -8413,6 +8413,7 @@ export default {
               redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
               settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
               withinInstallCap: sourceReadInstallCap(c.env, path),
+              withinPersonCap: sourceReadPersonCap(c.env, path),
             }),
           );
         } catch (e) {
