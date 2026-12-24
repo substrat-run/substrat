@@ -110,12 +110,18 @@ async function app(t: TenantId, issuer: string | undefined, scopes: string[] | u
   await scope(t, s, 'crm');
   const version = `v-${s}`;
   runs.set(s, version);
-  manifests.set(version, JSON.stringify(scopes ? { issuerScopes: scopes } : {}));
+  manifests.set(version, stored(scopes));
   if (issuer) records.set(s, { issuer, clientId: `sign-in-of-${s}` });
   return s;
 }
 
 const TEAM_ISSUER = 'https://login.team.test';
+
+/** A manifest as a push stores it since part 4: the declaration, and its copy in the registry. */
+const stored = (scopes: string[] | undefined) =>
+  JSON.stringify(scopes ? { issuerScopes: scopes, registry: { issuerScopes: [...scopes].sort() } } : {});
+/** A manifest stored by a CLI from before part 4: the declaration alone, no registry copy. */
+const storedWithoutCopy = (scopes: string[]) => JSON.stringify({ issuerScopes: scopes, registry: {} });
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'cp-app-machine-client-'));
@@ -303,7 +309,7 @@ describe("an app's machine client after a promote (#3134, part 4)", () => {
     const s = await app(team, TEAM_ISSUER, held);
     await settleAppMachineClient(deps(), team, s);
     runs.set(s, to);
-    manifests.set(to, JSON.stringify(declares ? { issuerScopes: declares } : {}));
+    manifests.set(to, stored(declares));
     issuerCalls = [];
     return s;
   }
@@ -311,7 +317,7 @@ describe("an app's machine client after a promote (#3134, part 4)", () => {
   it('a narrowing reaches the client of each install moved, delivering no secret', async () => {
     const a = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
     const b = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
-    manifests.set('v1', JSON.stringify({ issuerScopes: ['read:users', 'users:provision'] }));
+    manifests.set('v1', stored(['read:users', 'users:provision']));
     const sent = delivered.length;
     const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a, b), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v2' });
     expect(result.failed).toEqual([]);
@@ -322,7 +328,7 @@ describe("an app's machine client after a promote (#3134, part 4)", () => {
 
   it('a rollback to a version declaring none removes the client and clears what the app holds', async () => {
     const a = await moved(['read:users'], 'v0', undefined);
-    manifests.set('v1', JSON.stringify({ issuerScopes: ['read:users'] }));
+    manifests.set('v1', stored(['read:users']));
     const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v0' });
     expect(result.settled).toEqual([{ tenantId: team, scopeId: a, outcome: { status: 'removed', issuerScopeId: teamIssuer, clientId: 'mc-1' } }]);
     expect(clients.has(a)).toBe(false);
@@ -331,7 +337,7 @@ describe("an app's machine client after a promote (#3134, part 4)", () => {
 
   it('reaches no issuer when the declaration did not move, nor for an install that does not run the promoted version', async () => {
     const a = await moved(['read:users'], 'v2', ['read:users']);
-    manifests.set('v1', JSON.stringify({ issuerScopes: ['read:users'] }));
+    manifests.set('v1', stored(['read:users']));
     expect(await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v2' })).toEqual({ settled: [], failed: [] });
     const behind = await moved(['read:users'], 'v1', ['read:users']);
     manifests.set('v3', JSON.stringify({}));
@@ -348,10 +354,26 @@ describe("an app's machine client after a promote (#3134, part 4)", () => {
     expect(clients.get(a)!.scopes).toEqual(['read:users']);
   });
 
+  it('a version stored with issuer scopes and no registry copy widens nothing: neither the promote nor a settle reaches the issuer (#3134 part 4)', async () => {
+    // Pushed by a CLI from before the copy, so no promote acknowledged its scopes: it is not read as a declaration.
+    const a = await moved(['read:users'], 'v-old', undefined);
+    manifests.set('v-old', storedWithoutCopy(['read:users', 'users:provision']));
+    manifests.set('v1', stored(['read:users']));
+    const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v-old' });
+    expect(result.settled).toEqual([]);
+    expect(result.failed).toEqual([{ tenantId: team, scopeId: a, detail: expect.stringContaining('no copy in its permission registry') }]);
+    expect(clients.get(a)!.scopes).toEqual(['read:users']);
+    expect(issuerCalls).toEqual([]);
+    // The Apps-list pass refuses it the same way (503), and leaves the client as it is.
+    await expect(settleAppMachineClient(deps(), team, a)).rejects.toMatchObject({ status: 503 });
+    expect(clients.get(a)!.scopes).toEqual(['read:users']);
+    expect(issuerCalls).toEqual([]);
+  });
+
   it('one install the issuer refuses is reported, and the others are still settled', async () => {
     const a = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
     const b = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
-    manifests.set('v1', JSON.stringify({ issuerScopes: ['read:users', 'users:provision'] }));
+    manifests.set('v1', stored(['read:users', 'users:provision']));
     refuseEnsureFor.add(a);
     const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a, b), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v2' });
     expect(result.failed).toEqual([{ tenantId: team, scopeId: a, detail: expect.stringContaining('could not be settled') }]);
