@@ -29,7 +29,8 @@
  *    records whether the platform pushed that commit.
  * 8. **Once per project and commit.** Cloudflare states no ordering or delivery guarantee for these
  *    events, so the commit is claimed in the ledger before the build is accepted, exactly as a
- *    GitHub push is. A failed accept releases its claim and the message is retried.
+ *    GitHub push is. A failed accept releases its claim and the message is retried; so is a message
+ *    whose commit another delivery holds unsettled, until that claim settles or goes stale.
  *
  * Artifacts' push payload lists commits but not the files they change, so a monorepo's directory
  * cannot be judged here: a hosted project is the app's own repository, so any push of its branch counts.
@@ -153,13 +154,20 @@ export const artifactsPushBuildsOn = (env: { ARTIFACTS_PUSH_BUILDS?: string }): 
 export type ArtifactsPushOutcome =
   | { outcome: 'ignored'; reason: 'off' | 'not-a-push' | 'foreign' | 'unlinked' }
   | { outcome: 'skipped'; reason: ArtifactsPushSkipReason }
-  | { outcome: 'duplicate'; buildId: string | null }
+  | { outcome: 'duplicate'; buildId: string }
+  /** Another delivery claimed the commit and has not settled it: retried until it settles or its claim goes stale. */
+  | { outcome: 'in-flight' }
   | { outcome: 'accepted'; buildId: string; revision: string; version: string }
   | { outcome: 'failed'; stage: 'target' | 'accept'; detail: string };
 
-/** A queue message is retried only when reading our records or the accept failed; every other outcome is handled. */
+/**
+ * A queue message is retried when reading our records or the accept failed, and while another
+ * delivery holds the commit unsettled: unlike a GitHub delivery, which a person can redeliver, an
+ * acknowledged message is gone, so a claim that never settles must not be acknowledged away. Its
+ * retries take it over once it is stale. Every other outcome is handled.
+ */
 export const artifactsDeliveryAck = (outcome: ArtifactsPushOutcome): 'ack' | 'retry' =>
-  outcome.outcome === 'failed' ? 'retry' : 'ack';
+  outcome.outcome === 'failed' || outcome.outcome === 'in-flight' ? 'retry' : 'ack';
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -185,14 +193,15 @@ export async function receiveArtifactsPush(body: unknown, deps: ArtifactsPushDep
   const now = deps.now ?? Date.now;
   const key = pushLedgerKey(build.projectId, build.revision);
   const claim = await deps.ledger.claim(key, now());
-  if ('held' in claim) return { outcome: 'duplicate', buildId: claim.held.state === 'accepted' ? claim.held.buildId : null };
+  if ('held' in claim) return claim.held.state === 'accepted' ? { outcome: 'duplicate', buildId: claim.held.buildId } : { outcome: 'in-flight' };
   const request = artifactsPushRequest(build);
   let buildId: string;
   try {
     const named = await deps.ledger.buildIdFor(key, claim.claimed, `${build.tenantId}/${build.slug}`, now());
     ({ buildId } = await deps.accept(build.tenantId, build.slug, request, named));
   } catch (e) {
-    await deps.ledger.release(key, claim.claimed);
+    // A release that fails leaves the claim held; the retry answers `in-flight` until it goes stale.
+    await deps.ledger.release(key, claim.claimed).catch(() => false);
     return { outcome: 'failed', stage: 'accept', detail: message(e) };
   }
   await deps.ledger.settle(key, claim.claimed, buildId, now());

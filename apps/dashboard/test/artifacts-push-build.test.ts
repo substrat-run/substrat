@@ -6,7 +6,7 @@ import {
   type ArtifactsPushDeps,
   type ArtifactsPushTarget,
 } from '../src/artifacts-push-build.js';
-import { PushLedger, pushLedgerKey, type PushLedgerStorage } from '../src/github-push-build.js';
+import { PUSH_CLAIM_STALE_MS, PushLedger, pushLedgerKey, type PushLedgerStorage } from '../src/github-push-build.js';
 
 /**
  * #2955's Artifacts half against a fake queue: each message is a `cf.artifacts.repo.pushed` event
@@ -154,7 +154,8 @@ describe('a push to a hosted repository, accepted as a platform build (#2955, Ar
   it('accepts one build when the same push is delivered twice at once', async () => {
     const h = harness();
     const outcomes = await Promise.all([receiveArtifactsPush(message(), h.deps), receiveArtifactsPush(message(), h.deps)]);
-    expect(outcomes.map((o) => o.outcome).sort()).toEqual(['accepted', 'duplicate']);
+    // The second finds the first's claim unsettled and is retried, not acknowledged.
+    expect(outcomes.map((o) => o.outcome).sort()).toEqual(['accepted', 'in-flight']);
     expect(h.accepted).toHaveLength(1);
   });
 
@@ -178,6 +179,28 @@ describe('a push to a hosted repository, accepted as a platform build (#2955, Ar
     expect(tried).toHaveLength(2);
     expect(tried[1]).toBe(tried[0]);
     expect(await h.ledger.claim(pushLedgerKey('proj_1', SHA), Date.now())).toMatchObject({ held: { state: 'accepted', buildId: tried[0] } });
+  });
+
+  it('retries a message whose commit another delivery holds unsettled, and takes the claim over once it is stale', async () => {
+    let clock = 1_000_000;
+    const h = harness({ now: () => clock });
+    // A delivery that claimed the commit and stopped before its accept settled.
+    await h.ledger.claim(pushLedgerKey('proj_1', SHA), clock);
+    const held = await receiveArtifactsPush(message(), h.deps);
+    expect(held).toEqual({ outcome: 'in-flight' });
+    expect(artifactsDeliveryAck(held)).toBe('retry');
+    expect(h.accepted).toEqual([]);
+    clock += PUSH_CLAIM_STALE_MS + 1;
+    expect(await receiveArtifactsPush(message(), h.deps)).toMatchObject({ outcome: 'accepted' });
+    expect(h.accepted).toHaveLength(1);
+  });
+
+  it('still asks for a retry when releasing a failed accept\'s claim fails', async () => {
+    const h = harness({ async accept() { throw new Error('the control plane refused the build (503)'); } });
+    h.ledger.release = async () => { throw new Error('storage reset'); };
+    const outcome = await receiveArtifactsPush(message(), h.deps);
+    expect(outcome).toEqual({ outcome: 'failed', stage: 'accept', detail: 'the control plane refused the build (503)' });
+    expect(artifactsDeliveryAck(outcome)).toBe('retry');
   });
 
   it.each([
