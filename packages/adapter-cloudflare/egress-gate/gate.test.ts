@@ -136,6 +136,16 @@ describe('the egress gate entry (#3476)', () => {
       for (const policy of malformed) refused(await runPolicy(policy, 'https://api.example.com/v1'), 'tenant-policy-unavailable');
     });
 
+    // An entry the gate would compare as written, and so match nothing: as a deny it would fail open.
+    // Refused whatever it says, never normalised: the gate judges only a policy in the form it reads.
+    it('refuses a policy holding an entry that is not a canonical host pattern', async () => {
+      const entries = ['API.example.com', 'api.example.com.', ' api.example.com', '*', '*.Example.com', 'https://api.example.com'];
+      for (const entry of entries) {
+        refused(await runPolicy({ deny: [entry] }, 'https://api.example.com/v1'), 'tenant-policy-unavailable');
+        refused(await runPolicy({ allow: ['api.example.com', entry] }, 'https://api.example.com/v1'), 'tenant-policy-unavailable');
+      }
+    });
+
     it('refuses a call whose tenant the props do not name, a claimed one included, without asking', async () => {
       const { tenant: _, ...staticProps } = { ...caller, hosts: ['api.example.com'] };
       for (const headers of [{}, { 'x-substrat-egress-tenant': 't1' }] as Record<string, string>[]) {

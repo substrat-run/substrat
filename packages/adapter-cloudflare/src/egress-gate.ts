@@ -97,7 +97,8 @@ export interface EgressGateOptions {
    * rules and the declared hosts have admitted the call; a call whose props name no tenant (a gate
    * bound with static props, where the tenant is at most a claim) is refused as `tenant-unproven`, and
    * a port that throws or answers anything but a policy of host lists as `tenant-policy-unavailable`.
-   * Either way nothing is sent: a policy the gate cannot know is never judged as no policy.
+   * Either way nothing is sent: a policy the gate cannot know is never judged as no policy. An
+   * absent `allow` narrows nothing; `allow: []` lets the app call no host at all.
    */
   tenantPolicy?(key: { tenant: string; app: string }): EgressTenantPolicy | null | undefined | Promise<EgressTenantPolicy | null | undefined>;
   /** Where the verdict line goes; `console.log` as JSON by default. */
@@ -133,13 +134,23 @@ function denyListOf(options: EgressGateOptions, env: unknown): readonly string[]
   return deny.length > PLATFORM_EGRESS_DENY.length ? deny : null;
 }
 
-const isHostList = (v: unknown): v is readonly string[] => Array.isArray(v) && v.every((h) => typeof h === 'string');
+/**
+ * A canonical host pattern, D-46's grammar (contracts' `outboundHost`, written out here because the
+ * gate is bundled without zod): a lowercase hostname, or `*.` and one, with no trailing dot, space,
+ * scheme, port or path. `matchesOutboundHost` compares a list's entries as written, so any other
+ * spelling matches nothing, and a deny entry spelt so would deny nothing.
+ */
+const CANONICAL_HOST = /^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$/;
+const isHostList = (v: unknown): v is readonly string[] =>
+  Array.isArray(v) && v.every((h) => typeof h === 'string' && h.length <= 253 && CANONICAL_HOST.test(h));
 
 /**
  * The tenant's policy as the port answers it: `undefined` when it set none, or `false` when it cannot
- * be known — the port threw, or answered anything but an object holding only `deny` and `allow` host
- * lists. A key the gate does not know is refused rather than ignored: a misspelt `allow` would
- * otherwise pass as no narrowing at all. The port's error is never logged or answered.
+ * be known — the port threw, or answered anything but an object holding only `deny` and `allow` lists
+ * of canonical host patterns. A key the gate does not know is refused rather than ignored, as is an
+ * entry not in canonical form, and neither is normalised: a misspelt `allow` would pass as no
+ * narrowing, a deny entry spelt otherwise would deny nothing, and a policy that needs normalising is
+ * one nobody reviewed in the form the gate reads. The port's error is never logged or answered.
  */
 async function tenantPolicyOf(
   port: NonNullable<EgressGateOptions['tenantPolicy']>,
@@ -184,6 +195,7 @@ export async function gateEgress(request: Request, props: unknown, options: Egre
     return refusal('no-deny-list', "the gate's deployment names none of the platform's domains, so its deny list is incomplete and nothing is sent");
   }
   const target = { hostname: host, method };
+  // The limiter counts a call only once every rule has admitted it, the tenant's policy included.
   const limit = options.limiter ? { limiter: options.limiter, key: { tenant: who.tenant ?? '', app: props.app } } : undefined;
   let verdict: EgressGateVerdict;
   if (options.tenantPolicy === undefined) {
