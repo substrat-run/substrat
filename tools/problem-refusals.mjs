@@ -233,6 +233,13 @@ export const ALLOWED = [
   },
   {
     area: 'scope-store driver wire',
+    path: 'packages/control-plane-api/store-entry/supervisor.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: 'the supervised store entry (D-70) refusing a call addressed to another object, as the store entry does: store wire, read by the router, never by an API client',
+  },
+  {
+    area: 'scope-store driver wire',
     path: 'packages/control-plane-api/store-entry/counter.ts',
     sites: 3,
     kind: 'protocol',
