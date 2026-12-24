@@ -219,6 +219,13 @@ export interface FacetMoveCopyProgress {
   loaded?: LoadMarker;
   /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
   restarts?: number;
+  /**
+   * Runs that took this record up to continue it (`FACET_MOVE_MAX_STALLS`), counted by the side that keeps
+   * it before the run starts. A boundary the copy reaches writes its own progress, which carries none, so
+   * only runs that got no further from the same point add up: one stopped each time by the same error, or
+   * killed or evicted at the same step, where no catch runs to say so.
+   */
+  stalls?: number;
 }
 
 /**
@@ -357,6 +364,21 @@ export function servingScopeStub<T extends object>(
  * carried across the pauses a scope written that often would be copied for ever, with no failure to read.
  */
 export const FACET_MOVE_MAX_RESTARTS = 3;
+
+/**
+ * How many runs may continue a move's or a rollback's recorded copy from the same point without getting
+ * further. Past it the copy is not continued again: a rollback gives up (its copy in the object form wiped,
+ * the facet still serving), a scope's wake counts a failed attempt (its paused copy ended, its copy in the
+ * facet wiped, the object form still serving) and tries again from the start after its backoff. Without
+ * it, an error that keeps repeating, and that says nothing about the copy, would be continued for ever.
+ */
+export const FACET_MOVE_MAX_STALLS = 3;
+
+/** The progress a run continues, counted as one more run from that point (`FacetMoveCopyProgress.stalls`). */
+export const stalledOnce = (copy: FacetMoveCopyProgress): FacetMoveCopyProgress => ({ ...copy, stalls: (copy.stalls ?? 0) + 1 });
+
+/** Has a recorded copy been continued from the same point as often as it may (`FACET_MOVE_MAX_STALLS`)? */
+export const stalledOut = (copy: FacetMoveCopyProgress): boolean => (copy.stalls ?? 0) > FACET_MOVE_MAX_STALLS;
 
 /** How long a wake waits after a failed move before it tries again, by attempts so far, ms. */
 export const FACET_MOVE_BACKOFF_MS: readonly number[] = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000];
