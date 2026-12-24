@@ -1,14 +1,17 @@
 import {
   CONNECTION_BIND_KIND,
+  CONNECTION_REVOKE_KIND,
   CONNECTION_UNBIND_KIND,
   CONNECT_LINK_REVOKE_KIND,
   MAIL_IN_ADDRESS_KIND,
   connectLinkRevokeIntent,
   connectionBindIntent,
+  connectionRevokeIntent,
   connectionUnbindIntent,
   mailInAddressIntent,
   type ConnectLinkRevokeIntent,
   type ConnectionBindIntent,
+  type ConnectionRevokeIntent,
   type ConnectionUnbindIntent,
   type MailInAddressIntent,
   type PlatformRequestId,
@@ -53,6 +56,19 @@ export function requestConnectionUnbind(
   request: ConnectionUnbindIntent,
 ): PlatformRequestId {
   return ctx.requestPlatform({ kind: CONNECTION_UNBIND_KIND, payload: connectionUnbindIntent.parse(request) });
+}
+
+/**
+ * End this scope's OWN connection (#4828): its landing key is taken back and its binding dropped, then
+ * it is revoked, which deletes its sealed credential and connector state. A connection the scope does
+ * not own (the tenant's, another scope's) is refused as an unknown one. Idempotent. The outcome is
+ * `connection.revoked`, written only once the credential is gone, or `connection.revoke-refused`.
+ */
+export function requestConnectionRevoke(
+  ctx: Pick<OperationContext, 'requestPlatform'>,
+  request: ConnectionRevokeIntent,
+): PlatformRequestId {
+  return ctx.requestPlatform({ kind: CONNECTION_REVOKE_KIND, payload: connectionRevokeIntent.parse(request) });
 }
 
 /** Revoke a connect link this scope minted, by the id the mint answered. Idempotent. */

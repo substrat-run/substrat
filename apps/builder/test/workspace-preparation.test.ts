@@ -34,7 +34,7 @@ async function prepare(name: string, stage?: string) {
 	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
 	const remote = join(dir, 'remote.git');
 	const root = join(dir, 'work');
-	const local = (path: string) => path.replace('/workspace/projects/p', root).replace('/tmp/substrat-git-', dir + '/git-');
+	const local = (path: string) => path.replaceAll('/workspace/projects/p', root).replaceAll('/tmp/substrat-git-', dir + '/git-');
 	const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
 	git('init', '-q', '--bare', '--initial-branch=main', remote);
 	const dirty = name === 'dirty switch';
@@ -93,7 +93,7 @@ async function prepare(name: string, stage?: string) {
 			const result = spawnSync('/bin/sh', ['-c', cmd], { cwd: options.cwd ? local(options.cwd) : dir, encoding: 'utf8' });
 			for (const [part, point] of [
 				["'clone'", 'clone'], ["'fetch'", 'fetch'], ["'ls-remote'", 'lookup'],
-				['merge --ff-only', 'fast-forward'], ['reset -q', 'reset'], ['checkout -B', 'checkout'], ['--orphan', 'orphan'], ['read-tree --empty', 'clean'], ["rm -f -- 'deleted'", 'deletion'],
+				['merge --ff-only', 'fast-forward'], ['reset -q', 'reset'], ['checkout -B', 'checkout'], ['symbolic-ref HEAD', 'orphan'], ['read-tree --empty', 'clean'], ["rm -f -- 'deleted'", 'deletion'],
 			] as const) if (command.includes(part)) await interrupt(point);
 			return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status };
 		},

@@ -41,6 +41,7 @@ export {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  relayConnectionRevoke,
   removeConnectionBinding,
   SYNC_OPERATION_PREFIX,
   type ConnectionBindingRelayOptions,
@@ -259,6 +260,7 @@ export {
   type InstallReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
+export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
   RECONCILE_WARMUP_BATCH,

@@ -751,7 +751,7 @@ undeclared UI is the declaration it prints:
 
 ```json
 "runtimeNeeds": {
-  "build": "npm --prefix app install && npm --prefix app run build",
+  "build": "vite build app",
   "assets": {
     "directory": "app/dist",
     "notFoundHandling": "single-page-application",
@@ -764,6 +764,14 @@ undeclared UI is the declaration it prints:
 handling, a prefix missing from it answers `index.html`, so the app reports parse errors where
 it should report denials. If the app is deliberately not part of this deploy — a mock, a
 fixture, or built and deployed elsewhere — `--allow-unserved-ui` says so and the push proceeds.
+
+**An app is one pnpm package.** `app/` belongs to the app's root package: its dependencies
+sit in the root `package.json` and it builds with `vite build app`, or it is a member listed in
+the app's `pnpm-workspace.yaml`. It never has a lockfile of its own. A `package-lock.json`,
+`npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` or `bun.lock` below the app's root makes
+its directory a separate project that the root `pnpm install` leaves empty,
+so `push` and `push --check` refuse it, naming the file. `node_modules` and dot directories are not
+read.
 
 **Push runs the layer rules.** Before anything is built, `push` runs
 [`boundary-lint`](/concepts/modules) over your source and refuses on a violation — data access

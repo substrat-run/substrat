@@ -96,7 +96,7 @@ describe('project repositories', () => {
       await saveRepository(sandbox, access, work, 'builder/a');
       writeFileSync(join(work, 'app.ts'), 'a, unfinished');
       const parked: string[] = [];
-      await checkoutBranch(sandbox, access, work, 'builder/b', 'main', async (from) => { parked.push(from); });
+      await checkoutBranch(sandbox, access, work, 'builder/b', 'main', { park: async (from) => { parked.push(from); } });
       // The base and the new chat see neither a's commit nor its unfinished edit.
       expect(parked).toEqual(['builder/a']);
       expect(readFileSync(join(work, 'app.ts'), 'utf8')).toBe('base');

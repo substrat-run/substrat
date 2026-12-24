@@ -1943,6 +1943,24 @@ export const connectionUnbindResult = z.object({ connectionId, scopeId, unbound:
 export type ConnectionUnbindResult = z.infer<typeof connectionUnbindResult>;
 
 /**
+ * The core a scope's `connection-revoke` intent runs (#4828). No route carries it: the drain hands it
+ * the scope it read the intent from, and the person the kernel stamped on the row. Only the scope's
+ * own connection; idempotent.
+ */
+export const connectionRevokeRequest = z.object({
+  tenantId,
+  scopeId,
+  connectionId,
+  /** The tenant principal whose permission-checked act authorized the revoke. */
+  revokedBy: z.string().min(1).max(200),
+});
+export type ConnectionRevokeRequest = z.infer<typeof connectionRevokeRequest>;
+
+/** `revoked` is true only once the directory reads the connection revoked, its credential deleted. */
+export const connectionRevokeResult = z.object({ connectionId, scopeId, revoked: z.literal(true) });
+export type ConnectionRevokeResult = z.infer<typeof connectionRevokeResult>;
+
+/**
  * `/internal/connections/bindings` (#2732): the scope's own connections bound to that scope, each
  * with what its sweep record says. A tenant's connection bound here is not listed: its sweep record
  * covers every scope it lands in, so it cannot say how this one's binding fares.
