@@ -1222,6 +1222,9 @@ const dashboardTraceView = traceView.extend({
 
 const studioApproval = z.object({ slug: z.string(), name: z.string(), entitlements: z.array(z.string()) });
 
+/** The `reason` on `precondition_failed` when a plugin's uninstall comes without the confirmation that its export was offered (D-84). */
+export const PLUGIN_EXPORT_NOT_OFFERED = 'plugin_export_not_offered' as const;
+
 export const dashboardRoutes = defineRoutes({
   'dashboard/list-entitlements': {
     summary: "Read this team's entitlement grants (owner or admin)",
@@ -1634,9 +1637,12 @@ export const dashboardRoutes = defineRoutes({
     status: 201,
   },
   'dashboard/remove-app': {
-    summary: "Delete one of this team's apps: deprovision its scope and take its hostname offline",
+    summary: "Delete one of this team's apps: deprovision its scope and take its hostname offline. A plugin's is refused (412, `plugin_export_not_offered`) unless `exportOffered` says the export was offered first",
     // `id` is the app's row id (`appRow.id`), as the cookie route took it — not its scope id.
-    input: z.object({ id: z.string().min(1) }),
+    // `exportOffered` (D-84, plugin-listing.md §7): the admin's confirmation that the app export was offered
+    // before this retire. A plugin's data is deleted with its scope, so only a plugin's delete asks for it; an
+    // ordinary app's ignores it.
+    input: z.object({ id: z.string().min(1), exportOffered: z.enum(['true', 'false']).optional() }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
     // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
     output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
