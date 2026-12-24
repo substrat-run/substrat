@@ -471,6 +471,7 @@ import {
   scopeTypeRuns,
   type ScopeTypePlan,
   ulid,
+  SCHEDULE_CLAIM_MS,
   withheldOpsFailure,
   type CarriedAway,
   type KeptCopy,
@@ -2355,6 +2356,10 @@ interface ScopeStubRpc {
   writeSystemGrantAndAuditIntent(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
   /** The last time a schedule's operation ran on this scope (#383), or null if never. */
   scheduleLastRun(operation: string): Promise<string | null>;
+  /** A claim on running one schedule here, with its last run read under it, or null while another run is under way. */
+  claimScheduleRun(operation: string, claimMs: number): Promise<{ token: string; lastRunAt: string | null } | null>;
+  /** Give back a claim `claimScheduleRun` handed out. */
+  releaseScheduleRun(operation: string, token: string): Promise<void>;
   /** #3540: one `due: 'event'` schedule's state, and whether its alarm runs it (`DueScheduleGate`). */
   dueScheduleGate(operation: string, tenantId: TenantId, scopeId: ScopeId, mode?: PurgeSweepMode): Promise<DueScheduleGate>;
   /**
@@ -3529,6 +3534,12 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * How long a caller's claim on one schedule's run lasts (`ScopeDO.claimScheduleRun`): callers that
+   * overlap on a scope run a due schedule once, and a run that hangs holds it no longer than this.
+   * Default `SCHEDULE_CLAIM_MS`; a test passes a short one.
+   */
+  scheduleClaimMs?: number;
+  /**
    * K-82: the scope class this host reaches declares its scopes' roles their own
    * (`defineScopeDO`'s `ownRoles`), so a membership executor may be mounted on this host at
    * `level: 'scope'`. Say it here only where the class says it too: the scope refuses the
@@ -4297,6 +4308,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** No control plane bound — `this.cp` is the throwing null object (Phase 3, CP-less). */
   private readonly cpLess: boolean;
+  /** `CloudflareScopeHostOptions.scheduleClaimMs`. */
+  private readonly scheduleClaimMs: number;
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
   /** `projectsVerticals`, or undefined for every scope. */
@@ -4486,6 +4499,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.scopeStoreRunners = scopeStoreRunnersOf(options.scopeStores);
     this.scopeStoreLifecycle = scopeStoreLifecycleOf(this.scopeStoreRunners);
     this.cpLess = !options.controlPlane;
+    this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
       : nullControlPlane();
@@ -9097,6 +9111,31 @@ export class CloudflareScopeHost implements ScopeHost {
     return report;
   }
 
+  /**
+   * The scope's claim on running one schedule (`ScopeDO.claimScheduleRun`), null while another run of
+   * it is under way, or `unclaimed` from a scope object that predates the claim: it is run as it was
+   * before, rather than every schedule of the pass failing on a method the object lacks.
+   */
+  private async claimScheduleRun(
+    stub: ScopeStubRpc,
+    operation: string,
+  ): Promise<{ token: string; lastRunAt: string | null } | null | 'unclaimed'> {
+    return Promise.resolve(stub.claimScheduleRun?.(operation, this.scheduleClaimMs)).then(
+      (claim) => (claim === undefined ? 'unclaimed' : claim),
+      (err: unknown) => {
+        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
+        throw err;
+      },
+    );
+  }
+
+  /** Give the claim back. A failure here loses nothing: the claim lapses after its length. */
+  private async releaseScheduleRun(stub: ScopeStubRpc, operation: string, token: string): Promise<void> {
+    await stub.releaseScheduleRun(operation, token).catch((err: unknown) => {
+      console.error('substrat: a schedule claim was not given back; it lapses after its length', err);
+    });
+  }
+
   async runDueSchedules(
     moduleId: ModuleId,
     tenantId: TenantId,
@@ -9197,107 +9236,123 @@ export class CloudflareScopeHost implements ScopeHost {
         report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
         continue;
       }
-      // #1525: one id for THIS call, minted before the invoke so it is the same id
-      // whether the operation succeeds or throws — an event or a denial the call
-      // produces either way carries it, and so does the row below.
-      const invocationId = ulid();
-      let status: 'ok' | 'failed' = 'ok';
-      // #1901: the run's line, under the call's own id — the one its `ctx.log` lines carry.
-      const startedAt = Date.now();
-      let emitted: EmittedReport | undefined;
-      let failure: { error: unknown } | undefined;
-      // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
-      let stillDue = false;
-      try {
-        // The gate above already answered for this pass; a fire that meets a restarted scope
-        // is gated again by the door (#1834). The door is opened once, but the lifecycle is
-        // read again before every later fire: the scope does not hold a directory lifecycle,
-        // so a suspension after an earlier fire would otherwise not stop this one (#1713).
-        if (door) await this.assertLive(tenantId, scopeId, 'runDueSchedules');
-        door ??= await this.openSystemDoor(moduleId, tenantId, scopeId, gate);
-        const scope = this.buildStub(tenantId, scopeId, undefined, undefined, door, counted);
-        if (schedule.purge) {
-          // #119: a purge horizon's schedule runs its operation once per due entity, each its own
-          // call and transaction — and the SCOPE decides which are due and runs them, so purge
-          // authority is never an argument any stub can pass (`runPurgeSweep`).
-          // #2192: under the run's own id, so the purges and their deliveries join this run's line.
-          // #2431, #2440: the scope reports the requests its purges enqueued (`pass.platformRequests`),
-          // and the deliveries their events route to the platform are counted below, as an invoke's are.
-          // #2517: with what the purge runs before this one in the tick enqueued, so a head the cap
-          // refuses because they filled the queue is deferred to the next tick rather than failed.
-          const pass = await door.through((instance) =>
-            stub.runPurgeSweep(schedule.operation, tenantId, scopeId, instance, invocationId, earlierPurgeRequests + purgeRequests, purgeMode),
-          );
-          if (pass.byAlarm) {
-            // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
-            report.skipped += 1;
-            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
-            continue;
-          }
-          if (pass.deferred) {
-            // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
-            report.skipped += 1;
-            report.deferred = (report.deferred ?? 0) + 1;
-            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
-            continue;
-          }
-          platformRequests += pass.platformRequests ?? 0;
-          purgeRequests += pass.platformRequests ?? 0;
-          // The purges' events, delivered the way each invoke's own tail delivers them.
-          const delivered = await this.drainExecutors(tenantId, scopeId, invocationId);
-          platformRequests += delivered.routedToPlatform ?? 0;
-          purgeRequests += delivered.routedToPlatform ?? 0;
-          stillDue = purgeStillDue(pass);
-          const outcome = purgeReportOf(schedule.operation, schedule.purge.entityType, pass);
-          report.errors.push(...outcome.errors);
-          if (outcome.failure) throw outcome.failure;
-        } else {
-          await scope.invoke(schedule.operation, schedule.input, { invocationId, onEmitted: (r) => (emitted = r) });
-        }
-        report.fired += 1;
-      } catch (err) {
-        // A lifecycle delivery can land after the first gate but before the
-        // system door. That refusal ran nothing and must not advance cadence.
-        if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
-          report.lifecycleHeld = true;
-          report.skipped += 1;
-          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
-          continue;
-        }
-        status = 'failed';
-        failure = { error: err };
-        report.failed += 1;
-        if (!schedule.purge) {
-          report.errors.push({
-            operation: schedule.operation,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+      // Due. Callers that overlap on this scope (a pass, its own alarm, a manual call) each read the
+      // last run above, and it is recorded only once the run has happened, so the run takes the
+      // scope's claim on the schedule first: a caller meeting it is told the run is under way. Under
+      // the claim the last run is read again, since the caller that held it may have run it since.
+      const claim = await this.claimScheduleRun(stub, schedule.operation);
+      const held = claim === 'unclaimed' ? null : claim;
+      if (claim === null || (held !== null && held.lastRunAt !== last)) {
+        if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
+        report.skipped += 1;
+        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        continue;
       }
-      lines.write({
-        kind: 'schedule',
-        tenantId,
-        scopeId,
-        invocationId,
-        operation: schedule.operation,
-        startedAt,
-        outcome: status,
-        ...failure,
-        dueAt: byDate === undefined && lastRun === null ? null : new Date(dueAt).toISOString(),
-        latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
-        ...(emitted ? { emitted } : {}),
-      });
-      report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
-      if (stillDue) continue;
-      // #1288: 'schedule', whatever this operation happens to be called — including
-      // `freshness:<something>`, which is exactly the row the evaluator no longer eats.
-      await stub.recordScheduleRun(
-        schedule.operation,
-        new Date(now).toISOString(),
-        status,
-        'schedule',
-        invocationId,
-      );
+      try {
+        // #1525: one id for THIS call, minted before the invoke so it is the same id
+        // whether the operation succeeds or throws — an event or a denial the call
+        // produces either way carries it, and so does the row below.
+        const invocationId = ulid();
+        let status: 'ok' | 'failed' = 'ok';
+        // #1901: the run's line, under the call's own id — the one its `ctx.log` lines carry.
+        const startedAt = Date.now();
+        let emitted: EmittedReport | undefined;
+        let failure: { error: unknown } | undefined;
+        // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
+        let stillDue = false;
+        try {
+          // The gate above already answered for this pass; a fire that meets a restarted scope
+          // is gated again by the door (#1834). The door is opened once, but the lifecycle is
+          // read again before every later fire: the scope does not hold a directory lifecycle,
+          // so a suspension after an earlier fire would otherwise not stop this one (#1713).
+          if (door) await this.assertLive(tenantId, scopeId, 'runDueSchedules');
+          door ??= await this.openSystemDoor(moduleId, tenantId, scopeId, gate);
+          const scope = this.buildStub(tenantId, scopeId, undefined, undefined, door, counted);
+          if (schedule.purge) {
+            // #119: a purge horizon's schedule runs its operation once per due entity, each its own
+            // call and transaction — and the SCOPE decides which are due and runs them, so purge
+            // authority is never an argument any stub can pass (`runPurgeSweep`).
+            // #2192: under the run's own id, so the purges and their deliveries join this run's line.
+            // #2431, #2440: the scope reports the requests its purges enqueued (`pass.platformRequests`),
+            // and the deliveries their events route to the platform are counted below, as an invoke's are.
+            // #2517: with what the purge runs before this one in the tick enqueued, so a head the cap
+            // refuses because they filled the queue is deferred to the next tick rather than failed.
+            const pass = await door.through((instance) =>
+              stub.runPurgeSweep(schedule.operation, tenantId, scopeId, instance, invocationId, earlierPurgeRequests + purgeRequests, purgeMode),
+            );
+            if (pass.byAlarm) {
+              // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
+              report.skipped += 1;
+              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              continue;
+            }
+            if (pass.deferred) {
+              // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
+              report.skipped += 1;
+              report.deferred = (report.deferred ?? 0) + 1;
+              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              continue;
+            }
+            platformRequests += pass.platformRequests ?? 0;
+            purgeRequests += pass.platformRequests ?? 0;
+            // The purges' events, delivered the way each invoke's own tail delivers them.
+            const delivered = await this.drainExecutors(tenantId, scopeId, invocationId);
+            platformRequests += delivered.routedToPlatform ?? 0;
+            purgeRequests += delivered.routedToPlatform ?? 0;
+            stillDue = purgeStillDue(pass);
+            const outcome = purgeReportOf(schedule.operation, schedule.purge.entityType, pass);
+            report.errors.push(...outcome.errors);
+            if (outcome.failure) throw outcome.failure;
+          } else {
+            await scope.invoke(schedule.operation, schedule.input, { invocationId, onEmitted: (r) => (emitted = r) });
+          }
+          report.fired += 1;
+        } catch (err) {
+          // A lifecycle delivery can land after the first gate but before the
+          // system door. That refusal ran nothing and must not advance cadence.
+          if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
+            report.lifecycleHeld = true;
+            report.skipped += 1;
+            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+            continue;
+          }
+          status = 'failed';
+          failure = { error: err };
+          report.failed += 1;
+          if (!schedule.purge) {
+            report.errors.push({
+              operation: schedule.operation,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        lines.write({
+          kind: 'schedule',
+          tenantId,
+          scopeId,
+          invocationId,
+          operation: schedule.operation,
+          startedAt,
+          outcome: status,
+          ...failure,
+          dueAt: byDate === undefined && lastRun === null ? null : new Date(dueAt).toISOString(),
+          latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
+          ...(emitted ? { emitted } : {}),
+        });
+        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
+        if (stillDue) continue;
+        // #1288: 'schedule', whatever this operation happens to be called — including
+        // `freshness:<something>`, which is exactly the row the evaluator no longer eats.
+        await stub.recordScheduleRun(
+          schedule.operation,
+          new Date(now).toISOString(),
+          status,
+          'schedule',
+          invocationId,
+        );
+      } finally {
+        if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
+      }
     }
     lines.end();
     if (platformRequests > 0) report.platformRequests = platformRequests;

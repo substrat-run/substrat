@@ -53,6 +53,14 @@
       "types": "./dist/kanban-model.d.ts",
       "default": "./dist/kanban-model.js"
     },
+    "./reference-picker": {
+      "types": "./dist/reference-picker.d.ts",
+      "default": "./dist/reference-picker.js"
+    },
+    "./reference-picker-model": {
+      "types": "./dist/reference-picker-model.d.ts",
+      "default": "./dist/reference-picker-model.js"
+    },
     "./session": {
       "types": "./dist/session.d.ts",
       "default": "./dist/session.js"
@@ -85,6 +93,7 @@
   "devDependencies": {
     "jsdom": "^26.1.0",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   },
   "publishConfig": {

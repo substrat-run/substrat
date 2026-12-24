@@ -559,6 +559,7 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
         const r = reads[before]!;
         expect([r.source, r.outcome, r.reason], `${step.at} s`).toEqual(step.expect);
         expect([r.mode, r.key, r.at]).toEqual(['on', step.world.key, new Date(t).toISOString()]);
+        expect(r.durationMs, `${step.at} s`).toBe(0); // the injected clock does not move over the lookup
         await dir.settleRouteReadModel();
       }
       // Revoked: the caller suspended. Its entry goes, and a cold isolate meets the directory's refusal.

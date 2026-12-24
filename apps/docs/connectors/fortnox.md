@@ -351,12 +351,18 @@ fifteen minutes and nothing else. The operation answers for the company it is gi
   hold first leaves nothing payable. If someone approved the invoice in Fortnox before the decision,
   the receipt is `failed` and says the block must be lifted in Fortnox. An invoice approved before the
   sweep could hold it is not held, and its row says so once.
+- **The sweep approves an invoice at most once.** If the booking still needs approval after the
+  sweep approved it, the company's routine wants more approvers than one, and the receipt is `failed`
+  at the approval: the company's approvers finish in Fortnox, and the same decision answered again
+  then books. So does an approval whose answer was lost, since it may have gone through. An approval
+  Fortnox refuses in its own words was not given, and a later decision may ask for it again.
 - **A hold Fortnox refuses** in its own words is not asked for again, and its row says so once. A
   company whose approval flow names its approvers answers this way: there only the current approver
   may change an unbooked invoice. Once a decision on the invoice has a receipt, the refusal is
-  forgotten, so an invoice that comes back to `hold` is asked about again. What the write-back should
-  do in such a company is not settled yet. Today its booking is refused too, and the receipt is
-  `failed`.
+  forgotten, so an invoice that comes back to `hold` is asked about again. Where its hold was refused
+  this way, the sweep never approves the invoice: a decision whose booking needs approval is `failed`
+  at the approval, and the invoice stays unbooked until its approvers have approved it in Fortnox.
+  Fortnox's codes for this approval flow are not measured yet.
 - **The receipt** goes to `record`, parsed by `fortnoxInvoiceWritebackReceipt`, as
   `{ key, status: 'done' | 'failed', error }`. A refusal in Fortnox's own words (a `4xx`, a locked
   period for example) is `failed` at once, because the next pass would get the same answer and a

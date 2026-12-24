@@ -14,7 +14,7 @@ import {
   type ScopeSignIn,
   type TenantId,
 } from '@substrat-run/contracts';
-import { removeAppMachineClient, settleAppMachineClient, type AppMachineClientDeps, type VerticalClient } from '../src/index.js';
+import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type VerticalClient } from '../src/index.js';
 
 /**
  * #3134 part 2: an app's machine client is ensured at the auth-server of its OWN tenant that the
@@ -48,10 +48,13 @@ let secrets: number;
 let delivered: Array<{ scopeId: string; key: string; value: string }>;
 let failDelivery: boolean;
 let noAppDeployment: boolean;
+/** App scopes whose ensure the issuer refuses. */
+let refuseEnsureFor: Set<string>;
 
 const issuerClient = {
   ensureMachineClient: async (input: { appScopeId: string; scopes: string[]; rotate?: boolean }) => {
     issuerCalls.push({ verb: 'ensure', input });
+    if (refuseEnsureFor.has(input.appScopeId)) throw new Error('the auth server is down');
     const held = input.scopes.filter((s) => ceiling.has(s));
     const withheld = input.scopes.filter((s) => !ceiling.has(s));
     const had = clients.get(input.appScopeId);
@@ -107,12 +110,18 @@ async function app(t: TenantId, issuer: string | undefined, scopes: string[] | u
   await scope(t, s, 'crm');
   const version = `v-${s}`;
   runs.set(s, version);
-  manifests.set(version, JSON.stringify(scopes ? { issuerScopes: scopes } : {}));
+  manifests.set(version, stored(scopes));
   if (issuer) records.set(s, { issuer, clientId: `sign-in-of-${s}` });
   return s;
 }
 
 const TEAM_ISSUER = 'https://login.team.test';
+
+/** A manifest as a push stores it since part 4: the declaration, and its copy in the registry. */
+const stored = (scopes: string[] | undefined) =>
+  JSON.stringify(scopes ? { issuerScopes: scopes, registry: { issuerScopes: [...scopes].sort() } } : {});
+/** A manifest stored by a CLI from before part 4: the declaration alone, no registry copy. */
+const storedWithoutCopy = (scopes: string[]) => JSON.stringify({ issuerScopes: scopes, registry: {} });
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'cp-app-machine-client-'));
@@ -140,6 +149,7 @@ beforeEach(() => {
   delivered = [];
   failDelivery = false;
   noAppDeployment = false;
+  refuseEnsureFor = new Set();
 });
 
 describe("an app's machine client, from its declaration (#3134)", () => {
@@ -284,5 +294,90 @@ describe("removing an app's machine client at an auth-server the caller names (#
     const s = await app(team, TEAM_ISSUER, ['read:users']);
     await expect(removeAppMachineClient(deps(), otherTeam, s, otherIssuer)).rejects.toMatchObject({ status: 404 });
     expect(issuerCalls).toEqual([]);
+  });
+});
+
+/**
+ * #3134 part 4: a promote, or a rollback (a promote of an earlier version), that moves the declared
+ * issuer scopes settles the client of every install it moved, in the same request: a narrowing is
+ * taken away at the promote, not on the next Apps-list pass.
+ */
+describe("an app's machine client after a promote (#3134, part 4)", () => {
+  const installsOf = (...ids: ScopeId[]) => Promise.all(ids.map(async (s) => (await deps().admin.getScopeRecord(staff, team, s))!));
+  /** An install of `t` with a client already holding `held`, now running `to`, which declares `declares`. */
+  async function moved(held: string[], to: string, declares: string[] | undefined) {
+    const s = await app(team, TEAM_ISSUER, held);
+    await settleAppMachineClient(deps(), team, s);
+    runs.set(s, to);
+    manifests.set(to, stored(declares));
+    issuerCalls = [];
+    return s;
+  }
+
+  it('a narrowing reaches the client of each install moved, delivering no secret', async () => {
+    const a = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
+    const b = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
+    manifests.set('v1', stored(['read:users', 'users:provision']));
+    const sent = delivered.length;
+    const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a, b), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v2' });
+    expect(result.failed).toEqual([]);
+    expect(result.settled.map((r) => [r.scopeId, r.outcome.status])).toEqual([[a, 'ensured'], [b, 'ensured']]);
+    expect([clients.get(a)!.scopes, clients.get(b)!.scopes]).toEqual([['read:users'], ['read:users']]);
+    expect(delivered).toHaveLength(sent);
+  });
+
+  it('a rollback to a version declaring none removes the client and clears what the app holds', async () => {
+    const a = await moved(['read:users'], 'v0', undefined);
+    manifests.set('v1', stored(['read:users']));
+    const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v0' });
+    expect(result.settled).toEqual([{ tenantId: team, scopeId: a, outcome: { status: 'removed', issuerScopeId: teamIssuer, clientId: 'mc-1' } }]);
+    expect(clients.has(a)).toBe(false);
+    expect(delivered.at(-1)).toEqual({ scopeId: a, key: MACHINE_CLIENT_CONFIG_KEY, value: '' });
+  });
+
+  it('reaches no issuer when the declaration did not move, nor for an install that does not run the promoted version', async () => {
+    const a = await moved(['read:users'], 'v2', ['read:users']);
+    manifests.set('v1', stored(['read:users']));
+    expect(await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v2' })).toEqual({ settled: [], failed: [] });
+    const behind = await moved(['read:users'], 'v1', ['read:users']);
+    manifests.set('v3', JSON.stringify({}));
+    expect(await settleMachineClientsAfterPromote(deps(), await installsOf(behind), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v3' })).toEqual({ settled: [], failed: [] });
+    expect(issuerCalls).toEqual([]);
+  });
+
+  it('settles when what the channel ran before cannot be read, rather than assuming nothing moved', async () => {
+    const a = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
+    for (const from of [null, 'v-unstored']) {
+      const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: from, toVersionId: 'v2' });
+      expect(result.settled).toHaveLength(1);
+    }
+    expect(clients.get(a)!.scopes).toEqual(['read:users']);
+  });
+
+  it('a version stored with issuer scopes and no registry copy widens nothing: neither the promote nor a settle reaches the issuer (#3134 part 4)', async () => {
+    // Pushed by a CLI from before the copy, so no promote acknowledged its scopes: it is not read as a declaration.
+    const a = await moved(['read:users'], 'v-old', undefined);
+    manifests.set('v-old', storedWithoutCopy(['read:users', 'users:provision']));
+    manifests.set('v1', stored(['read:users']));
+    const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v-old' });
+    expect(result.settled).toEqual([]);
+    expect(result.failed).toEqual([{ tenantId: team, scopeId: a, detail: expect.stringContaining('no copy in its permission registry') }]);
+    expect(clients.get(a)!.scopes).toEqual(['read:users']);
+    expect(issuerCalls).toEqual([]);
+    // The Apps-list pass refuses it the same way (503), and leaves the client as it is.
+    await expect(settleAppMachineClient(deps(), team, a)).rejects.toMatchObject({ status: 503 });
+    expect(clients.get(a)!.scopes).toEqual(['read:users']);
+    expect(issuerCalls).toEqual([]);
+  });
+
+  it('one install the issuer refuses is reported, and the others are still settled', async () => {
+    const a = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
+    const b = await moved(['read:users', 'users:provision'], 'v2', ['read:users']);
+    manifests.set('v1', stored(['read:users', 'users:provision']));
+    refuseEnsureFor.add(a);
+    const result = await settleMachineClientsAfterPromote(deps(), await installsOf(a, b), { slug: 'crm', fromVersionId: 'v1', toVersionId: 'v2' });
+    expect(result.failed).toEqual([{ tenantId: team, scopeId: a, detail: expect.stringContaining('could not be settled') }]);
+    expect(result.settled.map((r) => r.scopeId)).toEqual([b]);
+    expect(clients.get(b)!.scopes).toEqual(['read:users']);
   });
 });

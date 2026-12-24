@@ -26,6 +26,7 @@
 import {
   connectorNote,
   delegationNote,
+  issuerScopeNote,
   offerNote,
   scopeTypeNote,
   scopeTypesRunning,
@@ -397,6 +398,8 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
     ...diff.connectorChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} connector ${connectorNote(c)}`),
+    // #3134 part 4: the issuer scopes the app's machine client asks its team auth-server for.
+    ...diff.issuerScopeChanges.map((c) => `${c.change === 'added' ? '+' : '-'} issuer scope ${issuerScopeNote(c)}`),
   ];
   const unitemised = unitemisedRegistryChanges(from, to, diff);
   if (unitemised.length > 0) {

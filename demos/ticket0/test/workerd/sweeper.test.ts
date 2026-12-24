@@ -2834,6 +2834,7 @@ describe('ticket0 on workerd — the generated entry serves the routes the hand-
     'GET /api/docs',
     'GET /api/docs/renderer.js',
     'GET /api/openapi.json',
+    'GET /api/client.ts',
     // #3691: the event contract the reference offers beside the HTTP one.
     'GET /api/asyncapi.json',
     'GET /.well-known/oauth-protected-resource/api/mcp',

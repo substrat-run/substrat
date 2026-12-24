@@ -16,6 +16,7 @@
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { CREDENTIAL_REF_HEADER } from '@substrat-run/contracts';
+import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { defineEgressGate, type EgressGateLine, type EgressGateProps } from '../../src/egress-gate.js';
 
 interface Env {
@@ -51,6 +52,34 @@ const Gate = defineEgressGate({
 });
 
 export class EgressGate extends Gate {
+  override async fetch(request: Request): Promise<Response> {
+    const answer = await super.fetch(request);
+    bodyUsed.push(request.bodyUsed);
+    return answer;
+  }
+}
+
+/**
+ * The same gate with a tenant policy port (§8, the gate's row): `policy` in the run is what the port
+ * answers (`'throws'` makes it throw), and `asked` records each key it was asked for.
+ */
+let policy: unknown;
+const asked: unknown[] = [];
+const PolicyGateBase = defineEgressGate({
+  platformDeny: ['metadata.internal'],
+  forward: async (request) => {
+    forwarded.push({ method: request.method, url: request.url, credentialRef: request.headers.get(CREDENTIAL_REF_HEADER), body: await request.text() });
+    return new Response('from upstream', { status: 200 });
+  },
+  log: (line) => lines.push(line),
+  tenantPolicy: async (key) => {
+    asked.push(key);
+    if (policy === 'throws') throw new Error('directory unreachable');
+    return policy as EgressTenantPolicy | undefined;
+  },
+});
+
+export class PolicyGate extends PolicyGateBase {
   override async fetch(request: Request): Promise<Response> {
     const answer = await super.fetch(request);
     bodyUsed.push(request.bodyUsed);
@@ -105,27 +134,35 @@ export default { fetch: () => Response.json(lines) };
 
 export default class Fixture extends WorkerEntrypoint<Env> {
   override async fetch(request: Request): Promise<Response> {
-    const { props, call, packaged, domains } = (await request.json()) as {
+    const run = (await request.json()) as {
       props: EgressGateProps | null;
       call: unknown;
       packaged?: boolean;
       domains?: string | null;
+      /** Present: the run goes through `PolicyGate`, whose port answers this. */
+      policy?: unknown;
     };
+    const { props, call, packaged, domains } = run;
     if (packaged) return this.runPackaged(props, call, domains ?? null);
     forwarded.length = 0;
     lines.length = 0;
     bodyUsed.length = 0;
-    const exports = (this.ctx as unknown as { exports: { EgressGate(options: { props?: unknown }): Fetcher } }).exports;
+    asked.length = 0;
+    const withPolicy = 'policy' in run;
+    // JSON has no undefined: `'__unset__'` is a port that answers it (this tenant set no policy).
+    policy = run.policy === '__unset__' ? undefined : run.policy;
+    type Gates = Record<'EgressGate' | 'PolicyGate', (options: { props?: unknown }) => Fetcher>;
+    const exports = (this.ctx as unknown as { exports: Gates }).exports;
     const facet = this.env.LOADER.load({
       compatibilityDate: '2026-07-01',
       mainModule: 'facet.js',
       modules: { 'facet.js': FACET_SOURCE },
       env: {},
       // No caller: the loader passes no props at all (workerd refuses a null one).
-      globalOutbound: exports.EgressGate(props === null ? {} : { props }),
+      globalOutbound: exports[withPolicy ? 'PolicyGate' : 'EgressGate'](props === null ? {} : { props }),
     });
     const answer = await facet.getEntrypoint().fetch('https://facet.internal/', { method: 'POST', body: JSON.stringify(call) });
-    return Response.json({ facet: await answer.json(), forwarded: [...forwarded], lines: [...lines], bodyUsed: [...bodyUsed] });
+    return Response.json({ facet: await answer.json(), forwarded: [...forwarded], lines: [...lines], bodyUsed: [...bodyUsed], asked: [...asked] });
   }
 
   private async runPackaged(props: EgressGateProps | null, call: unknown, domains: string | null): Promise<Response> {

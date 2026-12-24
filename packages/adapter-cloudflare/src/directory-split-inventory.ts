@@ -169,7 +169,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('clearVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention’s undo of its own mark, a compare-and-set on the version’s row in G.'),
   row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
-    'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
+    'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRowNow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'selectConnectorReleaseAndAudit', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity', 'scopeIdentityLink'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',

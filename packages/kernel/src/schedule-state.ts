@@ -5,6 +5,8 @@
  * and a restore read it without the fleet sweep.
  */
 
+import { ulid } from './ulid.js';
+
 /**
  * Which family a `_substrat_schedule_state` row belongs to (#1288) — the two of
  * `sweepRunKind`'s three names that a SCOPE can hold gating state for. (`connector`
@@ -168,4 +170,38 @@ export interface ScheduleSweepReport {
    * work is paused (`HostAdmin.setBackgroundPause`). Their schedules stay due. Absent when none was.
    */
   paused?: number;
+}
+
+/**
+ * How long a caller's claim on one schedule's run lasts unless the host is told otherwise
+ * (`ScheduleClaims`). Well above any run's length, so a run is not taken over while it goes on; a
+ * run that hangs, or a caller that went away, holds its schedule no longer than this.
+ */
+export const SCHEDULE_CLAIM_MS = 15 * 60_000;
+
+/**
+ * Who is running which schedule right now, held in memory where every caller of one scope meets: the
+ * scope's own object on Cloudflare, the host on SQLite. Callers that overlap (a pass, the scope's own
+ * alarm, a manual call) each read a schedule's last run, and that run is recorded only after it has
+ * happened, so that a run lost midway is run again (at least once). Without a claim every one of them
+ * reads the same last run and runs it. A caller takes the claim once it has decided to run, reads the
+ * last run again under it, and gives it back when the run is recorded. Nothing is stored: an evicted
+ * object or a restarted host simply forgets its claims, and a claim lapses after its length.
+ */
+export class ScheduleClaims {
+  readonly #held = new Map<string, { token: string; until: number }>();
+
+  /** A token for `key`, or null while another caller's claim on it is held and has not lapsed. */
+  take(key: string, claimMs: number, nowMs: number = Date.now()): string | null {
+    const held = this.#held.get(key);
+    if (held && held.until > nowMs) return null;
+    const token = ulid(nowMs);
+    this.#held.set(key, { token, until: nowMs + claimMs });
+    return token;
+  }
+
+  /** Give `key` back, if `token` still holds it: a claim that lapsed and was taken over stays the taker's. */
+  release(key: string, token: string): void {
+    if (this.#held.get(key)?.token === token) this.#held.delete(key);
+  }
 }

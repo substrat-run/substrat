@@ -156,6 +156,55 @@ export interface AskStep {
   toolErrors?: ReadonlyArray<{ callId: string; tool: string; message: string }>;
 }
 
+/** One read of a run, as the "query it ran" block says it: what it read, how much came back, how long it took. */
+export interface AskRead {
+  tool: string;
+  /** Items the read returned; null when its answer is not a list, or it failed. */
+  rows: number | null;
+  ms: number;
+  ok: boolean;
+}
+
+/**
+ * The "query it ran" of one answer (#1749): numbered reads with their results, and the run's
+ * totals. `listUsd` is the model's list price from the usage line. It is said only when it is a
+ * priced amount: null (the provider reported no usage) and a bare zero are both "no figure".
+ */
+export interface QueryRan {
+  reads: readonly AskRead[];
+  elapsedMs: number;
+  listUsd: string | null;
+}
+
+/** How many items a read returned: a bare list, or a page's `entries`/`items`. Null when its answer is neither. */
+export function rowsOf(output: unknown): number | null {
+  if (Array.isArray(output)) return output.length;
+  if (output === null || typeof output !== 'object') return null;
+  const { entries, items } = output as { entries?: unknown; items?: unknown };
+  const list = entries ?? items;
+  return Array.isArray(list) ? list.length : null;
+}
+
+const groups = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+/** "1.4 s" from a second up, "120 ms" below it. */
+export const durationLabel = (ms: number): string => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);
+
+/** The block's one-line total: "4 steps · 1.4 s · 3,912 rows read", with the cost when there is one. */
+export function queryRanTotal(q: QueryRan): string {
+  const rows = q.reads.reduce((sum, r) => sum + (r.rows ?? 0), 0);
+  const steps = q.reads.length;
+  return [`${steps} ${steps === 1 ? 'step' : 'steps'}`, durationLabel(q.elapsedMs), `${groups(rows)} ${rows === 1 ? 'row' : 'rows'} read`, ...(q.listUsd && /[1-9]/.test(q.listUsd) ? [`$${q.listUsd} at list price`] : [])].join(' · ');
+}
+
+/** The numbered line of one read: "1. list_findings · 3 rows · 120 ms". */
+export function queryRanLine(read: AskRead, n: number): string {
+  const result = !read.ok ? 'failed' : read.rows === null ? 'answered' : `${groups(read.rows)} ${read.rows === 1 ? 'row' : 'rows'}`;
+  return `${n}. ${read.tool} · ${result} · ${durationLabel(read.ms)}`;
+}
+
+/** The host-event kind the block travels as. */
+export const QUERY_RAN_KIND = 'query-ran';
+
 /**
  * The events of one answered turn, in protocol order: the question, the turn, each step's tool
  * calls and their outputs, the answer's text, its provenance, and the turn's end. Parsed one by
@@ -175,6 +224,8 @@ export function answeredTurn(input: {
   producedAt: string;
   model: string;
   budgetExhausted: boolean;
+  /** The "query it ran": the host passes it only to the people who may see it (#1749). */
+  queryRan?: QueryRan;
 }): Array<AssistantStreamBody & { id: number }> {
   const events: AssistantStreamBody[] = [
     { t: 'user-message', text: input.question },
@@ -208,6 +259,16 @@ export function answeredTurn(input: {
     { t: 'text-start', pid: 'answer' },
     { t: 'text-delta', pid: 'answer', delta: text },
     { t: 'text-end', pid: 'answer' },
+  );
+  if (input.queryRan && input.queryRan.reads.length > 0) {
+    events.push({
+      t: 'host-event',
+      kind: QUERY_RAN_KIND,
+      text: queryRanTotal(input.queryRan),
+      data: { reads: input.queryRan.reads.map((r, i) => queryRanLine(r, i + 1)) },
+    });
+  }
+  events.push(
     { t: 'data-provenance', producedAt: input.producedAt as never, model: input.model, sources },
   );
   if (input.budgetExhausted) events.push({ t: 'budget-notice', exhausted: true });

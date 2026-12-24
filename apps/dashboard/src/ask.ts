@@ -110,6 +110,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/app-peers': 'app peer disclosure was not an assistant tool before this route moved',
   'dashboard/app-edges': 'app event edges were not an assistant tool before this route moved',
   'dashboard/list-app-environments': 'environment choices are for the app switcher',
+  'dashboard/list-app-environment-connections': "connection metadata is not an assistant tool, an environment's own as little as the app's",
   'dashboard/app-scopes': 'app scope choices were not an assistant tool before this route moved',
   'dashboard/list-app-bookmarks': 'app rewind points were not an assistant tool before this route moved',
   'dashboard/list-app-migrations': 'app schema history was not an assistant tool before this route moved',
