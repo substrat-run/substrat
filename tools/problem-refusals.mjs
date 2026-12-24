@@ -289,6 +289,13 @@ export const ALLOWED = [
   },
   {
     area: 'demo: auth-server',
+    path: 'demos/auth-server/src/rate-limits.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: "the 429 of `/oauth2/token`, `/introspect` and `/revoke` (K-83 Q9): an RFC 6749 §5.2 error body an OAuth client parses",
+  },
+  {
+    area: 'demo: auth-server',
     path: 'demos/auth-server/src/server.ts',
     sites: 1,
     kind: 'protocol',
