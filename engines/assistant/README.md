@@ -130,6 +130,12 @@ runs. The helper is exported from `/files` and removes live attachment records a
 search text through the platform API, which deletes blobs and sweeps failed deletions as
 orphans. Attachment spine events follow the platform's retention policy. The helper is
 repeatable. Then run subject erasure.
+
+Before shredding a message's **sender** (`sendMessage`'s `sender`, for a record one principal
+keeps for several people), the host calls `purgeAssistantSenderFiles(storage, read, sender)`,
+with `read` bound to `HostAdmin.readSubject` for that sender in the thread's scope. Their
+erasure deletes their `user-message` rows but not the files those rows list; the hook removes
+every file their messages attached, including one another message also refers to.
 Hosts should also apply a retention policy to abandoned uploads.
 
 ## What it guarantees

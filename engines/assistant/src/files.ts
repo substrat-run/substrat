@@ -3,7 +3,7 @@
  * person and `storage` to the assistant host's system principal, in the SAME scope.
  * Never expose `storage` itself to a browser or model tool.
  */
-import { substratError, uploadLinkFilename, type AttachmentRecord } from '@substrat-run/contracts';
+import { substratError, uploadLinkFilename, type AttachmentRecord, type SubjectReadPage } from '@substrat-run/contracts';
 import type { OpenedAttachment, ScopeAttachments, ScopeStub } from '@substrat-run/kernel';
 import type { Thread } from './shapes.js';
 
@@ -74,4 +74,41 @@ export async function purgeAssistantThreadFiles(storage: ScopeAttachments, threa
   for (const file of await storage.list({ entityType: 'assistant-thread', entityId: threadId })) {
     await storage.remove(file.id);
   }
+}
+
+/** One page of `HostAdmin.readSubject` for a subject in the scope, from `cursor` when it is given. */
+export type SubjectPageReader = (cursor?: string) => Promise<SubjectReadPage>;
+
+/**
+ * Trusted host lifecycle hook: remove the files a SENDER attached, BEFORE erasing them (#4379).
+ * A message written for someone else (`sendMessage`'s `sender`) lists its files in its
+ * `user-message` row, which their erasure deletes, while the files belong to the thread and
+ * would stay with nothing pointing at them. This walks what `readSubject` finds for the sender
+ * — the rows their erasure will delete, by the same predicate — and removes every file their
+ * messages list, including one another message in the thread also refers to: it was attached
+ * as theirs. `read` is `readSubject` bound to the sender in the thread's scope. Repeatable: a
+ * file already gone is skipped. Do not expose as an unauthenticated route.
+ */
+export async function purgeAssistantSenderFiles(
+  storage: ScopeAttachments,
+  read: SubjectPageReader,
+  sender: string,
+): Promise<{ removed: number }> {
+  const ids = new Set<string>();
+  for (let cursor: string | undefined; ; ) {
+    const page = await read(cursor);
+    for (const records of page.records) {
+      if (records.module !== '@substrat-run/engine-assistant' || records.entityType !== 'assistant-event') continue;
+      for (const row of records.rows) {
+        if (row.sender_id !== sender || row.type !== 'user-message' || typeof row.body !== 'string') continue;
+        const body = JSON.parse(row.body) as { files?: { id: string }[] };
+        for (const file of body.files ?? []) ids.add(file.id);
+      }
+    }
+    if (page.nextCursor === null) break;
+    cursor = page.nextCursor;
+  }
+  let removed = 0;
+  for (const id of ids) if (await storage.remove(id)) removed += 1;
+  return { removed };
 }

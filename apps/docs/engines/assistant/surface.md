@@ -43,7 +43,8 @@ operation returns a page, ordered by most recent activity. `readEvents` returns
   It never widens writes. An inaccessible thread returns `not_found`.
 - `assistant:run` belongs to the host's system principal. The manifest declares
   `holder: 'system'`; a person's role cannot hold it. It drives leases, appends and claims.
-- `assistant:delete` deletes one of the caller's own threads whole. It is the only way
+- `assistant:delete` deletes one of the caller's own threads whole; somebody else's reads as
+  absent. It is the only way
   anything leaves the record apart from an erasure, and no event is ever removed alone. Give
   it to the principal that runs a retention purge, not to a person's everyday role. Purge a
   thread's files with `purgeAssistantThreadFiles` first: a thread that still has any is
@@ -52,6 +53,11 @@ operation returns a page, ordered by most recent activity. `readEvents` returns
 ## Who typed a message
 
 `sendMessage` takes an optional `sender`, a data subject id, for an owner that writes one
-record for several people (a team's). The message's rows carry it, and erasing that subject
-deletes them; the rest of the thread stays. A message sent without one is the owner's alone,
-and no row written before `sender` existed has one.
+record for several people (a team's). The `user-message` row carries it, and erasing that
+subject deletes it; the `turn-start` above it and the rest of the thread stay. A message sent
+without one is the owner's alone, and no row written before `sender` existed has one.
+
+Erasure does not reach the files a sender's messages list: they belong to the thread. Before
+shredding a sender, the host calls `purgeAssistantSenderFiles(storage, read, sender)` from
+`/files`, with `read` bound to `HostAdmin.readSubject` for that sender. It removes every file
+their messages attached, including one another message also refers to.
