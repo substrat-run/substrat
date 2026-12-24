@@ -981,7 +981,23 @@ export interface PurgeAlarmState {
    * rewrites it with what its host registers, so an executor removed from the app stops arming it.
    */
   readonly firstAttempts?: Readonly<Record<string, string>>;
+  /**
+   * K-69, K-74: the alarm's own drain did not run through for a first attempt that stayed undelivered
+   * (`firstBackoff`), so it asks again later, not at the floor's minute: `misses` runs in a row
+   * (the wait doubles with each, to an hour), `until` the epoch millisecond it asks again, and
+   * `newest` the newest first attempt already due when the drain began, so one written after it (a
+   * commit, or one made while the drain ran) is a new intent: the wake still tracks its own due time,
+   * and a commit clears this at once. A drain that runs through clears it too. A field of this
+   * record, as `firstAttempts` is: no table, no column.
+   */
+  readonly firstBackoff?: { readonly misses: number; readonly until: number; readonly newest: string };
 }
+
+/** K-69, K-74: the longest the alarm waits to ask for a first attempt its drain could not make. */
+export const EXECUTOR_FIRST_BACKOFF_MAX_MS = 60 * 60_000;
+/** K-69, K-74: the wait after `misses` drains in a row that did not run through: 2, 4, 8 … minutes, to the hour. */
+export const executorFirstBackoffMs = (misses: number): number =>
+  Math.min(PURGE_ALARM_MIN_GAP_MS * 2 ** Math.min(misses, 20), EXECUTOR_FIRST_BACKOFF_MAX_MS);
 
 /** K-69, K-74: the script binding that puts executor first attempts on the scope's alarm. Unbound everywhere today. */
 export const EXECUTOR_FIRST_DUE_BINDING = 'SUBSTRAT_EXECUTOR_FIRST_DUE';
@@ -6674,6 +6690,8 @@ function scopeClass(
       retries = false,
       freshness: Readonly<Record<string, number>> | null = null,
       firstAttempts: Readonly<Record<string, string>> | null = null,
+      /** K-69, K-74: while it backs off, only the first attempts newer than the ones it backs off from. */
+      firstAfter: string | null = null,
     ): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
@@ -6686,7 +6704,7 @@ function scopeClass(
       // K-69: the freshness records the alarm runs (`freshnessOnAlarm`), read by its own run only.
       const fresh = freshness !== null ? this.freshnessDueAt(now, freshness) : null;
       // K-69, K-74: the first attempts a pass left to the alarm (`firstAttemptsOnAlarm`), read by its own run only.
-      const first = firstAttempts !== null ? this.firstAttemptDueAt(firstAttempts, null) : null;
+      const first = firstAttempts !== null ? this.firstAttemptDueAt(firstAttempts, null, firstAfter) : null;
       const due = [purges, events, jobs, retried, fresh, first].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
     }
@@ -6738,24 +6756,46 @@ function scopeClass(
      * time plus the grace its tail has, or null for none. `since` bounds the events read (a commit's
      * own, `noteFirstAttemptDue`); null reads them all.
      */
-    private firstAttemptDueAt(pairs: Readonly<Record<string, string>>, since: string | null): number | null {
+    private firstAttemptDueAt(pairs: Readonly<Record<string, string>>, since: string | null, after: string | null = null): number | null {
       let earliest: number | null = null;
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
         const row = this.sql
           .exec(
             `SELECT MIN(o.occurred_at) AS at FROM _substrat_outbox o
               LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?)`,
+              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?) AND (? IS NULL OR o.occurred_at > ?)`,
             deliveryId,
             eventType,
             since,
             since,
+            after,
+            after,
           )
           .toArray()[0] as { at: string | null } | undefined;
         const at = row?.at ? Date.parse(row.at) + firstAttemptGraceMs : null;
         if (at !== null && (earliest === null || at < earliest)) earliest = at;
       }
       return earliest;
+    }
+
+    /** K-69, K-74: the newest event of these deliveries that has no delivery yet, or null for none. */
+    private firstAttemptNewest(pairs: Readonly<Record<string, string>>, dueBy: string | null = null): string | null {
+      let newest: string | null = null;
+      for (const [deliveryId, eventType] of Object.entries(pairs)) {
+        const row = this.sql
+          .exec(
+            `SELECT MAX(o.occurred_at) AS at FROM _substrat_outbox o
+              LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at <= ?)`,
+            deliveryId,
+            eventType,
+            dueBy,
+            dueBy,
+          )
+          .toArray()[0] as { at: string | null } | undefined;
+        if (row?.at && (newest === null || row.at > newest)) newest = row.at;
+      }
+      return newest;
     }
 
     /**
@@ -6790,6 +6830,14 @@ function scopeClass(
         const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         const pairs = this.firstAttemptsOnAlarm(held);
         if (pairs === null || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        if (held?.firstBackoff) {
+          // Backing off from a first attempt the drain could not make: a commit that wrote nothing
+          // newer than what it saw adds no wake. One that did is a new intent, and waits for nothing.
+          const newest = this.firstAttemptNewest(pairs);
+          if (newest === null || newest <= held.firstBackoff.newest) return;
+          const { firstBackoff: _cleared, ...rest } = held;
+          await this.ctx.storage.put(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
+        }
         const at = this.firstAttemptDueAt(pairs, new Date(Date.now() - firstAttemptGraceMs).toISOString());
         if (at !== null) await this.armAlarmBy(at);
       } catch (err) {
@@ -7153,6 +7201,8 @@ function scopeClass(
         let freshnessKept = state.freshness !== undefined;
         // K-69, K-74: the first attempts a pass left here, rewritten below with what this run's host asked about.
         let firstKept = state.firstAttempts;
+        // K-69, K-74: the wait a drain that did not run through left (`firstBackoff`), kept while the first attempts are.
+        let backoff = state.firstBackoff;
         const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
@@ -7162,6 +7212,7 @@ function scopeClass(
           ...(retriesKept ? { retries: true as const } : {}),
           ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
           ...(retriesKept && firstKept ? { firstAttempts: firstKept } : {}),
+          ...(retriesKept && firstKept && backoff ? { firstBackoff: backoff } : {}),
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
@@ -7175,9 +7226,12 @@ function scopeClass(
         // K-69, K-74: the first attempts, where a pass left them here (`leavesFirstAttempts`).
         const first = this.firstAttemptsOnAlarm(state);
         const now = Date.now();
-        const eventAt = this.dueAtNow(now, schedules, retries, freshness, first);
-        const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
+        // While it backs off, the first attempts are not what is due: the wake waits for `until`.
+        const backingOff = first !== null && backoff !== undefined && backoff.until > now;
+        const eventAt = this.dueAtNow(now, schedules, retries, freshness, first, backingOff ? backoff!.newest : null);
+        const at = earliestOf(earliestOf(eventAt, this.cadenceDueAtNow(now, schedules)), backingOff ? backoff!.until : null);
         if (at === null) {
+          backoff = undefined;
           await settle();
           return;
         }
@@ -7187,6 +7241,7 @@ function scopeClass(
           return;
         }
         let answer: ScopePurgeAnswer | { error: string };
+        let dueSeen: string | null = null;
         this.#purgeAlarmRunning = true;
         this.#alarmByCadence = eventAt === null || eventAt > now;
         try {
@@ -7195,7 +7250,12 @@ function scopeClass(
           const host = state.passDefers === true || schedules ? this.dueRunHost() : null;
           if (host) {
             const { tenantId, scopeId } = state;
-            if (first !== null) this.#firstAttemptsAsked = new Map();
+            if (first !== null) {
+              this.#firstAttemptsAsked = new Map();
+              // The newest first attempt already due, read before the drain: an event committed while it runs
+              // (no commit arms anything then) is newer, and a back-off from this run does not cover it.
+              dueSeen = this.firstAttemptNewest(first, new Date(Date.now() - firstAttemptGraceMs).toISOString());
+            }
             answer = await runScopeDueWork(host, tenantId, scopeId, schedules, {
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
@@ -7220,12 +7280,38 @@ function scopeClass(
         // removed stops arming the alarm; one that did not keeps what the pass said.
         const asked = this.#firstAttemptsAsked;
         this.#firstAttemptsAsked = null;
-        if (first !== null && asked !== null && 'ran' in answer && answer.drained === true) firstKept = Object.fromEntries(asked);
+        const ranThrough = 'ran' in answer && answer.drained === true;
+        if (first !== null && asked !== null && ranThrough) firstKept = Object.fromEntries(asked);
         const firstNext = first !== null && retriesKept && firstKept ? firstKept : null;
         const after = Date.now();
-        const nextEvent = this.dueAtNow(after, schedules, retries, freshness, firstNext);
-        const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
+        // K-69, K-74: a drain that ran through is a success, and ends the back-off. One that did not
+        // (it threw, or the ask failed) while a first attempt it should have made is still due waits
+        // longer each time, to the hour, instead of waking the scope every minute without end.
+        if (ranThrough || firstNext === null) backoff = undefined;
+        else if (!backingOff && !('held' in answer)) {
+          const still = this.firstAttemptDueAt(firstNext, null);
+          if (still !== null && still <= after) {
+            const misses = (backoff?.misses ?? 0) + 1;
+            backoff = { misses, until: after + executorFirstBackoffMs(misses), newest: dueSeen ?? '' };
+          } else backoff = undefined;
+        } else if (backoff !== undefined && !('held' in answer)) {
+          // Woken during the back-off by a first attempt newer than it, which failed too: left as it was,
+          // that attempt would stay due and re-arm the floor's minute until `until`. It is a miss.
+          const newer = this.firstAttemptDueAt(firstNext, null, backoff.newest);
+          if (newer !== null && newer <= after) {
+            const misses = backoff.misses + 1;
+            backoff = {
+              misses,
+              until: after + executorFirstBackoffMs(misses),
+              newest: dueSeen !== null && dueSeen > backoff.newest ? dueSeen : backoff.newest,
+            };
+          }
+        }
+        const backingOffNext = backoff !== undefined && backoff.until > after;
+        const nextEvent = this.dueAtNow(after, schedules, retries, freshness, firstNext, backingOffNext ? backoff!.newest : null);
+        const next = earliestOf(earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules)), backingOffNext ? backoff!.until : null);
         if (next === null) {
+          backoff = undefined;
           await settle();
           return;
         }
