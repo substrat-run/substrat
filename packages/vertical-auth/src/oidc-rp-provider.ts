@@ -23,7 +23,7 @@ import {
   FLOW_MAXAGE,
   type OidcEnv,
 } from '@substrat-run/oidc-rp';
-import { isPersonaIssuer, mcpResourceOf, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
+import { apiResourceOf, isPersonaIssuer, mcpResourceOf, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import type { AuthProvider, AuthSubject, ResolveOptions } from './provider.js';
 import { oidcAuthProvider, type DelegationOption } from './oidc.js';
 import { cookieDomainDecision } from './cookie-domain.js';
@@ -244,7 +244,9 @@ function bearerVerifier(cfg: OidcRpConfig): BearerVerifier {
     p = oidcAuthProvider({
       issuer: cfg.issuer,
       ...(cfg.audience ? { audience: cfg.audience } : {}),
-      ...(own ? { clientId: own, resourceOf: (origin: string) => mcpResourceOf(origin) } : {}),
+      ...(own
+        ? { clientId: own, resourceOf: (origin: string) => mcpResourceOf(origin), apiResourceOf: (origin: string) => apiResourceOf(origin) }
+        : {}),
       ownClient: cfg.clientId,
       ...(delegation ? { delegation } : {}),
     });

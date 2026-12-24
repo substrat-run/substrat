@@ -1496,6 +1496,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
+   * K-68 step 3f: who answers the router's miss read (`readRoute`) for a tenant cut over with every table
+   * the read joins (its hostnames, scopes, own row and environments). Unset or `off` (the default): the
+   * directory's copy. `compare`: the same, with a warn line (field names only) where the tenant's object
+   * answers otherwise, compared after the answer. `object`: the tenant's object within 500 ms, else the copy as it stands. A tenant not
+   * cut over is answered by the copy in every mode. Read by `ControlPlaneDO` itself. Off in every environment.
+   */
+  DIRECTORY_ROUTE_READS?: string;
+  /**
    * K-68 step 3f, part B2: who decides a tenant's creation and removal. Unset or `copy` (the default): the
    * directory, on its own copy, the dual-write copying the claims afterwards. `registry`: the registry
    * leases the id and slug before the row is written and confirms them after, and tombstones the id and
@@ -6537,11 +6545,13 @@ function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVe
  * D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
  * queued peer calls left waiting, on every path into the drain, the broker's own delivery included.
  * Never the sign-in issuer's or the billing app's: a person signs in to read, and a card is what lifts
- * the pause. Read only while `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause.
+ * the pause. A team held at the serving ceiling waits the same way (#4280). Read only while
+ * `BILLING_ALLOWANCE_PAUSE` or `BILLING_SERVING_CEILING` is on, the two switches that write a pause or
+ * a hold: with both off, nothing is read and nothing waits.
  */
 function drainBackgroundPauseFor(env: Env, host: ReturnType<typeof hostFor>, t: TenantId, vertical: string) {
   return drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
-    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
+    on: env.BILLING_ALLOWANCE_PAUSE === 'on' || env.BILLING_SERVING_CEILING === 'on',
     exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
   });
 }

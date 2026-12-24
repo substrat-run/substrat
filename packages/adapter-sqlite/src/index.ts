@@ -15681,6 +15681,14 @@ export class SqliteScopeHost implements ScopeHost {
       },
       backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      backgroundHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) => {
+        // #4280: what the tenant's background work waits for, the later of its pause and its serving
+        // hold, in one read of its own row. Both are ISO instants, so the later sorts last.
+        const row = this.directory.prepare('SELECT background_paused_until AS paused, serving_held_until AS held FROM tenants WHERE tenant_id = ?')
+          .get(tenantId) as { paused: string | null; held: string | null } | undefined;
+        const [paused, held] = [row?.paused ?? null, row?.held ?? null];
+        return paused === null ? held : held === null || paused >= held ? paused : held;
+      },
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];

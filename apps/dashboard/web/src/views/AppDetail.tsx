@@ -399,6 +399,7 @@ function EnvironmentTab({
     return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value, secret) => onSetting(env.name, key, value, secret)} />;
   }
   if (main === 'settings' && sub === 'integrations') return <EnvironmentConnections key={env.name} teamId={teamId} app={app} env={env} />;
+  if (main === 'settings' && sub === 'members') return <AppMembers key={env.scopeId} teamId={teamId} app={app} scopeId={env.scopeId} />;
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
 }
 
@@ -1880,7 +1881,9 @@ function FieldCoverage({ teamId, app }: { teamId: string; app: AppRow }) {
  * (inline CSS + SVG, no script, nothing external), so it goes into a sandboxed iframe via
  * `srcdoc` — no network, no script execution, styled by its own light/dark palette.
  */
-function Model({ teamId, app }: { teamId: string; app: AppRow }) {
+function Model({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?: string }) {
+  // D-83: under a named environment, the version THAT scope runs.
+  const scope = scopeId ?? app.app_scope_id;
   const [view, setView] = useState<AppModelView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -1892,13 +1895,13 @@ function Model({ teamId, app }: { teamId: string; app: AppRow }) {
     setView(null);
     setErr(null);
     api
-      .appModel(teamId, app.app_scope_id)
+      .appModel(teamId, scope)
       .then((v) => live && setView(v))
       .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
     return () => {
       live = false;
     };
-  }, [teamId, app.app_scope_id]);
+  }, [teamId, scope]);
 
   const running = view?.running;
   const html = useMemo(() => {
@@ -3860,7 +3863,8 @@ export function Data({ teamId, app, section, onSection, canRestore, environment 
           </div>
         )}
         {section === 'logs' && <TenantLogs key={environment.scopeId} teamId={teamId} scopeId={environment.scopeId} hours={24} nonce={0} />}
-        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
+        {section === 'schema' && <Model key={environment.scopeId} teamId={teamId} app={app} scopeId={environment.scopeId} />}
+        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && section !== 'schema' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
       </div>
     );
   }
@@ -4046,8 +4050,9 @@ export function AppTracing({ teamId, app }: { teamId: string; app: AppRow }) {
  * refusal is shown as it was given. Removal is destructive and typed to confirm; the owner of
  * record is moved by handing the owner seat over, not here.
  */
-export function AppMembers({ teamId, app }: { teamId: string; app: AppRow }) {
-  const scope = app.app_scope_id;
+export function AppMembers({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?: string }) {
+  // D-83: a named environment's members are read from its own scope; the route takes any scope of the team.
+  const scope = scopeId ?? app.app_scope_id;
   const mono = { fontFamily: 'var(--font-mono)', fontSize: 12.5 } as const;
   const [view, setView] = useState<AppMembersView | null | undefined>(undefined);
   const [unsupported, setUnsupported] = useState<string | null>(null);

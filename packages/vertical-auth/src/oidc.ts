@@ -40,6 +40,14 @@ export interface OidcConfig {
    */
   resourceOf?: (origin: string) => string;
   /**
+   * With `clientId`: this app's API resource identifier on an origin (#4395) — `apiResourceOf`
+   * from `@substrat-run/contracts`, handed in for the same reason as `resourceOf`. An access token
+   * whose `aud` names it was minted for this app's API, to an outside app the tenant listed at the
+   * issuer, and is this app's own on every route; one naming ANOTHER app's API resource is refused
+   * here, whoever it was issued to. Absent, the API is no resource of its own here, as before.
+   */
+  apiResourceOf?: (origin: string) => string;
+  /**
    * Accept DELEGATED tokens (#1824, RFC 8693 `act`) from these actors only, on the channels it
    * names. Absent, every token carrying `act` is refused, whatever else it says: a host that
    * has not opted in must never take another app's call for the user's own. The `mcp` channel
@@ -142,9 +150,10 @@ function ownResources(headers: Headers, url: string | undefined, resourceOf: (or
  *
  * Admitted, in order:
  *
- *  1. **`aud` names this app's own MCP resource.** An access token for this app's
- *     endpoint. Its `azp` is the MCP *client's* id, never ours, so this has to come first.
- *  2. **An authorized party that is us** — unless `aud` names ANOTHER app's MCP resource.
+ *  1. **`aud` names this app's own MCP resource, or its own API resource (#4395).** An access
+ *     token for this app's endpoint, or for its API, minted to an outside app the tenant listed
+ *     at the issuer. Its `azp` is that client's id, never ours, so this has to come first.
+ *  2. **An authorized party that is us** — unless `aud` names ANOTHER app's MCP or API resource.
  *     When `azp` or `client_id` is present, every one present must equal our client id —
  *     and then the token was issued to our client, whatever its `aud`. When one is present
  *     and is someone else, that is the answer: refused, even with our id in `aud` (OIDC
@@ -164,20 +173,20 @@ function isOwnToken(
   payload: JWTPayload,
   clientId: string,
   resources: readonly string[],
-  resourceOf: ((origin: string) => string) | undefined,
+  resourceSpellings: ReadonlyArray<(origin: string) => string>,
 ): boolean {
   const aud = typeof payload.aud === 'string' ? [payload.aud] : Array.isArray(payload.aud) ? payload.aud : [];
   if (resources.some((r) => aud.includes(r))) return true;
-  if (resourceOf && aud.some((a) => isMcpResource(a, resourceOf))) return false;
+  if (resourceSpellings.some((spelling) => aud.some((a) => isMcpResource(a, spelling)))) return false;
   const parties = [payload['azp'], payload['client_id']].filter((v): v is string => typeof v === 'string');
   if (parties.length > 0) return parties.every((p) => p === clientId);
   return aud.length === 1 && aud[0] === clientId;
 }
 
 /**
- * Whether `value` is the MCP resource identifier of SOME origin — `resourceOf`'s spelling,
- * which is every `aud` the issuer mints for an endpoint the platform registered. A client id
- * or a userinfo URL is not one.
+ * Whether `value` is a resource identifier of SOME origin in `resourceOf`'s spelling — the MCP
+ * endpoint's or the API's (#4395), which is every `aud` the issuer mints for a resource the
+ * platform registered. A client id or a userinfo URL is not one.
  *
  * Compared loosely, because this only ever REFUSES (rule 2's exception): the origin as `URL`
  * normalises it (host case, default port), the path percent-decoded, lower-cased, with
@@ -522,8 +531,12 @@ export function oidcAuthProvider(cfg: OidcConfig): AuthProvider & Required<Pick<
         if (!admitted) return refusedAt(stage, 'delegation-refused');
         delegation = admitted;
       } else if (!cfg.audience && cfg.clientId) {
-        const resources = cfg.resourceOf ? ownResources(headers, url, cfg.resourceOf) : [];
-        if (!isOwnToken(payload, cfg.clientId, resources, cfg.resourceOf)) return refusedAt(stage, 'token-not-for-app');
+        const resources = [
+          ...(cfg.resourceOf ? ownResources(headers, url, cfg.resourceOf) : []),
+          ...(cfg.apiResourceOf ? ownResources(headers, url, cfg.apiResourceOf) : []),
+        ];
+        const ofSomeApp = [cfg.resourceOf, cfg.apiResourceOf].filter((f): f is (origin: string) => string => f !== undefined);
+        if (!isOwnToken(payload, cfg.clientId, resources, ofSomeApp)) return refusedAt(stage, 'token-not-for-app');
       }
       // #3705: who holds the token, for an MCP endpoint's client policy. A delegation's client is its
       // actor (`actorOf` required every authorized party to be it), unless the issuer carried the
