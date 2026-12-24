@@ -13,7 +13,8 @@
  *   the broker and acknowledged by the issuer (K-74), or a receipt naming `drain`.
  *   A blocker is never hidden by anything else. `consistent` only when every scope is the broker's,
  *   coverage is complete, nothing was cut, every install's own window holds at least one receipt
- *   attributed to a `broker-kick`, and no window holds a `drain`, unattributed or unreadable row
+ *   attributed to a `broker-kick` or to the broker's own delivery of a queued peer call (`broker`,
+ *   D-90 §5; a report from before that count reads as none), and no window holds a `drain`, unattributed or unreadable row
  *   (a kind outside what the receipts attribute is unattributed, so it keeps the pair unproven).
  *   It is limited to those observed windows: older rows, unsettled intents and kinds the windows did
  *   not reach are not seen. Anything else is `unproven`.
@@ -104,6 +105,9 @@ export interface RetirementEvidence {
 const SEND_EMAIL = 'send-email';
 
 const NO_LAKE_EVIDENCE = 'these reports carry no evidence of who shipped a scope\'s lake: configured only';
+
+/** A kind's receipts naming the broker: a drain it asked for, or (D-90 §5) its own delivery; absent before that count. */
+const brokerReceipts = (k: KindEvidence): number => k.brokerKick + (isCount(k.broker) ? k.broker : 0);
 
 const keyOf = (tenantId: string, app: string) => `${tenantId}\u0000${app}`;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -227,13 +231,13 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   const receipts: Receipts = { brokerKick: r.evidence.brokerKick, drain: r.evidence.drain, unattributed: r.evidence.unattributed, unreadable: r.evidence.unreadable };
   const byKind = r.evidenceByKind.kinds;
   const kindDrain = byKind.reduce((n, k) => n + k.drain, 0);
-  const kindKick = byKind.reduce((n, k) => n + k.brokerKick, 0);
+  const kindKick = byKind.reduce((n, k) => n + brokerReceipts(k), 0);
   if (receipts.drain > 0 || kindDrain > 0) blocked.push(`receipts name the drain as the path (${Math.max(receipts.drain, kindDrain)} at least)`);
   if (receipts.brokerKick + kindKick === 0 && (!r.issuer || issuerOnBroker)) unproven.push('no receipt attributes a broker kick');
   // Empty observations stay unproven install by install: one install's receipts say nothing of another's.
   for (const s of scopes) {
     if (r.issuer || s.evidenceNotApplicable !== null || s.evidence === null) continue;
-    const kicks = s.evidence.brokerKick + (s.evidenceByKind?.kinds ?? []).reduce((n, k) => n + k.brokerKick, 0);
+    const kicks = s.evidence.brokerKick + (s.evidenceByKind?.kinds ?? []).reduce((n, k) => n + brokerReceipts(k), 0);
     if (kicks === 0) unproven.push(`scope ${s.scopeId}: no receipt in its window attributes a broker kick`);
   }
   // An acknowledged issuer's installs, the same way: its only window is each install's send-email

@@ -307,7 +307,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(r.scopes.map((s) => [s.scopeId, s.configured?.intents, s.evidence, s.evidenceNotApplicable])).toEqual(
       [issuer, archive].map((s) => [s.id, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, null, null]),
     );
-    const kinds = [{ kind: 'send-email', attribution: 'send-email', settled: 4, brokerKick: 1, drain: 1, unattributed: 1, unreadable: 1, why: null }];
+    const kinds = [{ kind: 'send-email', attribution: 'send-email', settled: 4, brokerKick: 1, broker: 0, drain: 1, unattributed: 1, unreadable: 1, why: null }];
     // Its mail is not routed to its broker here, so it is told off, as the drain tells it.
     expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'off', evidenceByKind: { read: 4, limited: false, kinds } });
     expect(r.scopes.find((s) => s.scopeId === archive.id)?.evidenceByKind).toBeNull();
@@ -373,6 +373,8 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
           // #3473: a delivered peer call records the drain's path; one from before, or not live, none.
           settled({ invoked: 'customer/list', result: null, deliveryPath: 'drain' }, 'peer-invoke'),
           settled({ invoked: 'customer/list', result: null }, 'peer-invoke'),
+          // D-90 (§5): a call the broker delivered itself records `broker`, apart from a drain the broker asked for.
+          settled({ invoked: 'customer/list', result: null, deliveryPath: 'broker' }, 'peer-invoke'),
           // #3473: the provisioning family records the drain's path; one from before, or not live, none.
           settled({ archived: 's1', deliveryPath: 'broker-kick' }, 'archive-scope'),
           settled({ scopeId: 's2', deliveryPath: 'drain' }, 'provision-sibling'),
@@ -397,26 +399,26 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     });
     const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
     const kinds = [
-      { kind: 'acme.future-kind', attribution: 'none', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_RECORDS_NO_PATH },
-      { kind: 'archive-scope', attribution: 'archive-scope', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'connect-link-revoke', attribution: 'connect-link-revoke', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'connect-provider', attribution: 'consent-page', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_SETTLED_BY_CONSENT_PAGE },
-      { kind: 'connection-bind', attribution: 'connection-bind', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'connection-unbind', attribution: 'connection-unbind', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
-      { kind: 'connector:acme.crm-sync', attribution: 'connector', settled: 3, brokerKick: 1, drain: 0, unattributed: 2, unreadable: 0, why: null },
-      { kind: 'connector:scrive', attribution: 'connector', settled: 2, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 1, why: null },
-      { kind: 'mail-in-address', attribution: 'mail-in-address', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'model-usage', attribution: 'model-usage', settled: 2, brokerKick: 1, drain: 0, unattributed: 1, unreadable: 0, why: null },
-      { kind: 'peer-invoke', attribution: 'peer-invoke', settled: 2, brokerKick: 0, drain: 1, unattributed: 1, unreadable: 0, why: null },
-      { kind: 'provision-child', attribution: 'provision-child', settled: 1, brokerKick: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
-      { kind: 'provision-reconcile', attribution: 'provision-reconcile', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'provision-sibling', attribution: 'provision-sibling', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'provision-tenant', attribution: 'provision-tenant', settled: 1, brokerKick: 1, drain: 0, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'send-email', attribution: 'send-email', settled: 2, brokerKick: 1, drain: 0, unattributed: 1, unreadable: 0, why: null },
-      { kind: 'set-entitlements', attribution: 'set-entitlements', settled: 1, brokerKick: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
-      { kind: 'sweep-runs', attribution: 'sweep-runs', settled: 2, brokerKick: 0, drain: 1, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'acme.future-kind', attribution: 'none', settled: 1, brokerKick: 0, broker: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_RECORDS_NO_PATH },
+      { kind: 'archive-scope', attribution: 'archive-scope', settled: 1, brokerKick: 1, broker: 0, drain: 0, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'connect-link-revoke', attribution: 'connect-link-revoke', settled: 1, brokerKick: 0, broker: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'connect-provider', attribution: 'consent-page', settled: 1, brokerKick: 0, broker: 0, drain: 0, unattributed: 1, unreadable: 0, why: KIND_SETTLED_BY_CONSENT_PAGE },
+      { kind: 'connection-bind', attribution: 'connection-bind', settled: 1, brokerKick: 1, broker: 0, drain: 0, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'connection-unbind', attribution: 'connection-unbind', settled: 1, brokerKick: 0, broker: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'connector:acme.crm-sync', attribution: 'connector', settled: 3, brokerKick: 1, broker: 0, drain: 0, unattributed: 2, unreadable: 0, why: null },
+      { kind: 'connector:scrive', attribution: 'connector', settled: 2, brokerKick: 0, broker: 0, drain: 1, unattributed: 0, unreadable: 1, why: null },
+      { kind: 'mail-in-address', attribution: 'mail-in-address', settled: 1, brokerKick: 0, broker: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'model-usage', attribution: 'model-usage', settled: 2, brokerKick: 1, broker: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'peer-invoke', attribution: 'peer-invoke', settled: 3, brokerKick: 0, broker: 1, drain: 1, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'provision-child', attribution: 'provision-child', settled: 1, brokerKick: 0, broker: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'provision-reconcile', attribution: 'provision-reconcile', settled: 1, brokerKick: 1, broker: 0, drain: 0, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'provision-sibling', attribution: 'provision-sibling', settled: 1, brokerKick: 0, broker: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'provision-tenant', attribution: 'provision-tenant', settled: 1, brokerKick: 1, broker: 0, drain: 0, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'send-email', attribution: 'send-email', settled: 2, brokerKick: 1, broker: 0, drain: 0, unattributed: 1, unreadable: 0, why: null },
+      { kind: 'set-entitlements', attribution: 'set-entitlements', settled: 1, brokerKick: 0, broker: 0, drain: 1, unattributed: 0, unreadable: 0, why: null },
+      { kind: 'sweep-runs', attribution: 'sweep-runs', settled: 2, brokerKick: 0, broker: 0, drain: 1, unattributed: 1, unreadable: 0, why: null },
     ];
-    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 25, limited: false, kinds });
+    expect(r.scopes[0]!.evidenceByKind).toEqual({ read: 26, limited: false, kinds });
     expect(r.evidenceByKind).toEqual({ window: READINESS_KIND_ROWS, kinds, omitted: [...KIND_WINDOW_OMISSIONS] });
     // The provision-reconcile evidence, the verdict and the coverage are what they were.
     expect(r).toMatchObject({

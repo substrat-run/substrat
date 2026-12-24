@@ -19,6 +19,13 @@
  *   (`eventLakeState`) and asks the control plane to ship that scope's events (`/internal/drain-scope`
  *   with `events`, `broker` and `lake`); the control plane's drain runner ships them, sealed, as it
  *   always has, and stamps each one shipped;
+ * - the peer receiver (D-90 §5), owed only what a scope hands off live with `peer`, which only a control
+ *   plane with `DELIVERY_BROKER_PEER` naming that tenant and app tells it to: it reads the queued peer
+ *   call from its scope, asks the control plane to deliver that one call (`/internal/drain-scope` with
+ *   `broker` and `peerIntent`, over `scopePromptOf`), which runs the drain's own step for it and answers
+ *   what the drain would settle, and settles that in the scope with the drain's compare-and-set. Anything
+ *   the control plane does not deliver (its switch no longer names the app, a held scope, a control plane
+ *   from before this ask) goes to the live receiver, so the drain runs it as before;
  * - the relay (#3491), only where the uploader bound the relay's hosted transport
  *   (`SUPERVISOR_RELAY_BINDING`, which the control plane's `SUPERVISOR_RELAY_SERVICE` turns on, unset
  *   everywhere): its router is that binding (`supervisorRelayRouter`), and its scope ends are the
@@ -49,7 +56,9 @@ import {
   type ModuleRegistration,
 } from '@substrat-run/kernel';
 import {
+  brokerPeerAnswerOf,
   PLATFORM_DELIVERY_BROKER_KEY,
+  type BrokerPeerAsk,
   platformRequestId,
   scopeId as scopeIdOf,
   SUPERVISOR_RELAY_BINDING,
@@ -169,6 +178,37 @@ export async function askControlPlaneToShip(env: PlatformBrokerEnv, m: Pick<Brok
   return lakeShipAnswerOf(answer);
 }
 
+/**
+ * D-90 (§5): ask the control plane to deliver ONE queued peer call now, as the broker's peer receiver's
+ * delivery of it (`/internal/drain-scope` with `broker` and `peerIntent`). The body names the scope and
+ * the intent and nothing else: the control plane reads the intent from the scope itself, re-checks the
+ * caller's authority at delivery and calls the target keyed by the intent's id, exactly as its drain
+ * does, and answers what the drain would settle. Read strictly (`brokerPeerAnswerOf`): any reply that is
+ * not a well-formed answer, a control plane from before this ask included, is the drain's. A failed ask
+ * is a failure the broker retries; a script with no control plane to ask leaves the call to the drain.
+ */
+export async function askControlPlaneToDeliverPeer(
+  env: PlatformBrokerEnv,
+  m: Pick<BrokerMessage, 'tenantId' | 'scopeId' | 'id'>,
+): Promise<PeerIntentAnswer> {
+  const ask = scopePromptOf(env);
+  if (!ask) return { owned: false };
+  const body: BrokerPeerAsk = {
+    tenantId: tenantIdOf.parse(m.tenantId),
+    scopeId: scopeIdOf.parse(m.scopeId),
+    platformRequests: false,
+    events: false,
+    broker: true,
+    peerIntent: platformRequestId.parse(m.id),
+  };
+  const res = await ask(body);
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new DeliveryFailure(`the control plane answered ${res.status} to the broker's peer delivery`, { status: res.status });
+  }
+  return brokerPeerAnswerOf(await res.json().catch(() => null)) as PeerIntentAnswer;
+}
+
 /** The control plane's answer to a lake ask, read strictly: anything but `brokerLake: 'shipping'` is the drain's. */
 export function lakeShipAnswerOf(answer: { brokerLake?: unknown } | null | undefined): LakeShipAnswer {
   return answer?.brokerLake === 'shipping' ? 'shipping' : 'not-owned';
@@ -185,9 +225,8 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
     /** #3491: the app's modules and permissions, for the relay's scope ends. Absent, the broker never relays. */
     relayHost?: PlatformBrokerRelayHost;
     /**
-     * D-90 (§5): the platform's delivery of one queued peer call, for a test script. The platform has no
-     * hosted one yet, so by default the peer receiver hands every call to the live receiver
-     * (`owned: false`), and the drain runs it as before, whatever a scope was told.
+     * D-90 (§5): the platform's delivery of one queued peer call, for a test script; the control plane's
+     * (`askControlPlaneToDeliverPeer`) otherwise.
      */
     peerDeliver?: (env: Env, m: BrokerMessage, request: PlatformRequest) => Promise<PeerIntentAnswer>;
   } = {},
@@ -201,7 +240,7 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
   return defineDeliveryBrokerDO<Env>({
     relay: (env) => platformBrokerRelay(env, overrides.relayHost),
     live: { receiver: live },
-    // D-90 (§5): owed only what a scope hands off live with `peer`, which nothing tells a hosted scope yet.
+    // D-90 (§5): owed only what a scope hands off live with `peer`, which only `DELIVERY_BROKER_PEER` tells it.
     peer: {
       receiver: (env) =>
         peerIntentReceiver({
@@ -209,7 +248,8 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
             const row = await scopeOf(env, m.scopeId).pendingPlatformRequestById(m.id);
             return row ? platformRequestOf(row) : null;
           },
-          deliver: (m, request) => (overrides.peerDeliver ? overrides.peerDeliver(env, m, request) : Promise.resolve({ owned: false })),
+          // The control plane reads the intent itself: the broker's copy is only what told it a call is pending.
+          deliver: (m, request) => (overrides.peerDeliver ? overrides.peerDeliver(env, m, request) : askControlPlaneToDeliverPeer(env, m)),
           settle: (m, outcome) =>
             scopeOf(env, m.scopeId).settlePlatformRequestWithEvent(
               tenantIdOf.parse(m.tenantId),

@@ -314,6 +314,7 @@ export {
 export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from './delivery-handoff.js';
 // A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.
 export {
+  askControlPlaneToDeliverPeer,
   askControlPlaneToDrain,
   askControlPlaneToShip,
   lakeShipAnswerOf,

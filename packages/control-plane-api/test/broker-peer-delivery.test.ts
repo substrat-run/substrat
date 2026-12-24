@@ -13,7 +13,12 @@
  * - the authority is re-checked at delivery: a grant revoked after the call was queued refuses it;
  * - one effect through a crash between the target's write and the settle, and through the drain and the
  *   broker both delivering the same call: the target's write runs once and one outcome is written;
- * - a call that starts a process is settled accepted and handed to the drain, which follows the run.
+ * - a call that starts a process is settled accepted and handed to the drain, which follows the run;
+ * - who delivered each call is on its receipt: `broker` when the broker did, the drain's own path when
+ *   the drain did (`deliveryPath`), so the switch can be judged on what ran;
+ * - the platform's switch flipped either way with calls in flight: a call owed the broker when the
+ *   platform takes peer calls back goes to the drain, and one handed off before the scope was told
+ *   `peer` stays the drain's after it is; each runs once and settles once, attributed to who ran it.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -93,6 +98,10 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
   const asks: string[] = [];
   /** The next settle by the broker throws, as a crash between the target's write and the settle. */
   let crashSettle = false;
+  /** The control plane's switch, as the platform's half reads it at delivery (`DELIVERY_BROKER_PEER`). */
+  let platformPeerOn = true;
+  /** The live receiver's ask runs the real drain over the scope, as the hosted ask does, when set. */
+  let driveRunsDrain = false;
 
   const contextOf = async (t: TenantId, s: ScopeId) => {
     const record = await host.admin.getScopeRecord(staff, t, s);
@@ -105,6 +114,8 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
       lifecycle: { scope: 'active' as const, tenant: 'active' as const },
     };
   };
+  /** The platform's half: null (handed back to the drain) while its switch does not name the scope. */
+  const brokerContextOf = async (t: TenantId, s: ScopeId) => (platformPeerOn ? contextOf(t, s) : null);
   const ids = (m: { tenantId: string; scopeId: string }) => ({ t: tenantId.parse(m.tenantId), s: scopeId.parse(m.scopeId) });
   const brokerOf = (tenant: string) => {
     let b = brokers.get(tenant);
@@ -113,6 +124,7 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
         state: (m) => host.intentDeliveryState(ids(m).t, ids(m).s, m.id),
         drive: async (m) => {
           asks.push(m.id);
+          if (driveRunsDrain) await drain({ t: ids(m).t, caller: ids(m).s }, 'broker-kick');
           return 'driven';
         },
         settleWaitsMs: [0],
@@ -122,7 +134,7 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
         host: host as unknown as ScopeHost,
         actor: staff,
         resolveVerticalForScope: async () => client,
-        contextOf,
+        contextOf: brokerContextOf,
       });
       b = new InProcessDeliveryBroker({
         file: join(dir, `broker-${tenant}.sqlite`),
@@ -182,13 +194,23 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     (await host.admin.readUndrainedEvents(staff, w.t, w.caller, 500))
       .filter((e) => e.type === PEER_CALL_DONE || e.type === PEER_CALL_REFUSED)
       .map((e) => [e.type, e.entity.entityId, (e.payload as { code: string | null }).code]);
-  /** One pass of the platform's drain over the calling scope: the default path, still there. */
-  const drain = async (w: { t: TenantId; caller: ScopeId }) => {
+  /** Who delivered each settled call, as its receipt records it (`deliveryPath`), by id. */
+  const paths = async (w: { t: TenantId; caller: ScopeId }) =>
+    Object.fromEntries(
+      (await host.listPlatformRequestHistory(w.t, w.caller))
+        .filter((r) => isPlatformRequest(r) && r.kind === PEER_INVOKE_KIND && r.status !== 'pending')
+        .map((r) => [r.id, ((r as { result?: { deliveryPath?: string } | null }).result ?? {}).deliveryPath ?? null]),
+    );
+  /**
+   * One pass of the platform's drain over the calling scope: the default path, still there. `path` is
+   * the drain's own trigger for a live app, as `drainOneScope` stamps it.
+   */
+  const drain = async (w: { t: TenantId; caller: ScopeId }, path: 'drain' | 'broker-kick' = 'drain') => {
     const journal = {
       listPlatformRequests: (t: TenantId, s: ScopeId) => host.listPlatformRequests(t, s),
       settlePlatformRequest: (...args: Parameters<SqliteScopeHost['settlePlatformRequest']>) => host.settlePlatformRequest(...args),
     } as unknown as Parameters<typeof drainScopePlatformRequests>[0];
-    return drainScopePlatformRequests(journal, (await contextOf(w.t, w.caller))!, {
+    return drainScopePlatformRequests(journal, { ...(await contextOf(w.t, w.caller))!, deliveryPath: path }, {
       [PEER_INVOKE_KIND]: peerInvokeHandler({ host: host as unknown as ScopeHost, actor: staff, resolveVerticalForScope: async () => client }),
     });
   };
@@ -246,8 +268,9 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     expect(await answer(w, next)).toMatchObject({ outcome: 'refused', code: 'forbidden' });
     expect(await title(w)).toBe('B');
     expect((await outcomes(w)).at(-1)).toEqual([PEER_CALL_REFUSED, next, 'forbidden']);
-    // The drain was never asked: the broker delivered both.
+    // The drain was never asked: the broker delivered both, and the delivered one's receipt says so.
     expect(asks).toEqual([]);
+    expect((await paths(w))[id]).toBe('broker');
   });
 
   it('one effect and one outcome through a crash between the write and the settle, and with the drain delivering the same call', async () => {
@@ -265,6 +288,53 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     await deliverDue(w.t);
     expect(await answer(w, id)).toEqual({ outcome: 'done', result: { docId: 'd1', previous: 'A' } });
     expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
+    // The drain's settle landed: the receipt names it, not the broker that made the first call.
+    expect((await paths(w))[id]).toBe('drain');
+  });
+
+  it('the platform takes peer calls back with one in flight: the drain delivers it once, and its receipt names the drain', async () => {
+    const w = await world();
+    asks.length = 0;
+    driveRunsDrain = true;
+    try {
+      const id = await send(w, 'proc/rename-doc', { docId: 'd1', title: 'B' });
+      // Owed the broker's peer receiver at accept; the platform's switch goes off before it is delivered.
+      platformPeerOn = false;
+      await deliverDue(w.t);
+      expect(asks).toEqual([id]);
+      expect(await answer(w, id)).toEqual({ outcome: 'done', result: { docId: 'd1', previous: 'A' } });
+      // The switch back on: a later pass finds it settled and calls nothing.
+      platformPeerOn = true;
+      await deliverDue(w.t);
+      await drain(w);
+      expect(await title(w)).toBe('B');
+      expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
+      expect((await paths(w))[id]).toBe('broker-kick');
+    } finally {
+      platformPeerOn = true;
+      driveRunsDrain = false;
+    }
+  });
+
+  it('a call handed off before the scope is told peer stays the drain\'s after it is; the next one is the broker\'s', async () => {
+    const w = await world();
+    asks.length = 0;
+    await host.applyDeliveryMode(w.t, w.caller, 'live', false, false, false);
+    const before = await send(w, 'proc/rename-doc', { docId: 'd1', title: 'B' });
+    // The switch comes on with that call in flight, owed the live receiver at accept; the drain's
+    // backstop reaches it first.
+    await host.applyDeliveryMode(w.t, w.caller, 'live', false, false, true);
+    expect(await drain(w)).toMatchObject({ done: 1 });
+    const after = await send(w, 'proc/rename-doc', { docId: 'd1', title: 'C' });
+    await deliverDue(w.t);
+    await deliverDue(w.t);
+    // The live delivery of `before` found it settled and asked nothing; `after` was the broker's own.
+    expect(asks).toEqual([]);
+    expect(await title(w)).toBe('C');
+    expect(await answer(w, before)).toEqual({ outcome: 'done', result: { docId: 'd1', previous: 'A' } });
+    expect(await answer(w, after)).toEqual({ outcome: 'done', result: { docId: 'd1', previous: 'B' } });
+    expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, before, null], [PEER_CALL_DONE, after, null]]);
+    expect(await paths(w)).toEqual({ [before]: 'drain', [after]: 'broker' });
   });
 
   it('a call that starts a process is settled accepted and handed to the drain, which follows the run to its end', async () => {
