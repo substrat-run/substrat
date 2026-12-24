@@ -23,8 +23,8 @@ describe("a named environment's scope is reconciled when its own connection is s
   let t: TenantId;
   let install: ScopeId;
   let env: ScopeId;
-  /** What each reconcile the deployment was asked for carried. */
-  let reconciled: Parameters<VerticalClient['reconcileInstance']>[0][];
+  /** What each reconcile or environment seat the deployment was asked for carried, and which it was. */
+  let reconciled: (Parameters<VerticalClient['reconcileInstance']>[0] & { route: 'reconcile' | 'seat'; peerCap?: unknown })[];
   /** What the relay told the caller it stored, as the control plane's `onUpserted` hears it. */
   let upserted: { tenantId: TenantId; ownerScopeId: ScopeId | null }[];
 
@@ -32,7 +32,11 @@ describe("a named environment's scope is reconciled when its own connection is s
   const deployment = (answers: Record<string, unknown> = { sealingKeys: 1, peerCapped: true }) =>
     ({
       reconcileInstance: async (input: Parameters<VerticalClient['reconcileInstance']>[0]) => {
-        reconciled.push(input);
+        reconciled.push({ route: 'reconcile', ...input });
+        return { owner: null, ...answers };
+      },
+      seatEnvironment: async (input: Parameters<VerticalClient['seatEnvironment']>[0]) => {
+        reconciled.push({ route: 'seat', ...input });
         return { owner: null, ...answers };
       },
       // The install's peers, which bound the environment's (D-83): none here.
@@ -103,7 +107,7 @@ describe("a named environment's scope is reconciled when its own connection is s
     expect(await reconcileEnvironmentOwnScope(deps(), upserted[1]!)).toMatchObject({ outcome: 'reconciled', scopeId: env });
     expect(reconciled).toHaveLength(1);
     // Its peers no further than the install holds them, which is none.
-    expect(reconciled[0]).toMatchObject({ tenantId: t, scopeId: env, ownerless: 'seat', environment: true, peerCap: {} });
+    expect(reconciled[0]).toMatchObject({ route: 'seat', tenantId: t, scopeId: env, peerCap: {} });
     // Its own account's key, in place of the tenant's, and never production's.
     expect((reconciled[0]!.connectionKeys ?? []).map((k) => k.connectionId)).toEqual([own.connectionId]);
     expect(tenants.connectionId).not.toBe(own.connectionId);
@@ -121,7 +125,7 @@ describe("a named environment's scope is reconciled when its own connection is s
       const res = await api.request(`/tenants/${t}/scopes/${s}/provision`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: actor } });
       expect(res.status).toBe(200);
     }
-    expect(reconciled.map((r) => [r.scopeId, r.environment])).toEqual([[install, undefined], [env, true]]);
+    expect(reconciled.map((r) => [r.scopeId, r.route])).toEqual([[install, 'reconcile'], [env, 'seat']]);
   });
 
   it('reconciles no scope that may not use its own connection: an install, or an environment taken back', async () => {

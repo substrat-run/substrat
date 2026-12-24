@@ -390,7 +390,7 @@ import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, 
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
-import { environmentReconcileFields, environmentSeatRefusal, reconcileEnvironmentScope } from './environment-reconcile.js';
+import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
@@ -9364,42 +9364,46 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // version it reaches — never anything the vertical's own code names.
     const entityGrants =
       scope.vertical && ranAs ? await reviewedEntityGrants(c.var.admin, actor, scope.vertical, ranAs) : undefined;
-    // D-83: a named environment's scope, whatever its effects, is seated ownerless: its script never ran
-    // the install that writes an owner record, so without this the deployment answered 409. Its peers are
-    // bounded by what the app's install holds (`environment-reconcile.ts`).
-    const environmentFields = await environmentReconcileFields(
-      { admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) },
-      scope,
-    );
+    // D-83: a named environment's scope, whatever its effects, is seated ownerless through the deployment's
+    // own route for it: its script never ran the install that writes an owner record, so a reconcile was
+    // answered 409. Its peers are capped at what the app's install holds (`environment-reconcile.ts`), and a
+    // deployment whose packages predate the route is refused 409 with nothing seated.
+    const peerCap = await environmentPeerCap({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, scope);
     // An environment is handed sealing keys only when its reach is `own`: its own connections' then. One
     // given no connections keeps whatever it holds, as before it was seated at all.
-    const ownEnvironment = environmentFields !== null && (await isOwnEnvironmentScope(c.var.admin, actor, scope));
+    const ownEnvironment = peerCap !== null && (await isOwnEnvironmentScope(c.var.admin, actor, scope));
     try {
       // #1674: the recorded OFF positions go back after the reconcile, before the receipt.
       const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, (carry) =>
-        vertical.reconcileInstance({
-          tenantId,
-          scopeId,
-          entitlements,
-          identityLinks,
-          connectionGrants,
-          ...(environmentFields === null || ownEnvironment ? { connectionKeys } : {}),
-          ...(entityGrants ? { entityGrants } : {}),
-          // #2263: a vertical with no owner of record still seats what its version declares, and
-          // answers `owner: null`, which the CLI reports as a lockout NOT repaired.
-          ownerless: 'seat',
-          // D-83: this is how an environment's own sealing keys are delivered again by hand.
-          ...(environmentFields ?? {}),
-          ...carry,
-          // Handed over exactly as at provision: a store minted HERE has never been migrated
-          // by the vertical, so the reconcile must carry it into the same ready-gate — a bound
-          // but unmigrated database fails as loudly as an absent one.
-          ...(tenantStores.length ? { tenantStores } : {}),
-        }),
+        peerCap !== null
+          ? vertical.seatEnvironment({
+              tenantId,
+              scopeId,
+              entitlements,
+              connectionGrants,
+              // D-83: this is how an environment's own sealing keys are delivered again by hand.
+              ...(ownEnvironment ? { connectionKeys } : {}),
+              peerCap,
+              ...carry,
+            })
+          : vertical.reconcileInstance({
+              tenantId,
+              scopeId,
+              entitlements,
+              identityLinks,
+              connectionGrants,
+              connectionKeys,
+              ...(entityGrants ? { entityGrants } : {}),
+              // #2263: a vertical with no owner of record still seats what its version declares, and
+              // answers `owner: null`, which the CLI reports as a lockout NOT repaired.
+              ownerless: 'seat',
+              ...carry,
+              // Handed over exactly as at provision: a store minted HERE has never been migrated
+              // by the vertical, so the reconcile must carry it into the same ready-gate — a bound
+              // but unmigrated database fails as loudly as an absent one.
+              ...(tenantStores.length ? { tenantStores } : {}),
+            }),
       );
-      // D-83: a deployment whose packages predate the bounded peer seat seated every declared peer.
-      const environmentRefused = environmentFields ? environmentSeatRefusal(result) : null;
-      if (environmentRefused) throw new ControlPlaneError(409, environmentRefused);
       // #1172: the reconcile succeeded, so record WHICH version it ran against. Without
       // this the sweep would come back and do it again on the next pass — the console
       // button and the automatic phase have to write the same receipt, or pressing the

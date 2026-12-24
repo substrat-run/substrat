@@ -398,6 +398,11 @@ export interface VerticalScopeHost {
    * already provisioned for `tenantId`. Optional: a host built before it leaves `/internal/reconcile`
    * answering 501 for a vertical that keeps no owner of record, as it always did.
    */
+  /**
+   * D-83: the host applies a `peerCap` handed to `seatScopeLocal` and keeps it in the scope, bounding
+   * every later check. Without it `/internal/environment-seat` refuses before anything is seated.
+   */
+  readonly appliesPeerCap?: true;
   seatScopeLocal?(input: {
     tenantId: TenantId;
     scopeId: ScopeId;
@@ -1158,13 +1163,19 @@ const reconcileBody = z.object({
    * sealing keys, and no owner is invented. Never sent for an install, whose missing record stays a 409.
    */
   environment: z.literal(true).optional(),
-  /**
-   * D-83: with `environment`, the most the scope's declared peers are seated with, by peer app: the
-   * keys the app's install holds live for each (kernel `peerSeatCapOf`). A peer it does not name seats
-   * nothing. Ignored without `environment`: an install seats what its version declares.
-   */
-  peerCap: z.record(z.string().min(1).max(200), z.array(z.string().min(1).max(200)).max(256)).optional(),
 });
+
+/**
+ * D-83: `/internal/environment-seat`'s body: the ownerless seat of a named environment's scope, with the
+ * most its declared peers may hold, by peer app (kernel `peerSeatCapOf` over the install's status). A
+ * peer it does not name holds nothing. Its own route, so a deployment built before the cap answers 404
+ * and seats nothing, where `/internal/reconcile` would strip the cap and seat every declared peer.
+ */
+const environmentSeatBody = reconcileBody
+  .omit({ ownerless: true, environment: true, entityGrants: true, identityLinks: true })
+  .extend({
+    peerCap: z.record(z.string().min(1).max(200), z.array(z.string().min(1).max(200)).max(256)),
+  });
 
 /**
  * The in-unit outcomes, parsed on the way OUT. By the time this runs, the provision, reconcile
@@ -3816,6 +3827,45 @@ export function mountPlatformSurface<Env extends object>(
   // owner-of-record and re-runs the idempotent provision. No owner in the body.
   // The kernel half SEATS its tuples (#1659): what is missing comes back, what an operator
   // revoked stays revoked — except the owner's seat on a scope no one else can act in.
+  // D-83: seat a named environment's scope. Ownerless, whatever the app keeps (its script never ran the
+  // install that writes an owner record), and its peers no further than `peerCap`, which the host stores
+  // in the scope so it bounds every later check and the next seat replaces it. A host that cannot apply
+  // the cap is refused before anything is seated; a deployment built before this route answers 404, so the
+  // platform never has an older one seat every declared peer through `/internal/reconcile`.
+  app.post('/internal/environment-seat', async (c) => {
+    const body = environmentSeatBody.parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.seatScopeLocal || host.appliesPeerCap !== true) {
+      throw new HTTPException(501, { message: 'this host cannot bound an environment\'s peers: update @substrat-run/adapter-cloudflare and push again' });
+    }
+    const seated = await host.seatScopeLocal({
+      tenantId: body.tenantId,
+      scopeId: body.scopeId,
+      connectionGrants: body.connectionGrants,
+      switchedOff: body.switchedOff,
+      tenantHeld: body.tenantHeld,
+      switchedOffPeers: body.switchedOffPeers,
+      tenantHeldPeers: body.tenantHeldPeers,
+      switchFences: body.switchFences,
+      ...(body.entitlements ? { entitlements: body.entitlements } : {}),
+      ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+      ...(body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
+      peerCap: body.peerCap,
+    });
+    if (!seated?.peerCapped) throw new HTTPException(500, { message: 'the host seated the environment without applying its peer cap' });
+    await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+    return c.json({
+      tenantId: body.tenantId,
+      scopeId: body.scopeId,
+      owner: null,
+      peerCapped: true,
+      ...switchedOffAnswer(seated.switchedOff),
+      ...skippedConnectionGrantsAnswer(seated.skippedConnectionGrants),
+      ...contractBindingsAnswer(seated.contractBindings),
+      ...(seated.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
+    });
+  });
+
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
     const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;
@@ -3845,8 +3895,6 @@ export function mountPlatformSurface<Env extends object>(
           ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
           // D-83: what the environment's own connection seals with. An install's keys stay as they are.
           ...(body.environment && body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
-          // D-83: and its peers no more than its install holds.
-          ...(body.environment && body.peerCap ? { peerCap: body.peerCap } : {}),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         return c.json({
@@ -3857,7 +3905,6 @@ export function mountPlatformSurface<Env extends object>(
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
           ...contractBindingsAnswer(seated?.contractBindings),
           ...(seated?.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
-          ...(seated?.peerCapped ? { peerCapped: true } : {}),
         });
       }
       if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });

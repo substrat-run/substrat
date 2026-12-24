@@ -1328,6 +1328,7 @@ export {
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   peerGrantsStatus,
+  capPeerDeclarations,
   peerSeatCapOf,
   peerSeats,
   boundToPeerDeclarations,

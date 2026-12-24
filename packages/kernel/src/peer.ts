@@ -707,6 +707,25 @@ export interface PeerSeat {
  */
 export type PeerSeatCap = Readonly<Record<string, readonly string[]>>;
 
+/**
+ * D-83: the declarations a named environment's scope runs under, bounded by its stored cap: a peer the
+ * cap does not name is no peer here, and one it names keeps only the keys it lists. What the checker
+ * (`boundToPeerDeclarations`) and the door (`admitPeer`) read, so a key the install no longer holds
+ * stops counting as soon as a seat stores the new cap, without a tuple being touched, and counts again
+ * when the install holds it again. `undefined` (an install, or a scope never seated as an environment)
+ * leaves the declarations as they are.
+ */
+export function capPeerDeclarations(peers: PeerDeclarations, cap: PeerSeatCap | undefined): PeerDeclarations {
+  if (cap === undefined) return peers;
+  const out = new Map<string, PeerDeclaration>();
+  for (const [key, peer] of peers) {
+    const allowed = cap[peer.vertical];
+    if (!allowed) continue;
+    out.set(key, { ...peer, permissions: new Set([...peer.permissions].filter((p) => allowed.includes(p))) });
+  }
+  return out;
+}
+
 /** The cap an install's peer status sets on an environment of the same app: its live keys, peer by peer. */
 export function peerSeatCapOf(install: readonly { vertical: string; calls: string; held?: readonly string[] }[]): PeerSeatCap {
   const cap: Record<string, readonly string[]> = {};

@@ -508,6 +508,8 @@ import {
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
+  capPeerDeclarations,
+  type PeerSeatCap,
   collectOffers,
   collectPeers,
   switchPeer,
@@ -1094,6 +1096,15 @@ const PROVISIONED_FOR_KEY = 'provisioned_for';
  * refuses a write to `_substrat_*`, so only the three methods below change it.
  */
 const WORLD_BUILD_META_KEY = 'world_build';
+
+/**
+ * D-83: the `_substrat_meta` key of a named environment's peer cap (kernel `PeerSeatCap`, as JSON): the
+ * keys the app's install held for each peer when the environment was last seated. It bounds the
+ * declarations every check and admission reads here (`capPeerDeclarations`), and each seat replaces
+ * it, so a key the install lost stops counting then. No key is no cap: an install, or a scope never
+ * seated as an environment. It is data, so a dump carries it and the environment's next script reads it.
+ */
+const ENVIRONMENT_PEER_CAP_META_KEY = 'environment_peer_cap';
 
 /** #3316, #3466: at most this many of a facet's counts wait for a call to carry them. */
 const SCOPE_WORK_PENDING_CAP = 64;
@@ -2750,7 +2761,25 @@ function scopeClass(
     private readonly peerSources: { peers?: readonly PeerSpec[] }[] = [];
     private peerUnion: PeerDeclarations | undefined;
     private get peers(): PeerDeclarations {
-      return (this.peerUnion ??= collectPeers(this.peerSources));
+      return capPeerDeclarations((this.peerUnion ??= collectPeers(this.peerSources)), this.storedPeerCap());
+    }
+    /**
+     * D-83: the cap a named environment's seat stored (`ENVIRONMENT_PEER_CAP_META_KEY`), read on each use,
+     * so a seat that replaced it, or a load that brought another, is what the next check meets. One that
+     * does not parse caps every peer to nothing: fail closed.
+     */
+    private storedPeerCap(): PeerSeatCap | undefined {
+      const raw = this.hasTable('_substrat_meta') ? this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY) : null;
+      if (raw === null || raw === undefined) return undefined;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const out: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(parsed)) if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string');
+        return out;
+      } catch {
+        return {};
+      }
     }
     /**
      * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
@@ -4493,19 +4522,25 @@ function scopeClass(
       entitlements?: ProjectedEntitlementRow[],
       /** D-83: a named environment's own sealing keys, full replace in the same unit. Absent ⇒ untouched. */
       connectionKeys?: ProjectedConnectionKeyRow[],
+      /** D-83: a named environment's peer cap, stored in the same unit, replacing the one before. Absent ⇒ untouched. */
+      peerCap?: PeerSeatCap,
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
-      const seated = await this.seatInUnit(tenantId, tuples, switchOff, entitlements, connectionKeys);
+      const seated = await this.seatInUnit(tenantId, tuples, switchOff, entitlements, connectionKeys, peerCap);
       if (!('refused' in seated)) await this.armDueAtProjection(tenantId);
       return seated;
     }
 
     /** `seatTuplesFor`'s unit. */
-    private seatInUnit(...[tenantId, tuples, switchOff, entitlements, connectionKeys]: Parameters<ScopeDO['seatTuplesFor']>): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
+    private seatInUnit(...[tenantId, tuples, switchOff, entitlements, connectionKeys, peerCap]: Parameters<ScopeDO['seatTuplesFor']>): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
         const reaped = await this.isReaped();
         return this.revision.transactionSync(() => {
           if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
+          // D-83: the cap goes in before the seat, in the same unit, so no check between them meets the old one.
+          if (peerCap !== undefined) {
+            this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, ENVIRONMENT_PEER_CAP_META_KEY, JSON.stringify(peerCap));
+          }
           const switchedOff = this.seatIn(tuples, switchOff);
           if (entitlements !== undefined && this.entitlementsEnforced()) this.replaceEntitlementsIn(tenantId, entitlements);
           if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
