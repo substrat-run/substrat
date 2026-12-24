@@ -1,22 +1,28 @@
 /**
- * D-84, `docs/rfc/plugin-listing.md` §6 (#3615): a release of a plugin that widens what the install
- * review showed is ranked major, so the tenant's admin sees the widening at the move between majors
+ * D-84, `docs/rfc/plugin-listing.md` §6 (#3615): a release of a plugin that adds to what the install
+ * review showed is ranked major, so the tenant's admin sees it at the move between majors
  * (`adopt-major`), where the review is shown again.
  *
  * An install follows its publisher within a major (K-65), and nothing asks the admin again inside
- * one. What the install review showed (`install-review.ts`: keys and roles, `ownerGrants`, delegations,
- * the apps it calls, the events it imports, its outbound hosts and connectors) is therefore the
- * ceiling a release may not raise. This reads those facts off two STORED manifests, the rows the
- * review itself is computed from, and names each one the head adds. It uses the one ranking there
- * is: the changes it returns are `major`, carried by `classify` into the same verdict a removed
- * surface gets, and a host refuses a listed promote on it as it refuses any other (K-65).
+ * one. What the review showed is therefore the ceiling a release may not raise. The review is
+ * computed from named fields of the stored manifest (`INSTALL_REVIEW_SOURCES`, contracts), and this
+ * compares exactly those, field by field, for the two versions: no list of what widens is kept here,
+ * so a fact the review gains is ranked once its source is named in that map (the review's own type
+ * holds the two together).
  *
- * Declared, not switched: it judges only an app whose head model carries `plugin: true` (D-84), so
- * every other app ranks as it did. A list the base does not carry reads as none, so the first host
- * or key a plugin adds is a widening. What it leaves to the classifier's other rules: a new contract
- * a plugin uses (`classifyAppContracts` ranks it major already), and anything removed (narrowing).
+ * What counts as growth: a value the head has and the base does not (a key, an element of a list, a
+ * whole field), or a value of the same field that is not the same (a number raised, a mode dropped).
+ * Lists are sets: order moves nothing, and an element of a list of records that changed counts as a
+ * new one. A direction no generic comparison can read is ranked as growth, as what cannot be ranked
+ * is major everywhere here. Only removal is left alone: a field or element the head no longer has
+ * narrows what the admin saw. A migration follows today's rule (§6), and a version's labels are not
+ * read.
+ *
+ * Declared, not switched: it judges a pair of manifests when either side's model says `plugin:
+ * true` (D-84), so every other app ranks as it did. A field the base lacks reads as absent, so the
+ * first outbound host or key a plugin adds is growth.
  */
-import { appContractsOfManifestJson, callsOfManifestJson, outboundOfManifestJson, peopleOfManifestJson } from '@substrat-run/contracts';
+import { INSTALL_REVIEW_MANIFEST_FIELDS } from '@substrat-run/contracts';
 
 /** One widening: a fact the head carries and the base does not. Structural, as `Change` is. */
 export interface PluginWideningChange {
@@ -30,8 +36,6 @@ export interface PluginWideningChange {
 type Json = Record<string, unknown>;
 
 const objectOf = (v: unknown): Json | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null);
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
-const listOf = (v: unknown): Json[] => (Array.isArray(v) ? v.map(objectOf).filter((o): o is Json => o !== null) : []);
 
 function parse(text: string | null | undefined): Json | null {
   if (!text) return null;
@@ -42,84 +46,60 @@ function parse(text: string | null | undefined): Json | null {
   }
 }
 
-/** What a delegation row may do: its keys, or the person's own (`own`, #3360), and its channels. */
-const delegationOf = (row: Json): { name: string; keys: string[]; own: boolean; channels: string[] } => {
-  const keys = row.permissions === 'own' ? [] : strings(row.permissions);
-  return {
-    name: String(row.actor ?? `contract ${String(row.contract)}`),
-    keys,
-    own: row.permissions === 'own',
-    channels: row.channels === undefined ? ['mcp'] : strings(row.channels),
-  };
-};
-
-/** The facts of a stored manifest the install review shows, as sets. */
-function factsOf(manifestJson: string, raw: Json) {
-  const registry = objectOf(raw.registry);
-  const roles = new Map<string, Set<string>>();
-  for (const r of listOf(registry?.roles)) roles.set(String(r.key), new Set(strings(r.permissions)));
-  const delegations = new Map<string, ReturnType<typeof delegationOf>>();
-  for (const d of listOf(registry?.delegations)) delegations.set(delegationOf(d).name, delegationOf(d));
-  const imports = new Set(listOf(registry?.imports).map((i) => `${String(i.from)} ${String(i.type)}`));
-  // Whom a use acts as, and whether personal data reaches it: the registry carries only the widened ones.
-  const uses = new Set(listOf(registry?.uses).map((u) => `${String(u.contract)} as ${String(u.as)}${u.personalData === true ? ' with personal data' : ''}`));
-  const calls = new Set(callsOfManifestJson(manifestJson) ?? []);
-  const master = peopleOfManifestJson(manifestJson)?.master;
-  if (master) calls.add(master);
-  return {
-    roles,
-    delegations,
-    imports,
-    uses,
-    calls,
-    ownerGrants: new Set(strings(raw.ownerGrants)),
-    outbound: new Set(outboundOfManifestJson(manifestJson) ?? []),
-    // Read loosely, as the registry is: a declaration the strict reader would call malformed still names its provider.
-    connectors: new Set(listOf(raw.connectors).map((c) => String(c.provider))),
-  };
+/** A value's JSON with keys sorted and lists as sets, so only meaning is compared. */
+function canon(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canon).sort().join(',')}]`;
+  const o = objectOf(v);
+  if (o) return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canon(o[k])}`).join(',')}}`;
+  return JSON.stringify(v) ?? 'undefined';
 }
 
+const short = (v: unknown): string => {
+  const s = canon(v);
+  return s.length > 140 ? `${s.slice(0, 137)}...` : s;
+};
+
+/** What `head` holds that `base` does not, as sentences by path. Removal is not growth. */
+function growth(path: string, base: unknown, head: unknown, out: { path: string; detail: string }[]): void {
+  if (head === undefined || canon(base) === canon(head)) return;
+  if (base === undefined) {
+    out.push({ path, detail: `added: ${short(head)}` });
+  } else if (Array.isArray(base) && Array.isArray(head)) {
+    const had = new Set(base.map(canon));
+    for (const e of head) if (!had.has(canon(e))) out.push({ path, detail: `gains ${short(e)}` });
+  } else if (objectOf(base) && objectOf(head)) {
+    const [b, h] = [base as Json, head as Json];
+    for (const k of Object.keys(h).sort()) growth(`${path}.${k}`, b[k], h[k], out);
+  } else {
+    out.push({ path, detail: `changed from ${short(base)} to ${short(head)}` });
+  }
+}
+
+/** A field of a manifest by `a` or `model.a` path. */
+const fieldOf = (raw: Json, field: string): unknown => {
+  const [head, ...rest] = field.split('.');
+  return rest.reduce<unknown>((v, k) => objectOf(v)?.[k], raw[head!]);
+};
+
+const isPlugin = (raw: Json): boolean => objectOf(raw.model)?.plugin === true;
+
 /**
- * What the head manifest of a plugin adds to what the install review showed at the base, each a
- * `major` change. Empty when either side is no manifest, the head is not a plugin, or nothing is
- * added: a manifest that cannot be read is ranked by the rules that already rank an unreadable
- * artifact, never here.
+ * What the head manifest adds to what the install review showed at the base, each a `major`
+ * change. Empty when either side is no manifest, neither says it is a plugin, or nothing grew: a
+ * manifest that cannot be read is ranked by the rules that already rank an unreadable artifact,
+ * never here.
  */
 export function pluginWidening(baseManifestJson: string | null | undefined, headManifestJson: string | null | undefined): PluginWideningChange[] {
-  const baseRaw = parse(baseManifestJson);
-  const headRaw = parse(headManifestJson);
-  if (!baseRaw || !headRaw || !baseManifestJson || !headManifestJson) return [];
-  if (appContractsOfManifestJson(headManifestJson)?.plugin !== true) return [];
-  const b = factsOf(baseManifestJson, baseRaw);
-  const h = factsOf(headManifestJson, headRaw);
-  const out: PluginWideningChange[] = [];
-  const widen = (path: string, detail: string) =>
-    out.push({ level: 'major', artifact: 'manifest', path, detail: `${detail} — the install review the admin read no longer shows it`, flagged: true });
-  const added = (base: ReadonlySet<string>, head: ReadonlySet<string>) => [...head].filter((x) => !base.has(x)).sort();
-
-  for (const [role, keys] of [...h.roles].sort(([x], [y]) => (x < y ? -1 : 1))) {
-    const gained = added(b.roles.get(role) ?? new Set(), keys);
-    if (gained.length) widen(`role ${role}`, `${b.roles.has(role) ? 'now holds' : 'added, holds'} ${gained.join(', ')}`);
-  }
-  const grants = added(b.ownerGrants, h.ownerGrants);
-  if (grants.length) widen('owner grants', `the installing admin is now also granted ${grants.join(', ')}`);
-
-  for (const [name, d] of [...h.delegations].sort(([x], [y]) => (x < y ? -1 : 1))) {
-    const was = b.delegations.get(name);
-    if (!was) {
-      widen(`delegation ${name}`, `added (may act with: ${d.own ? "the person's own keys" : d.keys.join(', ')}; over ${d.channels.join(', ')})`);
-      continue;
-    }
-    const keys = added(new Set(was.keys), new Set(d.keys));
-    const channels = added(new Set(was.channels), new Set(d.channels));
-    if (d.own && !was.own) widen(`delegation ${name}`, "may now act with the person's own keys");
-    else if (keys.length) widen(`delegation ${name}`, `may now act with ${keys.join(', ')}`);
-    if (channels.length) widen(`delegation ${name}`, `now over ${channels.join(', ')}`);
-  }
-  for (const x of added(b.imports, h.imports)) widen(`import ${x}`, 'a new imported event');
-  for (const x of added(b.uses, h.uses)) widen(`use ${x}`, 'a use now acts as the person or receives personal data');
-  for (const x of added(b.calls, h.calls)) widen(`call target ${x}`, 'a new app it calls or takes its people from');
-  for (const x of added(b.outbound, h.outbound)) widen(`outbound ${x}`, 'a new third-party host');
-  for (const x of added(b.connectors, h.connectors)) widen(`connector ${x}`, 'a new connector');
-  return out;
+  const base = parse(baseManifestJson);
+  const head = parse(headManifestJson);
+  if (!base || !head || !(isPlugin(base) || isPlugin(head))) return [];
+  const grown: { path: string; detail: string }[] = [];
+  for (const field of INSTALL_REVIEW_MANIFEST_FIELDS) growth(field, fieldOf(base, field), fieldOf(head, field), grown);
+  return grown.map(({ path, detail }) => ({
+    level: 'major',
+    artifact: 'manifest',
+    path,
+    detail: `${detail} — the install review the admin read no longer shows it`,
+    flagged: true,
+  }));
 }

@@ -253,7 +253,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         const first = await release('1.0.0', artifacts('items'), { deploymentRef: 'a-1', ...host('api.one.example') });
         await h.admin.promoteVersion(staff, slug, 'prod', first);
         const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', ...host('api.one.example', 'files.one.example') });
-        expectBreaking(await refusalOf(h.admin.promoteVersion(staff, slug, 'prod', wider)), 'manifest outbound files.one.example', 'the install review the admin read no longer shows it');
+        expectBreaking(await refusalOf(h.admin.promoteVersion(staff, slug, 'prod', wider)), 'manifest outbound', 'files.one.example', 'the install review the admin read no longer shows it');
         expect(await prod()).toBe(first);
         const same = await release('1.1.1', artifacts('items', 'orders'), { deploymentRef: 'a-3', ...host('api.one.example') });
         await h.admin.promoteVersion(staff, slug, 'prod', same);
