@@ -45,6 +45,7 @@ export interface PlatformHostBuild {
 /** Every platform host build the platform has published, oldest first. */
 export const PLATFORM_HOST_BUILDS: readonly PlatformHostBuild[] = [
   // platform-host-builds: rows
+  {"digest":"6583e317b9de396c2ec88562483b924fc85c78fee438cf843af36cf5e692c7fd","version":"0.287.0","state":"trusted"},
   // platform-host-builds: end
 ];
 
