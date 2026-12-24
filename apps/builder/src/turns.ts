@@ -101,6 +101,20 @@ export const purgeRemovedProjectInput = z.object({
 export const dueRemovedProject = z.object({ projectId: z.string(), tenantId: z.string(), agentId: z.string() });
 export type DueRemovedProject = z.infer<typeof dueRemovedProject>;
 
+/**
+ * #4379's one-off backfill: projects that ran a turn and carry no removal mark, by id. With
+ * `projectIds`, each of those that ran a turn, marked or not (`marked`), so the backfill reads each
+ * again just before it judges it.
+ */
+export const unmarkedTurnProjectsInput = z.object({
+	after: builderTurnInput.shape.projectId.optional(),
+	limit: z.number().int().min(1).max(100).default(20),
+	projectIds: z.array(builderTurnInput.shape.projectId).min(1).max(100).optional(),
+});
+/** `tenantId` is null when the project's turn rows name more than one team. */
+export const unmarkedTurnProject = z.object({ projectId: z.string(), tenantId: z.string().nullable(), marked: z.boolean() });
+export type UnmarkedTurnProject = z.infer<typeof unmarkedTurnProject>;
+
 export const purgedProject = z.object({
 	/** The project this call worked on, or null when it is not marked or not due. */
 	projectId: z.string().nullable(),
@@ -155,6 +169,12 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 		permission: 'studio:purge-records',
 		input: z.object({ projectId: builderTurnInput.shape.projectId, reason: z.literal('listed') }),
 		output: z.object({ kept: z.boolean() }),
+	},
+	'studio/unmarked-turn-projects': {
+		summary: 'List the projects that ran a turn and carry no removal mark, for the backfill of removals made before marks (#4379)',
+		permission: 'studio:purge-records',
+		input: unmarkedTurnProjectsInput,
+		output: z.object({ projects: z.array(unmarkedTurnProject) }),
 	},
 	'studio/purge-removed-project': {
 		summary: "Delete a bounded share of a due removed project's record, unless a turn started after its removal",
@@ -459,6 +479,30 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 				[ctx.now(), input?.limit ?? 20],
 			);
 			return { projects: rows.map((r) => ({ projectId: r.project_id, tenantId: r.tenant_id, agentId: r.agent_id })) };
+		},
+		'studio/unmarked-turn-projects': async (ctx, input) => {
+			assertAllowed(await ctx.check(TURNS_PERM.purge));
+			const clauses: string[] = [];
+			const params: (string | number)[] = [];
+			if (!input.projectIds) clauses.push('project_id NOT IN (SELECT project_id FROM studio_removed_projects)');
+			if (input.after) {
+				clauses.push('project_id > ?');
+				params.push(input.after);
+			}
+			if (input.projectIds) {
+				clauses.push(`project_id IN (${input.projectIds.map(() => '?').join(', ')})`);
+				params.push(...input.projectIds);
+			}
+			const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+			const rows = ctx.sql.query<{ project_id: string; tenant_id: string; tenants: number; marked: number }>(
+				`SELECT project_id, MIN(tenant_id) AS tenant_id, COUNT(DISTINCT tenant_id) AS tenants,
+				        EXISTS (SELECT 1 FROM studio_removed_projects r WHERE r.project_id = t.project_id) AS marked
+				   FROM studio_turns t ${where} GROUP BY project_id ORDER BY project_id LIMIT ?`,
+				[...params, input.projectIds ? input.projectIds.length : input.limit],
+			);
+			return {
+				projects: rows.map((r) => ({ projectId: r.project_id, tenantId: r.tenants === 1 ? r.tenant_id : null, marked: r.marked === 1 })),
+			};
 		},
 		'studio/keep-removed-project': async (ctx, input) => {
 			assertAllowed(await ctx.check(TURNS_PERM.purge));

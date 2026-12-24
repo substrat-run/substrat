@@ -38,7 +38,8 @@
  */
 import { studioScope, type StudioEnv } from './studio.js';
 import { reasonOf } from './tenant-sign-in.js';
-import type { DueRemovedProject, MarkProjectRemovedInput, PurgedProject } from './turns.js';
+import { studioAgentName } from './scope-workspace.js';
+import type { DueRemovedProject, MarkProjectRemovedInput, PurgedProject, UnmarkedTurnProject } from './turns.js';
 
 /** One pass's bounds: `calls` purge calls, each deleting at most `threadsPerCall` threads. */
 export const PURGE_DEFAULTS = { calls: 20, threadsPerCall: 10 } as const;
@@ -67,16 +68,19 @@ export async function markProjectRemoved(env: StudioEnv, input: MarkProjectRemov
 /** Whether the agent that removed a project still lists it. Throws when it cannot say. */
 export type ProjectListing = (project: DueRemovedProject) => Promise<boolean>;
 
-/** Ask the agent by its Durable Object id, as the mark names it (agent.ts, `/internal/project-listed`). */
+/** Whether one agent lists a project (agent.ts, `/internal/project-listed`). Throws when it cannot say. */
+async function askListed(agent: DurableObjectStub, tenantId: string, projectId: string): Promise<boolean> {
+	const url = `https://agent/internal/project-listed?id=${encodeURIComponent(projectId)}`;
+	const res = await agent.fetch(new Request(url, { headers: { 'x-substrat-tenant': tenantId } }));
+	if (!res.ok) throw new Error(`the agent answered ${res.status}`);
+	const { listed } = (await res.json()) as { listed?: unknown };
+	if (typeof listed !== 'boolean') throw new Error('the agent did not say whether it lists the project');
+	return listed;
+}
+
+/** Ask the agent by its Durable Object id, as the mark names it. */
 export function agentListing(agents: DurableObjectNamespace): ProjectListing {
-	return async ({ agentId, tenantId, projectId }) => {
-		const url = `https://agent/internal/project-listed?id=${encodeURIComponent(projectId)}`;
-		const res = await agents.get(agents.idFromString(agentId)).fetch(new Request(url, { headers: { 'x-substrat-tenant': tenantId } }));
-		if (!res.ok) throw new Error(`the agent answered ${res.status}`);
-		const { listed } = (await res.json()) as { listed?: unknown };
-		if (typeof listed !== 'boolean') throw new Error('the agent did not say whether it lists the project');
-		return listed;
-	};
+	return async ({ agentId, tenantId, projectId }) => askListed(agents.get(agents.idFromString(agentId)), tenantId, projectId);
 }
 
 export interface PurgePass {
@@ -133,4 +137,149 @@ export async function purgeRemovedRecords(
 		}
 	}
 	return pass;
+}
+
+/**
+ * #4379's one-off backfill, approved by the owner on 2026-12-24, for the projects removed before
+ * removals were marked: they left turn rows and record threads behind and no mark, so nothing
+ * would ever delete them. A project that ran a turn and that no agent of its team lists any more
+ * was removed. The studio does not know which agents a team has: its own (`studioAgentName`), and
+ * one per scope an app let people build for (D-94), whose turn rows name the team alone. The control
+ * plane knows those scopes and passes them (`scopeIds`); without them a project is not judged.
+ *
+ * - A dry run (the default the control plane's door gives) lists and changes nothing.
+ * - A run marks each removed project through `studio/mark-project-removed`, which dates the removal
+ *   now: its 30 days count from the run, never from when it was removed. The mark names the team's
+ *   agent, which the purge asks again before it deletes anything.
+ * - A project an agent still lists, or one any agent cannot answer for, is never listed as removed.
+ * - Running it again adds nothing: a marked project is no longer a candidate, and one marked between
+ *   the page and the run is counted `already`.
+ *
+ * What it answers names projects and teams by id, and counts. Nothing of a project's record.
+ */
+export interface BackfillAgents {
+	/** Whether the agent of that name lists the project. Throws when it cannot say. */
+	listed(agentName: string, tenantId: string, projectId: string): Promise<boolean>;
+	/** The agent's Durable Object id, which the mark keeps for the purge to ask. */
+	idOf(agentName: string): string;
+}
+
+export function backfillAgents(agents: DurableObjectNamespace): BackfillAgents {
+	return {
+		listed: (name, tenantId, projectId) => askListed(agents.get(agents.idFromName(name)), tenantId, projectId),
+		idOf: (name) => agents.idFromName(name).toString(),
+	};
+}
+
+/** At most this many projects are judged in one call, and asked about per team. */
+export const BACKFILL_PAGE_MAX = 20;
+export const BACKFILL_SCOPES_MAX = 20;
+
+export interface BackfillCandidates {
+	/** `tenantId` is null when the project's turn rows name more than one team: it is never judged. */
+	projects: Omit<UnmarkedTurnProject, 'marked'>[];
+	/** The last id of a full page, to pass as `after`; null at the end. */
+	nextCursor: string | null;
+}
+
+/** One page of the projects that ran a turn and carry no removal mark, by id. */
+export async function backfillCandidates(env: StudioEnv, page: { after?: string; limit?: number }): Promise<BackfillCandidates> {
+	const limit = Math.min(page.limit ?? BACKFILL_PAGE_MAX, BACKFILL_PAGE_MAX);
+	const owner = await studioScope(env);
+	const { projects } = await owner.invoke<{ projects: UnmarkedTurnProject[] }>('studio/unmarked-turn-projects', {
+		limit,
+		...(page.after ? { after: page.after } : {}),
+	});
+	return {
+		projects: projects.map(({ projectId, tenantId }) => ({ projectId, tenantId })),
+		nextCursor: projects.length === limit ? projects.at(-1)!.projectId : null,
+	};
+}
+
+export interface BackfillProject {
+	projectId: string;
+	tenantId: string;
+	/** The team's scopes an app let people build for, or null when the control plane could not say. */
+	scopeIds: string[] | null;
+}
+
+export interface RecordBackfill {
+	dryRun: boolean;
+	/** No agent lists them: marked now, or, in a dry run, what a run would mark. */
+	removed: { projectId: string; tenantId: string; purgeAfter?: string }[];
+	/** Not judged, so never listed as removed; the reason names what could not be read. */
+	unreadable: { projectId: string; tenantId: string; reason: string }[];
+	counts: { judged: number; removed: number; listed: number; unreadable: number; already: number };
+}
+
+const NO_SCOPES = 'the control plane could not say which scopes of the team have a studio workspace';
+
+/** Judge each named project, and mark the removed ones unless `dryRun`. */
+export async function backfillRemovedProjects(
+	env: StudioEnv,
+	agents: BackfillAgents,
+	input: { dryRun: boolean; projects: BackfillProject[] },
+): Promise<RecordBackfill> {
+	const projects = input.projects.slice(0, BACKFILL_PAGE_MAX);
+	const out: RecordBackfill = { dryRun: input.dryRun, removed: [], unreadable: [], counts: { judged: projects.length, removed: 0, listed: 0, unreadable: 0, already: 0 } };
+	if (projects.length === 0) return out;
+	const owner = await studioScope(env);
+	// Read again now: a project marked since the page was read is `already`, and the team is the turn rows', not the caller's.
+	const { projects: current } = await owner.invoke<{ projects: UnmarkedTurnProject[] }>('studio/unmarked-turn-projects', {
+		projectIds: [...new Set(projects.map((p) => p.projectId))],
+	});
+	const turned = new Map(current.map((p) => [p.projectId, p]));
+	const unreadable = (p: BackfillProject, reason: string) => {
+		out.unreadable.push({ projectId: p.projectId, tenantId: p.tenantId, reason });
+		out.counts.unreadable += 1;
+	};
+	for (const p of projects) {
+		const rows = turned.get(p.projectId);
+		if (!rows) {
+			unreadable(p, 'no turn row names this project');
+			continue;
+		}
+		if (rows.marked) {
+			out.counts.already += 1;
+			continue;
+		}
+		if (rows.tenantId !== p.tenantId) {
+			unreadable(p, 'the turn rows do not name this team alone');
+			continue;
+		}
+		if (p.scopeIds === null || p.scopeIds.length > BACKFILL_SCOPES_MAX) {
+			unreadable(p, p.scopeIds === null ? NO_SCOPES : `the team has more than ${BACKFILL_SCOPES_MAX} scopes with a studio workspace`);
+			continue;
+		}
+		const names = [studioAgentName(p.tenantId), ...p.scopeIds.map((s) => studioAgentName(p.tenantId, s))];
+		let listed = false;
+		try {
+			for (const name of names) {
+				if (await agents.listed(name, p.tenantId, p.projectId)) {
+					listed = true;
+					break;
+				}
+			}
+		} catch (e) {
+			unreadable(p, reasonOf(e));
+			continue;
+		}
+		if (listed) {
+			out.counts.listed += 1;
+			continue;
+		}
+		out.counts.removed += 1;
+		if (input.dryRun) {
+			out.removed.push({ projectId: p.projectId, tenantId: p.tenantId });
+			continue;
+		}
+		const { purgeAfter } = await owner.invoke<{ purgeAfter: string }>('studio/mark-project-removed', {
+			projectId: p.projectId,
+			tenantId: p.tenantId,
+			agentId: agents.idOf(studioAgentName(p.tenantId)),
+			threadIds: [],
+		});
+		out.removed.push({ projectId: p.projectId, tenantId: p.tenantId, purgeAfter });
+	}
+	return out;
 }

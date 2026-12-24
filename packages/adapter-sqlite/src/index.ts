@@ -278,6 +278,7 @@ import {
   connectionBindingAudit,
   copyMarkAudit,
   orphanSweepAudit,
+  studioRecordBackfillAudit,
   deliveryRedriveAudit,
   facetMoveAudit,
   brokerDeadLetterAudit,
@@ -590,6 +591,7 @@ import {
   PASS_RECEIPT_RECORDS_DDL,
   readPassReceiptPrior,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
   WIRE_WALK_PASSES_DDL,
   readWireWalkPasses,
@@ -14666,6 +14668,11 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
         return record;
       },
+      studioAdmittedScopes: async (actor, tenantId, limit) => {
+        const scopes = readStudioAdmittedScopes(switchSqlOf(this.directory), tenantId, limit).map((s) => s as ScopeId);
+        this.recordAccess(actor, 'studioAdmittedScopes', { tenantId }, { limit }, scopes.length);
+        return scopes;
+      },
       passReceiptPrior: async (actor, tenantId, scopeId, receiptAdminId) => {
         const record = readPassReceiptPrior(switchSqlOf(this.directory), tenantId, scopeId, receiptAdminId);
         this.recordAccess(actor, 'passReceiptPrior', { tenantId, scopeId }, { receiptAdminId }, record ? 1 : 0);
@@ -17385,6 +17392,10 @@ export class SqliteScopeHost implements ScopeHost {
       recordOrphanSweep: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = orphanSweepAudit.parse(entry);
         this.recordAdmin(actor, 'sweepOrphanAttachments', { tenantId, scopeId }, null, after);
+      },
+      /** #4379: one page of the studio's backfill of removed projects, written after the studio's answer. */
+      recordStudioRecordBackfill: async (actor, entry) => {
+        this.recordAdmin(actor, 'backfillStudioRemovedProjects', { tenantId: null }, null, studioRecordBackfillAudit.parse(entry));
       },
       accessLog: async (actor, filter?: AccessLogFilter): Promise<AccessLogEntry[]> => {
         const where: string[] = [];

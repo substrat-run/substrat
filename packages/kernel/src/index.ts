@@ -1306,6 +1306,7 @@ export {
 export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   type StudioAdmissionRecord,
 } from './studio-admission-record.js';
 export {

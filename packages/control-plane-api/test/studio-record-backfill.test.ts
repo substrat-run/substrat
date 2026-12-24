@@ -1,0 +1,118 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import {
+  createControlPlaneApi,
+  DEV_ACTOR_HEADER,
+  mintPushToken,
+  pushActorFor,
+  pushTokenBuilderAuth,
+  studioRecordBackfillService,
+  UNSAFE_devPlatformActorAuth,
+} from '../src/index.js';
+
+/**
+ * #4379's staff door for the backfill of studio projects removed before removals were marked: the
+ * control plane pages the studio's candidates, hands each team's admitted scopes on (D-94: a scope's
+ * own studio workspace is an agent the studio cannot find alone), and writes one admin-log row a page.
+ * The studio's own judging is apps/builder/test/record-backfill.test.ts.
+ */
+describe("the studio's backfill of removed projects, behind a staff door", () => {
+  let root: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const staff = platformActorId.parse(ulid());
+  const team = tenantId.parse(ulid());
+  const quiet = tenantId.parse(ulid());
+  const store = scopeId.parse(ulid());
+  const secret = 'studio-record-backfill-test';
+  /** The studio's side of the binding: what it was asked, and what it answers. */
+  const builder = vi.fn<(request: Request) => Promise<Response>>();
+  const asStaff = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const post = (body: unknown, headers: Record<string, string> = asStaff) =>
+    app.request('/builder-studio/removed-projects/backfill', { method: 'POST', headers, body: JSON.stringify(body) });
+  const judged: unknown[] = [];
+
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), 'studio-record-backfill-'));
+    host = new SqliteScopeHost({ dir: root });
+    await host.admin.createTenant(staff, { id: team, slug: 'acme', name: 'Acme' });
+    await host.admin.createTenant(staff, { id: quiet, slug: 'tenant-a', name: 'Tenant A' });
+    await host.provisionScope(staff, { tenantId: team, scopeId: store, vertical: 'todo' });
+    await host.admin.activateScope(staff, team, store);
+    await host.admin.admitStudioBuilder!(staff, { tenantId: team, scopeId: store, vertical: 'todo', versionId: 'v1', issuer: 'https://login.example.test', sub: 'person-1' });
+    judged.length = 0;
+    builder.mockReset();
+    builder.mockImplementation(async (request) => {
+      if (request.method === 'GET') {
+        expect(new URL(request.url).searchParams.get('limit')).toBe('20');
+        return Response.json({
+          projects: [{ projectId: 'P1', tenantId: team }, { projectId: 'P2', tenantId: quiet }, { projectId: 'P3', tenantId: null }],
+          nextCursor: 'P3',
+        });
+      }
+      const body = (await request.json()) as { dryRun: boolean };
+      judged.push(body);
+      return Response.json({
+        dryRun: body.dryRun,
+        removed: [{ projectId: 'P1', tenantId: team, ...(body.dryRun ? {} : { purgeAfter: '2027-01-23T10:00:00.000Z' }) }],
+        unreadable: [],
+        counts: { judged: 2, removed: 1, listed: 1, unreadable: 0, already: 0 },
+      });
+    });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: pushTokenBuilderAuth(secret),
+      studioRecordBackfill: studioRecordBackfillService({ fetch: builder }, 'service-token'),
+    });
+  });
+  afterEach(async () => {
+    await host.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rows = () => host.admin.auditLog(staff, { action: ['backfillStudioRemovedProjects'] });
+
+  it('is a dry run unless told, hands each team its admitted scopes, and writes a row naming ids and counts', async () => {
+    const dry = await post({});
+    expect(dry.status, await dry.clone().text()).toBe(200);
+    expect(await dry.json()).toEqual({
+      dryRun: true,
+      cursor: null,
+      nextCursor: 'P3',
+      removed: [{ projectId: 'P1', tenantId: team }],
+      unreadable: [{ projectId: 'P3', tenantId: null, reason: 'the turn rows do not name one team' }],
+      counts: { judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0 },
+    });
+    expect(judged).toEqual([{
+      dryRun: true,
+      projects: [{ projectId: 'P1', tenantId: team, scopeIds: [store] }, { projectId: 'P2', tenantId: quiet, scopeIds: [] }],
+    }]);
+    expect(builder.mock.calls.every(([r]) => r.headers.get('x-service-token') === 'service-token')).toBe(true);
+
+    const run = await post({ dryRun: false, cursor: 'P0' });
+    expect(await run.json()).toMatchObject({ dryRun: false, cursor: 'P0', removed: [{ projectId: 'P1', purgeAfter: '2027-01-23T10:00:00.000Z' }] });
+    expect(new URL(builder.mock.calls[2]![0].url).searchParams.get('after')).toBe('P0');
+
+    const audit = await rows();
+    expect(audit.map((r) => ({ actor: r.actor, tenantId: r.tenantId, after: r.after }))).toEqual([
+      { actor: staff, tenantId: null, after: { dryRun: true, cursor: null, nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'] } },
+      { actor: staff, tenantId: null, after: { dryRun: false, cursor: 'P0', nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'] } },
+    ]);
+  });
+
+  it('refuses anyone but staff, and a malformed body, before asking the studio', async () => {
+    const token = await mintPushToken(secret, { actor: await pushActorFor(team), tenantId: team, tenantSlug: 'acme' });
+    const builderCall = await post({}, { 'x-service-token': token, 'content-type': 'application/json' });
+    expect(builderCall.status).toBe(403);
+    expect((await post({ dryRun: 'no' })).status).toBe(400);
+    expect((await post({ limit: 21 })).status).toBe(400);
+    expect(builder).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+  });
+});

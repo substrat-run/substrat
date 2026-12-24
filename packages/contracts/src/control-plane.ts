@@ -324,6 +324,10 @@ export const adminAction = z.enum([
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
   'sweepOrphanAttachments',
+  // #4379 — staff ran a page of the studio's one-off backfill of projects removed before removals were
+  // marked: a dry run, or a run that marked them. Studio-wide, so it names no tenant: the page's cursor,
+  // its counts and the ids of the projects listed as removed. Never anything of a project's record.
+  'backfillStudioRemovedProjects',
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
@@ -478,6 +482,24 @@ export const orphanSweepAudit = z
   })
   .strict();
 export type OrphanSweepAudit = z.infer<typeof orphanSweepAudit>;
+
+/** One page of the studio's backfill of removed projects (#4379), as its admin-log row. Ids and counts. */
+export const studioRecordBackfillAudit = z
+  .object({
+    dryRun: z.boolean(),
+    /** The page's start (`after`), and where the next one starts; null at either end. */
+    cursor: z.string().min(1).max(64).nullable(),
+    nextCursor: z.string().min(1).max(64).nullable(),
+    judged: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    listed: z.number().int().nonnegative(),
+    unreadable: z.number().int().nonnegative(),
+    already: z.number().int().nonnegative(),
+    /** The projects listed as removed: marked, or in a dry run what a run would mark. */
+    projectIds: z.array(z.string().min(1).max(64)).max(100),
+  })
+  .strict();
+export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit>;
 
 /**
  * A scope's kind and lineage as the platform's directory records them (#2005) — what every
@@ -1206,7 +1228,7 @@ export const ACCESS_LOG_METHODS = [
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
   'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'studioAdmittedScopes', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
   'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',

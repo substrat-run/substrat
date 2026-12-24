@@ -31,7 +31,8 @@ import { Hono, type Context } from 'hono';
 import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
-import { agentListing, purgeRemovedRecords } from './record-retention.js';
+import { agentListing, backfillAgents, backfillCandidates, backfillRemovedProjects, purgeRemovedRecords } from './record-retention.js';
+import { recordBackfillBody, recordBackfillPage } from './record-backfill-input.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -244,6 +245,21 @@ app.all('/internal/*', async (c) => {
 	if (c.req.method === 'POST' && path === '/internal/legacy-snapshots') {
 		const body = await c.req.json().catch(() => ({})) as { apply?: unknown };
 		return c.json(await pruneLegacySnapshots(c.env.ARTIFACTS, { apply: body.apply === true }));
+	}
+	// #4379: the one-off backfill of projects removed before removals were marked, which the control
+	// plane's staff door drives (record-retention.ts): a page of candidates, then a page judged, a dry
+	// run unless the body says `"dryRun": false`. Ids and counts only.
+	if (path === '/internal/record-backfill') {
+		if (c.req.method === 'GET') {
+			const page = recordBackfillPage.safeParse(Object.fromEntries(new URL(c.req.url).searchParams));
+			if (!page.success) return refuse(400, 'invalid backfill page: after and limit (1 to 20)');
+			return c.json(await backfillCandidates(c.env, page.data));
+		}
+		if (c.req.method === 'POST') {
+			const body = recordBackfillBody.safeParse(await c.req.json().catch(() => null));
+			if (!body.success) return refuse(400, `invalid backfill: ${body.error.issues.map((i) => i.path.join('.') || i.message).join(', ')}`);
+			return c.json(await backfillRemovedProjects(c.env, backfillAgents(c.env.BUILDER_AGENT), body.data));
+		}
 	}
 	// What this deploy builds with (#3503), so a deploy can wait for the builder its release ships.
 	if (c.req.method === 'GET' && path === '/internal/toolchain') return c.json(BUILDER_TOOLCHAIN);

@@ -1457,6 +1457,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readStoreDriverGoodRollout',
   'readStoreDump',
   'readStudioAdmission',
+  'readStudioAdmittedScopes',
   'readSubjectPage',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',

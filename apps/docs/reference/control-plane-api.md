@@ -300,6 +300,17 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   (`/builder-turns`). Staff-only, because a record carries what the tenant's build printed, so
   any other caller gets `403`; `501` when the host has no source-build service; `404` for a build
   with no retained record. Keep its contents out of tenant-facing instructions.
+- **Studio record backfill** — `POST /builder-studio/removed-projects/backfill` runs one page of
+  the one-off backfill of builder-studio projects removed before a removal marked them for the
+  30-day purge of their conversation record. Body `{ "dryRun"?: boolean, "cursor"?: string,
+  "limit"?: 1–20 }`, a dry run unless `dryRun` is `false`. A project is listed as `removed` only
+  when no studio workspace of its team lists it any more, the team's own and each scope's an app
+  let people build for, every one answering; one that cannot be read is listed as `unreadable`
+  and never marked. A run marks the removed ones as removed now, so their 30 days count from the
+  run, and a second run adds nothing. Pass the answer's `nextCursor` as the next `cursor` until it
+  is `null`. The answer names projects and teams by id, with counts, and each page writes a
+  `backfillStudioRemovedProjects` row to the admin log. Staff-only (`403` otherwise); `501` when
+  the studio is not configured or the host cannot write the row.
 - **Source builder versions** — `GET /source-builds/toolchain` returns `{ cli, contracts }`, the
   `@substrat-run/cli` and `@substrat-run/contracts` versions the hosted builder builds with. A
   source build applies those versions' decisions (the compatibility date, the platform entry, the

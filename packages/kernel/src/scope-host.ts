@@ -63,6 +63,7 @@ import type {
   ConnectionBindingAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
+  StudioRecordBackfillAudit,
   DeliveryRedriveAudit,
   FacetMoveAudit,
   BrokerDeadLetterAudit,
@@ -3265,6 +3266,13 @@ export interface HostAdmin {
    */
   studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
   /**
+   * #4379: the scopes of a tenant with a studio admission on record ({@link studioAdmission}), by id, at
+   * most `limit`: the scopes whose studio workspace may still hold projects. The studio's backfill of
+   * removed projects asks each one's workspace before it calls a project removed. Access-logged (K-24).
+   * Optional: without it, the backfill judges no project.
+   */
+  studioAdmittedScopes?(actor: PlatformActorId, tenantId: TenantId, limit: number): Promise<ScopeId[]>;
+  /**
    * K-70, #3540: the row before provision receipt `receiptAdminId` on its install (`PassReceiptPriorRecord`:
    * the previous receipt or a kill switch's row, or none), or null when no record holds that receipt. Taken
    * when the receipt was written and kept for as long as the admin log keeps receipts, never read from the
@@ -6042,6 +6050,13 @@ export interface HostAdmin {
    * `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordOrphanSweep(actor: PlatformActorId, entry: OrphanSweepAudit): Promise<void>;
+  /**
+   * #4379: one page of the studio's one-off backfill of projects removed before removals were marked,
+   * dry run or applied, written after the studio's own answer. Studio-wide, so the row names no tenant;
+   * it names the projects by id, and counts. `recordCopyMark`'s shape. Optional: a host without it runs
+   * no backfill. Throws when the row cannot be written.
+   */
+  recordStudioRecordBackfill?(actor: PlatformActorId, entry: StudioRecordBackfillAudit): Promise<void>;
   /**
    * #3365: one staff re-drive of a delivery that gave up — a `failed` connector intent or a
    * dead-lettered executor delivery — written after the scope's own move, whether or not a row
