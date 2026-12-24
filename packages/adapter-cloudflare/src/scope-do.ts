@@ -1645,7 +1645,13 @@ type ImportDumpOptions = {
    *  `revision` is given, this write revision (null: never written). Compared inside the
    *  load's transaction, before the first drop; a mismatch throws `precondition_failed`
    *  and the store is untouched. */
-  expect?: { loadStamp: string | null; revision?: string | null };
+  expect?: {
+    loadStamp: string | null;
+    revision?: string | null;
+    /** D-83 (Track B): and whether this store is marked a copy (`is_copy = 1`), which a mark changes
+     *  without moving the revision. A move's seal names what its check read, so a mark since refuses it. */
+    markedCopy?: boolean;
+  };
   /** #1722: the staff resolution of a kept copy, the one load a kept copy takes. It must be
    *  one (the marker set) at this write revision, the one the operator acted on. */
   resolveKept?: { revision: string | null; loadStamp?: string | null };
@@ -13503,7 +13509,11 @@ function scopeClass(
         throw substratError('conflict', KEPT_COPY_REFUSAL);
       }
       if (expect) {
-        if (before.loadStamp !== expect.loadStamp || (expect.revision !== undefined && before.revision !== expect.revision)) {
+        if (
+          before.loadStamp !== expect.loadStamp ||
+          (expect.revision !== undefined && before.revision !== expect.revision) ||
+          (expect.markedCopy !== undefined && this.markedCopy() !== expect.markedCopy)
+        ) {
           throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
         }
       }
@@ -14434,6 +14444,7 @@ function scopeClass(
       carriedAway: CarriedAway,
       {
         expectRevision,
+        expectMarkedCopy,
         protectIfChanged,
         markCopy,
         transitionFence,
@@ -14441,6 +14452,9 @@ function scopeClass(
       }: {
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
+        /** D-83 (Track B): whether the store was marked a copy when the move's check read it. A mark
+         *  moves no revision, so without this a mark since the check would seal a target left unmarked. */
+        expectMarkedCopy?: boolean;
         /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
          *  attempt's tombstone is refused with nothing written, not kept as a copy. */
         transitionFence?: number;
@@ -14463,7 +14477,11 @@ function scopeClass(
       try {
         await this.importDump(carriedAwayDump(carriedAway), scopeId, {
           sourceScopeId: scopeId,
-          expect: { loadStamp: expectLoadStamp, ...(expectRevision !== undefined ? { revision: expectRevision } : {}) },
+          expect: {
+            loadStamp: expectLoadStamp,
+            ...(expectRevision !== undefined ? { revision: expectRevision } : {}),
+            ...(expectMarkedCopy !== undefined ? { markedCopy: expectMarkedCopy } : {}),
+          },
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
@@ -14556,6 +14574,7 @@ function scopeClass(
           scopeType: this.scopeType(),
           parentScope: this.scopeParent(),
           peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
+          markedCopy: this.markedCopy(),
         };
       });
     }

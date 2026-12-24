@@ -22,7 +22,9 @@ import {
   contractBindingsToIn,
   PEER_BINDINGS_DDL,
   peerGrantsStatus,
+  capPeerDeclarations,
   peerSeatCapOf,
+  type PeerSeatCap,
   peerSeats,
   resolveNamedPeerScopeFrom,
   PERSON_CONTRACT_OFFER,
@@ -156,6 +158,16 @@ describe('peerSeats + admitPeer (#1706)', () => {
       { subject: 'vertical:acme/board-room', relation: 'granted:doc:read', object: `scope:${S}` },
     ]);
     expect(peerSeats(peers, S, {})).toEqual([]);
+  });
+
+  // A slug is a name a manifest picks, and a stored cap is parsed JSON: only the cap's own entry counts.
+  it('reads a cap entry only as its own: a peer named `constructor` the cap leaves out holds nothing', () => {
+    const named = new Map([...peers].map(([key, peer]) => [key, { ...peer, vertical: 'constructor' }]));
+    for (const cap of [{}, JSON.parse('{}') as PeerSeatCap]) {
+      expect(peerSeats(named, S, cap)).toEqual([]);
+      expect(capPeerDeclarations(named, cap).size).toBe(0);
+    }
+    expect(peerSeats(named, S, { constructor: ['doc:read'] }).map((seat) => seat.relation)).toEqual(['granted:doc:read', 'granted:doc:read']);
   });
 
   it('admits a declared peer on an allowlisted operation, as the subject the spine records', () => {

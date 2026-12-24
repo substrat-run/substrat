@@ -715,6 +715,17 @@ export const ENVIRONMENT_PEER_CAP_META_KEY = 'environment_peer_cap';
 export type PeerSeatCap = Readonly<Record<string, readonly string[]>>;
 
 /**
+ * The keys a cap lists for one peer: its OWN entry, and only an array. A slug is a name a manifest
+ * picks (`constructor` is a valid one), and a stored cap is parsed JSON, so an inherited property must
+ * never read as a peer's entry. Undefined: the cap names no such peer.
+ */
+function capKeysOf(cap: PeerSeatCap, vertical: string): readonly string[] | undefined {
+  if (!Object.prototype.hasOwnProperty.call(cap, vertical)) return undefined;
+  const keys = cap[vertical];
+  return Array.isArray(keys) ? keys : undefined;
+}
+
+/**
  * D-83: the declarations a named environment's scope runs under, bounded by its stored cap: a peer the
  * cap does not name is no peer here, and one it names keeps only the keys it lists. What the checker
  * (`boundToPeerDeclarations`) and the door (`admitPeer`) read, so a key the install no longer holds
@@ -726,7 +737,7 @@ export function capPeerDeclarations(peers: PeerDeclarations, cap: PeerSeatCap | 
   if (cap === undefined) return peers;
   const out = new Map<string, PeerDeclaration>();
   for (const [key, peer] of peers) {
-    const allowed = cap[peer.vertical];
+    const allowed = capKeysOf(cap, peer.vertical);
     if (!allowed) continue;
     out.set(key, { ...peer, permissions: new Set([...peer.permissions].filter((p) => allowed.includes(p))) });
   }
@@ -752,7 +763,7 @@ export function peerSeatCapOf(install: readonly { vertical: string; calls: strin
 export function peerSeats(peers: PeerDeclarations, scopeId: string, cap?: PeerSeatCap): PeerSeat[] {
   const out: PeerSeat[] = [];
   for (const peer of [...peers.values()].sort((a, b) => a.vertical.localeCompare(b.vertical))) {
-    const allowed = cap === undefined ? undefined : (cap[peer.vertical] ?? []);
+    const allowed = cap === undefined ? undefined : (capKeysOf(cap, peer.vertical) ?? []);
     for (const permission of [...peer.permissions].sort()) {
       if (allowed !== undefined && !allowed.includes(permission)) continue;
       out.push({ subject: peerSubjectRef(peer.vertical), relation: `granted:${permission}`, object: `scope:${scopeId}` });

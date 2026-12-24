@@ -179,4 +179,46 @@ describe("a named environment's peer cap moves with the scope (D-83, Track B)", 
     expect(await objectForm.setScopeClassHere('object', claimed.fence)).toEqual({ class: 'object' });
     expect(await capIn(e.OBJECT_SCOPE, s)).toEqual(NARROW);
   });
+
+  // A mark as a copy moves no write revision, so neither the copy's capture nor the seal's revision
+  // fence sees one. The check compares it and the seal is fenced on it, or a non-primary scope marked
+  // during its move would land unmarked, and with no cap read as uncapped.
+  const markPoints: [string, 'after the load' | 'after the check'][] = [
+    ['after the load, before the check: the check copies again', 'after the load'],
+    ['after the check, before the seal: the fenced seal is refused and it copies again', 'after the check'],
+  ];
+  it.each(markPoints)('a source marked a copy %s, so the target is sealed marked', async (_label, when) => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    const from = side(e.OBJECT_SCOPE, s);
+    const to = side(e.SCOPE, s);
+    let marked = false;
+    const mark = async () => {
+      if (marked) return;
+      marked = true;
+      await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), async (_i, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO _substrat_copy_origin (id, source_scope_id, events_through, copied_at, is_copy) VALUES (1, NULL, '', ?, 1)`,
+          new Date().toISOString(),
+        );
+      });
+    };
+    const markingFrom = new Proxy(from, {
+      get: (target, name: keyof FacetMoveSide) => async (...args: unknown[]) => {
+        if (name === 'scopeWorkState' && when === 'after the check') await mark();
+        return (target[name] as (...a: unknown[]) => unknown)(...args);
+      },
+    });
+    const markingTo = new Proxy(to, {
+      get: (target, name: keyof FacetMoveSide) => async (...args: unknown[]) => {
+        const out = await (target[name] as (...a: unknown[]) => unknown)(...args);
+        if (name === 'loadStagedStep' && (out as { done?: true }).done && when === 'after the load') await mark();
+        return out;
+      },
+    });
+    const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: markingFrom, to: markingTo, toClass: 'supervised' });
+    expect(sealed.attempt).toBe(2);
+    expect(unwrapReply(await to.moveCheck())).toMatchObject({ markedCopy: true, peerCap: null });
+  });
 });

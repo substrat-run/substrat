@@ -393,6 +393,12 @@ export interface FacetMoveCheck {
    * (`movedPeerCap`), and the check holds the two sides to the same.
    */
   peerCap?: string | null;
+  /**
+   * D-83: whether the store is marked a copy (`is_copy = 1`), which a missing cap reads as capped to
+   * nothing. A mark moves no write revision, so the check compares it, a difference copies again, and
+   * the seal is fenced on what the check read (`expectMarkedCopy`).
+   */
+  markedCopy?: boolean;
 }
 
 /** A load's answer, as the scope class gives it (refusals as values, #1722). */
@@ -447,7 +453,7 @@ export interface FacetMoveSide {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; transitionFence?: number; dropStage?: boolean },
+    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
@@ -568,6 +574,7 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.newestOutbox !== b.newestOutbox) return false;
   if (a.scopeType !== b.scopeType || a.parentScope !== b.parentScope) return false;
   if ((a.peerCap ?? null) !== (b.peerCap ?? null)) return false;
+  if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) return false;
   const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
   const y = rows(b);
@@ -585,7 +592,8 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const type = a.scopeType !== b.scopeType ? [`scope type ${a.scopeType}→${b.scopeType}`] : [];
   const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
   const cap = (a.peerCap ?? null) !== (b.peerCap ?? null) ? ['peer cap'] : [];
-  return [...tables, ...outbox, ...type, ...parent, ...cap].join(', ');
+  const marked = (a.markedCopy ?? false) !== (b.markedCopy ?? false) ? [`marked a copy ${a.markedCopy ?? false}→${b.markedCopy ?? false}`] : [];
+  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked].join(', ');
 }
 
 /** Does a dump page hold a tombstone: the source was sealed by a carry or a move, and serves nothing. */
@@ -855,6 +863,12 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           copyAgain(`a write landed after the final batch (${checkDiff(a, b)})`);
           continue;
         }
+        // D-83: a mark as a copy moves no revision, so one since the copy read the source is a reason
+        // to copy again too: the next copy carries the copy-origin row the target must hold.
+        if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) {
+          copyAgain(`the source was marked a copy after it was read (${checkDiff(a, b)})`);
+          continue;
+        }
         throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
       }
 
@@ -869,10 +883,15 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         scopeId,
         loadStamp,
         { to: sealedTo, at: new Date().toISOString() },
-        { expectRevision: revision, ...(input.fence !== undefined ? { transitionFence: input.fence } : {}) },
+        {
+          expectRevision: revision,
+          // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.
+          ...(a.markedCopy !== undefined ? { expectMarkedCopy: a.markedCopy } : {}),
+          ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
+        },
       );
       if (sealed) return { attempt, pages, batches, check: b };
-      copyAgain('a write landed after the final batch, so the fenced tombstone was refused');
+      copyAgain('a write landed after the final batch (or a mark as a copy), so the fenced tombstone was refused');
     }
     throw new FacetMoveError(`the scope was not sealed after ${attempts} attempts (${lastReason}); the source still serves it`);
   }
