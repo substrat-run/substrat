@@ -117,7 +117,10 @@ bundles:
 
 - a **manifest** — self-describing metadata: permissions (with human-readable
   descriptions), events emitted and consumed, migrations, attachment targets, entity
-  relations, an entitlement key, and optional UI contributions;
+  relations, an entitlement key, and optional UI contributions. A module that reads the files a
+  connection keeps at the customer's own storage, or uploads to it, also declares which permission
+  key does each, on which of the app's entities (`sourceReads`, `sourceWrites`). Both are behind a
+  platform switch that is off;
 - **migrations** — plain SQL, journaled per module, applied lazily per scope inside the
   scope's serialization domain;
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
