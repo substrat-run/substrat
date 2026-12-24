@@ -166,16 +166,104 @@ describe('a plan that takes several passes', () => {
     expect(inForce.get(s)).toEqual(ALL.slice(0, -1));
   });
 
-  it('drops a sync whose plan changed while it was landing, and lands the plan as it now is', async () => {
+  /** Per sync: the pages landed, in order. Each sync's pages land once each, from 0, and only one of them is final. */
+  const bySync = () => {
+    const syncs = new Map<string, number[]>();
+    for (const { page } of landings) syncs.set(page.syncId, [...(syncs.get(page.syncId) ?? []), page.page]);
+    for (const pages of syncs.values()) expect(pages).toEqual(pages.map((_, i) => pages[0]! + i));
+    return syncs;
+  };
+  const planOf = (ids: number[]) =>
+    new PlanimaMock({
+      facilities: ids.map((id) => ({ id, name: `Kvarteret ${id}`, organizationId: 1 })),
+      actions: ids.map((id) => action(id)),
+    });
+
+  it('finishes the sync it started when a facility changes while it lands, and lands the change with it', async () => {
     while (landings.length === 0) await pass();
-    const abandoned = landings[0]!.page.syncId;
+    const started = landings[0]!.page.syncId;
     // A facility already fingerprinted, and not landed yet.
     planima.setAction(action(7, 'Tidigarelagd'));
     await finish(() => expect(inForce.get(s)).toBeUndefined());
-    const last = landings.at(-1)!.page;
-    expect(last.syncId).not.toBe(abandoned);
-    expect(landings.some((l) => l.page.syncId === abandoned && l.page.final)).toBe(false);
-    expect(last.actions.map((a) => a.name)).toEqual(['Tidigarelagd']);
+    expect([...bySync()]).toEqual([[started, [0, 1, 2, 3, 4, 5, 6]]]);
+    expect(landings.at(-1)!.page).toMatchObject({ final: true, actions: [{ name: 'Tidigarelagd' }] });
+    expect(inForce.get(s)).toEqual(ALL);
+    // The cursor is what landed, so the next round finds the plan unchanged and lands nothing.
+    expect((await cursor())!.contentHash).not.toBe(started);
+    await finish();
+    expect(landings).toHaveLength(7);
+  });
+
+  it('finishes a sync while the plan changes on every pass', async () => {
+    let n = 0;
+    while (landings.length === 0) await pass();
+    await finish(() => planima.setAction(action(7, `Ändrad ${(n += 1)}`)));
+    expect(n).toBeGreaterThan(1);
+    expect([...bySync().values()]).toEqual([[0, 1, 2, 3, 4, 5, 6]]);
+    expect(landings.filter((l) => l.page.final)).toHaveLength(1);
+    expect(inForce.get(s)).toEqual(ALL);
+  });
+
+  it('leaves a facility added while it lands to the next sync', async () => {
+    while (landings.length === 0) await pass();
+    planima = planOf([...ALL.map((a) => a - 1000), 8]);
+    await finish();
+    expect(inForce.get(s)).toEqual(ALL);
+    await finish();
+    expect(inForce.get(s)).toEqual([...ALL, 1008]);
+    const syncs = bySync();
+    expect([...syncs.values()]).toEqual([[0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4, 5, 6, 7]]);
+  });
+
+  it('drops the sync it started when a facility it holds is removed, and lands the plan without it', async () => {
+    while (landings.length === 0) await pass();
+    const abandoned = landings[0]!.page.syncId;
+    planima = planOf(ALL.slice(0, -1).map((a) => a - 1000));
+    await finish(() => expect(inForce.get(s)).toBeUndefined());
+    const syncs = bySync();
+    expect(syncs.get(abandoned)).not.toContain(6);
+    expect(landings.at(-1)!.page).toMatchObject({ final: true, pageCount: 6 });
+    expect(inForce.get(s)).toEqual(ALL.slice(0, -1));
+  });
+
+  it('drops the sync it started when a facility outgrows the pages it announced', async () => {
+    while (landings.length === 0) await pass();
+    const abandoned = landings[0]!.page.syncId;
+    // 500 actions ride one page: facility 7 now needs two.
+    for (let i = 0; i < 500; i += 1) planima.setAction({ ...action(7), id: 5000 + i });
+    await finish();
+    expect(bySync().get(abandoned)).not.toContain(6);
+    expect(landings.at(-1)!.page).toMatchObject({ final: true, pageCount: 8, page: 7 });
+    expect(inForce.get(s)).toHaveLength(FACILITIES + 500);
+  });
+
+  it('finishes a landing the previous version left half done, a facility changed since', async () => {
+    // The row the version before this one wrote after landing page 0 of this plan, captured from it.
+    const SYNC = '4b1099b1f51bdd7a3a040d6d321ec2c89625a899b101355a0894fc900310698c';
+    const ROW = {
+      boundAt: '2026-09-01T00:00:00.000Z',
+      window: { fromYear: 2026, toYear: 2030 },
+      currency: 'SEK',
+      organizationId: null,
+      at: '2026-09-08T00:00:22.000Z',
+      facilities: 7,
+      read: {
+        '1': ['892490a87cea01d958c47e1d06166565', 1, 1],
+        '2': ['41245c995b2602659762968419b5e7cc', 1, 1],
+        '3': ['e6b2260f52ac3ee4a90705a0e0cfae1c', 1, 1],
+        '4': ['015d744b7f6bf1df0e9dbb581d6b004a', 1, 1],
+        '5': ['739061528627a94e99a293bb90de14c1', 1, 1],
+        '6': ['5e36b654b38183d391d220b77b7920c0', 1, 1],
+        '7': ['16479ca8b636a8cd13b01224da9cbe3f', 1, 1],
+      },
+      landing: { syncId: SYNC, next: 1 },
+    };
+    await bindPlanimaScope(bindingDoorOn(host, conn), { tenantId: t, scopeId: s, vertical: 'maintenance', operation: OPERATION, permission: PLAN_RECORD, window: { fromYear: 2026, toYear: 2030 }, now: () => Date.parse(ROW.boundAt) });
+    await stateOn(host, conn).put(`planima:walk:${s}`, ROW);
+    staged.set(`${s}:${SYNC}`, new Map([[0, { syncId: SYNC, page: 0, pageCount: 7, final: false, actions: [{ id: 1001 }] } as PlanimaPlanPage]]));
+    planima.setAction(action(7, 'Tidigarelagd'));
+    await finish();
+    expect([...bySync()]).toEqual([[SYNC, [1, 2, 3, 4, 5, 6]]]);
     expect(inForce.get(s)).toEqual(ALL);
   });
 

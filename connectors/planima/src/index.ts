@@ -572,8 +572,11 @@ export interface PlanimaPass {
  *
  * With `pass`, a read that uses up its share stops between two facilities and answers how far it came
  * (`walk.ts` says how it goes on). The pages it answers are always the next ones of ONE sync, in order:
- * the same `syncId` and `pageCount` as the passes before, and `final` only on the last. A facility found
- * changed since it was fingerprinted ends that sync unlanded, and the plan's new hash starts another.
+ * the same `syncId` and `pageCount` as the passes before, and `final` only on the last. A landing under
+ * way finishes over the facilities it started with: one changed since it was fingerprinted lands as it
+ * is now, one added waits for the next sync, and the cursor is the hash of what landed, so the next sync
+ * starts from the plan as it then is. Only a facility it holds that has gone, or that no longer fits the
+ * pages it announced, ends that sync unfinished, and another starts.
  * Without `pass`, the read is whole or it throws.
  *
  * `ctx` is the connection the platform opened for this sweep: the binding's own connection, or
@@ -617,8 +620,23 @@ export async function readPlanimaScope(
   const same = row !== null && row.boundAt === boundAt && row.currency === currency && row.organizationId === organizationId &&
     row.window.fromYear === window.fromYear && row.window.toYear === window.toYear;
   const read = new Map<number, FacilityRead>();
+  /**
+   * The facilities this read lands, in id order. A landing in progress holds the ones it started
+   * over (the keys of its row's `read`), so a facility added since waits for the next sync, and the
+   * pages it announced on page 0 stay the pages it sends. Only a facility it holds that has gone
+   * since starts it over: there is nothing left to land in its place.
+   */
+  let order: PlanimaFacility[] = facilities;
+  /** The landing an earlier pass started and this one goes on with. */
+  let resume: { syncId: string; next: number } | undefined;
   if (same) {
-    for (const f of facilities) {
+    const byId = new Map(facilities.map((f) => [f.id, f]));
+    const started = row.landing ? Object.keys(row.read).map(Number) : [];
+    if (row.landing && started.length > 0 && started.every((id) => byId.has(id))) {
+      order = started.sort((a, b) => a - b).map((id) => byId.get(id)!);
+      resume = row.landing;
+    }
+    for (const f of order) {
       const before = row.read[String(f.id)];
       if (before) read.set(f.id, before);
     }
@@ -664,32 +682,33 @@ export async function readPlanimaScope(
     changed,
     syncId,
     window,
-    facilities: facilities.length,
-    actions: facilities.reduce((n, f) => n + (read.get(f.id)?.[2] ?? 0), 0),
+    facilities: order.length,
+    actions: order.reduce((n, f) => n + (read.get(f.id)?.[2] ?? 0), 0),
     pages,
   });
+  // The WINDOW and the CURRENCY are part of the sync's identity, not just the rows.
+  //
+  // The window because what lands is the plan filtered to it (Fortnox's lesson, and
+  // sharper here because a rolling window moves by itself every January). The currency
+  // because it is a declared value rather than a read one: re-binding a scope from SEK
+  // to EUR changes every `Money` that lands while leaving every provider row identical,
+  // and a hash over the rows alone would call that no change at all.
+  const contentHash = () =>
+    sha256Hex(JSON.stringify({ window, currency, organizationId, facilities: order.map((f) => [f.id, read.get(f.id)![0]]) }));
   // A binding whose plan has always fit one pass has no progress row, and is written none.
   const walked = pass?.row === null || pass?.row === undefined ? {} : { [walkKey(binding.scopeId)]: { at: new Date(nowMs).toISOString() } };
 
   try {
     for (;;) {
-      for (const f of facilities) {
+      for (const f of order) {
         if (read.has(f.id)) continue;
         if (spent()) throw new PlanimaPassSpent();
         await readFacility(f);
       }
 
-      // The WINDOW and the CURRENCY are part of the sync's identity, not just the rows.
-      //
-      // The window because what lands is the plan filtered to it (Fortnox's lesson, and
-      // sharper here because a rolling window moves by itself every January). The currency
-      // because it is a declared value rather than a read one: re-binding a scope from SEK
-      // to EUR changes every `Money` that lands while leaving every provider row identical,
-      // and a hash over the rows alone would call that no change at all.
-      const syncId = await sha256Hex(
-        JSON.stringify({ window, currency, organizationId, facilities: facilities.map((f) => [f.id, read.get(f.id)![0]]) }),
-      );
-      if (binding.lastSync?.contentHash === syncId) return { sync: syncOf(syncId, false, 0), land: [], state: walked };
+      // A landing already under way keeps its identity: its page 0 is out with this `syncId`.
+      const syncId = resume?.syncId ?? (await contentHash());
+      if (!resume && binding.lastSync?.contentHash === syncId) return { sync: syncOf(syncId, false, 0), land: [], state: walked };
 
       // Every page of every facility, counted BEFORE the first is built, because `pageCount`
       // and `final` are on page 0 and a consumer swapping a plan atomically needs to know
@@ -699,10 +718,10 @@ export async function readPlanimaScope(
       // nothing would leave a consumer holding the previous sync's rows for ever, because
       // it swaps on `final` and no `final` would ever arrive — while the cursor below
       // recorded the empty plan as synced, so no later sweep would repair it either.
-      const pageCount = Math.max(1, facilities.reduce((n, f) => n + read.get(f.id)![1], 0));
-      landing = { syncId, next: same && row.landing?.syncId === syncId ? row.landing.next : 0 };
+      const pageCount = Math.max(1, order.reduce((n, f) => n + read.get(f.id)![1], 0));
+      landing = { syncId, next: resume?.next ?? 0 };
 
-      if (facilities.length === 0) {
+      if (order.length === 0) {
         // "This plan is now empty", said explicitly. Every facility deleted, an
         // organization filter that matches nothing, a token whose access was narrowed —
         // all of them arrive here, and all of them are a fact the consumer needs.
@@ -725,18 +744,24 @@ export async function readPlanimaScope(
         );
       }
 
-      let page = facilities.slice(0, landing.next).reduce((n, f) => n + read.get(f.id)![1], 0);
-      let changedMeanwhile = false;
-      for (; landing.next < facilities.length; landing.next += 1) {
-        const facility = facilities[landing.next]!;
-        const [hash, facilityPages] = read.get(facility.id)!;
+      let page = order.slice(0, landing.next).reduce((n, f) => n + read.get(f.id)![1], 0);
+      let reshaped = false;
+      for (; landing.next < order.length; landing.next += 1) {
+        const facility = order[landing.next]!;
+        const facilityPages = read.get(facility.id)![1];
         if (pass?.maxPages !== undefined && land.length > 0 && land.length + facilityPages > pass.maxPages) throw new PlanimaPassSpent();
         let plan = held.get(facility.id);
         if (!plan) {
           if (spent()) throw new PlanimaPassSpent();
+          // Read again, because the row holds a fingerprint and never the rows. What lands is the
+          // facility as it is now, whole: a change since it was fingerprinted rides this sync rather
+          // than starting it over, so a plan edited while it lands still finishes. `read` now holds
+          // what landed, and the cursor below is the hash of that, so the next sync lands only what
+          // changes after it.
           const again = await readFacility(facility);
-          if (again.entry[0] !== hash) {
-            changedMeanwhile = true;
+          // Only a facility that no longer fits the pages page 0 announced cannot ride it.
+          if (again.entry[1] !== facilityPages) {
+            reshaped = true;
             break;
           }
           plan = again.plan;
@@ -762,13 +787,13 @@ export async function readPlanimaScope(
           page += 1;
         }
       }
-      if (changedMeanwhile) {
-        // This sync is no longer the plan's, so nothing more of it lands. The facilities after this one
-        // were fingerprinted in the same earlier passes: read them again too, so that one round finds
-        // every change, rather than each landing finding the next.
-        for (const f of facilities.slice(landing.next + 1)) if (!held.has(f.id)) read.delete(f.id);
+      if (reshaped) {
+        // This sync cannot be finished as announced, so nothing more of it lands and it never sends
+        // `final`. Another starts over every facility there is now, its fingerprint fresh.
         land.length = 0;
         landing = undefined;
+        resume = undefined;
+        order = facilities;
         continue;
       }
 
@@ -777,7 +802,8 @@ export async function readPlanimaScope(
         ...binding,
         lastSync: {
           syncedAt: new Date(nowMs).toISOString(),
-          contentHash: syncId,
+          // What landed, which is `syncId` unless a facility changed while it landed.
+          contentHash: await contentHash(),
           facilities: sync.facilities,
           actions: sync.actions,
         },
@@ -795,7 +821,7 @@ export async function readPlanimaScope(
       currency,
       organizationId,
       at: new Date(nowMs).toISOString(),
-      facilities: facilities.length,
+      facilities: order.length,
       read: Object.fromEntries([...read].map(([id, [hash, pages, actions]]) => [String(id), [hash, pages, actions]])),
       ...(landing ? { landing } : {}),
     };
@@ -803,7 +829,7 @@ export async function readPlanimaScope(
       sync: syncOf(landing?.syncId ?? '', false, land.length),
       land,
       state: { [walkKey(binding.scopeId)]: progress },
-      unfinished: { scopeId: binding.scopeId, facilities: facilities.length, read: read.size, landed: landing?.next ?? 0 },
+      unfinished: { scopeId: binding.scopeId, facilities: order.length, read: read.size, landed: landing?.next ?? 0 },
       ...(isPassSpent(error) ? {} : { error }),
     };
   }
