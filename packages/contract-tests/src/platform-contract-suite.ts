@@ -90,6 +90,30 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
       const elsewhere = { ...admission, scopeId: scopeId.parse(ulid()) };
       expect(await refusal(fixture.host.admin.admitStudioBuilder!(staff, elsewhere))).toBe('not_found');
       expect(await fixture.host.admin.studioAdmission!(staff, t, elsewhere.scopeId)).toBeNull();
+      // #4379: the tenant's admitted scopes, which the studio's backfill asks before it calls a project removed.
+      expect(await fixture.host.admin.studioAdmittedScopes!(staff, t, 20)).toEqual([s]);
+      expect(await fixture.host.admin.studioAdmittedScopes!(staff, tenantId.parse(ulid()), 20)).toEqual([]);
+    });
+
+    it("writes a page of the studio's backfill of removed projects to the admin log, naming no tenant", async () => {
+      const page = { dryRun: true, cursor: null, nextCursor: 'P2', judged: 2, removed: 1, listed: 1, unreadable: 0, already: 1, projectIds: ['P1'], alreadyIds: ['P0'], answered: true, askedIds: ['P1', 'P2'] };
+      await fixture.host.admin.recordStudioRecordBackfill!(staff, page);
+      const rows = await fixture.host.admin.auditLog(staff, { action: ['backfillStudioRemovedProjects'] });
+      expect(rows).toEqual([expect.objectContaining({ actor: staff, tenantId: null, scopeId: null, after: page })]);
+      await expect(fixture.host.admin.recordStudioRecordBackfill!(staff, { ...page, judged: -1 })).rejects.toThrow();
+    });
+
+    it("writes a studio removal mark staff dropped to the admin log, under the mark's team", async () => {
+      await fixture.host.admin.recordStudioRemovalKept!(staff, { projectId: 'P1', tenantId: t, dropped: true, answered: true });
+      await fixture.host.admin.recordStudioRemovalKept!(staff, { projectId: 'P9', tenantId: null, dropped: false, answered: false });
+      const rows = await fixture.host.admin.auditLog(staff, { action: ['keepStudioRemovedProject'] });
+      expect(rows.map((r) => ({ tenantId: r.tenantId, after: r.after }))).toEqual(
+        expect.arrayContaining([
+          { tenantId: t, after: { projectId: 'P1', dropped: true, answered: true } },
+          { tenantId: null, after: { projectId: 'P9', dropped: false, answered: false } },
+        ]),
+      );
+      expect(rows).toHaveLength(2);
     });
 
     it("writes an install confirmed in the studio to the holding tenant's admin log, and refuses a scope that is not its", async () => {

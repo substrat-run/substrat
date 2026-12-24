@@ -1,5 +1,30 @@
 # @substrat-run/platform-host
 
+## 0.288.0
+
+### Patch Changes
+
+- Updated dependencies [376fbee]
+- Updated dependencies [924d807]
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [79ba2a1]
+- Updated dependencies [c63ea58]
+- Updated dependencies [49395ca]
+- Updated dependencies [defc3e5]
+- Updated dependencies [d61d865]
+- Updated dependencies [aa2728c]
+- Updated dependencies [5f74a5a]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/adapter-cloudflare@0.288.0
+  - @substrat-run/vertical-host@0.288.0
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+
 ## 0.287.0
 
 ### Minor Changes

@@ -194,7 +194,8 @@ async function refuseUnbindable(
   }
   if (input.grantPreflighted) return;
   const granted = await host.connectionGrantsInScope(tenant, scope);
-  if (!granted.some((g) => g.connectionId === row.id && g.permission === input.permission)) {
+  // #4857: held on the whole scope; a key on one entity of it is not.
+  if (!granted.some((g) => g.connectionId === row.id && g.permission === input.permission && !g.entity)) {
     throw new Error(
       `connection ${row.id} does not hold '${input.permission}' on scope ${input.scopeId} — ` +
         `a sweep would read the provider and then fail to land it. Grant it first (grantToConnection), then bind.`,
@@ -549,7 +550,8 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
       );
     }
     const granted = await host.connectionGrantsInScope(tenantIdSchema.parse(ctx.tenantId), scopeIdSchema.parse(ctx.scopeId));
-    if (!granted.some((g) => g.connectionId === connectionId && g.permission === binding.permission)) {
+    // #4857: held on the whole scope; a key on one entity of it is not.
+    if (!granted.some((g) => g.connectionId === connectionId && g.permission === binding.permission && !g.entity)) {
       throw new Error(
         `connection ${connectionId} does not hold '${binding.permission}' on scope ${ctx.scopeId} yet, so the record ` +
           `could not land after the write; retried once the connector pass delivers the grant`,

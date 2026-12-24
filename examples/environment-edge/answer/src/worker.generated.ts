@@ -102,6 +102,10 @@ const door = workerDoor<Env>({
   nodeFor,
   hostFor,
   envSpec: [],
+  // A call an install bound here makes for a person whose use is as the person (D-89): the keys each
+  // contract this app offers opens, as the modules declare it. It only reads, unless one owner holds
+  // both apps (D-96).
+  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */

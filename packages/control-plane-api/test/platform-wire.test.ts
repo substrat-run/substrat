@@ -337,7 +337,7 @@ describe('every call a client makes, resolved for a scope', () => {
       'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'verticalRunStatus', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
     ...each([T, S], 'ownerSeat', 'listMembers', 'listRoleSeats', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
     ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
-    ...each([{ scopeId: S }], 'connectorGrant', 'connectorRevoke', 'setLifecycle', 'systemSwitch', 'switchFence', 'systemGrantsStatus',
+    ...each([{ scopeId: S }], 'connectorGrant', 'connectorEntityGrant', 'connectorRevoke', 'setLifecycle', 'systemSwitch', 'switchFence', 'systemGrantsStatus',
       'peerGrantsStatus', 'peerSwitch', 'wipeCarriedCopy', 'releaseKeptCopy', 'discardKeptCopy'),
     ...each([S, { table: 't' }], 'listScopeTables', 'readScopeTable', 'readTombstoneTable', 'queryScope', 'listDenials', 'summarizeDenials',
       'listCapabilities', 'exportScope', 'exportScopeStamped', 'estimateScopeCopy', 'loadMarker', 'keptCopy', 'eventCause',
@@ -742,6 +742,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
 
   it.each([
     ['a connection grant, which names only its scope', (c: VerticalClient) => c.connectorGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never })],
+    ['a connection grant on one entity, which names only its scope', (c: VerticalClient) => c.connectorEntityGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never, entity: { entityType: 'box', entityId: 'b1' } })],
     ['a copy’s stage, which names only its scope', (c: VerticalClient) => c.stageScopePage(S, 'stage-1', 0, [])],
     ['a snapshot, which names its source and its copy', (c: VerticalClient) => c.snapshotScope({ tenantId: T, sourceScopeId: S, newScopeId: Y as never })],
     ['a broker’s queue, which names only its tenant', (c: VerticalClient) => c.brokerQueue(T, {} as never, false)],

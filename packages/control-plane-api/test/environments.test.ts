@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { ENVIRONMENT_CONTRACT_BINDINGS_WAIT, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -156,6 +156,39 @@ describe('an app\'s environments over the API (D-83)', () => {
     // Undone on the plane that is off.
     expect(await (await app.request(path, { headers, method: 'DELETE' })).json()).toEqual({ name: 'staging', target: 'acme/ledger', pair: null, changed: true, before: 'qa' });
     expect(await peerPairs()).toBeUndefined();
+  });
+
+  // D-83 with D-89, fail closed: a plane whose tenants' reconciles do not run from their alarms binds an
+  // environment for no contract, and defining one of an app taking part in a contract binding says why.
+  it('says that an environment\'s contract bindings wait for the switch, only on a plane without it and only for a bound app', async () => {
+    const on = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { desk: fakeVertical },
+      platformBaseDomains: ['global.substrat.run'],
+      environmentContractBindings: true,
+    });
+    const preview = async (name: string) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'desk', kind: 'preview', slug: `desk--${name}` });
+      await host.admin.activateScope(staff, t, s);
+    };
+    // This plane has no deployment to seat a preview with, so each answer also says that; only the wait is asked.
+    const waits = async (api: typeof app, name: string) =>
+      ((await (await api.request('/verticals/desk/environments', { headers, method: 'POST', body: JSON.stringify({ name }) })).json()) as { notes?: string[] })
+        .notes?.includes(ENVIRONMENT_CONTRACT_BINDINGS_WAIT) ?? false;
+    for (const name of ['qa', 'uat', 'dev']) await preview(name);
+    try {
+      // Not bound for a contract: nothing to say.
+      expect(await waits(app, 'qa')).toBe(false);
+      await host.admin.setPeerBinding(staff, t, prod, 'desk', prod, ['@acme/orders@1']);
+      expect(await waits(app, 'uat')).toBe(true);
+      expect(await waits(on, 'dev')).toBe(false);
+    } finally {
+      // The next case lists this app's environments: leave none of these behind.
+      await host.admin.setPeerBinding(staff, t, prod, 'desk', null);
+      for (const name of ['qa', 'uat', 'dev']) await call(`/verticals/desk/environments/${name}`, { method: 'DELETE' });
+    }
   });
 
   it('keeps an environment\'s preview pinned and unreaped until the name is taken off', async () => {

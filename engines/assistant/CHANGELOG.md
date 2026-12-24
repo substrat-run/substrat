@@ -1,5 +1,11 @@
 # @substrat-run/engine-assistant
 
+## 0.4.0
+
+### Minor Changes
+
+- 379ca02: A thread can be deleted whole by its owner under the new `assistant:delete` key (`assistant/delete-thread`, `deleteThread`), and a message can name its `sender`, whose erasure then reaches the rows it wrote.
+
 ## 0.3.0
 
 ### Minor Changes

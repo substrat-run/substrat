@@ -4,13 +4,16 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.10.0",
-  "description": "A test fixture, pushed to TEST by hand: one end of an edge between two apps, bound per environment (D-83, #3530). It asks edge-answer directly and through the queue, and imports the event it exports. Not a workspace member, and not an example to copy",
+  "description": "A test fixture, pushed to TEST by hand: one end of an edge between two apps, bound per environment (D-83, #3530). It uses edge-answer's contract: it asks directly and through the queue, and takes the event the contract offers. Not a workspace member, and not an example to copy",
   "substrat": {
     "slug": "edge-ask",
     "permissions": "src/provision.ts",
     "dependencies": [
       {
-        "app": "edge-answer"
+        "app": "edge-answer",
+        "uses": [
+          "@edge-answer/answers@1"
+        ]
       }
     ],
     "entry": {
@@ -50,17 +53,17 @@
     "push": "substrat entry && substrat push"
   },
   "dependencies": {
-    "@substrat-run/adapter-cloudflare": "^0.273.0",
-    "@substrat-run/attachment-extractors": "^0.2.134",
-    "@substrat-run/contracts": "^0.267.0",
-    "@substrat-run/kernel": "^0.273.0",
-    "@substrat-run/vertical-host": "^0.273.0",
+    "@substrat-run/adapter-cloudflare": "^0.287.0",
+    "@substrat-run/attachment-extractors": "^0.2.148",
+    "@substrat-run/contracts": "^0.278.0",
+    "@substrat-run/kernel": "^0.287.0",
+    "@substrat-run/vertical-host": "^0.287.0",
     "hono": "^4.12.30"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261023.1",
-    "@substrat-run/cli": "^0.99.0",
-    "@substrat-run/model-emit": "^0.33.2",
+    "@substrat-run/cli": "^0.104.0",
+    "@substrat-run/model-emit": "^0.36.0",
     "@types/node": "^22.0.0",
     "typescript": "^7.0.0",
     "wrangler": "^4.151.0"

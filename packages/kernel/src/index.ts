@@ -1335,6 +1335,7 @@ export {
 export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   type StudioAdmissionRecord,
 } from './studio-admission-record.js';
 export {
@@ -1407,6 +1408,10 @@ export {
   environmentPeerPairIn,
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
+  scopeContractBindingsIn,
+  environmentScopesOfAppsIn,
+  ENVIRONMENT_CONTRACT_BINDINGS_WAIT,
+  environmentScopesBoundFromIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
   environmentPinRefusal,

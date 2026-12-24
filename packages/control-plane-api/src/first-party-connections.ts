@@ -339,7 +339,8 @@ export function connectionBindingDoor(
     state: connectionStateOf(host.admin, connectionId, of),
     holds: async ({ tenantId, scopeId, permission }) =>
       (await host.connectionGrantsInScope(tenantIdSchema.parse(tenantId), scopeIdSchema.parse(scopeId))).some(
-        (g) => g.connectionId === connectionId && g.permission === permission,
+        // #4857: held on the whole scope; a key on one entity of it is not.
+        (g) => g.connectionId === connectionId && g.permission === permission && !g.entity,
       ),
   };
 }

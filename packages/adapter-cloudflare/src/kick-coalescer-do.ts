@@ -34,6 +34,17 @@ export interface KickCoalescerDo {
   kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome>;
 }
 
+/**
+ * What a pass reports: `more`, the work it had left (#3365, K-69); `later: false`, nothing for its
+ * return to come back for (K-74); `keep`, names its return must ask for as well, which only the pass
+ * learned (D-90 §5: a call it started that the return must follow). `keep` joins a stored return only.
+ */
+export interface KickPassOutcome {
+  more?: boolean | readonly string[];
+  later?: false;
+  keep?: readonly string[];
+}
+
 export interface KickCoalescerConfig<Env> {
   /** Default {@link CROSS_VERTICAL_KICK_WINDOW_MS}. */
   windowMs?: number;
@@ -44,7 +55,7 @@ export interface KickCoalescerConfig<Env> {
    * gates as its sweep, so this object decides only WHEN, never what or for whom.
    * `returns`: which return in a row (`later`) this pass is, or 0 when a kick asked for it.
    */
-  run(env: Env, producer: KickProducer, wants: KickWants, returns: number): Promise<void | { more?: boolean | readonly string[]; later?: false }>;
+  run(env: Env, producer: KickProducer, wants: KickWants, returns: number): Promise<void | KickPassOutcome>;
   /**
    * #3365: every pass runs from the alarm, never inside the kick. A kick only marks the producer
    * dirty and arms the alarm (at once when no pass started within the window), so a pass is never
@@ -59,8 +70,8 @@ export interface KickCoalescerConfig<Env> {
    * pass was asked; null where that pass leaves nothing. It is stored before the pass runs, so a pass
    * cut off or one that threw is come back for too, and `run` answering `later: false` drops it. The
    * n-th return in a row waits the n-th of `waitsMs`, the last one from there on. A kick's pass starts
-   * them when none is stored and leaves a stored one as it is, so a busy producer's kicks do not bring
-   * back the early ones.
+   * them when none is stored and leave a stored one's time as it is, so a busy producer's kicks do not
+   * bring back the early ones; what they name joins it (D-90 §5), so no later pass loses a name.
    */
   later?: { waitsMs: readonly number[]; of(wants: KickWants): readonly string[] | null };
   /** A pass that threw. Never rethrown: a lost kick costs latency, and the sweep is the backstop. */
@@ -93,6 +104,11 @@ function wantsUnion(prior: KickState, wants: readonly string[] | null): string[]
   const known = prior.dirty ? prior.wants : [];
   if (known === null || known === undefined) return prior.dirty ? null : [...wants];
   return [...new Set([...known, ...wants])].sort();
+}
+
+/** Two lists of names as one, each once, sorted as `wantsUnion` sorts. */
+function namesUnion(a: readonly string[], b: readonly string[]): string[] {
+  return [...new Set([...a, ...b])].sort();
 }
 
 /**
@@ -183,6 +199,9 @@ export function defineKickCoalescerDO<Env>(
       if (left && (!held || held.at <= startedAt)) {
         const returns = held ? held.returns + 1 : 0;
         later = { at: startedAt + config.later!.waitsMs[Math.min(returns, config.later!.waitsMs.length - 1)]!, wants: left, returns };
+      } else if (left && held) {
+        // D-90 (§5): its time stays, and what this pass names joins what it asks for.
+        later = { ...held, wants: namesUnion(held.wants, left) };
       }
       await this.ctx.storage.put<KickState>('state', { ...state, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
       this.#running = (async () => {
@@ -194,6 +213,9 @@ export function defineKickCoalescerDO<Env>(
               const { later: _done, ...rest } = now;
               await this.ctx.storage.put('state', rest);
             }
+          } else if (outcome?.keep && outcome.keep.length > 0) {
+            const now = await this.ctx.storage.get<KickState>('state');
+            if (now?.later) await this.ctx.storage.put('state', { ...now, later: { ...now.later, wants: namesUnion(now.later.wants, outcome.keep) } });
           }
           // #3365: the pass stopped with work left (a deadline, its last round). Dirty again, so
           // the alarm at this window's end runs the next one, and so on until a pass finishes.

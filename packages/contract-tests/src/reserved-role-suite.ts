@@ -234,9 +234,11 @@ export function reservedRoleContractSuite(
       });
 
       it.each([
-        ['a scope node', s1],
-        ['the tenant node', null],
-      ])('grantToConnection refuses a reserved key at %s, recording nothing; its twin grants a person’s key', async (_where, scope) => {
+        ['a scope node', s1, undefined],
+        ['the tenant node', null, undefined],
+        // #4857: narrowed to one entity, the key is judged exactly as at the scope.
+        ['one entity', s1, { entityType: 'box', entityId: 'rsv-box' }],
+      ] as const)('grantToConnection refuses a reserved key at %s, recording nothing; its twin grants a person’s key', async (_where, scope, on) => {
         const conn = connectionId.parse(ulid());
         await host.admin.createConnection(staff, {
           id: conn,
@@ -247,11 +249,17 @@ export function reservedRoleContractSuite(
           secret: { accessToken: 'tok' },
         });
         const grant = (permission: PermissionKey) =>
-          host.admin.grantToConnection(staff, { connectionId: conn, permission, node: { tenantId: t1, scopeId: scope }, grantedBy: staff });
+          host.admin.grantToConnection(staff, {
+            connectionId: conn,
+            permission,
+            node: { tenantId: t1, scopeId: scope },
+            ...(on ? { entity: on } : {}),
+            grantedBy: staff,
+          });
         const recorded = async () =>
           (await host.admin.listConnectionGrants(staff, t1)).filter((g) => g.connectionId === conn).map((g) => g.permission);
         const connectionHolds = async (permission: PermissionKey) =>
-          (await (await host.getConnectorScope(conn, s1)).invoke<{ allowed: boolean }>('perm/probe', { permission })).allowed;
+          (await (await host.getConnectorScope(conn, s1)).invoke<{ allowed: boolean }>('perm/probe', { permission, entity: on })).allowed;
         await expectRefusal(grant(RSV_RUN), 'forbidden', /rsv:run cannot be granted to a principal, an org or a connection/);
         expect(await recorded()).toEqual([]);
         expect(await connectionHolds(RSV_RUN)).toBe(false);

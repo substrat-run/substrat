@@ -286,6 +286,7 @@ export const MIRROR_PAGE_INDEXES: readonly string[] = [
   ['hostnames', 'tenant_id, hostname'],
   ['_substrat_connections', 'tenant_id, id'],
   ['_substrat_connection_grants', "tenant_id, connection_id, permission, COALESCE(scope_id, '')"],
+  ['_substrat_connection_entity_grants', 'tenant_id, connection_id, permission, scope_id'],
   ['_substrat_subject_keys', 'tenant_id, scope_id, subject_id'],
   ['_substrat_scope_storage_attempts', 'tenant_id, scope_id'],
   ['_substrat_scope_objects', 'tenant_id, object_id'],

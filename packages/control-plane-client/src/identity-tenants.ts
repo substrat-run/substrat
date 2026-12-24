@@ -45,6 +45,9 @@ export const studioSignInResponse = z.object({
 
 export type StudioSignInResponse = z.infer<typeof studioSignInResponse>;
 
+/** #4379: a tenant's scopes with a studio admission on record (`POST /internal/builder/studio-admitted-scopes`). */
+export const studioAdmittedScopesResponse = z.object({ scopeIds: z.array(scopeId) });
+
 /**
  * The app's answer to whether a login may build in the studio for one scope (D-94,
  * `@substrat/studio.builder@1`), as the control plane answers it

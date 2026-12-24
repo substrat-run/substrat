@@ -285,7 +285,8 @@ The way back from each of the first three, while no tenant is cut over (producti
 | `DIRECTORY_VERIFY` | `off` (minutes); the stop call if it must end now | its last report | a new run at `nextRunAt` |
 
 The seven later switches in step 4 are outside this runbook: each gets its own way back, written here, before
-it is first turned on in production. One part of it is known now: for `DIRECTORY_CUTOVER` and
+it is first turned on in production. Their trials in the test environment, in order, with what each must show and its way back there,
+are in [directory-switch-trials.md](directory-switch-trials.md). One part of it is known now: for `DIRECTORY_CUTOVER` and
 `DIRECTORY_CUTOVER_AUTHORITY`, the way back is to flip every tenant back and wait until none is draining
 (`GET /api/directory-split/cutover` shows `on: 0` and `draining: 0`) before any switch below them is turned off.
 
