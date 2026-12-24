@@ -1,8 +1,9 @@
 import { readObsQuery, queryWindow, type ObsQuery } from '../lib/observability-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, RequestView, Select, Skeleton, SkeletonRegion, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, type AppMetricsView, type AppRow, type OverlayMarker } from '../lib/api';
-import { DEV_MOCK, MOCK_APP_METRICS } from '../lib/mock';
+import type { AppRow, OverlayMarker } from '../lib/api';
+import { DEV_MOCK } from '../lib/mock';
+import { reads, useLive } from '../lib/live';
 import { navigate } from '../lib/router';
 import type { LogMode } from '../lib/log-stream';
 import { Page } from '../components/layout';
@@ -523,20 +524,8 @@ function LinesMode({
   onFilters: (filters: Partial<ObsQuery>) => void;
   onOpenRequest: (invocationId: string, atMs: number) => void;
 }) {
-  const [metrics, setMetrics] = useState<AppMetricsView | null>(null);
-  useEffect(() => {
-    let live = true;
-    setMetrics(null);
-    if (cursor) return;
-    if (DEV_MOCK) {
-      setMetrics(MOCK_APP_METRICS);
-      return;
-    }
-    api.appMetrics(teamId, hours).then((m) => live && setMetrics(m)).catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [teamId, hours, nonce, cursor === null]);
+  // A window cut from the chart is not the range's own: no traffic count is asked for it.
+  const metrics = useLive(cursor ? undefined : reads.appMetrics({ hours: String(hours) })).data ?? null;
   const requests = metrics?.available ? metrics.rows.find((r) => r.scopeId === scopeId)?.requests : undefined;
   return (
     <TenantLogs

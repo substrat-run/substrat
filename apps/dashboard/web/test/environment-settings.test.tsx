@@ -5,6 +5,7 @@ import type { AppEnvironmentRow, AppRow } from '../src/lib/api';
 import { MOCK_APP_ENV } from '../src/lib/demo';
 import { AppDetail, EnvironmentSettings } from '../src/views/AppDetail';
 import { button, type } from './wa';
+import { goLive } from '../src/lib/live';
 
 /**
  * A named environment's own settings (#3530) on its Settings tab: each declared, non-secret setting
@@ -25,6 +26,7 @@ const staging = {
 
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
+  goLive({} as never, { retryAfterMs: 1 });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);
