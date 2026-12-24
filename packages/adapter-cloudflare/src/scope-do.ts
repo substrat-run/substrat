@@ -13796,18 +13796,26 @@ function scopeClass(
      * following pages must arrive in order. A page already staged (page `0` included)
      * answers `staged: false` and changes nothing, so a retried page is harmless.
      */
-    stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>> {
+    stageDumpPage(
+      stageId: string,
+      seq: number,
+      tables: ScopeDumpPageTable[],
+      /** Track B: a scope class move's token, admitted with the page, so a superseded run stages nothing. */
+      opts: { transitionFence?: number } = {},
+    ): Promise<DoReply<{ staged: boolean }>> {
       // Answered as data, so a refusal's code survives the hop (#113).
-      return replyOf(() => this.stagePage(stageId, seq, tables));
+      return replyOf(() => this.stagePage(stageId, seq, tables, opts.transitionFence));
     }
 
-    private stagePage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): { staged: boolean } {
+    private stagePage(stageId: string, seq: number, tables: ScopeDumpPageTable[], transitionFence?: number): { staged: boolean } {
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a stage page is numbered from 0');
       // The identifiers reach SQL below as text, so they are held to the replay rules first.
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       this.revisionSuspended = true;
       try {
         return this.revision.transactionSync(() => {
+          // A run whose claim a later one (a wipe of its copy among them) took over opens no stage here.
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
@@ -13910,16 +13918,22 @@ function scopeClass(
      * one without replaces its table whole. A table no page staged, or staged with another schema,
      * is refused: the source's schema moved, and the copy starts again.
      */
-    stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>> {
-      return replyOf(() => this.stageChanges(stageId, seq, tables));
+    stageDumpChanges(
+      stageId: string,
+      seq: number,
+      tables: ScopeDumpChange[],
+      opts: { transitionFence?: number } = {},
+    ): Promise<DoReply<{ staged: boolean }>> {
+      return replyOf(() => this.stageChanges(stageId, seq, tables, opts.transitionFence));
     }
 
-    private stageChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): { staged: boolean } {
+    private stageChanges(stageId: string, seq: number, tables: ScopeDumpChange[], transitionFence?: number): { staged: boolean } {
       if (!Number.isSafeInteger(seq) || seq < 1) throw substratError('validation_failed', 'a change batch follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       this.revisionSuspended = true;
       try {
         return this.revision.transactionSync(() => {
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
           if (seq < head.nextSeq) return { staged: false };
@@ -14368,6 +14382,7 @@ function scopeClass(
         protectIfChanged,
         markCopy,
         transitionFence,
+        dropStage,
       }: {
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
@@ -14381,6 +14396,10 @@ function scopeClass(
         /** The directory says this scope is not primary (#2005, Codex #2008 r10): the store is a
          *  copy whatever its own marker says, which a copy made before the marker does not carry. */
         markCopy?: boolean;
+        /** Track B: drop any stage held here too (a move's copy staged and not loaded), once the tombstone
+         *  is in: a stage holds the scope's rows. Under a transition token, a superseded run's later page
+         *  is refused, so none opens one after. */
+        dropStage?: boolean;
       } = {},
     ): Promise<boolean> {
       // A store marked now stays one: the copy-origin row goes on the tombstone (the wipe), or
@@ -14395,6 +14414,8 @@ function scopeClass(
           markCopy: copy,
           ...(transitionFence !== undefined ? { transitionFence } : {}),
         });
+        const stage = dropStage ? this.stageHead() : null;
+        if (stage) this.discardStagedDump(stage.stageId);
         return true;
       } catch (e) {
         // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
@@ -14849,7 +14870,8 @@ function scopeClass(
           scopeId as ScopeId,
           marker.loadStamp,
           { to: classMoveTarget('object'), at: new Date().toISOString() },
-          { expectRevision: marker.revision, transitionFence: claimed.fence },
+          // A copy staged and not loaded is the scope's rows too.
+          { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
         );
         if (!wiped) return { wiped: false, reason: 'changed' };
         this.ctx.storage.kv.delete(FACET_COPY_KEY);
@@ -14921,11 +14943,9 @@ function scopeClass(
             scopeId as ScopeId,
             marker.loadStamp,
             { to: classMoveTarget('supervised'), at: new Date().toISOString() },
-            { expectRevision: marker.revision, transitionFence: claimed.fence },
+            { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
           );
           if (!wiped) return { wiped: false, reason: 'changed' };
-          const stage = this.stageHead();
-          if (stage) this.discardStagedDump(stage.stageId);
         }
         // The capture the rollback held open on the facet logs every write there until it idles out.
         if (progress) await facet.endDumpCapture(progress.copy.copyId).catch(() => undefined);

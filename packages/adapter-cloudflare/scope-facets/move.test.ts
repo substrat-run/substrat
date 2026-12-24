@@ -18,6 +18,7 @@ import { shipLakeFromScript } from '../src/lake-writer.js';
 import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import {
   copyAndSeal,
+  definiteMoveFailure,
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_RESTARTS,
@@ -261,8 +262,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         await invoke(routed, t, s, 'facets/touch', { noteId: 'after-r-copied' });
       },
     });
-    // A resumes, reads the restored object as an unsealed source and the live facet's marker: its load is refused.
-    await expect(stale).rejects.toThrow('the target refused the load (lapsed)');
+    // A resumes, reads the restored object as an unsealed source and the live facet's marker: its first
+    // page is refused (every stage call carries its token), so it stages nothing, let alone loads.
+    await expect(stale).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
     expect(await count(facetOnly, t, s)).toBe(4);
     expect(await routed.scopeClassLocal(s)).toBe('supervised');
     // Its tombstone and its route are refused too, and the object is left as R loaded it.
@@ -1270,6 +1272,66 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(routed, t, s)).toBe(3);
     await routed.rollbackScopeFromFacetLocal(s, { loadPieceRows: 3 });
     expect([await count(objectOnly, t, s), await count(routed, t, s)]).toEqual([3, 3]);
+  });
+
+  /** Whether `ns`'s object for `s` holds a stage: a probe's page 0 is refused while one is held, and dropped after. */
+  async function holdsStage(ns: DurableObjectNamespace, s: ScopeId): Promise<boolean> {
+    const probe = ulid();
+    const out = await side(ns, s).stageDumpPage(probe, 0, []);
+    if (out.failure) return true;
+    await side(ns, s).discardStagedDump(probe);
+    return false;
+  }
+
+  // A run whose claim lapsed, stalled between its mark and its first page, meets a wipe (here an
+  // erasure) on either side of that page: the stage is either refused or reached, never left unmarked.
+  it.each([
+    ['rollback', 'before'], ['rollback', 'after'], ['move', 'before'], ['move', 'after'],
+  ] as const)("leaves no stage an erasure misses when a lapsed %s's first page lands %s the wipe", async (way, when) => {
+    const { t, s } = await existingScope();
+    if (way === 'rollback') await routed.moveScopeIntoFacetLocal(s);
+    const claimed = await objectStub(s).claimScopeTransition(ulid(), way === 'rollback' ? 'object' : 'supervised', 1);
+    if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
+    const [fromNs, toNs] = way === 'rollback' ? [e.SCOPE, e.OBJECT_SCOPE] : [e.OBJECT_SCOPE, e.SCOPE];
+    const page = unwrapReply(await side(fromNs, s).exportDumpPage(null, { stamp: true }));
+    if (way === 'rollback') await side(e.OBJECT_SCOPE, s).noteObjectCopy(s);
+    else await side(e.OBJECT_SCOPE, s).noteFacetCopy(s);
+    const firstPage = () => side(toNs, s).stageDumpPage(ulid(), 0, page.tables, { transitionFence: claimed.fence });
+    if (when === 'before') expect(unwrapReply(await firstPage())).toEqual({ staged: true });
+    await routed.redactSubjectLocal(s, 'person-a');
+    if (when === 'after') await expect(firstPage().then(unwrapReply)).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
+    expect(await holdsStage(toNs, s)).toBe(false);
+    // The side that serves still serves the scope whole.
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
+  it('keeps the copy a transient error stopped, so the next run continues it rather than copy again', async () => {
+    const { t, s, fence } = await movedWithLapsedClaim();
+    const to = side(e.OBJECT_SCOPE, s);
+    let steps = 0;
+    const flaky: FacetMoveSide = {
+      ...bound(to),
+      async loadStagedStep(...args) {
+        if (++steps === 3) throw new Error('Network connection lost.');
+        return to.loadStagedStep(...args);
+      },
+    };
+    let copy: FacetMoveCopyProgress | undefined;
+    const run = (into: FacetMoveSide) =>
+      copyAndSeal({
+        scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: into, toClass: 'object', fence, loadPieceRows: 3,
+        // As the platform's rollback runs it: an error that says nothing about the copy keeps it.
+        keepOnError: (err) => !definiteMoveFailure(err),
+        onProgress: async (p) => void (copy = p), ...(copy ? { resume: copy } : {}),
+      });
+    // The platform's rollback wipes its copy only on a definite failure (its catch asks the same).
+    expect([definiteMoveFailure(new Error('Network connection lost.')), definiteMoveFailure(new FacetMoveError('gave up'))]).toEqual([false, true]);
+    await expect(run(flaky)).rejects.toThrow('Network connection lost');
+    expect(copy?.loading).toBeGreaterThan(0);
+    // The stage and the part done are still there: the next run goes on from them, in its first attempt.
+    expect(await run(to)).toMatchObject({ attempt: 1 });
+    expect(await objectStub(s).setScopeClassHere('object', fence)).toEqual({ class: 'object' });
+    expect(await count(routed, t, s)).toBe(3);
   });
 
   it("never wipes the object form's copy once the facet is sealed toward it, and refuses a lapsed rollback's seal after a wipe", async () => {

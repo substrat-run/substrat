@@ -79,7 +79,7 @@ export const FACET_MOVE_KEY = 'substrat:facet-move';
 
 /**
  * The object form's mark that the facet may hold a copy of this scope it does not serve (its value is
- * the scope id): written before every load a move makes into the facet, cleared once the route moves
+ * the scope id): written before a move stages anything into the facet, cleared once the route moves
  * there or the copy is wiped (`wipeFacetCopy`). An unserved copy is a whole second copy of the scope's
  * rows that nothing reads, which erasure and deletion reach only through this mark, so a withdrawal, a
  * move that gives up, an erasure and a deletion wipe it. Kept in key-value storage, which no load drops.
@@ -418,8 +418,9 @@ export interface FacetMoveSide {
   ): Promise<DoReply<ScopeDumpPage>>;
   exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number; refuseSealed?: boolean }): Promise<DoReply<ScopeDumpChanges>>;
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
-  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
-  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
+  /** `transitionFence`: the claim's token, admitted with the page, so a superseded run stages nothing. */
+  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
   /** A move's or a rollback's load, one bounded step a call (`loadStagedStep`): `done` on the last. */
   loadStagedStep(
     stageId: string,
@@ -439,7 +440,7 @@ export interface FacetMoveSide {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; transitionFence?: number },
+    opts?: { expectRevision?: string | null; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
@@ -473,6 +474,17 @@ const isSealedRefusal = (err: unknown): boolean => err instanceof Error && err.m
 /** A move that did not finish. The source still serves the scope, whole. */
 export class FacetMoveError extends Error {
   override readonly name = 'FacetMoveError';
+}
+
+/**
+ * Whether a move or a rollback stopped by `err` cannot be continued from where it got: it gave up, or a
+ * side refused it (a refusal's code). Anything else (a lost connection, an object reset, an overloaded
+ * or internal failure) says nothing about the copy, which is kept for the next run to continue.
+ */
+export function definiteMoveFailure(err: unknown): boolean {
+  if (err instanceof FacetMoveError) return true;
+  const code = errorCodeOf(err);
+  return code !== undefined && code !== 'unavailable' && code !== 'rate_limited' && code !== 'internal';
 }
 
 /**
@@ -511,6 +523,11 @@ export interface CopyAndSealInput {
   keepCopying?: () => boolean;
   /** A copy an earlier run paused: the first attempt continues it rather than starting again. */
   resume?: FacetMoveCopyProgress;
+  /**
+   * Asked of an error that stops the copy: true keeps its capture and stage, as a pause does, for a run
+   * that continues from what `onProgress` recorded. Absent, every error ends both.
+   */
+  keepOnError?: (err: unknown) => boolean;
   /**
    * Called at every boundary, before `keepCopying` is asked, with what is done so far: a wake records
    * it, so a run evicted between two steps leaves the next wake the copy to continue, never a capture
@@ -596,6 +613,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
   const sealedTo = classMoveTarget(toClass);
   const attempts = input.attempts ?? 3;
   const pageOpts = input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {};
+  const fenceOpts = input.fence !== undefined ? { transitionFence: input.fence } : {};
   let lastReason = '';
   // A resumed copy's capture and stage are this call's from the start: until its attempt reaches the
   // copy (whose own `finally` ends or keeps them), a throw releases them here, or the capture logs
@@ -605,7 +623,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
     return await attemptCopies();
   } catch (err) {
     const resumed = input.resume;
-    if (!resumeTaken && resumed) {
+    if (!resumeTaken && resumed && !input.keepOnError?.(err)) {
       await settle(() => from.endDumpCapture(resumed.copyId));
       await settle(() => to.discardStagedDump(resumed.stageId));
     }
@@ -675,6 +693,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       let replaced = false;
       let sourceSealed = false;
       let paused = false;
+      let kept = false;
       let behind = '';
       resumeTaken = true;
       const progressNow = (): FacetMoveCopyProgress => ({
@@ -706,9 +725,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             throw new CopyBehind('the target is no longer the load this copy committed');
           }
         } else {
-          // Before anything is staged into the object form: a copy it does not serve is one a failed
-          // rollback, an erasure and a deletion can find and wipe, whatever stops this rollback.
+          // Before anything is staged into the target: a copy it does not serve is one a failed run, an
+          // erasure and a deletion can find and wipe, whatever stops this one. Every stage call carries the
+          // claim's token, so a run whose claim was taken over (by a wipe among others) stages nothing after.
           if (toClass === 'object') await to.noteObjectCopy(scopeId);
+          else await from.noteFacetCopy(scopeId);
           if (!pagesDone) {
             do {
               const page: ScopeDumpPage = unwrapReply(
@@ -721,7 +742,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                 sourceSealed = true;
                 break;
               }
-              staged(await to.stageDumpPage(stageId, seq, page.tables));
+              staged(await to.stageDumpPage(stageId, seq, page.tables, fenceOpts));
               seq++;
               cursor = page.next;
               pages++;
@@ -732,7 +753,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           while (!sourceSealed && !final) {
             if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
             const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true }));
-            staged(await to.stageDumpChanges(stageId, seq, changes.tables));
+            staged(await to.stageDumpChanges(stageId, seq, changes.tables, fenceOpts));
             seq++;
             batches++;
             final = changes.final;
@@ -744,9 +765,6 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           if (!sourceSealed && unwrapReply(await from.moveCheck()).carriedAwayTo !== null) sourceSealed = true;
           if (sourceSealed) throw new SourceSealed();
           if (input.beforeLoad) await input.beforeLoad();
-          // Before anything lands in the facet: a copy it does not serve is one the object form can find
-          // and wipe, whatever stops this move after the load.
-          if (toClass === 'supervised') await from.noteFacetCopy(scopeId);
           const loadOpts = {
             sourceScopeId: scopeId,
             exact: true,
@@ -790,11 +808,15 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         // A continued copy whose capture idled out, whose stage is gone, or whose source changed its
         // schema while it was paused cannot go on: it copies again from the start.
         else if (resumed && !paused && errorCodeOf(err) === 'precondition_failed') behind = err instanceof Error ? err.message : String(err);
-        else if (!(err instanceof SourceSealed)) throw err;
+        else if (!(err instanceof SourceSealed)) {
+          kept = !paused && input.keepOnError?.(err) === true;
+          throw err;
+        }
       } finally {
-        // A paused copy keeps both for the run that continues it.
-        if (!final && !paused) await settle(() => from.endDumpCapture(copyId));
-        if (!loaded && !paused) await settle(() => to.discardStagedDump(stageId));
+        // A paused copy keeps both for the run that continues it, and so does one an error the caller
+        // can continue from stopped.
+        if (!final && !paused && !kept) await settle(() => from.endDumpCapture(copyId));
+        if (!loaded && !paused && !kept) await settle(() => to.discardStagedDump(stageId));
       }
       if (sourceSealed) {
         // The next attempt reads the tombstone: this move's own seal is answered, another's refused.

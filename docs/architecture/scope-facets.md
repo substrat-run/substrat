@@ -400,9 +400,12 @@ and costs a full copy an hour while registered; that is a condition before the s
 **A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
 stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
 whole second copy of the scope's rows in an object that serves nothing, which erasure and deletion, both
-addressed to the object that serves, never reached. Before every load into the facet the object form marks
-it (`FACET_COPY_KEY`, in key-value storage, holding the scope id); the mark is cleared when the route moves
-to the facet, or when the copy is wiped. `wipeFacetCopy` wipes a marked copy under the scope's transition
+addressed to the object that serves, never reached. Before a move stages anything into the facet the object
+form marks it (`FACET_COPY_KEY`, in key-value storage, holding the scope id); the mark is cleared when the
+route moves to the facet, or when the copy is wiped. Every stage call carries the move's claim token, so a
+run whose claim a later one took over (a wipe's among them) stages nothing after it, and the wipe drops a
+stage the facet holds with the rest: staged pages are the scope's rows too, so no order of a lapsed run's
+first page and a wipe leaves a stage nothing marks. `wipeFacetCopy` wipes a marked copy under the scope's transition
 claim, only while the object form serves (neither the record nor a move's seal names the facet: a facet
 that serves is never touched, and a claim admits no move or rollback meanwhile), fenced on the facet's
 load marker read under the claim and on the claim's token. It leaves the facet a tombstone naming the
@@ -448,12 +451,16 @@ and a caller that still addresses the object form alone is refused. The platform
 any boundary. It records its copy at each boundary in the object form (`FACET_ROLLBACK_KEY`), and only under
 the claim it holds, so a run whose lease lapsed records nothing over its successor's. The next rollback,
 once that claim has lapsed, continues from the record: the object form goes on from the step it recorded
-itself, and a run a step behind it copies again from the start, as a wake does. Before a rollback stages
+itself, and a run a step behind it copies again from the start, as a wake does. A run stopped by an error that
+says nothing about the copy (a lost connection, an object reset, an internal or overloaded failure: no refusal
+code) keeps its capture, its stage and the record, as a pause does; only a definite failure (the rollback gave
+up, or a side refused it) ends them and wipes the copy (`definiteMoveFailure`). Before a rollback stages
 anything the object form marks itself (`OBJECT_COPY_KEY`, the scope id). While the facet serves, anything
 there but the move's tombstone is a copy of the scope that nothing reads: staged pages, a load part done, or
 a whole load not yet routed to. `wipeObjectCopy` puts it back to the tombstone under the scope's transition
 claim, only while the facet serves, fenced on the object form's own load marker and the claim's token, and
-drops the stage and ends the rollback's capture on the facet. The token is admitted on the facet first,
+drops any stage held there and ends the rollback's capture on the facet. Every stage call carries the
+rollback's claim token, so a run whose claim the wipe took over opens no stage after it. The token is admitted on the facet first,
 by taking the facet's own unfinished work back as it is: the one fenced write the facet takes that loads and
 seals nothing. A rollback whose lease lapsed can then no longer seal the facet once the wipe has read it
 unsealed, and a facet already sealed toward the object form hands the scope to that copy, which is never
@@ -464,7 +471,9 @@ refused with nothing changed while another transition holds the scope. Shown in 
 every boundary of the copy and the load (recorded or not), after the work is taken and after the facet's
 seal, with writes in the facet during the copy and between the runs, each continued by the next rollback
 with nothing lost or doubled; a part-done load wiped, erased and deleted; a facet sealed toward the object
-form never wiped; and a lapsed rollback's seal refused after a wipe.
+form never wiped; a lapsed rollback's seal refused after a wipe; a lapsed run's first page landing before or
+after an erasure, either way (into the facet too), with no stage left; and a copy a transient error stopped,
+continued by the next run in its first attempt.
 
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge

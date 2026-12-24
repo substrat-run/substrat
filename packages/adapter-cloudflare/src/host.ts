@@ -886,6 +886,7 @@ import type {
 import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   copyAndSeal,
+  definiteMoveFailure,
   FacetMoveError,
   servingScopeStub,
   SUPERSEDED_TRANSITION_REFUSAL,
@@ -2847,9 +2848,9 @@ interface ScopeStubRpc {
   /** #2450: end a capture, if it is open; the last one takes its triggers with it. */
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   /** #2450: stage one page for `commitStagedDumpChecked`; page 0 starts (and replaces) a stage. */
-  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
   /** #2450: apply one batch of a capture's changes to the stage, in the stage's page sequence. */
-  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
   /** #2450: `importDumpChecked`, the rows read from the stage named. */
   commitStagedDumpChecked(
     stageId: string,
@@ -2863,7 +2864,7 @@ interface ScopeStubRpc {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean },
+    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   /** #1722: clear a kept copy's marker where it is the live store, at the revision read. */
   releaseKeptCopy(
@@ -15354,6 +15355,8 @@ export class CloudflareScopeHost implements ScopeHost {
             if ('refused' in (await to.noteFacetRollback(fence, copy))) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
           },
           ...(resume ? { resume } : {}),
+          // An error that says nothing about the copy keeps it, for the next rollback to continue.
+          keepOnError: (err) => !definiteMoveFailure(err),
           ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
           ...(opts.loadPieceRows !== undefined ? { loadPieceRows: opts.loadPieceRows } : {}),
         });
@@ -15362,10 +15365,11 @@ export class CloudflareScopeHost implements ScopeHost {
         return { class: 'object' as const, ...sealed };
       });
     } catch (err) {
-      // A copy left in the object form serves nothing and holds the scope's rows. One that cannot be
-      // wiped now (the facet's seal hands it the scope, or another transition holds it) stays marked
-      // for the next rollback, an erasure or a deletion to reach.
-      await to.wipeObjectCopy().catch(() => undefined);
+      // A copy left in the object form serves nothing and holds the scope's rows: wiped where it cannot
+      // be continued (the rollback gave up, or a side refused it). An error that says nothing about it (a
+      // lost connection, an object reset) keeps it and the record of how far it got, for the next
+      // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach.
+      if (definiteMoveFailure(err)) await to.wipeObjectCopy().catch(() => undefined);
       throw err;
     }
   }
