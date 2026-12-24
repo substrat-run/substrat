@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { EmailAddress, EmailTransport } from '@substrat-run/adapter-email';
 import { githubEmailVerification, type MailStyle } from './email.js';
 import { routeFor, sanitizeSignInPolicy } from './sign-in-policy.js';
+import { reservationStore } from './rate-limits.js';
 
 const githubProfile = z.object({ id: z.number().int().positive().safe(), login: z.string().min(1), name: z.string().nullable().optional(), email: z.string().nullable().optional(), avatar_url: z.string().optional() }).passthrough();
 const githubEmails = z.array(z.object({ email: z.string().email(), primary: z.boolean(), verified: z.boolean() }));
@@ -161,12 +162,7 @@ export const githubEmailPlugin = (opts: { transport: EmailTransport; sender: Ema
         // One reservation per GitHub account, good for a minute from the send: a live one is never
         // replaced, so no clock edge lets two sends through. A lapsed one is deleted by a
         // conditional delete, which cannot remove a reservation another request just made.
-        const cooldownKey = `github-email-send:${pending.accountId}`;
-        await ctx.context.adapter.deleteMany({ model: 'verification', where: [
-          { field: 'identifier', value: cooldownKey },
-          { field: 'expiresAt', value: new Date(), operator: 'lt' },
-        ] });
-        if (!await adapter.reserveVerificationValue({ identifier: cooldownKey, value: 'sent', expiresAt: new Date(Date.now() + SEND_COOLDOWN_MS) })) throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another email.' });
+        if (!(await reservationStore(ctx.context, 'cooldown', 'sent').consume(`github-email-send:${pending.accountId}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 })).allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another email.' });
         const token = secret();
         const key = `github-email-proof:${await digest(token)}`;
         await adapter.createVerificationValue({ identifier: key, value: JSON.stringify({ pendingKey, email: ctx.body.email }), expiresAt: row.expiresAt });

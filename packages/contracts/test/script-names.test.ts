@@ -16,6 +16,7 @@ import {
   SCOPE_STORE_CANARY,
   scopeStoreCanaryObjectName,
   scopeStoreCanaryScriptName,
+  scopeStoreLoadedCanaryScriptName,
   scopeStoreObjectName,
   scopeStoreScriptName,
   slug as tenantSlug,
@@ -172,8 +173,14 @@ describe('scope-store script names (RFC scope-stores §10.7, L20)', () => {
     expect(verticalSlug.safeParse(SCOPE_STORE_CANARY).success).toBe(false);
     expect(() => scopeStoreScriptName(SCOPE_STORE_CANARY, 'graph')).toThrow(/app slug/);
     for (const driver of DRIVERS) {
-      for (const vertical of VERTICALS) expect(scopeStoreScriptName(vertical, driver)).not.toBe(scopeStoreCanaryScriptName(driver));
+      for (const vertical of VERTICALS) {
+        expect(scopeStoreScriptName(vertical, driver)).not.toBe(scopeStoreCanaryScriptName(driver));
+        expect(scopeStoreScriptName(vertical, driver)).not.toBe(scopeStoreLoadedCanaryScriptName(driver));
+      }
     }
+    // D-70: the supervised canary's script, beside it and outside every app's in the same way.
+    expect(scopeStoreLoadedCanaryScriptName('graph')).toBe('substrat-store-graph--canary-loaded');
+    expect(verticalSlug.safeParse(`${SCOPE_STORE_CANARY}-loaded`).success).toBe(false);
 
     // The router builds an object name from a directory tenant id, the vertical's slug, the scope
     // id and a declared binding: `<tenant>/<slug>/<scope>/<binding>`, where only the slug may hold a

@@ -886,10 +886,13 @@ import type {
 import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   copyAndSeal,
+  definiteMoveFailure,
   FacetMoveError,
   servingScopeStub,
+  SUPERSEDED_TRANSITION_REFUSAL,
   type CopyAndSealAnswer,
   type FacetMoveCheck,
+  type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveSide,
   type ScopeClass,
@@ -2570,6 +2573,14 @@ interface ScopeStubRpc {
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: withdraw a move registered on the scope and not yet run. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
+  /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
+  wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
+  /** Track B: wipe the unserved copy a rollback left in the object form, never one the facet's seal hands the scope to. */
+  wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
+  /** Track B: record a rollback's copy so far, under its claim's token. */
+  noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }>;
+  /** Track B: the copy a rollback whose run stopped recorded, for the next rollback to continue. */
+  facetRollbackCopy(): Promise<FacetMoveCopyProgress | null>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -2837,9 +2848,9 @@ interface ScopeStubRpc {
   /** #2450: end a capture, if it is open; the last one takes its triggers with it. */
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   /** #2450: stage one page for `commitStagedDumpChecked`; page 0 starts (and replaces) a stage. */
-  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
   /** #2450: apply one batch of a capture's changes to the stage, in the stage's page sequence. */
-  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
   /** #2450: `importDumpChecked`, the rows read from the stage named. */
   commitStagedDumpChecked(
     stageId: string,
@@ -2853,7 +2864,7 @@ interface ScopeStubRpc {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean },
+    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   /** #1722: clear a kept copy's marker where it is the live store, at the revision read. */
   releaseKeptCopy(
@@ -5932,6 +5943,18 @@ export class CloudflareScopeHost implements ScopeHost {
    * the repair of a copy that predates the marker, which a CP-less coordinator reads for primacy.
    * The control plane decides which scopes (its directory says they are not primary) and audits.
    */
+  /**
+   * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
+   * itself (`ScopeDO.noteServed`), so its own alarm needs no sweeper's roster to tell (`ownPathHeld`).
+   * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
+   * and reconcile. Made on the scope's object, whose alarm it gates; where a facet serves the scope,
+   * the object refuses it and its supervisor keeps asking the sweeper.
+   */
+  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
+    const stub = this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as { noteServed(tenantId: TenantId): Promise<{ noted: boolean }> };
+    return stub.noteServed(tenantId);
+  }
+
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
     assertCopyLineage(lineage);
     return { marked: await this.scopeStub(scopeId).markCopy() };
@@ -15262,6 +15285,23 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
+    try {
+      return await this.moveUnderTransition(scopeId, from, to, opts);
+    } catch (err) {
+      // A move that did not finish leaves no copy in the facet: wiped once the claim is released, and
+      // only while the object form serves. One that cannot be wiped now stays marked for the next try,
+      // an erasure or a deletion to reach.
+      await from.wipeFacetCopy().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async moveUnderTransition(
+    scopeId: ScopeId,
+    from: ScopeStubRpc,
+    to: ScopeStubRpc,
+    opts: { tenantId?: TenantId; maxBytes?: number },
+  ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
@@ -15284,33 +15324,54 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * Roll a moved scope back: the same copy from its facet into the scope's own object-form object
-   * (the only one its id names, a tombstone the load replaces), checked, the facet's copy tombstoned
-   * fenced, then the route moved back. The route stays on the facet until the facet is sealed.
+   * (the only one its id names, a tombstone the load replaces), loaded there in bounded steps, checked,
+   * the facet's copy tombstoned fenced, then the route moved back. The route stays on the facet until
+   * the facet is sealed. Each boundary of the copy is recorded in the object form, so a rollback whose
+   * run stopped (its request lost, its isolate evicted) is continued by the next, once its claim has
+   * lapsed. One that fails leaves no copy in the object form: wiped once the claim is released, and
+   * only while the facet serves.
    */
   async rollbackScopeFromFacetLocal(
     scopeId: ScopeId,
-    opts: { tenantId?: TenantId; maxBytes?: number } = {},
+    opts: { tenantId?: TenantId; maxBytes?: number; loadPieceRows?: number } = {},
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
-    return this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
-      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
-      if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
-      const sealed = await copyAndSeal({
-        scopeId,
-        tenantId,
-        from: from as unknown as FacetMoveSide,
-        to: to as unknown as FacetMoveSide,
-        toClass: 'object',
-        beforeAttempt,
-        fence,
-        beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
-        ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+    try {
+      return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
+        const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+        if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
+        const resume = await to.facetRollbackCopy();
+        const sealed = await copyAndSeal({
+          scopeId,
+          tenantId,
+          from: from as unknown as FacetMoveSide,
+          to: to as unknown as FacetMoveSide,
+          toClass: 'object',
+          beforeAttempt,
+          fence,
+          beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
+          onProgress: async (copy) => {
+            if ('refused' in (await to.noteFacetRollback(fence, copy))) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
+          },
+          ...(resume ? { resume } : {}),
+          // An error that says nothing about the copy keeps it, for the next rollback to continue.
+          keepOnError: (err) => !definiteMoveFailure(err),
+          ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+          ...(opts.loadPieceRows !== undefined ? { loadPieceRows: opts.loadPieceRows } : {}),
+        });
+        const routed = await to.setScopeClassHere('object', fence);
+        if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+        return { class: 'object' as const, ...sealed };
       });
-      const routed = await to.setScopeClassHere('object', fence);
-      if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
-      return { class: 'object' as const, ...sealed };
-    });
+    } catch (err) {
+      // A copy left in the object form serves nothing and holds the scope's rows: wiped where it cannot
+      // be continued (the rollback gave up, or a side refused it). An error that says nothing about it (a
+      // lost connection, an object reset) keeps it and the record of how far it got, for the next
+      // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach.
+      if (definiteMoveFailure(err)) await to.wipeObjectCopy().catch(() => undefined);
+      throw err;
+    }
   }
 
   /**

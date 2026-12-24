@@ -38,7 +38,7 @@ import {
   STORE_FENCED_CODE,
   type ScopeStoreEnvelope,
 } from '@substrat-run/contracts/scope-store-envelope';
-import { STORE_FENCE_KEY } from './names.js';
+import { STORE_FENCE_KEY, STORE_SUPERVISED_KEY } from './names.js';
 import type { StoreCallRefusal } from './verify.js';
 
 /** How long a fence waits for the calls inside the object, ms. Under the platform's 60 s deadline on one call. */
@@ -63,6 +63,18 @@ const DRAINING: StoreCallRefusal = {
   contentType: 'application/json',
 };
 
+/**
+ * D-70: an object the supervisor has served keeps its driver's data in a facet, which the entry that
+ * imports the driver cannot reach. Served by that entry, it would hand the driver an empty store, so
+ * the entry refuses it instead, and the data stays where it is. Only a script moved back from the
+ * supervised entry meets this.
+ */
+const SUPERVISED: StoreCallRefusal = {
+  ok: false,
+  status: 409,
+  message: 'store object: this object was served by the supervised store entry (D-70); its data is in its driver facet, which this entry cannot reach',
+};
+
 const PASSED = { ok: true } as const;
 
 /** The part of a Durable Object's storage the fence uses. */
@@ -76,17 +88,23 @@ export class StoreObjectFence {
   readonly #drainMs: number;
   /** One instance per object, and every write of the mark goes through it, so once read this is the truth. */
   #fenced: boolean | undefined;
+  /** D-70: whether the supervisor has served this object. Read with the mark, once per instance. */
+  #supervised = false;
+  /** The supervisor's own fence: its object carries the marker by construction, so it is not refused. */
+  readonly #servesSupervised: boolean;
   #inside = 0;
   readonly #waiting = new Set<() => void>();
 
-  constructor(storage: FenceStorage, drainMs: number) {
+  constructor(storage: FenceStorage, drainMs: number, servesSupervised = false) {
     this.#storage = storage;
     this.#drainMs = drainMs;
+    this.#servesSupervised = servesSupervised;
   }
 
   async #load(): Promise<void> {
     if (this.#fenced !== undefined) return;
     const stored = await this.#storage.get(STORE_FENCE_KEY);
+    this.#supervised = !this.#servesSupervised && (await this.#storage.get(STORE_SUPERVISED_KEY)) !== undefined;
     // A `close` may have run while the read was out, and it wins.
     this.#fenced = this.#fenced === true || stored !== undefined;
   }
@@ -97,6 +115,7 @@ export class StoreObjectFence {
    */
   async admit(envelope: Pick<ScopeStoreEnvelope, 'aud' | 'op'>): Promise<typeof PASSED | StoreCallRefusal> {
     await this.#load();
+    if (this.#supervised) return SUPERVISED;
     if (this.#fenced === true && (envelope.aud !== 'platform' || WRITES.has(envelope.op))) return FENCED;
     this.#inside += 1;
     return PASSED;
@@ -105,7 +124,7 @@ export class StoreObjectFence {
   /** Whether the driver's alarm may run: never on a fenced object. Admitted, it counts as inside until `leave`. */
   async admitAlarm(): Promise<boolean> {
     await this.#load();
-    if (this.#fenced === true) return false;
+    if (this.#supervised || this.#fenced === true) return false;
     this.#inside += 1;
     return true;
   }
@@ -122,6 +141,8 @@ export class StoreObjectFence {
 
   /** Mark the object, durably, then wait out what is inside it. Past the wait it answers 503, and the mark stays. */
   async close(): Promise<typeof PASSED | StoreCallRefusal> {
+    await this.#load();
+    if (this.#supervised) return SUPERVISED;
     this.#fenced = true;
     await this.reassert();
     return (await this.#drained()) ? PASSED : DRAINING;
@@ -149,8 +170,8 @@ export class StoreObjectFence {
 }
 
 /** One fence per object instance. A function, so the Python entry need not construct a JavaScript class. */
-export function storeObjectFence(storage: FenceStorage, drainMs: number = STORE_FENCE_DRAIN_MS): StoreObjectFence {
-  return new StoreObjectFence(storage, drainMs);
+export function storeObjectFence(storage: FenceStorage, drainMs: number = STORE_FENCE_DRAIN_MS, servesSupervised = false): StoreObjectFence {
+  return new StoreObjectFence(storage, drainMs, servesSupervised);
 }
 
 /** The body a driver gets for a fence: the signed call, as the `substrat.wipe` it answers. */

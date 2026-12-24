@@ -107,8 +107,8 @@ export const ALLOWED = {
     'the judged projection RPC: hands its `judge` to the unit (`projectInUnit`), which judges the role set before it writes (#2531)',
   'packages/adapter-cloudflare/src/scope-do.ts#projectInUnit':
     "the projection's unit: hands its caller's `judge`, or none from `applyProjection` alone, to `projectionBody` (#2531)",
-  'packages/adapter-cloudflare/src/scope-do.ts#loadTables':
-    "a load's role repair, always with its judge: `projectionBody` judges the set on the seats the dump brought, in the load's transaction (#2531)",
+  'packages/adapter-cloudflare/src/scope-do.ts#loadClose':
+    "a load's role repair (its last part, `loadTables`'s and a load in pieces'), always with its judge: `projectionBody` judges the set on the seats the dump brought, in the load's transaction (#2531)",
   'packages/adapter-cloudflare/src/scope-do.ts#projectionBody':
     "the ScopeDO's write of the role set and seats its caller sends: judged in this unit when the caller passes `judge` (`refuseRoleSetInUnit`: the CP-less provision, repair and restore, #2531); a directory fan-out passes none and is not re-judged (#2447, K-55). Every caller is matched and listed on its own",
   'packages/adapter-cloudflare/src/host.ts#projectJudged':

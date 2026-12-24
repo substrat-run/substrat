@@ -370,7 +370,7 @@ export const SCOPE_RPC_METHODS = [
   'jobRunById', 'processRunStatus', 'appProcessRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
   'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'jobPassOpen', 'jobPassList', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
-  'isCleanRoomCopy', 'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
+  'isCleanRoomCopy', 'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild', 'lifecycle', 'setLifecycle', 'markCopy', 'noteServed', 'claimWireNonce', 'clearCopyMark',
   'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',
   'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
   'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
@@ -378,11 +378,12 @@ export const SCOPE_RPC_METHODS = [
   'introspectQueryReply', 'listDenials', 'listRefusals', 'summarizeDenials', 'exportDump', 'exportDumpPage',
   'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'importDump',
   'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'commitStagedDumpJudged', 'stageDumpPage',
-  'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
+  'stageDumpChanges', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
   'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
-  'facetMoveState', 'withdrawFacetMove', 'claimScopeTransition', 'releaseScopeTransition',
+  'facetMoveState', 'withdrawFacetMove', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',
+  'noteObjectCopy', 'noteFacetRollback', 'facetRollbackCopy', 'wipeObjectCopy',
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];

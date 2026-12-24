@@ -4,6 +4,7 @@ import { setSessionCookie } from 'better-auth/cookies';
 import { z } from 'zod';
 import type { PhoneVerifier } from './twilio.js';
 import { log } from './log.js';
+import { reservationStore } from './rate-limits.js';
 
 const phoneNumber = z.string().regex(/^\+[1-9]\d{7,14}$/, 'Use an international phone number, such as +46701234567');
 const FRESH_MS = 10 * 60_000;
@@ -45,14 +46,8 @@ export const phonePlugin = (verifier: PhoneVerifier | undefined) => ({
       // reservation per user, good for a minute from the send: a reservation is never replaced
       // while it is live, so no clock edge lets two sends through. A lapsed one is deleted by a
       // conditional delete, which cannot remove a reservation another request just made.
-      const cooldownKey = `phone-send:${user.id}`;
-      await ctx.context.adapter.deleteMany({ model: 'verification', where: [
-        { field: 'identifier', value: cooldownKey },
-        { field: 'expiresAt', value: new Date(), operator: 'lt' },
-      ] });
-      const reserved = await adapter.reserveVerificationValue({
-        identifier: cooldownKey, value: 'sent', expiresAt: new Date(Date.now() + SEND_COOLDOWN_MS),
-      });
+      const { allowed: reserved } = await reservationStore(ctx.context, 'cooldown', 'sent')
+        .consume(`phone-send:${user.id}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 });
       if (!reserved) throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another code' });
       await verifier.send(phone).catch(() => {
         throw new APIError('SERVICE_UNAVAILABLE', { message: 'SMS verification is unavailable. Please try again later.' });
@@ -72,10 +67,8 @@ export const phonePlugin = (verifier: PhoneVerifier | undefined) => ({
       if (!challenge || new Date(challenge.expiresAt).getTime() <= Date.now()) throw new APIError('BAD_REQUEST', { message: 'Request a new SMS code' });
       const { phone, enrolled } = JSON.parse(challenge.value) as { phone: string; enrolled: boolean };
       // Account-wide attempt budget; opening another session does not reset it.
-      let allowed = false;
-      for (let i = 0; i < 5; i++) {
-        if (await adapter.reserveVerificationValue({ identifier: `phone-attempt:${user.id}:${Math.floor(Date.now() / FRESH_MS)}:${i}`, value: 'attempt', expiresAt: new Date(Date.now() + 2 * FRESH_MS) })) { allowed = true; break; }
-      }
+      const { allowed } = await reservationStore(ctx.context, 'budget', 'attempt')
+        .consume(`phone-attempt:${user.id}:${Math.floor(Date.now() / FRESH_MS)}`, { window: (2 * FRESH_MS) / 1000, max: 5 });
       if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many attempts. Try again in ten minutes.' });
       const approved = await verifier.check(phone, ctx.body.code).catch(() => {
         throw new APIError('SERVICE_UNAVAILABLE', { message: 'SMS verification is unavailable. Please try again later.' });

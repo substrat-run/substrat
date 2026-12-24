@@ -1,5 +1,61 @@
 # @substrat-run/control-plane-api
 
+## 0.286.0
+
+### Minor Changes
+
+- 1dc613c: Staff can open one admin row's whole archive in the lake (`GET /directory-lake/admin-archive/:id`): the newest version's sealed copy only, or its projection with why it cannot be opened. An opening of the admin archive leaves its access row also when it throws.
+- 7a83f97: D-88: while a team's background work is paused at its free allowance, the platform-intent drain leaves its app's mail, connector calls and queued peer calls pending, unsettled and spending no attempt, and runs each once on the first drain after the pause ends (`backgroundPause` on `drainScopePlatformRequests`, `drainAllowancePause`, `allowancePauseHolds`). Every other kind runs as before, and the sign-in issuer's and the billing app's scopes are never held. The tenant's pause is read only while `BILLING_ALLOWANCE_PAUSE` is on, once per drain, so a team that is not paused drains as it did.
+- db39f7e: D-81: a serve always refuses a version whose connector binds a secret to no host; the `unboundCredentialServe` option is removed. The control plane enforces every platform connector's credential binding unless `CREDENTIAL_BINDING_OBSERVE` names the provider, which replaces `CREDENTIAL_BINDING_ENFORCE`; leaving the setting out enforces every provider.
+- 364ca9d: D-84: bundle admission is the only path; the `bundleAdmission` option and `BUNDLE_ADMISSION` are removed. A release the platform built is admitted on publish, any other version waits for staff to approve its exact bytes, a version with no digest is admitted by nobody, and an upload whose bytes read back differ from those stored at its push is refused.
+- 52b7dda: A release whose scopes run as facets is uploaded with the platform's own exit to the egress gate (`SubstratFacetEgress`, named by contracts' `PLATFORM_FACET_EGRESS_ENTRYPOINT`), exported by the platform entry over any export of that name in the app's entry. Nothing reaches it until a deployment switches its facets onto the gate (`SUBSTRAT_FACET_EGRESS=gate`), which no upload does.
+- b177de0: The control plane can point a named app's scope facets at the egress gate (`FACET_EGRESS_APPS`, set in no environment): the uploader writes `SUBSTRAT_FACET_EGRESS=gate` on such an app's release that carries a scope facet, and refuses the upload when no gate is bound with the version's declared hosts or the release carries no facet exit.
+- 3f108ef: K-58 step 7: `platformSignedFetch` takes a `withhold` answer per call; when it answers true the call goes on the envelope alone, without the shared platform credential, and one that cannot be signed is refused. The control plane's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`; off by default) answers it for the scripts of an app it names that hold a platform value of their own. On both signers, a value the setting refuses still withholds nothing, and now warns once per reason, never naming the value.
+- 91c16d6: A promote onto a release that takes its people from another app settles each install it moved as the install step would (the tenant's one live install of the master, or a held binding recorded as the master's). It writes only where `PEOPLE_BINDING_BACKFILL=on`; elsewhere it writes nothing and answers what it would bind (`peopleBindings.dryRun`, `wouldBind`). Either way the answer, printed by `substrat promote`, lists the installs whose tenant must still choose. The owner seat says when an install owes that choice (`peopleChoice`), and the dashboard's app page shows it.
+- f8dac6c: A named environment's queued peer call to an app it has no pair of, but holds a recording of, is placed through the router like a paired one, so the router answers it from the recording (behind `ENVIRONMENT_QUEUED_PEER_CALLS` and the router's `ENVIRONMENT_RECORDED_PEER_CALLS`, both off by default).
+- 1b41c5d: `createControlPlaneApi` takes `waitedDeploys: 'refuse'` (D-66), off by default: a deploy whose client does not ask to have the build accepted is answered 426 naming the CLI release that does, and nothing is built.
+- 33f1325: Staff can take back one per-entity grant from the control plane (#4586): `HostAdmin.revokeEntityGrant` on both hosts, `DELETE /tenants/:tenantId/scopes/:scopeId/entity-grants` (staff and the platform service only), and the staff client's `revokeEntityGrant`. On the shared control plane the revoke is made in the app's own deployment over `/internal/entity-grants/revoke`; an app built before it is refused `unavailable` until it is pushed again. A K-21 tombstone, idempotent, and audited as `revokeEntityGrant`, which the console's review queue and the dashboard's activity now show.
+- 860a552: With the control plane's `STORE_LOADED_ISOLATES` on, a store driver's release is also canaried under the supervised store entry, in `scopeStoreLoadedCanaryScriptName(driver)` beside today's canary, before any app's script moves; the fleet rebuild and a guarded revoke keep it too (D-70, part 3). Off, nothing reads or writes that script.
+- c6bf630: A store driver behind the supervised store entry keeps its alarm: `ctx.storage.setAlarm` works as before, and the supervisor holds the object's one alarm (D-70, part 2). Still off unless the control plane's `STORE_LOADED_ISOLATES` is on.
+- 56792c3: A store driver can run in a loaded isolate of its own, with no network and an empty env, as a facet of its store object (D-70, part 1): `withSupervisedStoreEntry` and the supervised store entry, behind the control plane's `STORE_LOADED_ISOLATES`, off by default and reaching only a store script's first upload. Today's entry refuses an object the supervisor served. `storeDriverReleaseDigest` is also exported from `@substrat-run/contracts/store-release-digest`.
+
+### Patch Changes
+
+- 0353743: A suspended app may clear its peer binding, and still never make, move or change one (`peerBindingCallerMay`), so a team delete can release two suspended apps bound to each other. Binding an app's contracts again without a choice keeps the install it already holds instead of asking for one.
+- 823d9c7: A push never reaps or empties a named environment: `--refresh` on one is refused, and so is a push while an operator has it suspended or archived. Its data goes only with `substrat environment rm <name> --delete-data`. A tag named an environment while a push runs is judged again in the push's own writes: its reap claim and an expiry on an environment's preview are refused in the directory write, and naming a preview a push has claimed is refused.
+- f996fbd: A named environment given connections of its own now sends its own mail through its own mail connection, and its scope is reconciled as soon as its own connection is stored, with no switch: `ENVIRONMENT_OWN_MAIL` and `ENVIRONMENT_OWN_CONNECTION_RECONCILE` are gone.
+- 744db73: adapter-cloudflare: behind `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` (off by default, bound by nothing yet), a scope's own alarm makes the executor first attempts an operation's tail missed, a grace after their event, and the sweeper's pass reads none (K-69, K-74).
+  control-plane-api: the supplied sweeper is re-emitted with the scope alarm's drain flag.
+- f51e41b: `substrat preview create --keep-world` keeps a seeded preview's world as it stands when its build never recorded its end, and builds nothing. keepWorld keeps only what a build left: with no build left open the push is refused and nothing is seated, built or changed (a preview never seeded is not seeded by it), a fresh preview is built as any is, and a build left open with nobody seated is built under a key of its own. A deployment from before keepWorld, read only by its unknown-field refusal, is answered with the vertical-host release that takes it.
+- 17ef104: A container pass's public read that fails names its host alone, never its address, and a HEAD is no longer refused for the length it announces.
+- f8706e1: An app's deployment now holds the platform's other scope doors to the tenant they were made for, as it does the revokes: a connection's grant (`/internal/connector-grant`) and revoke (`/internal/connector-revoke`), the schedule kill switch (`/internal/system-switch`) and the capability read (`/internal/capabilities`). A call naming a scope the deployment does not hold for that tenant, or one with no tenant on record yet, is refused with a 409 before anything is written or read. The tenant rides an optional body field (a query parameter on the read), so an app built before it drops it and answers as before, and a control plane built before it is answered as before.
+- fe6bf0c: A promote's people-master step that a failure stops partway still answers the bindings it wrote before it, the install it failed on and the installs it did not try (`peopleBindings.notTried`), and `substrat promote` prints all three.
+- 6a50d9b: A container's public-read view counts a bucket's bytes once, not once per point the provider answers it in, and counts budget refusals, which carry no bytes, instead of reading them as 0 (the count and the bytes are now asked in two queries).
+- c5c3d70: An app's deployment now holds a platform revoke to the tenant it was made for. A revoke of a per-entity grant (`/internal/entity-grants/revoke`) or of a capability (`/internal/capabilities/revoke`) naming a scope the deployment does not hold for that tenant is refused with a 409 and revokes nothing, where it used to act on the control plane's word alone. The capability revoke's tenant rides the query (`?tenantId=`), so an app built before it still revokes, and a control plane built before it is answered as before.
+- 7f75584: K-58 step 7: the router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`; off by default) sends an app it names every route and call on the envelope alone, with neither shared legacy value, and refuses one it cannot sign. Contracts exports the rollout setting's one reading (`wireRolloutOf`, `wireLegacyWithheldFor`), which control-plane-api's `wireKeysRolloutOf` now is.
+- 19675b5: A guarded store driver revoke reads the supervised canary script (`scopeStoreLoadedCanaryScriptName(driver)`) whatever the control plane's `STORE_LOADED_ISOLATES` says, and refuses with a 409 while one left behind after the switch was turned off still runs the release being revoked (D-70).
+- 9605f74: A seeded preview's scope keeps the world build it began until it completes (`world_build` in `_substrat_meta`), so a seating whose answer was lost, or a push racing another's build, is refused (`WORLD_BUILD_RUNNING`, `WORLD_BUILD_FAILED`) rather than read as built. A completed build's close is tried again by the same instant, a named environment is never discarded for an open build, and a push with `keepWorld` closes one without building, keeping every record.
+- 4115155: A seeded preview whose sample world's build does not finish is discarded rather than left reading as built: the door answers `WORLD_BUILD_FAILED`, also for a build asked over people already seated, and the control plane suspends the preview so the next push starts from an empty one.
+- Updated dependencies [0353743]
+- Updated dependencies [db39f7e]
+- Updated dependencies [823d9c7]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [fe6bf0c]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/kernel@0.286.0
+  - @substrat-run/contracts@0.277.0
+  - @substrat-run/control-plane-client@0.23.0
+
 ## 0.285.0
 
 ### Minor Changes

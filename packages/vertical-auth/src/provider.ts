@@ -106,3 +106,41 @@ export interface AuthProvider {
    */
   resolveOnBehalf?(token: string): Promise<AuthSubject | null>;
 }
+
+/**
+ * K-67 (#4144): a presented bearer the router would take as the person, recorded against the subject
+ * it resolved to.
+ *
+ * The bearer door records a token here only when it verified it against `issuer` and it was issued to
+ * `clientId`, this app's own client there, by the router's rule (every authorized party is the client,
+ * or, naming none, its one audience is), carries an `exp`, and is no delegation: no `act`, no exchange
+ * assertion. Anything else the bearer door admits (an MCP client's access token, a token a delivered
+ * `audience` admits, any token of a hand-configured issuer) is not recorded.
+ *
+ * Kept beside the subject rather than on it, so spreading, serializing or printing a subject never
+ * carries the token: the one reader is `presentedPersonToken`, which the door asks for a store call
+ * and hands to the host's store door, which hands it to the router. The router verifies it again
+ * against the issuer the platform recorded, and is the judge: this record only spares it a token it
+ * would refuse.
+ */
+export interface PresentedPersonToken {
+  readonly token: string;
+  readonly issuer: string;
+  readonly clientId: string;
+}
+
+const PRESENTED = new WeakMap<AuthSubject, PresentedPersonToken>();
+
+/** Record what the bearer door verified for `subject`. Called by the bearer door alone. */
+export function recordPresentedPersonToken(subject: AuthSubject, presented: PresentedPersonToken): void {
+  PRESENTED.set(subject, Object.freeze({ token: presented.token, issuer: presented.issuer, clientId: presented.clientId }));
+}
+
+/**
+ * The bearer `subject` was resolved from, when the bearer door recorded one for it (see
+ * `PresentedPersonToken`). Undefined for a cookie session, a delegated token, a peer call and every
+ * bearer not issued to this app's own client.
+ */
+export function presentedPersonToken(subject: AuthSubject): PresentedPersonToken | undefined {
+  return PRESENTED.get(subject);
+}

@@ -38,6 +38,14 @@
 			"tag": "v2",
 			"new_sqlite_classes": ["AuthPartitionDO"]
 		}
+	],
+	// K-83 Q9: Cloudflare's rate limiting binding, asked only with AUTH_RATE_LIMITS=on
+	// (`src/rate-limits.ts`) and only for plain traffic: approximate and per location, so a
+	// limit that protects a credential never comes here. Its limit and period are Better Auth's
+	// default rule, and `RATE_LIMIT_BINDINGS` repeats them (the runtime does not tell a binding
+	// its own limit); `test/rate-limits.test.ts` holds the two to agree.
+	"ratelimits": [
+		{ "name": "AUTH_RATE_LIMIT_TRAFFIC", "namespace_id": "1401", "simple": { "limit": 100, "period": 10 } }
 	]
 	// Config on deploy (secrets / vars). A Durable Object reads these off `this.env` exactly
 	// like the worker does, so the AuthServerDO seeds the first admin from ADMIN_* on init:

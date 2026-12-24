@@ -229,6 +229,9 @@ function bearerVerifier(cfg: OidcRpConfig): BearerVerifier {
     cfg.issuer,
     cfg.audience ?? '',
     own ?? '',
+    // K-67: whose bearer is recorded for a person's store call. Admits nothing, but two clients on
+    // one hand-configured issuer must not share a verifier that records the other's tokens.
+    cfg.clientId,
     // NaN would stringify as null and collide with "no bound", so the bound is keyed as text.
     // Absent channels and `['mcp']` admit the same, but are keyed apart rather than relied on.
     delegation
@@ -241,6 +244,7 @@ function bearerVerifier(cfg: OidcRpConfig): BearerVerifier {
       issuer: cfg.issuer,
       ...(cfg.audience ? { audience: cfg.audience } : {}),
       ...(own ? { clientId: own, resourceOf: (origin: string) => mcpResourceOf(origin) } : {}),
+      ownClient: cfg.clientId,
       ...(delegation ? { delegation } : {}),
     });
     bearerCache.set(key, p);
