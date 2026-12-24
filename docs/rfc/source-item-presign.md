@@ -687,8 +687,8 @@ egress worker's `connection` verdict, which today counts requests only.
 
 | Cap | Per person | Per (tenant, app) |
 |---|---|---|
-| Read links | 120 a minute | 6 000 an hour |
-| `process` calls | 60 a minute | 3 000 an hour |
+| Read links | 120 a minute, 600 an hour | 6 000 an hour |
+| `process` calls | 60 a minute, 300 an hour | 3 000 an hour |
 | Open upload sessions | 5 | 50 |
 | Declared bytes of open upload sessions | 100 GiB | 1 TiB |
 
@@ -1387,12 +1387,19 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
   `issued` with the size. `processSourceItem` in vertical-host calls it.
 - **The presign relay refuses a proof minted for `process`**, as `source_read_refused`, so no proof
   reaches a browser without the header check.
-- **The caps** (§4.14). Per person and minute, counted at the mint for each audience apart: 120 read
-  links, 60 `process` calls. Per install (tenant, app) and hour, counted by the control plane before the
+- **The caps** (§4.14). Per person, counted at the mint in the scope for each audience apart, from the
+  same rows: 120 read links and 60 `process` calls a minute, and 600 and 300 an hour. The hourly share is
+  a tenth of the install's line, so one member cannot close the install's hour for the others; a minute
+  cap alone allowed one person 7 200 links an hour against the install's 6 000. Per install (tenant, app) and hour, counted by the control plane before the
   proof is redeemed: 6 000 links, 3 000 `process` calls, each a fixed window on the quota object the
   typed-host count uses. Over a cap the answer is `rate_limited`, and no proof is spent.
 - **The MCP-surface mark** (§4.2). A mint refuses any call made with a delegation: the MCP surface's
   person exchange, a peer's call, any app or agent acting for the person (`source_link_delegation`).
+  An agent using a person's own token reaches the scope as the person, and no mark can tell it apart
+  there. For that call the MCP mount withholds a tool answer that holds a proof's secret, whole, with
+  an error saying the operation should be `mcp: false`; the proof expires unspent. Declaring the minting
+  operation `mcp: false` stays the app's duty (the docs page says so), and the mount's guard is what holds
+  when an app forgets.
 - **Schema refusals.** A declaration with `presign` is refused when its code holds no secret to sign
   with (`credential: 'injected'`, or every secret field injected), and one with `process` when it does
   not bind.
@@ -1405,9 +1412,16 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
 - the MCP mark is every delegation, not the MCP surface alone, because each is another app or agent
   the link would reach;
 - the install caps use a fixed window, which can let up to twice the line through across the hour's
-  edge. They bound a walk, they are not a meter.
+  edge. They bound a walk, they are not a meter;
+- a person's hourly share is per scope, since the scope is where the rows are: a person who mints in
+  several scopes of one install has a share in each. Ten full shares reach the install's line.
 
 **Not built, and what holds meanwhile:**
 - **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's
   requests are counted as a sweep's are, and its bytes are not;
 - **uploads**, all of §5, built by another worker.
+
+**Before the switch goes on** (the docs page lists the same): every app that mints declares the minting
+operation `mcp: false` and its `sourceReads`; the control plane carries typed hosts; the header check has
+passed against the first install's storage; and a trial in TEST has opened a file in a browser, refused a
+cross-site open, and landed text through `process`.

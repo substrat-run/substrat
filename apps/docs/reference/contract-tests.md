@@ -20,6 +20,11 @@ The package exports test *suites* built on [Vitest](https://vitest.dev); it runs
 itself. Each adapter calls them from its own `test/` folder, passing a factory that returns
 a fresh host.
 
+The table below names the suites an adapter is first held to. The package exports more than it
+lists; each is described where it is defined, in
+[`packages/contract-tests/src`](https://github.com/substrat-run/substrat/tree/main/packages/contract-tests/src),
+and the adapter wiring named under the table mounts every one.
+
 | suite | what it holds the adapter to | runs against |
 |---|---|---|
 | `scopeHostContractSuite` | the scope-host contract — isolation, serialization, the spine, snapshots, connectors | `UNSAFE_allowAllChecker`, so a failure is never a permission failure in disguise |
@@ -55,6 +60,7 @@ a fresh host.
 | `membershipExecutorContractSuite` | the membership executor — an accepted invite assigns its tenant role, and by default joins no org, with the admin row correlated to the event; a redelivery changes nothing, a rolled-back accept effects nothing, and an invite beyond what its sender holds now (demoted, removed, or never — including while the add is held in front of its directory unit) is refused for good, on the inline path and the retry backstop alike; a removal is bounded by the remover, and an add the person was removed after — through the seam, or by any tenant-level removal, a no-op included — never lands (#1184); mounted with `orgs: 'join'`, an add joins the org and a removal leaves it only when the inviter or remover is a live member of it, read inside the unit, so a scope-level org grant is never conferred by a non-member, and a join expires no later than the inviter's own membership (#2047) | the **default** checker; the bound is a permission-set comparison an allow-all checker would always pass |
 | `scopeStoreContractSuite` | scope stores through the host — the door, the address it hands a runner, the reserved operations behind snapshot, restore, reap, erasure and the meter, and a store too large for one page crossing in pages (#2213, D-69) | `UNSAFE_allowAllChecker`, with the trivial driver's runner (`counterScopeStoreRunner`) |
 | `scopeStoreRunnerContractSuite` | a scope-store driver's **runner**, with no host — one object per whole address, a restart that keeps them, the envelope, and the reserved operations' shapes, including a chain of pages, a stage that changes nothing before its commit, a discard, and a selfcheck over loaded rows (#2213, D-69, #2814). A driver runs it in its own repository | no host and no checker: it takes the runner and one write, a `writeRow(n)` that writes the n-th distinct row, one read of the driver's catalog, and the whole catalog its `substrat.selfcheck` must answer; `refusedStage` (tables it refuses at commit) and `writeSubject(id)` (a row an erase removes) are optional, and the checks that need them show as skipped without them |
+| `sourceReadContractSuite` | a person's proof for reading one file at a customer's own storage — minted only by a person's operation that holds the key the app declared in `sourceReads`, never for a delegated call; single use and one minute long; redeemed once, with the key checked again as the minter; settled into an audit row that holds no item id or link; one person's minute and hour counted apart for links and `process` calls (#4315) | the **default** checker; the second check at redemption is the claim. Takes the host's redeem, settle and clock beside the fixture |
 | `directoryRestoreSuite` | a directory restore builds every directory table from the running code's schema, and the dump contributes rows only, by column name; a table the directory does not build is refused (#1912) | no checker: it takes a directory harness, not a scope-host fixture |
 
 ```ts

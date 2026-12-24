@@ -89,6 +89,7 @@ import {
   mcpEndpointPath,
   mcpResourceOf,
   errorCodeOf,
+  SOURCE_READ_PROOF_PREFIX,
   WAIT_DEFAULT_SECONDS,
   WAIT_MAX_SECONDS,
 } from '@substrat-run/contracts';
@@ -711,6 +712,9 @@ const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
  * that says why, with the rest still beside it: the operation has already run, and a
  * mutation's answer is how the agent learns what it did.
  */
+/** A read proof's secret (`SOURCE_READ_PROOF_SHAPE`) anywhere in a tool's answer. */
+const READ_PROOF_IN_TEXT = new RegExp(`${SOURCE_READ_PROOF_PREFIX}[A-Za-z0-9_-]{43}`);
+
 function toolResult(
   result: unknown,
   select: { walk: OutputWalk | undefined; fields: readonly string[] } | undefined,
@@ -721,6 +725,22 @@ function toolResult(
   const value = select ? project(external, select.walk, select.fields) : external;
   const lifted: LiftedImages = images ? liftImages(value, images.fields, images.budget) : { images: [], rest: value };
   const text = { type: 'text', text: JSON.stringify(lifted.rest ?? null) };
+  // #4315 §4.2: a read proof is for the app's own worker to redeem, never for an agent's context.
+  // A delegated call mints none; this holds the person's OWN token used by an agent, which the
+  // scope cannot tell from the person: the answer is withheld whole, and the proof expires unspent.
+  if (READ_PROOF_IN_TEXT.test(text.text)) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            'The operation ran, but its answer carries a proof for reading a file at the customer\'s storage, ' +
+            'which is never handed to an agent, so the answer is withheld. The operation should be declared `mcp: false`.',
+        },
+      ],
+      isError: true,
+    };
+  }
   if (lifted.refusal !== undefined) {
     const why = `The operation ran, but its images could not be sent: ${lifted.refusal}. The rest of its answer follows.`;
     return { content: [{ type: 'text', text: why }, text], isError: true };

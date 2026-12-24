@@ -99,6 +99,15 @@ export const SOURCE_READ_TABLE_NAMES = ['_substrat_source_reads'] as const;
 export const SOURCE_READS_PER_PERSON_PER_MINUTE = 120;
 /** How many `process` calls one person's operations may ask in a minute, in one scope (§4.14). */
 export const SOURCE_PROCESS_PER_PERSON_PER_MINUTE = 60;
+/**
+ * One person's share of an hour, in one scope (§4.14): a tenth of the install's hourly line
+ * (`SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR`, `SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR`), so the
+ * install's line takes many people to reach and one member cannot close it for the others. The
+ * minute counts alone would let one person ask for more in an hour than the whole install may.
+ */
+export const SOURCE_READS_PER_PERSON_PER_HOUR = 600;
+/** One person's share of an hour of `process` calls, in one scope (§4.14). */
+export const SOURCE_PROCESS_PER_PERSON_PER_HOUR = 300;
 
 /** Which key reads a provider's items, and on which entity type: a module's `sourceReads` entry. */
 export interface SourceReadPolicy {
@@ -195,14 +204,21 @@ export async function mintSourceRead(deps: SourceReadVerbDeps, raw: SourceReadMi
   const now = Date.parse(deps.now);
   // Retention (§11 Q5): a row older than the window is deleted here, so no sweep is needed.
   deps.sql.exec('DELETE FROM _substrat_source_reads WHERE minted_at < ?', [new Date(now - SOURCE_READ_RETENTION_DAYS * DAY_MS).toISOString()]);
-  const recent = deps.sql.query<{ n: number }>(
-    'SELECT COUNT(*) AS n FROM _substrat_source_reads WHERE minted_by = ? AND audience = ? AND minted_at > ?',
-    [minter, audience.data, new Date(now - 60_000).toISOString()],
-  )[0]?.n ?? 0;
-  const cap = audience.data === 'process' ? SOURCE_PROCESS_PER_PERSON_PER_MINUTE : SOURCE_READS_PER_PERSON_PER_MINUTE;
-  if (recent >= cap) {
-    const what = audience.data === 'process' ? 'process calls' : 'read links';
-    throw substratError('rate_limited', `${VERB}: more than ${cap} ${what} a minute for one person; ask again shortly`);
+  // Both counts from the same rows, in one read: the minute's burst and the hour's share.
+  const counted = deps.sql.query<{ minute: number | null; hour: number }>(
+    `SELECT SUM(CASE WHEN minted_at > ? THEN 1 ELSE 0 END) AS minute, COUNT(*) AS hour
+       FROM _substrat_source_reads WHERE minted_by = ? AND audience = ? AND minted_at > ?`,
+    [new Date(now - 60_000).toISOString(), minter, audience.data, new Date(now - 60 * 60_000).toISOString()],
+  )[0];
+  const forProcess = audience.data === 'process';
+  const what = forProcess ? 'process calls' : 'read links';
+  const perMinute = forProcess ? SOURCE_PROCESS_PER_PERSON_PER_MINUTE : SOURCE_READS_PER_PERSON_PER_MINUTE;
+  const perHour = forProcess ? SOURCE_PROCESS_PER_PERSON_PER_HOUR : SOURCE_READS_PER_PERSON_PER_HOUR;
+  if ((counted?.minute ?? 0) >= perMinute) {
+    throw substratError('rate_limited', `${VERB}: more than ${perMinute} ${what} a minute for one person; ask again shortly`);
+  }
+  if ((counted?.hour ?? 0) >= perHour) {
+    throw substratError('rate_limited', `${VERB}: more than ${perHour} ${what} an hour for one person; ask again later`);
   }
 
   const secret = mintSecret();

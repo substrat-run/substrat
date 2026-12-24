@@ -1,5 +1,5 @@
 ---
-description: "Files kept at the customer's own storage: what an app declares to open them in a browser through a short-lived link, and to read them on its own server for text and previews, without the bytes passing through the platform."
+description: "Files kept at the customer's own storage: what an app declares to open them in a browser by a short-lived link, or read them on its server, with no bytes through the platform."
 ---
 
 # Files at the customer's storage
@@ -20,7 +20,7 @@ starts with an operation that checks a key on the app's own entity, made by a pe
 ::: warning Not switched on yet
 Both paths are built behind a platform switch that is off in every environment. Until it is turned on,
 the platform answers both routes with `404`. This page describes what an app declares so that it is
-ready when the switch goes on.
+ready when the switch goes on, and [what must hold first](#before-the-switch-goes-on).
 :::
 
 ## What the app declares
@@ -71,7 +71,9 @@ process: {
 
 The connector lands nothing itself. The platform judges `resolved` inside the binding's folder, then
 lands each entry of `land` (at most 16) through the binding's own operation, as the connection. If the
-item lies outside the folder, nothing lands. A connector with `process` must also bind (`bind`).
+item lies outside the folder, nothing lands. A connector with `process` must also bind (`bind`). What a
+`land` entry holds is the connector's own word, as with a sweep: the folder check is on the item it says
+it read.
 
 **5. An operation that mints the proof**, as the person:
 
@@ -90,6 +92,11 @@ It checks the declared key on the entity, as the caller, and records a single-us
 minute. It mints nothing for a consumer, a schedule, a capability session, or a call another app or an
 agent makes for the person (the [MCP surface](./mcp.md), a peer): a link would reach that caller, not
 the person.
+
+**Declare that operation `mcp: false`.** An agent may also use a person's own token, and the scope cannot
+tell that call from the person's. If an MCP tool's answer holds a proof, the MCP mount withholds the whole
+answer and says so, and the proof expires unspent. The operation has still run, so declare it off the MCP
+surface rather than rely on that.
 
 **6. The worker route.**
 
@@ -130,13 +137,15 @@ A refusal is a problem document whose `reason` names one of these. None names th
 
 ## Caps
 
-| | Per person, a minute | Per install (tenant, app), an hour |
-|---|---|---|
-| Read links | 120 | 6 000 |
-| `process` calls | 60 | 3 000 |
+| | Per person, a minute | Per person, an hour | Per install (tenant, app), an hour |
+|---|---|---|---|
+| Read links | 120 | 600 | 6 000 |
+| `process` calls | 60 | 300 | 3 000 |
 
-Over a cap, the answer is `rate_limited`. The per-person caps are counted when the proof is minted. The
-install caps are counted before a proof is redeemed, so a refused call spends no proof.
+Over a cap, the answer is `rate_limited`. The per-person caps are counted in each scope when the proof is
+minted. A person's hourly share is a tenth of the install's, so one member cannot use up the install's hour
+for everyone else. The install caps are counted before a proof is redeemed, so a refused call spends no
+proof.
 
 ## What a leaked link gives
 
@@ -146,9 +155,20 @@ in the scope (who, which entity, when, the outcome and the size). The row holds 
 link, and no link appears in a log or an error. A link that has left the browser cannot be revoked
 before it expires.
 
+## Before the switch goes on
+
+The platform turns reads at the source on for everyone at once. Before it does, these must hold:
+
+- Each app that mints a proof declares the minting operation `mcp: false`, and its `sourceReads` entry
+  names the key that should read the files.
+- The control plane carries typed hosts (the address the customer types in), and the header check has
+  passed against the storage a first install uses: **Files open in a browser** on its connection.
+- A trial in a test environment has opened a file in a browser, refused a link from another site, and
+  read text through `process` into the app's own rows.
+
 ## Versions
 
 Reads at the source need `@substrat-run/vertical-host` 0.289.0 or later and `@substrat-run/contracts`
-0.280.0 or later: `presign` with `sample`, `process`, `mountSourceItemOpen`, `presignSourceItem`,
+0.280.0 or later, the releases after 0.288.0 and 0.279.0: `presign` with `sample`, `process`, `mountSourceItemOpen`, `presignSourceItem`,
 `processSourceItem`, and `audience` on the mint. `@substrat-run/kernel` is released with
 `vertical-host`, at the same version.
