@@ -639,6 +639,12 @@ export const entitlementGrantInput = z.object({
   expiresAt: instant.nullable().optional(),
   quota: z.number().int().positive().nullable().optional(),
   plan: z.string().min(1).nullable().optional(),
+  /**
+   * A note for this change alone (#3186): written to the change's admin-log row (`after.note`) and never
+   * stored on the grant, so no scope's copy of the grant carries it. A grant with a note is always a change
+   * to record, even when its fields are unchanged.
+   */
+  note: z.string().trim().min(1).max(1000).optional(),
 });
 // `z.input`, not `z.infer`: callers hand in plain ISO strings; the adapters
 // parse (and brand) at the boundary.

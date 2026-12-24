@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { NOT_BILLABLE_REASON_MAX, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { useEffect, useState } from 'react';
+import { NOT_BILLABLE_REASON_MAX, type NotBillableMark, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, Textarea } from '../components';
 import type { Api } from '../lib/api';
 import type { NotBilled } from '../lib/not-billed';
@@ -34,7 +34,29 @@ export function NotBillableCard({
   const [reason, setReason] = useState('');
   const [until, setUntil] = useState('');
   const managed = tenant.provisionedByTenant !== null;
-  const mark = notBilled?.mark;
+  // The grant holds only the mark's end; why it was set, and who set and ended it, are staff's record,
+  // read from the mark route (the admin log), never from the grant every scope holds a copy of.
+  const [record, setRecord] = useState<NotBillableMark | null>(null);
+  const payer = notBilled?.payer;
+  const span = notBilled?.span;
+  useEffect(() => {
+    setRecord(null);
+    if (!payer) return;
+    let current = true;
+    api.readNotBillable(payer).then(
+      (r) => { if (current) setRecord(r.mark); },
+      () => { if (current) setRecord(null); },
+    );
+    return () => { current = false; };
+  }, [api, payer, span?.until, span?.live]);
+  const mark = span && {
+    ...span,
+    reason: record?.reason ?? null,
+    setBy: record?.setBy ?? null,
+    setAt: record?.setAt ?? null,
+    endedBy: record?.endedBy ?? null,
+    endedAt: record?.endedAt ?? null,
+  };
 
   async function act(fn: () => Promise<unknown>, title: string, detail: string) {
     setBusy(true);
@@ -100,6 +122,15 @@ export function NotBillableCard({
           </span>
           <span style={{ color: 'var(--text-tertiary)' }}>End</span>
           <span>{ends}</span>
+          {mark.endedBy && (
+            <>
+              <span style={{ color: 'var(--text-tertiary)' }}>Ended by</span>
+              <span style={{ fontFamily: 'var(--font-mono)' }}>
+                {mark.endedBy}
+                {mark.endedAt ? ` · ${mark.endedAt.slice(0, 10)}` : ''}
+              </span>
+            </>
+          )}
         </div>
       )}
 

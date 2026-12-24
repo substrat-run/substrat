@@ -119,11 +119,10 @@ describe('team limit', () => {
     expect((await create('sam')).status).toBe(201);
   });
 
-  it('lets an owner through whose team staff marked not billable, since it is never asked for a card (D-88)', async () => {
+  it('still refuses an owner whose team staff marked not billable: a mark is not a card (D-88 amendment)', async () => {
     const mine = await firstTeam('lee');
+    await plane.admin.grantEntitlement(staff, mine, NOT_BILLABLE_ENTITLEMENT, { expiresAt: null, plan: null });
     expect(await create('lee')).toEqual(refused);
-    await plane.admin.grantEntitlement(staff, mine, NOT_BILLABLE_ENTITLEMENT, { expiresAt: null, plan: 'internal demo team' });
-    expect((await create('lee')).status).toBe(201);
   });
 
   it('lets the team through when the control plane cannot be read', async () => {

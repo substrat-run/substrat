@@ -1,4 +1,4 @@
-import { addDecimal, NOT_BILLABLE_ENTITLEMENT, payerStandingOf, type EntitlementGrant, type NotBillableMark, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { addDecimal, NOT_BILLABLE_ENTITLEMENT, payerStandingOf, type EntitlementGrant, type NotBillableSpan, type Tenant, type TenantId } from '@substrat-run/contracts';
 
 /**
  * Which tenants the platform does not bill (D-88 amendment, proposed, #3186), for the console's tenant
@@ -10,7 +10,8 @@ import { addDecimal, NOT_BILLABLE_ENTITLEMENT, payerStandingOf, type Entitlement
 export interface NotBilled {
   /** The team that pays, which carries the mark: the tenant itself, or its manager. */
   payer: TenantId;
-  mark: NotBillableMark;
+  /** Its end, as the grant holds it. Staff's record (reason, set by, ended by) is the mark route's. */
+  span: NotBillableSpan;
 }
 
 /** The deepest provisioning chain the plane allows (`PAYER_ANCESTORS_MAX`), with room to stop on a loop. */
@@ -37,7 +38,7 @@ export function notBilledTenants(
   for (const t of tenants) {
     const payer = payerOf(t.id, byId);
     const standing = payerStandingOf(entitlements.get(payer) ?? [], at);
-    if (standing.kind === 'not-billable') out.set(t.id, { payer, mark: standing.mark });
+    if (standing.kind === 'not-billable') out.set(t.id, { payer, span: standing.span });
   }
   return out;
 }

@@ -8820,7 +8820,7 @@ export class ControlPlaneDO extends DurableObject {
     }, audit && (() => ({
       ...audit,
       before: result.before ? entitlementAuditOf(key, result.before) : null,
-      after: entitlementAuditOf(key, result.after),
+      after: { ...entitlementAuditOf(key, result.after), ...(input.note !== undefined ? { note: input.note } : {}) },
     })));
     return result;
   }

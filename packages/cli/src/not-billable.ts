@@ -37,5 +37,6 @@ export function formatNotBillable(reading: NotBillableReading): string {
     `${reading.tenantId}  NOT BILLED  ${ends}`,
     `  reason  ${m.reason ?? '-'}`,
     `  set by  ${m.setBy ?? '-'}${m.setAt ? ` at ${m.setAt}` : ''}`,
+    ...(m.endedBy ? [`  ended by  ${m.endedBy}${m.endedAt ? ` at ${m.endedAt}` : ''}`] : []),
   ].join('\n');
 }

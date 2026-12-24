@@ -3,6 +3,8 @@ import {
   declarableEntitlementKey,
   NOT_BILLABLE_ENTITLEMENT,
   PAYMENT_METHOD_ENTITLEMENT,
+  notBillableMarkOf,
+  payerHoldsCard,
   payerMayBeCharged,
   payerMayBeStopped,
   payerStandingOf,
@@ -10,15 +12,25 @@ import {
 } from '../src/index.js';
 
 const AT = '2027-01-20T12:00:00.000Z';
-const mark = (expiresAt: string | null) => ({ entitlementKey: NOT_BILLABLE_ENTITLEMENT, expiresAt, plan: 'internal demo team', grantedBy: 'staff:ops', grantedAt: '2027-01-10T00:00:00.000Z' });
+const mark = (expiresAt: string | null) => ({ entitlementKey: NOT_BILLABLE_ENTITLEMENT, expiresAt, plan: null });
 const card = { entitlementKey: PAYMENT_METHOD_ENTITLEMENT, expiresAt: null };
 
 describe('payerStandingOf (D-88, not billable)', () => {
-  it('a mark wins over a card, and carries the reason, who set it and its end', () => {
+  it('a mark wins over a card, and carries only its end; it is not a card', () => {
     const s = payerStandingOf([card, mark(null)], AT);
-    expect(s).toEqual({ kind: 'not-billable', card: true, mark: { reason: 'internal demo team', setBy: 'staff:ops', setAt: '2027-01-10T00:00:00.000Z', until: null, live: true } });
-    expect(payerMayBeStopped(s)).toBe(false);
-    expect(payerMayBeCharged(s)).toBe(false);
+    expect(s).toEqual({ kind: 'not-billable', card: true, span: { until: null, live: true } });
+    expect([payerMayBeStopped(s), payerMayBeCharged(s), payerHoldsCard(s)]).toEqual([false, false, true]);
+    expect(payerHoldsCard(payerStandingOf([mark(null)], AT))).toBe(false);
+  });
+
+  it("staff's record comes from the log: a note sets it, a later row ends it without touching who set it", () => {
+    const set = { actor: 'staff:a', at: '2027-01-10T00:00:00.000Z', after: { entitlementKey: NOT_BILLABLE_ENTITLEMENT, note: 'pilot' } };
+    const end = { actor: 'staff:b', at: '2027-01-15T00:00:00.000Z', after: { entitlementKey: NOT_BILLABLE_ENTITLEMENT, expiresAt: '2027-01-15T00:00:00.000Z' } };
+    const other = { actor: 'staff:c', at: '2027-01-16T00:00:00.000Z', after: { entitlementKey: PAYMENT_METHOD_ENTITLEMENT } };
+    const span = { until: '2027-01-15T00:00:00.000Z', live: false };
+    expect(notBillableMarkOf(span, [set, end, other])).toEqual({
+      ...span, reason: 'pilot', setBy: 'staff:a', setAt: '2027-01-10T00:00:00.000Z', endedBy: 'staff:b', endedAt: '2027-01-15T00:00:00.000Z',
+    });
   });
 
   it.each([
@@ -30,7 +42,7 @@ describe('payerStandingOf (D-88, not billable)', () => {
     const at = month ? '2027-02-03T00:00:00.000Z' : AT;
     const s = payerStandingOf([mark(expiresAt)], at, month);
     expect(s.kind).toBe(kind);
-    if (s.kind === 'not-billable') expect(s.mark.live).toBe(false);
+    if (s.kind === 'not-billable') expect(s.span.live).toBe(false);
   });
 
   it('without a mark: a live card is chargeable, a lapsed one is not a card', () => {

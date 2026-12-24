@@ -64,7 +64,6 @@ describe('a team staff marked not billable (D-88)', () => {
   };
   const mark = (t: TenantId, body: unknown, headers: Record<string, string> = asStaff) =>
     app.request(`/tenants/${t}/billing/not-billable`, { method: 'PUT', headers, body: JSON.stringify(body) });
-  const end = (t: TenantId) => app.request(`/tenants/${t}/billing/not-billable`, { method: 'DELETE', headers: asStaff });
   const standing = (t: TenantId) => app.request(`/tenants/${t}/billing/change-standing`, { headers: asStaff });
   const grantOf = async (t: TenantId) => (await host.admin.listEntitlements(staff, t)).find((g) => g.entitlementKey === NOT_BILLABLE_ENTITLEMENT);
 
@@ -82,17 +81,20 @@ describe('a team staff marked not billable (D-88)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is set by staff with a reason, who and an optional end, all in the admin log', async () => {
+  it("keeps staff's reason on the admin-log row only: the grant every scope copies carries none, and a tenant reads its log without it", async () => {
     const t = await team(null);
     expect((await mark(t, {})).status).toBe(400);
     expect((await mark(t, { reason: '  ' })).status).toBe(400);
     expect((await mark(t, { reason: 'x', until: '2020-01-01T00:00:00.000Z' })).status).toBe(400);
     const res = await mark(t, { reason: 'internal demo team', until: '2999-01-01T00:00:00.000Z' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ tenantId: t, mark: { reason: 'internal demo team', setBy: staff, until: '2999-01-01T00:00:00.000Z', live: true } });
+    expect(await res.json()).toMatchObject({ tenantId: t, mark: { reason: 'internal demo team', setBy: staff, until: '2999-01-01T00:00:00.000Z', live: true, endedBy: null } });
     const log = await host.admin.auditLog(staff, { tenantId: t, action: 'grantEntitlement' });
-    expect(log.map((e) => e.after)).toEqual([expect.objectContaining({ entitlementKey: NOT_BILLABLE_ENTITLEMENT, plan: 'internal demo team', expiresAt: '2999-01-01T00:00:00.000Z' })]);
-    expect(log[0]!.actor).toBe(staff);
+    expect(log.map((e) => [e.actor, e.after])).toEqual([[staff, expect.objectContaining({ entitlementKey: NOT_BILLABLE_ENTITLEMENT, plan: null, note: 'internal demo team' })]]);
+    expect(JSON.stringify(await host.admin.listEntitlements(staff, t))).not.toContain('internal demo team');
+    const theirs = await app.request(`/admin-log?tenantId=${t}&action=grantEntitlement`, { headers: await as(t) });
+    expect(theirs.status).toBe(200);
+    expect(JSON.stringify(await theirs.json())).not.toContain('internal demo team');
   });
 
   it('is neither set nor removed by a tenant credential, nor through the generic entitlement routes', async () => {
@@ -105,7 +107,7 @@ describe('a team staff marked not billable (D-88)', () => {
     for (const method of ['PUT', 'DELETE']) {
       expect((await app.request(`/tenants/${t}/entitlements/${NOT_BILLABLE_ENTITLEMENT}`, { method, headers: asStaff })).status).toBe(409);
     }
-    expect((await grantOf(t))?.plan).toBe('partner');
+    expect(await grantOf(t)).toMatchObject({ expiresAt: null });
   });
 
   it("is not removed by the billing app's word on a card", async () => {
@@ -121,7 +123,7 @@ describe('a team staff marked not billable (D-88)', () => {
       );
       expect(out).toMatchObject({ status: 'done' });
     }
-    expect((await grantOf(t))?.plan).toBe('partner');
+    expect(await grantOf(t)).toMatchObject({ expiresAt: null });
   });
 
   it('refuses to mark a managed tenant: the team that pays is the one to mark', async () => {
@@ -138,12 +140,13 @@ describe('a team staff marked not billable (D-88)', () => {
     for (const t of [root, managed]) expect(await (await standing(t)).json()).toEqual({ open: true });
   });
 
-  it('keeps the month a mark ended in unbilled: ended, not deleted', async () => {
+  it('keeps the month a mark ended in unbilled, and records who ended it beside who set it', async () => {
     const t = await team('5');
     await mark(t, { reason: 'trial' });
-    const ended = await end(t);
-    expect(await ended.json()).toMatchObject({ mark: { reason: 'trial', live: false } });
-    expect(await grantOf(t)).toMatchObject({ plan: 'trial' });
+    const other = platformActorId.parse(ulid());
+    const ended = await app.request(`/tenants/${t}/billing/not-billable`, { method: 'DELETE', headers: { ...asStaff, [DEV_ACTOR_HEADER]: other } });
+    expect(await ended.json()).toMatchObject({ mark: { reason: 'trial', setBy: staff, endedBy: other, live: false } });
+    expect(await grantOf(t)).toMatchObject({ plan: null });
     expect(await (await standing(t)).json()).toEqual({ open: true });
   });
 
@@ -263,9 +266,9 @@ describe("the monthly charge skips a team marked not billable (D-88)", () => {
       } });
     }
     // Planted as the stored rows the staff routes leave: a live mark, and two that have ended.
-    await host.admin.grantEntitlement(staff, MARKED, NOT_BILLABLE_ENTITLEMENT, { expiresAt: null, plan: 'internal demo team' });
-    await host.admin.grantEntitlement(staff, ENDED_IN, NOT_BILLABLE_ENTITLEMENT, { expiresAt: `${MONTH}-20T00:00:00.000Z`, plan: 'trial' });
-    await host.admin.grantEntitlement(staff, ENDED_BEFORE, NOT_BILLABLE_ENTITLEMENT, { expiresAt: '2026-12-20T00:00:00.000Z', plan: 'trial' });
+    await host.admin.grantEntitlement(staff, MARKED, NOT_BILLABLE_ENTITLEMENT, { expiresAt: null, plan: null });
+    await host.admin.grantEntitlement(staff, ENDED_IN, NOT_BILLABLE_ENTITLEMENT, { expiresAt: `${MONTH}-20T00:00:00.000Z`, plan: null });
+    await host.admin.grantEntitlement(staff, ENDED_BEFORE, NOT_BILLABLE_ENTITLEMENT, { expiresAt: '2026-12-20T00:00:00.000Z', plan: null });
     for (let d = 1; d <= 31; d += 1) {
       const day: CloudflareUsageDay = { day: `${MONTH}-${String(d).padStart(2, '0')}`, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
       await host.admin.recordCostDay!(staff, { day: day.day, attemptedAt: `${day.day}T23:30:00.000Z`, usage: day });

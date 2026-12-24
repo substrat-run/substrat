@@ -10,17 +10,17 @@ const grant = (entitlementKey: string, expiresAt: string | null, plan: string | 
 describe('notBilledTenants (D-88, not billable)', () => {
   const tenants = [tenant('team'), tenant('managed', 'team'), tenant('nested', 'managed'), tenant('card'), tenant('ended')];
   const grants = new Map<TenantId, EntitlementGrant[]>([
-    ['team' as TenantId, [grant(NOT_BILLABLE_ENTITLEMENT, null, 'internal demo team')]],
+    ['team' as TenantId, [grant(NOT_BILLABLE_ENTITLEMENT, null)]],
     ['card' as TenantId, [grant(PAYMENT_METHOD_ENTITLEMENT, null)]],
     // Ended earlier this month: the month it ended in is still not billed.
-    ['ended' as TenantId, [grant(NOT_BILLABLE_ENTITLEMENT, '2027-01-05T00:00:00.000Z', 'trial')]],
+    ['ended' as TenantId, [grant(NOT_BILLABLE_ENTITLEMENT, '2027-01-05T00:00:00.000Z')]],
   ]);
 
   it('names the marked team and every tenant it pays for, and not a team with only a card', () => {
     const out = notBilledTenants(tenants, grants, AT);
     expect([...out.keys()].sort()).toEqual(['ended', 'managed', 'nested', 'team']);
-    expect(out.get('nested' as TenantId)).toMatchObject({ payer: 'team', mark: { reason: 'internal demo team', live: true } });
-    expect(out.get('ended' as TenantId)?.mark.live).toBe(false);
+    expect(out.get('nested' as TenantId)).toEqual({ payer: 'team', span: { until: null, live: true } });
+    expect(out.get('ended' as TenantId)?.span.live).toBe(false);
   });
 
   it('sums what the tenants not billed cost', () => {

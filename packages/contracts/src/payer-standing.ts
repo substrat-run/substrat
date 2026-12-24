@@ -28,22 +28,29 @@ export const NOT_BILLABLE_REASON_MAX = 500;
 export interface StandingGrant {
   entitlementKey: string;
   expiresAt?: string | null;
-  plan?: string | null;
-  grantedAt?: string | null;
-  grantedBy?: string | null;
 }
 
-/** A payer's mark, as staff set it. */
-export interface NotBillableMark {
-  /** Why staff marked it. */
-  reason: string | null;
-  /** Who set it last, and when. */
-  setBy: string | null;
-  setAt: string | null;
+/**
+ * What a judge knows of a payer's mark: only when it ends and whether it is held. The grant carries
+ * nothing else (its `plan` is null), because every grant is copied into the team's scopes.
+ */
+export interface NotBillableSpan {
   /** When it ends (or ended); null while open-ended. */
   until: string | null;
   /** Whether it is held now. An ended mark still covers the month it ended in. */
   live: boolean;
+}
+
+/**
+ * Staff's record of a mark, for staff only: the span, plus why it was set, who set it and when, and who
+ * ended it and when. Read from the admin log's rows for the key (`notBillableMarkOf`), never from the grant.
+ */
+export interface NotBillableMark extends NotBillableSpan {
+  reason: string | null;
+  setBy: string | null;
+  setAt: string | null;
+  endedBy: string | null;
+  endedAt: string | null;
 }
 
 /** `PUT /tenants/:tenantId/billing/not-billable`: why, and an optional end instant. */
@@ -59,7 +66,7 @@ export interface NotBillableReading {
 }
 
 export type PayerStanding =
-  | { kind: 'not-billable'; mark: NotBillableMark; card: boolean }
+  | { kind: 'not-billable'; span: NotBillableSpan; card: boolean }
   | { kind: 'card'; until: string | null }
   | { kind: 'none' }
   | { kind: 'unreadable'; error: string };
@@ -68,12 +75,34 @@ export type PayerStanding =
 const monthStart = (month: string): string => `${month}-01T00:00:00.000Z`;
 
 /** The payer's mark when one covers `month` (default: `at`'s), else null. */
-export function notBillableMarkOf(grants: readonly StandingGrant[], at: string, month: string = at.slice(0, 7)): NotBillableMark | null {
+export function notBillableSpanOf(grants: readonly StandingGrant[], at: string, month: string = at.slice(0, 7)): NotBillableSpan | null {
   const grant = grants.find((g) => g.entitlementKey === NOT_BILLABLE_ENTITLEMENT);
   if (!grant) return null;
   const until = grant.expiresAt ?? null;
   if (until !== null && until <= monthStart(month)) return null;
-  return { reason: grant.plan ?? null, setBy: grant.grantedBy ?? null, setAt: grant.grantedAt ?? null, until, live: until === null || until > at };
+  return { until, live: until === null || until > at };
+}
+
+/** One admin-log row of a grant of the key, oldest first: who, when, and its `after`. */
+export interface MarkLogRow {
+  actor: string;
+  at: string;
+  after: unknown;
+}
+
+/**
+ * Staff's record of `span` from the key's admin-log rows, oldest first. A row with a note set the mark
+ * (the note is its reason); a later row without one ended it. Ending never touches who set it.
+ */
+export function notBillableMarkOf(span: NotBillableSpan, rows: readonly MarkLogRow[]): NotBillableMark {
+  const mark: NotBillableMark = { ...span, reason: null, setBy: null, setAt: null, endedBy: null, endedAt: null };
+  for (const row of rows) {
+    const after = row.after as { entitlementKey?: unknown; note?: unknown } | null;
+    if (after?.entitlementKey !== NOT_BILLABLE_ENTITLEMENT) continue;
+    if (typeof after.note === 'string') Object.assign(mark, { reason: after.note, setBy: row.actor, setAt: row.at, endedBy: null, endedAt: null });
+    else Object.assign(mark, { endedBy: row.actor, endedAt: row.at });
+  }
+  return mark;
 }
 
 /**
@@ -82,8 +111,8 @@ export function notBillableMarkOf(grants: readonly StandingGrant[], at: string, 
  */
 export function payerStandingOf(grants: readonly StandingGrant[], at: string, month?: string): Exclude<PayerStanding, { kind: 'unreadable' }> {
   const card = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
-  const mark = notBillableMarkOf(grants, at, month);
-  if (mark) return { kind: 'not-billable', mark, card: card !== undefined };
+  const span = notBillableSpanOf(grants, at, month);
+  if (span) return { kind: 'not-billable', span, card: card !== undefined };
   return card ? { kind: 'card', until: card.expiresAt ?? null } : { kind: 'none' };
 }
 
@@ -112,3 +141,10 @@ export const payerMayBeStopped = (standing: PayerStanding): boolean => standing.
  * reported, never one staff exempted with an end date.
  */
 export const payerMayBeCharged = (standing: PayerStanding): boolean => standing.kind === 'card' && standing.until === null;
+
+/**
+ * Whether the payer holds a card (or staff's older exemption). A mark is not a card: what a card unlocks
+ * beyond the payer's own standing, such as a second team, a mark does not.
+ */
+export const payerHoldsCard = (standing: PayerStanding): boolean =>
+  standing.kind === 'card' || (standing.kind === 'not-billable' && standing.card);

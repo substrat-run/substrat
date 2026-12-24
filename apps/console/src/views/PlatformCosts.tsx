@@ -124,9 +124,7 @@ export function PlatformCosts({
             {nameOf(r.tenantId)}
           </button>
           {notBilled.has(r.tenantId as TenantId) && (
-            <span title={notBilled.get(r.tenantId as TenantId)!.mark.reason ?? undefined}>
-              <Badge status="warning">Not billed</Badge>
-            </span>
+            <Badge status="warning">Not billed</Badge>
           )}
         </span>
       ),

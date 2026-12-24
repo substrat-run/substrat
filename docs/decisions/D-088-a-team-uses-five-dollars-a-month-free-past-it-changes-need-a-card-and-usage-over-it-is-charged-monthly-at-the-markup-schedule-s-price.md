@@ -48,23 +48,27 @@ tracking: ["#3186"]
 > it is set in is not billed from its first day, the month it ends in is not billed to its last, and
 > removing it charges nothing for the months it covered.
 >
-> It is the platform-granted entitlement `not-billable`: the reason is the grant's `plan`, who set it is its
-> `grantedBy`, and the end is its `expiresAt`. Removing the mark ends the grant now and keeps the row, so the
-> month stays unbilled. There is no migration.
+> It is the platform-granted entitlement `not-billable`, granted with no `plan` and with its end as its
+> `expiresAt`. The grant is copied into every scope of the team, so it carries nothing private. The reason is
+> written only to the admin log: the staff route passes it as the grant's audit `note`, which the log row
+> keeps and the grant never stores, and `GET /admin-log` leaves it out for anyone but staff. Who set the mark
+> and when is that row's actor and time. Removing the mark ends the grant now, keeps the row, so the month
+> stays unbilled, and is a row of its own, so who ended it is recorded beside who set it and the setter is
+> never overwritten. There is no migration. A mark is not a card: a person whose only team is marked still
+> needs a card to make a second team.
 >
 > **Open questions, each with a recommendation:**
 >
 > 1. *A marked managed tenant under a paying manager.* Recommended: refuse the mark (409) until it is decided,
 >    because the manager is the payer and the mark would mean nothing. Later, if wanted, the managed tenant's
 >    usage could be left out of its manager's month.
-> 2. *The reason is visible to the team.* Every grant, `plan` included, is projected into the team's scopes,
->    so the team's apps can read the reason. The dashboard shows only "not billed" and the end date.
->    Recommended: accept this, and tell staff to write reasons the team may read. The alternative is a column
->    of its own, which needs a migration.
+> 2. *Where the reason lives.* Recommended as built: in the admin log alone, read by staff. It is never in a
+>    scope, the dashboard or a tenant's admin-log read. A row older than the directory's log window reads
+>    with no reason; a column of its own would keep it forever, and needs a migration.
 > 3. *Whole months.* Recommended as built: the charge works by the month, so a month the mark touches is
 >    not billed.
-> 4. *A second team.* Recommended as built: a marked team counts like a team with a card when its owner
->    makes another team.
+> 4. *A second team.* Recommended as built: a mark does not lift the card guard on making a second team,
+>    since the guard asks whether the person can pay, and a mark says the platform does not charge them.
 > 5. *Existing exemptions.* The staff exemption of 2026-12-10, a `payment-method` grant with an end, could
 >    move to the mark. Recommended: move them by hand once this is decided. This change moves none.
 

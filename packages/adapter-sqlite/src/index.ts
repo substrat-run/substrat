@@ -16383,7 +16383,8 @@ export class SqliteScopeHost implements ScopeHost {
             existing &&
             existing.expires_at === next.expiresAt &&
             existing.quota === next.quota &&
-            existing.plan === next.plan
+            existing.plan === next.plan &&
+            input.note === undefined
           ) {
             return false;
           }
@@ -16411,7 +16412,8 @@ export class SqliteScopeHost implements ScopeHost {
           existing
             ? { entitlementKey, expiresAt: existing.expires_at, quota: existing.quota, plan: existing.plan }
             : null,
-          { entitlementKey, ...next },
+          // #3186: a note is the row's alone, never the grant's.
+          { entitlementKey, ...next, ...(input.note !== undefined ? { note: input.note } : {}) },
         ));
       },
       revokeEntitlement: async (actor: PlatformActorId, tenantId: TenantId, entitlementKey: string) => {

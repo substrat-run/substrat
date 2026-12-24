@@ -118,13 +118,8 @@ export function Tenants({ api, tenants, scopes, entitlements, notBilled = new Ma
       // on the tenant page.
       header: 'Billing',
       render: (t) => {
-        const n = notBilled.get(t.id);
-        if (!n) return <span style={{ color: 'var(--text-placeholder)', fontSize: 12.5 }}>Billed</span>;
-        return (
-          <span title={n.mark.reason ?? undefined}>
-            <Badge status="warning">Not billed</Badge>
-          </span>
-        );
+        if (!notBilled.has(t.id)) return <span style={{ color: 'var(--text-placeholder)', fontSize: 12.5 }}>Billed</span>;
+        return <Badge status="warning">Not billed</Badge>;
       },
     },
     { header: 'Created', render: (t) => t.createdAt.slice(0, 10), mono: true, muted: true, width: 110 },

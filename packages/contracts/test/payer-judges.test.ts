@@ -33,7 +33,7 @@ const JUDGES: readonly { file: string; place: string }[] = [
   { file: 'packages/control-plane-api/src/api.ts', place: "staff's mark, as the mark routes answer it (`notBillableOf`)" },
   { file: 'packages/control-plane-api/src/api.ts', place: "ending staff's mark, which ends only a live one" },
   { file: 'packages/control-plane-api/src/serving-ceiling.ts', place: 'the serving ceiling and the pause at the allowance' },
-  { file: 'apps/dashboard/src/team-limit.ts', place: 'the team limit: a second team needs a card, or a marked team' },
+  { file: 'apps/dashboard/src/team-limit.ts', place: 'the team limit: a second team needs a card, and a mark is not one' },
   { file: 'apps/console/src/lib/not-billed.ts', place: "the console's Not billed labels, filter and cost" },
 ];
 
@@ -53,7 +53,7 @@ const NAMES_A_KEY: Readonly<Record<string, number>> = {
   'apps/console/src/lib/not-billed.ts': 1,
 };
 
-const ASKS = /\b(?:readPayerStanding|payerStandingOf|notBillableMarkOf)\(/g;
+const ASKS = /\b(?:readPayerStanding|payerStandingOf|notBillableSpanOf)\(/g;
 const CONSTANT = /\b(?:PAYMENT_METHOD_ENTITLEMENT|NOT_BILLABLE_ENTITLEMENT)\b/g;
 const SPELLED = /entitlementKey\s*===\s*['"`](?:payment-method|not-billable)['"`]|['"`](?:payment-method|not-billable)['"`]\s*===\s*\w+\.entitlementKey/;
 const IMPORTS = /^import\s[\s\S]*?\sfrom\s+['"][^'"]+['"];?/gm;
