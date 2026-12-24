@@ -100,7 +100,7 @@ import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
 import { MemoryTurns, stageSnapshot } from './submitted-source.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote, type Settled } from './repositories.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote, type Settled, unfinishedPreparation } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
@@ -595,6 +595,11 @@ export class BuilderAgent extends DurableObject<Env> {
 		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
 		// unfinished work in its own snapshot, put back by `restore` when that chat is next opened.
 		// A switch that stopped before its restore finished is repeated whole (#4693).
+		// A stopped preparation of another chat that only that chat can finish (its carried edits,
+		// its combine's push and notice) is finished first, under that chat: never under this one.
+		const owed = await unfinishedPreparation(pair.sb, root);
+		const other = owed && owed !== chat.branch ? entry.chats?.find((c) => c.branch === owed) : undefined;
+		if (other) await this.#restoreProject(pair, entry, other);
 		let restored = 0;
 		const notify = async (text: string) => {
 			// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.

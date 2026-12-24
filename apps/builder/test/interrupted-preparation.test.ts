@@ -193,3 +193,16 @@ it.each([
 	expect(w.tree().files).toEqual(COMMITTED);
 	expect(history(w)).toEqual(told ? [{ role: 'assistant', text: expect.stringContaining('some of those other changes may look undone') }] : []);
 }, 15_000);
+
+it('keeps the merged tree as work when the merge cannot be pushed, so an emptied sandbox has the edits back', async () => {
+	const w = world('pushed apart');
+	writeFileSync(join(w.root, 'unsaved'), 'edit');
+	const p = w.process('publish:refused');
+	expect(await p.open('b')).toBe(200);
+	expect(await p.open('a')).toBe(200);
+	expect(p.reached()).toBe(true);
+	expect(JSON.parse(w.kept.get('snapshot:a') as string)).toMatchObject({ work: true, head: w.git('-C', w.root, 'rev-parse', 'HEAD').trim() });
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	expect(w.tree().files).toEqual({ ...COMMITTED, other: 'pushed elsewhere', unsaved: 'edit' });
+}, 15_000);

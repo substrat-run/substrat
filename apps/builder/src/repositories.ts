@@ -159,6 +159,39 @@ export async function restorableOnto(sb: SandboxLike, root: string, taken: strin
  */
 const PREPARING = '.git/substrat-preparing';
 
+/**
+ * What the marker holds: the chat branch being prepared, whether edits from a tree no chat owns
+ * are carried into it, and a combine of that chat's recorded before it was published. Read from
+ * an older marker (plain `switch` or `carry`, or empty), it names no branch.
+ */
+interface Mark { for?: string; carry?: boolean; pending?: Pending }
+
+function markOf(text: string): Mark {
+  const t = text.trim();
+  if (t.startsWith('{')) {
+    try {
+      const m = JSON.parse(t) as Mark;
+      if (typeof m.for === 'string') return m;
+    } catch { /* unreadable: as an older marker */ }
+  }
+  return { carry: t === 'carry' };
+}
+
+const writeMark = (sb: SandboxLike, path: string, mark: Mark) => checkedExec(sb, `printf %s ${shellQuote(JSON.stringify(mark))} > ${path}`);
+
+/**
+ * The chat branch a stopped preparation still owes something only that chat can finish: edits
+ * carried into it from a tree no chat owns, or a combine of its commit not yet published and told.
+ * Another chat's preparation must not finish either under its own name, so the caller prepares
+ * this chat first (then the switch away parks its tree as its work, as any switch does).
+ */
+export async function unfinishedPreparation(sb: SandboxLike, root: string): Promise<string | null> {
+  const read = await sb.exec(`cat ${shellQuote(`${root}/${PREPARING}`)}`);
+  if (read.exitCode !== 0) return null;
+  const mark = markOf(read.stdout);
+  return mark.for && (mark.carry || mark.pending) ? mark.for : null;
+}
+
 /** What a chat's preparation does around the checkout. Each must throw when it could not. */
 export interface BranchPreparation {
   /** Save the unsaved work of the chat branch the checkout is leaving: it is discarded next. */
@@ -240,7 +273,8 @@ export async function checkoutBranch(
     const staging = `${root}.clone`;
     await checkedExec(sb, `rm -rf ${shellQuote(staging)}`);
     await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, staging]);
-    await checkedExec(sb, `touch ${shellQuote(`${staging}/${PREPARING}`)} && { ! test -e ${shellQuote(root)} || rmdir ${shellQuote(root)}; } && mv ${shellQuote(staging)} ${shellQuote(root)}`);
+    await writeMark(sb, shellQuote(`${staging}/${PREPARING}`), { for: branch });
+    await checkedExec(sb, `{ ! test -e ${shellQuote(root)} || rmdir ${shellQuote(root)}; } && mv ${shellQuote(staging)} ${shellQuote(root)}`);
   }
   const mark = fresh ? null : await sb.exec(`cat ${marker}`);
   const resumed = mark?.exitCode === 0;
@@ -255,17 +289,21 @@ export async function checkoutBranch(
   // Unless the marker says `carry`: edits from a branch no chat owns, which are nowhere else.
   const dirty = !fresh && !resumed && !!(await checkedExec(sb, 'git status --porcelain', root));
   const chatTree = current?.startsWith(CHAT_BRANCH_PREFIX) ?? false;
-  const carry = resumed ? mark!.stdout.trim() === 'carry' : dirty && !chatTree;
-  // A combine stopped between recording its result and publishing it: finished first.
+  const was = resumed ? markOf(mark!.stdout) : null;
+  // Carried edits stay carried whichever chat now opens: they are nowhere else (the caller
+  // finishes a carry into a chat that still exists under that chat, unfinishedPreparation).
+  const carry = was ? was.carry === true : dirty && !chatTree;
+  // A combine of this chat's stopped between recording its result and publishing it: finished
+  // first. One of another chat's is never finished here: that chat's own preparation does it.
   let settled: { outcome: Settled; published: boolean } | null = null;
-  if (resumed && mark!.stdout.startsWith('{')) {
-    const pending = JSON.parse(mark!.stdout) as Pending;
+  const pending = was?.for === branch ? was.pending : undefined;
+  if (pending) {
     const published = await publishPending(pending, prepare);
     // A set-aside not published is made again below; a merge is the tree's either way.
     if (published || pending.outcome.how === 'merged') settled = { outcome: pending.outcome, published };
   }
   if (dirty && chatTree) await prepare.park?.(current!);
-  if (!fresh && !resumed) await checkedExec(sb, `printf %s ${carry ? 'carry' : 'switch'} > ${marker}`);
+  if (!fresh && (!resumed || was!.for !== branch)) await writeMark(sb, marker, { for: branch, ...(carry ? { carry } : {}) });
   if (!fresh && !carry) {
     await checkedExec(sb, 'if git rev-parse -q --verify HEAD >/dev/null; then git -c core.hooksPath=/dev/null reset -q --hard; else git read-tree --empty; fi && git clean -fdq', root);
   }
@@ -366,7 +404,7 @@ async function combineWithStart(sb: SandboxLike, root: string, branch: string, f
     await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
     return null;
   }
-  const record = (pending: Pending) => checkedExec(sb, `printf %s ${shellQuote(JSON.stringify(pending))} > ${marker}`);
+  const record = (pending: Pending) => writeMark(sb, marker, { for: branch, pending });
   const merged = await sb.exec(`${git} merge --no-ff --no-edit -m ${shellQuote(`Merge the remote ${branch}`)} FETCH_HEAD`, { cwd: root });
   if (merged.exitCode === 0) {
     const pending: Pending = { commit: await checkedExec(sb, 'git rev-parse HEAD', root), ref: branch, outcome: { how: 'merged', carried } };
@@ -381,7 +419,7 @@ async function combineWithStart(sb: SandboxLike, root: string, branch: string, f
   await record(pending);
   if (!(await publishPending(pending, prepare))) {
     // Refused (no write access, say): the chat stays on its own commit and still opens.
-    await checkedExec(sb, `printf %s switch > ${marker}`);
+    await writeMark(sb, marker, { for: branch });
     return held({ how: 'held', why: 'set-aside' });
   }
   await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
