@@ -19,7 +19,8 @@ facet, and the one thing left in the script is this host, reading the app's decl
   their facets. The host builds the scope supervisor, the sweeper, the identity directory, the routes
   handles and the app at run time, and answers as the rendered entry does.
 - **`dist/platform-host.js`**, the same host as one self-contained worker module (`build-host.mjs`,
-  bundled with esbuild, deterministic: the same sources give the same bytes). It imports only
+  bundled with esbuild at an exact version, deterministic: the same sources give the same bytes, and the
+  first line names the version, so each release is its own digest). It imports only
   `cloudflare:workers` and its data, a text module named `substrat-platform-host-data.txt` beside it,
   which the release supplies. The package exports it as `@substrat-run/platform-host/platform-host.js`.
 

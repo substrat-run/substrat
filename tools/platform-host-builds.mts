@@ -129,15 +129,41 @@ export function appendRow(source: string, row: Row): string {
   return lines.join('\n');
 }
 
+/**
+ * The release step: the table with `version`'s row appended, the digest `build(version)` answers. A version
+ * that has its row already is left alone. Since the bytes name their version, a new version never repeats
+ * an earlier digest; if it ever did, the table would refuse it, and that is reported rather than written.
+ */
+export async function recordRow(
+  source: string,
+  version: string,
+  build: (version: string) => Promise<string>,
+): Promise<{ source: string; message: string } | { problems: string[] }> {
+  const { rows, problems } = parseRows(source);
+  if (problems.length > 0) return { problems };
+  if (rows.some((r) => r.version === version)) return { source, message: `${version} has its row already` };
+  const digest = await build(version);
+  const other = rows.find((r) => r.digest === digest);
+  if (other !== undefined) return { problems: [`this tree builds ${digest} for ${version}, already recorded as ${other.version}`] };
+  return { source: appendRow(source, { digest, version, state: 'trusted' }), message: `recorded ${version} as ${digest}` };
+}
+
 function currentVersion(): string {
   return (JSON.parse(readFileSync(join(ROOT, PACKAGE_DIR, 'package.json'), 'utf8')) as { version: string }).version;
 }
 
-async function builtDigest(): Promise<string> {
+async function builtDigest(version?: string): Promise<string> {
   // The package's own bundler, from its `dist/module.js`: the build the release runs before publishing.
   execFileSync('pnpm', ['--filter', '@substrat-run/platform-host', 'exec', 'tsc', '-p', 'tsconfig.json'], { cwd: ROOT, stdio: 'inherit' });
-  const { bundleHost } = (await import(join(ROOT, PACKAGE_DIR, 'build-host.mjs'))) as { bundleHost: () => Promise<{ digest: string }> };
-  return (await bundleHost()).digest;
+  return (await bundledDigest(version)).digest;
+}
+
+/** The host's digest for `version` from the `dist/module.js` already built. */
+export async function bundledDigest(version?: string): Promise<{ digest: string; text: string }> {
+  const { bundleHost } = (await import(join(ROOT, PACKAGE_DIR, 'build-host.mjs'))) as {
+    bundleHost: (o?: { version?: string }) => Promise<{ digest: string; text: string }>;
+  };
+  return bundleHost(version === undefined ? {} : { version });
 }
 
 function servedDigest(version: string): string | null {
@@ -180,16 +206,10 @@ async function main(): Promise<void> {
   fail(problems);
 
   if (args.includes('--record')) {
-    const version = currentVersion();
-    if (rows.some((r) => r.version === version)) {
-      console.log(`platform-host-builds: ${version} has its row already`);
-      return;
-    }
-    const digest = await builtDigest();
-    const other = rows.find((r) => r.digest === digest);
-    if (other !== undefined) return fail([`this tree builds ${digest}, already recorded as ${other.version}`]);
-    writeFileSync(join(ROOT, TABLE), appendRow(source, { digest, version, state: 'trusted' }));
-    console.log(`platform-host-builds: recorded ${version} as ${digest}`);
+    const out = await recordRow(source, currentVersion(), builtDigest);
+    if ('problems' in out) return fail(out.problems);
+    if (out.source !== source) writeFileSync(join(ROOT, TABLE), out.source);
+    console.log(`platform-host-builds: ${out.message}`);
     return;
   }
 
