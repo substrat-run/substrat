@@ -22,6 +22,7 @@ import { teamPath, navigate, obsPath } from '../lib/router';
 import { DnsRecords } from './Domains';
 import { ReleaseComparisonCard, ReleasesCard, SchemaHistoryCard, useLedger, type ComparisonTarget } from './ReleaseCards';
 import { ReleaseNoticeCard } from './ReleaseNoticeCard';
+import type { AppMoveReview } from '../lib/api';
 import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
@@ -1263,6 +1264,8 @@ export function Deployments({
   // No notice read (an older plane) → simply no notice.
   const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
+  // D-84 (#3614): the install review of the newer major, shown again before the move (plugin-listing.md §6).
+  const [moveAsk, setMoveAsk] = useState<{ major: number; review: AppMoveReview | null } | null>(null);
   // Held past the promote itself, until this tab's own list says what prod is now.
   const [promotingHere, setPromotingHere] = useState(false);
   const promoting = promotingApp || promotingHere;
@@ -1452,14 +1455,14 @@ export function Deployments({
 
   // K-65 (#3539 part 3): the team's move to the newer major. Its data is copied onto the new major's
   // script, a snapshot of it is kept on the old one, and only then does the app run the new major.
+  const askMoveMajor = async (major: number) => {
+    setNote(null);
+    // A review that cannot be read is no reason to hide the move; the dialog says so.
+    const review = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((r) => r.review, () => null);
+    setMoveAsk({ major, review });
+  };
   const doMoveMajor = async (major: number) => {
-    const ok = window.confirm(
-      `Move this app to major ${major}?\n\n` +
-        `Major ${major} may change what this app does. Its data is copied onto major ${major} and a snapshot of it as it ` +
-        'is now is kept for 30 days; only once the copy has landed does the app start running the new major. ' +
-        'There is no button to move back.',
-    );
-    if (!ok) return;
+    setMoveAsk(null);
     setMoving(true);
     setNote(null);
     try {
@@ -1528,7 +1531,8 @@ export function Deployments({
           </div>
         )}
       </div>
-      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving} onMove={(major) => void doMoveMajor(major)} />
+      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving} onMove={(major) => void askMoveMajor(major)} />
+      <MoveReviewDialog ask={moveAsk} onCancel={() => setMoveAsk(null)} onConfirm={(major) => void doMoveMajor(major)} />
       {/* Directly under "Running": the last question before pressing Update, with the
           button that answers it in its own header. */}
       <ReleaseComparisonCard
@@ -4542,5 +4546,62 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
 function IconBox({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <span aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 6, border: '1px solid var(--border-default)', background: 'var(--surface-card)', color: 'var(--text-secondary)' }}>{children}</span>
+  );
+}
+
+
+/**
+ * D-84 (#3614, plugin-listing.md §6): the move to a newer major shows the install review again, over
+ * the version it moves to. The app follows its publisher within a major, so this is the one place the
+ * team is shown what a release asks for. It lists what that major asks (the roles and keys it holds,
+ * what the install grants its admin, the hosts and connectors it declares, the apps it names); it
+ * does not say what changed since the major the app runs, which the plane's review does not carry.
+ */
+function MoveReviewDialog({
+  ask,
+  onCancel,
+  onConfirm,
+}: {
+  ask: { major: number; review: AppMoveReview | null } | null;
+  onCancel: () => void;
+  onConfirm: (major: number) => void;
+}) {
+  const r = ask?.review ?? null;
+  const row = { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 12.5, lineHeight: 1.6 } as const;
+  const list = (items: readonly string[]) => (items.length ? items.join(', ') : 'none');
+  return (
+    <Dialog
+      open={ask !== null}
+      title={`Move to major ${ask?.major ?? ''}?`}
+      confirmLabel="Move"
+      onCancel={onCancel}
+      onConfirm={() => ask && onConfirm(ask.major)}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, lineHeight: 1.6 }}>
+        <div>
+          Major {ask?.major} may change what this app does. Its data is copied onto major {ask?.major} and a snapshot of it as it is
+          now is kept for 30 days; only once the copy has landed does the app start running the new major. There is no button to
+          move back.
+        </div>
+        {r ? (
+          <div data-testid="move-review" style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
+            <strong>What {r.version} asks of this team</strong>
+            {r.roles.map((role) => (
+              <div key={role.key} style={row}>
+                <span>Role {role.key}:</span> <span style={{ fontFamily: 'var(--font-mono)' }}>{list(role.permissions)}</span>
+              </div>
+            ))}
+            <div style={row}>Granted to the installing admin: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.ownerGrants)}</span></div>
+            <div style={row}>Outbound hosts: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.outbound)}</span></div>
+            <div style={row}>Connectors: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.connectors)}</span></div>
+            {r.publicReadMaxBytes !== null && <div style={row}>Public read, up to {r.publicReadMaxBytes} bytes</div>}
+            <div style={row}>Apps it names: <span style={{ fontFamily: 'var(--font-mono)' }}>{list(r.apps)}</span></div>
+            <div style={row}>{r.migrations} migration{r.migrations === 1 ? '' : 's'} in its stored set</div>
+          </div>
+        ) : (
+          <div style={{ color: 'var(--text-tertiary)' }}>The review of that major could not be read, so none is shown here.</div>
+        )}
+      </div>
+    </Dialog>
   );
 }

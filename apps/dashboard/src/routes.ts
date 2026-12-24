@@ -1029,6 +1029,28 @@ export const appReleaseNoticeView = z.object({
   retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
 });
 
+/**
+ * D-84 (#3614): the install review of the version a move between majors goes to, shown again before
+ * the team moves (plugin-listing.md §6). A reading of the plane's review, not the review: the
+ * permission half as roles with their keys, what the install grants its admin, the hosts and
+ * connectors it declares and the apps it names, and the review's digest. Null when there is no newer
+ * major, or the review the plane holds is not of that version.
+ */
+export const appMoveReviewView = z.object({
+  review: z
+    .object({
+      version: z.string(), major: z.number().nullable(), digest: z.string(),
+      roles: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
+      ownerGrants: z.array(z.string()),
+      outbound: z.array(z.string()),
+      connectors: z.array(z.string()),
+      publicReadMaxBytes: z.number().nullable(),
+      apps: z.array(z.string()),
+      migrations: z.number(),
+    })
+    .nullable(),
+});
+
 /** The running version and an available update's, each with one document the plane holds for it. */
 const versionPairOf = <K extends string>(key: K) => {
   const side = z.object({ versionId: z.string().nullable(), version: z.string().nullable(), [key]: planeDocument });
@@ -1709,6 +1731,12 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1) }),
     output: appReleaseNoticeView,
     http: { method: 'GET', path: '/apps/{scopeId}/release-notice' },
+  },
+  'dashboard/get-app-move-review': {
+    summary: 'The install review of the newer major this app may move to, shown again before the move',
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: appMoveReviewView,
+    http: { method: 'GET', path: '/apps/{scopeId}/move-review' },
   },
   'dashboard/move-installed-app-major': {
     summary: 'Move this app to the newest major of its vertical, copying its data there (a snapshot is kept on the old one)',

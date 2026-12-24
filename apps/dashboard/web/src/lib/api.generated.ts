@@ -1011,6 +1011,13 @@ export interface DashboardClient {
   getAppModel(input: { scopeId: string }): Promise<{ running: { versionId: string | null; version: string | null; model: unknown }; update: { versionId: string | null; version: string | null; model: unknown } | null }>;
 
   /**
+   * The install review of the newer major this app may move to, shown again before the move
+   *
+   * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
+   */
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { version: string; major: number | null; digest: string; roles: { key: string; permissions: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; migrations: number } | null }>;
+
+  /**
    * Migration, failure and stale markers over one app's traffic
    *
    * `GET /apps/{scopeId}/overlays` — `dashboard/get-app-overlays`
@@ -1979,6 +1986,8 @@ export const reads = {
   getAppMailIn: read("dashboard/get-app-mail-in", "getAppMailIn"),
   /** The entity model of the version this app scope runs, and of an available update */
   getAppModel: read("dashboard/get-app-model", "getAppModel"),
+  /** The install review of the newer major this app may move to, shown again before the move */
+  getAppMoveReview: read("dashboard/get-app-move-review", "getAppMoveReview"),
   /** Migration, failure and stale markers over one app's traffic */
   getAppOverlays: read("dashboard/get-app-overlays", "getAppOverlays"),
   /** The permission surface of the version this app runs, and of an available update */
@@ -2332,6 +2341,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "GET", undefined, omit(input, ["scopeId"])),
     getAppModel: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/model`, "GET", undefined, omit(input, ["scopeId"])),
+    getAppMoveReview: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/move-review`, "GET", undefined, omit(input, ["scopeId"])),
     getAppOverlays: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/overlays`, "GET", undefined, omit(input, ["scopeId"])),
     getAppPermissions: (input: Args) =>

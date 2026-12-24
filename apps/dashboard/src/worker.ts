@@ -3271,6 +3271,36 @@ async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
 }
 
 /**
+ * D-84 (#3614, plugin-listing.md §6): the install review of the newer major this app may move to,
+ * read again so the team sees what that major asks before it moves. Only when the plane's review is
+ * of exactly the version the notice offers; otherwise null, which is "nothing to show", never a
+ * review of another version.
+ */
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const { c, node } = ctx;
+  const { appRow } = await teamAppTarget(ctx, appScopeId);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const notice = await cp.releaseNotice(scopeId.parse(appRow.app_scope_id));
+  if (!notice?.newerMajor || !notice.vertical) return { review: null };
+  const review = await cp.installReview(notice.vertical);
+  if (!review || review.version.versionId !== notice.newerMajor.versionId) return { review: null };
+  return {
+    review: {
+      version: review.version.version,
+      major: review.version.major,
+      digest: review.review.digest,
+      roles: (review.permissions?.roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
+      ownerGrants: [...(review.ownerGrants ?? [])],
+      outbound: [...(review.outbound ?? [])],
+      connectors: (review.connectors ?? []).map((k) => k.provider),
+      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+      apps: review.apps.named.map((n) => n.app),
+      migrations: review.migrations?.length ?? 0,
+    },
+  };
+}
+
+/**
  * K-65 (#3539 part 3): move one app from an earlier major of its vertical onto the newest one, the
  * team's own choice, after the same app-management check as Update. The plane copies the data,
  * keeps a snapshot on the earlier major and flips the route last; any refusal leaves the app where
@@ -7431,6 +7461,7 @@ const routeHandlers = {
   'dashboard/get-app-schedules': async (ctx, { scopeId: app }) => appSchedulesIn(ctx, app),
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
+  'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),

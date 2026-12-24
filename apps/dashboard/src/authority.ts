@@ -88,7 +88,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type InstallReview } from '@substrat-run/control-plane-api';
 import { TenantPlane, type TenantPlaneOptions, type HostnameBindingRow } from '@substrat-run/control-plane-api/app-install';
 import type { DeclaredSchedule } from './flow-graph.js';
 
@@ -1888,6 +1888,19 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       return await this.call<AppReleaseNotice>(`/tenants/${this.tenantId}/scopes/${scopeId}/release-notice`);
     } catch (e) {
       if (e instanceof ControlPlaneError && e.status === 404 && e.problemCode === undefined) return null;
+      throw e;
+    }
+  }
+
+  /**
+   * #3613, D-84: the install review of the version a new install of `vertical` would bind, which is
+   * the newest major's. Null when the plane has none (nothing serves yet) or predates the read.
+   */
+  async installReview(vertical: string): Promise<InstallReview | null> {
+    try {
+      return await this.call<InstallReview>(`/tenants/${this.tenantId}/install-review?vertical=${encodeURIComponent(vertical)}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 409) && e.problemCode === undefined) return null;
       throw e;
     }
   }
