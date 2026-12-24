@@ -401,6 +401,12 @@ export function entityStateContractSuite(
         (await who.invoke<SearchHit[]>(op, { term: tag, ...extra })).map((h) => h.id);
       expect(await found('state/search')).toEqual([live]);
       expect(await found('state/search', { view: 'archived' })).toEqual([filed]);
+      // #4982: a condition on the row narrows the view and never widens it — an archived or
+      // binned row stays out even when the condition would admit it.
+      const always = { sql: '1 = 1 OR src.id IS NOT NULL' };
+      expect(await found('state/search', { where: always })).toEqual([live]);
+      expect(await found('state/search', { where: always, view: 'archived' })).toEqual([filed]);
+      expect(await found('state/search', { where: { sql: 'src.id <> ?', params: [live] } })).toEqual([]);
       expect(await found('state/search-trashed')).toEqual([binned]);
       expect(await found('state/search-trashed', {}, as.bob)).toEqual([]);
       expect(errorCodeOf(await errOf(as.alice.invoke('state/search', { term: tag, view: 'trashed' })))).toBe(

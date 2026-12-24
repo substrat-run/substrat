@@ -19096,6 +19096,7 @@ export class SqliteScopeHost implements ScopeHost {
           searchLimit(options?.limit),
           // #119: active rows unless the archive is asked for.
           searchStateWhere(statePlans, entityType, options?.view),
+          options?.where,
         );
         return seen(rt.db.prepare(q.sql).all(...q.params) as { id: string; rank: number }[]).map(
           (row) => ({ entityType, id: row.id, rank: row.rank }),
