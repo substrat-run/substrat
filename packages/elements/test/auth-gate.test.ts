@@ -67,6 +67,25 @@ describe('<sub-auth-gate>', () => {
     expect(screen(gate)).toBe('sign-in');
   });
 
+  it('tells a visitor to open the app from the dashboard when its owner seat can only be claimed that way (#3723)', async () => {
+    const { gate, signIns } = await mount({}, answering({ status: 'needs-setup', firstSignInOpen: false }));
+    // No redirect and no sign-in button: a sign-in here binds nobody.
+    expect(signIns).toEqual([]);
+    expect(screen(gate)).toBe('seat-closed');
+    expect(hrefs(gate)).toEqual([]);
+    expect(text(gate)).toContain('dashboard');
+  });
+
+  it('still sends a visitor to sign in while the seat is open or reserved for an address', async () => {
+    for (const body of [{ status: 'needs-setup', firstSignInOpen: true }, { status: 'needs-setup', firstSignInOpen: false, ownerAddressReserved: true }]) {
+      const { gate, signIns } = await mount({}, answering(body));
+      expect(signIns).toHaveLength(1);
+      expect(screen(gate)).toBe('sign-in');
+      document.body.replaceChildren();
+      sessionStorage.clear();
+    }
+  });
+
   it('stops and draws the sign-in screen when it sent this tab to sign in a moment ago', async () => {
     sessionStorage.setItem('sub-auth-gate:redirected', String(Date.now() - 5_000));
     const { gate, signIns } = await mount();

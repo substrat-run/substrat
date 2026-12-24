@@ -23,6 +23,8 @@
  *   While the copy is kept the copy answers every read and the index is compared with it, by counts
  *   only (`diffScopePages` and its two siblings): a late index row cannot hide an install, and a stale
  *   one cannot reach a promote's gates or a walk over the app's installs.
+ * - `DIRECTORY_INSTALL_INDEX_WALKS=on`: the app delete's refusal and the peer re-evaluation, the two walks
+ *   judged in the directory's own transaction, read the index too; the index only adds while the copy is kept.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { PROVISIONED_VERSIONS_SQL, installsReconciledOf, provisionedVersionsParams, type InstallsReconciled, type ServingPointer } from '@substrat-run/kernel';
@@ -59,9 +61,27 @@ export function appInstallIndexStub(ns: DurableObjectNamespace<AppInstallIndexDO
 
 const switchOn = (env: unknown, name: string): boolean => Reflect.get((env ?? {}) as object, name) === 'on';
 
+/**
+ * `on` makes the two walks over one app's installs that are judged in the directory's own transaction read
+ * the app's index too: the app delete's refusal (`installsHeld`) and the peer re-evaluation on a version or
+ * serving change (`installTenants`). While the copy is kept, the index only adds: a delete is refused when
+ * either side holds an install, or the index holds one being added, or cannot be read; and the index's
+ * tenants are re-evaluated beside the copy's. Each difference is logged as counts.
+ */
+export const DIRECTORY_INSTALL_INDEX_WALKS_SWITCH = 'DIRECTORY_INSTALL_INDEX_WALKS';
+
 /** Whether the directory reads one app's fleet from its index: the switch on, and the namespace bound. */
 export function installIndexReadsOf(env: unknown): DurableObjectNamespace<AppInstallIndexDO> | null {
   return switchOn(env, DIRECTORY_INSTALL_INDEX_READS_SWITCH) ? appInstallIndexNamespaceOf(env) : null;
+}
+
+/**
+ * Whether the app delete and the peer re-evaluation read the index (`DIRECTORY_INSTALL_INDEX_WALKS`). Switched
+ * on with no namespace bound, the delete is refused as one whose index cannot be read is: never decided on the
+ * copy alone once the switch says the index is asked.
+ */
+export function installIndexWalksOn(env: unknown): boolean {
+  return switchOn(env, DIRECTORY_INSTALL_INDEX_WALKS_SWITCH);
 }
 
 // ── what a tenant object sends ──────────────────────────────────────────────────────────────────
@@ -186,13 +206,12 @@ export function applyTenantInstallsIn(sql: SqlStorage, input: TenantInstalls, no
  *   was committed;
  * - by a projection of its tenant, read at or after the intent's registration, that holds the scope (the
  *   row arrived);
- * - by a projection of its tenant read at or after `settle_after` that does not hold it: the write never
- *   committed (a stop between the intent and the row), or committed and left the app since. The index's
- *   alarm asks the tenant object for that projection (`reprojectInstalls`) once `settle_after` passes,
- *   so an intent left by a stop is settled even for a tenant that writes nothing more. For a tenant not
- *   cut over, those rows are the mirror's, so a mirror more than the lease behind lets this settle an
- *   install that did commit: the first of the two conditions docs/target-architecture.md sets before the
- *   index may answer alone. While the directory's copy answers, it hides nothing.
+ * - by the directory's answer, once `settle_after` has passed, that the scope is not the app's where the
+ *   tenant's rows are true (its object once cut over, the copy before): the write never committed (a stop
+ *   between the intent and the row), or committed and left the app since. The index's alarm asks for it
+ *   (`installIntentTruth`), so an intent left by a stop is settled even for a tenant that writes nothing
+ *   more. A projection lacking the scope settles nothing: for a tenant not cut over its rows are the
+ *   mirror's, which can be behind (the first of the two conditions docs/target-architecture.md set).
  *
  * Behind `DIRECTORY_INSTALL_INTENTS=on`, which needs the feed (`DIRECTORY_INSTALL_INDEX=on`) to settle;
  * off unless a deployment sets both. Its table is created by the first registration, so an index whose
@@ -262,18 +281,46 @@ export function abandonInstallIntentIn(sql: SqlStorage, intentId: string): { rem
 }
 
 /**
- * A projection of `tenantId`, its rows read at `asOf`, settles that tenant's intents: every one registered
- * by then whose scope it holds, and every one past `settle_after` whose scope it does not. Rows read before
- * an intent was registered say nothing of the write behind it (the scope may since have left the app and be
- * coming back), so they settle none.
+ * A projection of `tenantId`, its rows read at `asOf`, settles that tenant's intents whose scope it holds,
+ * registered by then: the row is now among the index's own. Rows read before an intent was registered say
+ * nothing of the write behind it (the scope may since have left the app and be coming back), so they
+ * settle none.
+ *
+ * A projection never settles an intent by LACKING its scope. For a tenant not cut over its rows are the
+ * mirror's, which can be any time behind (or rewound with its object), so a lack in them is no evidence
+ * that the write never committed: that is the first condition docs/target-architecture.md sets. An intent
+ * is settled by absence only on the directory's answer (`settleAbsentIntentsIn`), which reads the tenant's
+ * rows where they are true.
  */
 export function settleInstallIntentsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[], asOf: string): number {
   if (!hasIntents(sql)) return 0;
   return sql.exec(
-    `DELETE FROM ${INSTALL_INTENTS_TABLE} WHERE tenant_id = ?
-       AND ((scope_id IN (SELECT value FROM json_each(?)) AND registered_at <= ?) OR settle_after <= ?)`,
-    tenantId, JSON.stringify(scopeIds), asOf, asOf,
+    `DELETE FROM ${INSTALL_INTENTS_TABLE} WHERE tenant_id = ? AND scope_id IN (SELECT value FROM json_each(?)) AND registered_at <= ?`,
+    tenantId, JSON.stringify(scopeIds), asOf,
   ).rowsWritten;
+}
+
+/**
+ * The directory's answer for an overdue tenant (`IntentSettleAsk`): of the scopes asked, `absent` are not
+ * the app's where the tenant's rows are true (its object once cut over, the directory's copy before). Settles
+ * those intents that were already past `settle_after` at `cutoff`, the moment the index asked, so an intent
+ * registered or still in its lease while the answer travelled is never taken for a stop.
+ */
+export function settleAbsentIntentsIn(sql: SqlStorage, tenantId: string, absent: readonly string[], cutoff: string): number {
+  if (!hasIntents(sql) || absent.length === 0) return 0;
+  return sql.exec(
+    `DELETE FROM ${INSTALL_INTENTS_TABLE} WHERE tenant_id = ? AND scope_id IN (SELECT value FROM json_each(?)) AND settle_after <= ?`,
+    tenantId, JSON.stringify(absent), cutoff,
+  ).rowsWritten;
+}
+
+/** The scopes of one tenant's intents past `settle_after` at `nowMs`: what the alarm asks the directory about. */
+export function overdueIntentScopesIn(sql: SqlStorage, tenantId: string, nowMs: number): string[] {
+  if (!hasIntents(sql)) return [];
+  return (sql.exec(
+    `SELECT DISTINCT scope_id FROM ${INSTALL_INTENTS_TABLE} WHERE tenant_id = ? AND settle_after <= ? ORDER BY scope_id LIMIT 100`,
+    tenantId, new Date(nowMs).toISOString(),
+  ).toArray() as { scope_id: string }[]).map((r) => r.scope_id);
 }
 
 /** What an index holds of intents. */
@@ -331,20 +378,29 @@ export function nextIntentAlarmIn(sql: SqlStorage, nowMs: number): number | null
   return Math.max(Date.parse(next), nowMs + (Date.parse(next) <= nowMs ? INTENT_ASK_RETRY_MS : 0));
 }
 
-/** Ask a tenant object to send this app's rows again: what settles its overdue intents. */
-export type IntentSettleAsk = (tenantId: string, vertical: string) => Promise<string>;
+/**
+ * The directory's answer about one tenant's overdue intents: which of the scopes asked are not the app's
+ * where the tenant's rows are true, and how the ask to its object to send the app again went (`due`, `off`,
+ * `not-projecting`, `failed: …`), which brings the rows of the ones that are.
+ */
+export interface IntentTruth {
+  absent: string[];
+  outcome: string;
+}
 
-/** The deployment's ask, through the tenant objects' namespace; null where none is bound. */
+/** Ask the directory about one tenant's overdue intents (`ControlPlaneDO.installIntentTruth`). */
+export type IntentSettleAsk = (tenantId: string, vertical: string, scopeIds: readonly string[]) => Promise<IntentTruth>;
+
+/** The deployment's ask, through the directory's namespace (the singleton `control-plane`); null where none is bound. */
 export function intentSettleAskOf(env: unknown): IntentSettleAsk | null {
-  const tenants = Reflect.get((env ?? {}) as object, 'TENANT_DIRECTORY');
-  if (!isNamespace(tenants)) return null;
-  return async (tenantId, vertical) => {
-    const ns = tenants as DurableObjectNamespace;
-    // `tenantDirectoryNameOf` (directory-objects.ts, which imports this module): a tenant's global object.
-    const stub = ns.get(ns.idFromName(`tenant:${tenantId}`)) as unknown as {
-      reprojectInstalls(apps: readonly string[]): Promise<{ outcome: string }>;
+  const directory = Reflect.get((env ?? {}) as object, 'CONTROL_PLANE');
+  if (!isNamespace(directory)) return null;
+  return async (tenantId, vertical, scopeIds) => {
+    const ns = directory as DurableObjectNamespace;
+    const stub = ns.get(ns.idFromName('control-plane')) as unknown as {
+      installIntentTruth(tenantId: string, vertical: string, scopeIds: readonly string[]): Promise<IntentTruth>;
     };
-    return (await stub.reprojectInstalls([vertical])).outcome;
+    return stub.installIntentTruth(tenantId, vertical, scopeIds);
   };
 }
 
@@ -428,27 +484,64 @@ export class AppInstallIndexDO extends DurableObject {
   }
 
   /**
-   * The index's own alarm (K-69: work in the object that owns it): for each tenant with an overdue
-   * intent, ask its object to send this app's rows again; the send settles the intent. An answer other
-   * than `due` (the tenant's feed off, an object not projecting, or a failure) is recorded on the intent,
-   * read in `intentStatus`, and asked again after a backoff. Never throws.
+   * The index's own alarm (K-69: work in the object that owns it): for each tenant with an overdue intent,
+   * ask the directory which of those scopes are not the app's where the tenant's rows are true, and settle
+   * those (`settleAbsentIntentsIn`); the directory also asks the tenant object to send the app again, whose
+   * rows settle the rest by their presence. The answer is recorded on the intents left open, read in
+   * `intentStatus`, and asked again after a backoff. Never throws.
    */
   async alarm(): Promise<void> {
     const [self] = this.sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
     const ask = this.settleAsk;
     if (self && ask) {
-      for (const tenantId of overdueIntentTenantsIn(this.sql, Date.now())) {
+      const nowMs = Date.now();
+      const cutoff = new Date(nowMs).toISOString();
+      for (const tenantId of overdueIntentTenantsIn(this.sql, nowMs)) {
+        const scopeIds = overdueIntentScopesIn(this.sql, tenantId, nowMs);
         let outcome: string;
+        let absent: readonly string[] = [];
         try {
-          outcome = await ask(tenantId, self.vertical);
+          const truth = await ask(tenantId, self.vertical, scopeIds);
+          absent = truth.absent;
+          const held = scopeIds.length - absent.length;
+          outcome = held > 0 ? `held: ${held} install(s) the directory holds, awaiting their rows; ${truth.outcome}` : truth.outcome;
         } catch (err) {
           outcome = `failed: ${err instanceof Error ? err.message : String(err)}`;
         }
-        this.ctx.storage.transactionSync(() => recordIntentAskIn(this.sql, tenantId, outcome, Date.now()));
+        this.ctx.storage.transactionSync(() => {
+          settleAbsentIntentsIn(this.sql, tenantId, absent, cutoff);
+          recordIntentAskIn(this.sql, tenantId, outcome, Date.now());
+        });
       }
     }
     const next = nextIntentAlarmIn(this.sql, Date.now());
     if (next !== null) await this.ctx.storage.setAlarm(next);
+  }
+
+  /**
+   * Several installs registered at once, before a write that may add them without an intent of its own: a
+   * rewind or restore of a tenant's object, whose resend can lack installs the directory holds (the second
+   * condition docs/target-architecture.md sets). Each settles as any intent does.
+   */
+  async registerInstallIntents(intents: readonly InstallIntent[]): Promise<{ registered: number }> {
+    this.ctx.storage.transactionSync(() => {
+      for (const intent of intents) registerInstallIntentIn(this.sql, intent, Date.now());
+    });
+    await this.armIntentAlarm();
+    return { registered: intents.length };
+  }
+
+  /**
+   * What the app delete's refusal reads (`ControlPlaneDO.deleteVertical`), on the copy's rule: installs not
+   * reaped, split as live and archived, and the installs being added (open intents).
+   */
+  installsHeld(): InstallsHeld {
+    return installsHeldIn(this.sql);
+  }
+
+  /** The tenants the peer re-evaluation walks: those with an active install here, or one being added. */
+  installTenants(): string[] {
+    return installTenantsIn(this.sql);
   }
 
   /** `listScopes` for this app, paged and filtered as the directory pages it. */
@@ -488,6 +581,29 @@ export class AppInstallIndexDO extends DurableObject {
   listScopesWithStatus(filter: ScopeListFilter): { rows: ScopeRow[]; status: InstallIndexStatus } {
     return { rows: listScopesIn(this.sql, filter), status: installIndexStatusIn(this.sql) };
   }
+}
+
+/** What an app's installs are, for its delete's refusal: the copy's split (`countScopesForVertical`) and the intents. */
+export interface InstallsHeld {
+  live: number;
+  archived: number;
+  /** Open intents: installs registered and not yet a row here, or not yet settled. */
+  adding: number;
+}
+
+export function installsHeldIn(sql: SqlStorage): InstallsHeld {
+  const r = sql.exec(
+    `SELECT COUNT(*) FILTER (WHERE status NOT IN ('archived', 'reaped')) AS live, COUNT(*) FILTER (WHERE status = 'archived') AS archived FROM scopes`,
+  ).one() as { live: number; archived: number };
+  const adding = hasIntents(sql) ? Number((sql.exec(`SELECT COUNT(*) AS n FROM ${INSTALL_INTENTS_TABLE}`).one() as { n: number }).n) : 0;
+  return { live: Number(r.live), archived: Number(r.archived), adding };
+}
+
+/** The tenants with an active install of the app here, or an install being added, by id. */
+export function installTenantsIn(sql: SqlStorage): string[] {
+  const intents = hasIntents(sql) ? ` UNION SELECT tenant_id FROM ${INSTALL_INTENTS_TABLE}` : '';
+  return (sql.exec(`SELECT tenant_id FROM scopes WHERE status = 'active'${intents} ORDER BY tenant_id`).toArray() as { tenant_id: string }[])
+    .map((r) => r.tenant_id);
 }
 
 /** The scope types held: the one statement the directory and the index both run. */

@@ -1,4 +1,4 @@
-import { problemCodeOf, problemDetail, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult } from '@substrat-run/contracts';
+import { problemCodeOf, problemDetail, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
 import type {
   ConnectionBindResult,
   ConnectionBindingsRequest,
@@ -8,6 +8,7 @@ import type {
   ConnectionSyncRequest,
   ConnectionSyncResult,
   ErrorCode,
+  OwnConnectionSummary,
   connectionCheckoutRequest,
   z,
 } from '@substrat-run/contracts';
@@ -34,6 +35,7 @@ export interface ConnectionReadAccess {
 }
 
 export type ListBindingsRequest = ConnectionReadAccess & ConnectionBindingsRequest;
+export type ListOwnConnectionsRequest = ConnectionReadAccess & Pick<ConnectionBindingsRequest, 'tenantId' | 'scopeId'>;
 export type SyncConnectionsRequest = ConnectionReadAccess & ConnectionSyncRequest;
 export type CheckoutRequest = ConnectionReadAccess & z.input<typeof connectionCheckoutRequest>;
 export type EntityBindRequest = ConnectionReadAccess & ConnectionEntityBindRequest;
@@ -97,6 +99,21 @@ async function relay<S extends z.ZodTypeAny>(
  */
 export function listBindings(request: ListBindingsRequest): Promise<ConnectionBindingsResult> {
   return relay(request, '/internal/connections/bindings', connectionBindingsResult, 'list connection bindings');
+}
+
+/** The bindings read, holding the scope's own connections as the answer it promised. */
+const ownConnectionsAnswer = connectionBindingsResult.extend({ connections: zod.array(ownConnectionSummary) });
+
+/**
+ * The scope's own live connections, bound to it or not (#4828): each one's `connectionId`, `provider`,
+ * `label`, `createdAt` and whether it is `bound`. An unbound one still holds its stored credential, so
+ * this is how an app finds a credential an earlier disconnect left, to revoke it with
+ * `requestConnectionRevoke`. Never the secret, the tenant's connections or another scope's.
+ */
+export async function listOwnConnections(request: ListOwnConnectionsRequest): Promise<{ connections: OwnConnectionSummary[] }> {
+  const ask: ListBindingsRequest = { ...request, connections: true };
+  const { connections } = await relay(ask, '/internal/connections/bindings', ownConnectionsAnswer, 'list own connections');
+  return { connections };
 }
 
 /**

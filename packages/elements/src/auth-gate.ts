@@ -15,6 +15,9 @@
  *                   redirect would sign the person straight back in;
  *                 - no access: signed in with no seat here — another account, sign out, or ask
  *                   for access (`access-url`), since a redirect loops through the issuer's session;
+ *                 - seat closed: the app has no owner, and only a claim from the dashboard seats one
+ *                   (the read says `needs-setup` with no first sign-in open, #3723), so a sign-in
+ *                   would bind nobody; the screen says to open the app from the dashboard;
  *                 - sign-in failed: what happened in our own words, and "Try again";
  *                 - the loop guard: the gate sent this tab to sign in a moment ago and it is still
  *                   signed out (a cookie that does not stick, in a frame or a strict browser), so
@@ -96,6 +99,8 @@ export interface AuthGateLabels {
   switchAccount: string;
   signOut: string;
   askForAccess: string;
+  seatClosed(name: string): string;
+  seatClosedDetail: string;
   failed: string;
   failedDetail(code: AuthErrorCode): string;
   tryAgain: string;
@@ -113,6 +118,8 @@ export const AUTH_GATE_LABELS: Readonly<AuthGateLabels> = {
   switchAccount: 'Use another account',
   signOut: 'Sign out',
   askForAccess: 'Ask for access',
+  seatClosed: (name) => `${name} isn't set up yet`,
+  seatClosedDetail: 'Whoever installed it claims it by opening it from the dashboard.',
   failed: "Signing in didn't work",
   failedDetail: (code) =>
     code === 'access_denied'
@@ -146,7 +153,7 @@ const LOOP_GUARD_KEY = 'sub-auth-gate:redirected';
 export type AuthGatePhase = 'loading' | 'signed-out' | 'no-access' | 'signed-in';
 
 /** What the signed-out side draws. */
-type Screen = 'redirecting' | 'sign-in' | 'signed-out' | 'failed';
+type Screen = 'redirecting' | 'sign-in' | 'signed-out' | 'failed' | 'seat-closed';
 
 /** This page, as the place to come back to. */
 const here = () => location.pathname + location.search + location.hash;
@@ -272,6 +279,8 @@ export class SubAuthGate extends SubstratElement {
 
   /** The signed-out side's screen, in the order the cases are told apart. */
   get #screen(): Screen {
+    // Ahead of everything: a sign-in binds nobody here, so neither a redirect nor a button helps (#3723).
+    if (this.#session.state.phase === 'signed-out' && this.#session.state.seatClosed) return 'seat-closed';
     if (this.#authError) return 'failed';
     if (justSignedOut()) return 'signed-out';
     if (this.mode === 'landing' || this.#redirected) return 'sign-in';
@@ -531,6 +540,9 @@ export class SubAuthGate extends SubstratElement {
 
   #signedOut(words: AuthGateLabels, lang: string): Body {
     const screen = this.#screen;
+    if (screen === 'seat-closed') {
+      return { kind: screen, heading: html`${words.seatClosed(this.#name)}`, detail: words.seatClosedDetail, actions: html`` };
+    }
     if (screen === 'failed') {
       return {
         kind: screen,
@@ -627,7 +639,7 @@ export class SubAuthGate extends SubstratElement {
 
 /** One screen's content, drawn into either layout. */
 interface Body {
-  kind: 'sign-in' | 'signed-out' | 'failed' | 'no-access';
+  kind: 'sign-in' | 'signed-out' | 'failed' | 'no-access' | 'seat-closed';
   heading: TemplateResult;
   /** The sign-in screen's `tagline` slot. */
   tagline?: true;

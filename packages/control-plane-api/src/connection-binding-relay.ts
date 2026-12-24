@@ -315,6 +315,10 @@ async function bindOn(
  * connector keeps for it, and the tenant's connections bound to the scope are listed too: their
  * sweep record spans every scope they land in, so their `lastSyncedAt` and `lastError` are `null`,
  * and the health — kept per binding — is what says how this one fares.
+ *
+ * Asked with `connections: true` (#4828), it also answers the scope's own live connections, bound
+ * or not: id, provider, label, when it was made and whether it is bound. Never the tenant's or
+ * another scope's, and never the secret.
  */
 export async function relayConnectionBindings(
   host: ScopeHost,
@@ -369,7 +373,21 @@ export async function relayConnectionBindings(
       }];
     }),
   );
-  return connectionBindingsResult.parse({ bindings: listed.flat() });
+  if (input.connections !== true) return connectionBindingsResult.parse({ bindings: listed.flat() });
+  // #4828: the scope's own live connections, bound or not, so an app can find a credential an
+  // earlier disconnect left and revoke it. Read fresh with the owner as the filter, whatever
+  // `health` widened the bindings to; five fields, never the secret or what was read from it.
+  const owned = await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, ownerScopeId: scope.id });
+  const ownConnections = await Promise.all(
+    owned.map(async (connection) => ({
+      connectionId: connection.id,
+      provider: connection.provider,
+      label: connection.label,
+      createdAt: connection.createdAt,
+      bound: ((await options.bindings(host, connection)) ?? []).some((b) => b.scopeId === scope.id),
+    })),
+  );
+  return connectionBindingsResult.parse({ bindings: listed.flat(), connections: ownConnections });
 }
 
 /** What a provider's scope poll did for the binding it was handed. */

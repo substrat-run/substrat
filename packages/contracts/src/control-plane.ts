@@ -2055,8 +2055,12 @@ export type ConnectionRevokeResult = z.infer<typeof connectionRevokeResult>;
  * keeps it, which IS per binding, so the tenant's connections bound to the scope are listed too,
  * marked `owner: 'tenant'`. Opt-in because a client parsing the answer strictly, as every
  * `@substrat-run/vertical-host` before it did, would refuse the fields it adds.
+ *
+ * `connections: true` (#4828) also answers the scope's own live connections, bound or not, as
+ * {@link ownConnectionSummary}: what an app reads to find a credential an earlier disconnect left,
+ * and revoke it. Opt-in for the same reason.
  */
-export const connectionBindingsRequest = z.object({ tenantId, scopeId, health: z.literal(true).optional() });
+export const connectionBindingsRequest = z.object({ tenantId, scopeId, health: z.literal(true).optional(), connections: z.literal(true).optional() });
 export type ConnectionBindingsRequest = z.infer<typeof connectionBindingsRequest>;
 
 /**
@@ -2142,7 +2146,31 @@ export const connectionBindingStatus = z
   .strict();
 export type ConnectionBindingStatus = z.infer<typeof connectionBindingStatus>;
 
-export const connectionBindingsResult = z.object({ bindings: z.array(connectionBindingStatus) }).strict();
+/**
+ * One of a scope's own live connections, as that scope reads it (#4828). An allow-list: never the
+ * secret, nor anything read from it or from the provider (its account, scopes, status or errors).
+ * A tenant's connection, another scope's and a revoked one are never listed.
+ */
+export const ownConnectionSummary = z
+  .object({
+    connectionId,
+    provider: connectionProvider,
+    /** The label it was connected under. */
+    label: z.string().min(1),
+    createdAt: instant,
+    /** Whether it is bound to the scope now. An unbound one still holds its credential until revoked. */
+    bound: z.boolean(),
+  })
+  .strict();
+export type OwnConnectionSummary = z.infer<typeof ownConnectionSummary>;
+
+export const connectionBindingsResult = z
+  .object({
+    bindings: z.array(connectionBindingStatus),
+    /** The scope's own live connections (`connections: true` only). */
+    connections: z.array(ownConnectionSummary).optional(),
+  })
+  .strict();
 export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
 
 /**

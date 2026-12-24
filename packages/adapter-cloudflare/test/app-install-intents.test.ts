@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
-import { appInstallIndexStub, INSTALL_INTENT_LEASE_MS, INSTALL_INTENTS_TABLE, type AppInstallIndexDO, type IntentSettleAsk } from '../src/app-install-index.js';
+import { appInstallIndexStub, INSTALL_INTENT_LEASE_MS, INSTALL_INTENTS_TABLE, type AppInstallIndexDO, type IntentSettleAsk, type IntentTruth } from '../src/app-install-index.js';
 
 /**
  * K-68 step 3f, option A: an install is registered in its app's index before the scope row that adds it
@@ -22,17 +22,18 @@ const intentScopes = (vertical: string) =>
     state.storage.sql.exec(`SELECT scope_id FROM ${INSTALL_INTENTS_TABLE} ORDER BY scope_id`).toArray().map((r) => String(r.scope_id)));
 
 /** A directory with one active tenant, created with every switch off. */
-async function directoryWithTenant(): Promise<{ cp: DurableObjectStub<ControlPlaneDO>; tenantId: string }> {
-  const cp = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`install-intents-${ulid()}`)) as DurableObjectStub<ControlPlaneDO>;
+async function directoryWithTenant(): Promise<{ cp: DurableObjectStub<ControlPlaneDO>; tenantId: string; name: string }> {
+  const name = `install-intents-${ulid()}`;
+  const cp = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(name)) as DurableObjectStub<ControlPlaneDO>;
   const tenantId = `t-${ulid()}`;
   await runInDurableObject(cp, (instance) => instance.createTenant(tenantId, `intents-${ulid().toLowerCase()}`, 'Intents', new Date().toISOString()));
-  return { cp, tenantId };
+  return { cp, tenantId, name };
 }
 
 describe('install intents (K-68 step 3f, option A)', () => {
   it('an install is registered before its row, so a stop leaves only an extra intent; neither is listed, and both settle', async () => {
     const vertical = app();
-    const { cp, tenantId } = await directoryWithTenant();
+    const { cp, tenantId, name } = await directoryWithTenant();
     const [committed, stopped] = [ulid(), ulid()];
     await runInDurableObject(cp, async (instance) => {
       Object.assign(instance, { env: { ...env, ...INTENTS_ON } });
@@ -61,15 +62,14 @@ describe('install intents (K-68 step 3f, option A)', () => {
     await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 1, asOf: new Date().toISOString(), scopes: [row] });
     expect(await intentScopes(vertical)).toEqual([stopped]);
 
-    // Past its lease, the index's alarm asks the tenant object to send the app again; the send lacks the
-    // scope, and settles the extra intent. Nothing was ever listed for it.
+    // Past its lease, the index's alarm asks the directory, which reads the tenant's rows where they are true:
+    // the scope is not the app's, so the extra intent is settled. Nothing was ever listed for it.
     await runInDurableObject(index(vertical), async (instance: AppInstallIndexDO, state) => {
       state.storage.sql.exec(`UPDATE ${INSTALL_INTENTS_TABLE} SET settle_after = ?`, new Date(Date.now() - 1).toISOString());
       const asked: string[] = [];
-      const ask: IntentSettleAsk = async (t, v) => {
+      const ask: IntentSettleAsk = async (t, v, ids) => {
         asked.push(t);
-        await instance.applyTenantInstalls({ tenantId: t, vertical: v, version: 2, asOf: new Date().toISOString(), scopes: [row] });
-        return 'due';
+        return (env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(name)) as DurableObjectStub<ControlPlaneDO>).installIntentTruth(t, v, ids) as Promise<IntentTruth>;
       };
       Object.assign(instance, { settleAsk: ask });
       await state.storage.deleteAlarm();
@@ -80,7 +80,7 @@ describe('install intents (K-68 step 3f, option A)', () => {
     expect((await index(vertical).listScopes({ vertical })).map((r) => r.scope_id)).toEqual([committed]);
   });
 
-  it('an overdue intent whose tenant cannot send is kept and says why; a projection before its lease never settles it', async () => {
+  it('an overdue intent the directory cannot answer for is kept and says why; a projection settles it only by holding it', async () => {
     const vertical = app();
     const tenantId = `t-${ulid()}`;
     const scopeId = ulid();
@@ -94,16 +94,20 @@ describe('install intents (K-68 step 3f, option A)', () => {
     // A send read before the lease ends that lacks the scope: the write may still be in flight.
     await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 2, asOf: new Date().toISOString(), scopes: [] });
     expect(await intentScopes(vertical)).toEqual([scopeId]);
-    // One read at or after `settle_after` does settle it.
+    // Past the lease, an ask the directory cannot answer keeps it, and says why.
     const late = new Date(Date.now() + INSTALL_INTENT_LEASE_MS + 1).toISOString();
     await runInDurableObject(index(vertical), async (instance: AppInstallIndexDO, state) => {
       state.storage.sql.exec(`UPDATE ${INSTALL_INTENTS_TABLE} SET settle_after = ?`, new Date(Date.now() - 1).toISOString());
-      Object.assign(instance, { settleAsk: (async () => 'off') satisfies IntentSettleAsk });
+      Object.assign(instance, { settleAsk: (async () => { throw new Error('directory unreachable'); }) satisfies IntentSettleAsk });
       await state.storage.deleteAlarm();
       await instance.alarm();
     });
-    expect(await index(vertical).intentStatus()).toMatchObject({ open: 1, overdue: 1, lastOutcome: 'off' });
+    expect(await index(vertical).intentStatus()).toMatchObject({ open: 1, overdue: 1, lastOutcome: 'failed: directory unreachable' });
+    // A send read past `settle_after` that lacks the scope settles nothing either (it may be a mirror behind);
+    // one holding it does.
     await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 3, asOf: late, scopes: [] });
+    expect(await intentScopes(vertical)).toEqual([scopeId]);
+    await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 4, asOf: late, scopes: [{ ...row, created_at: late }] });
     expect(await intentScopes(vertical)).toEqual([]);
   });
 
