@@ -302,18 +302,28 @@ export async function backfillRemovedProjects(
 			out.counts.listed += 1;
 			continue;
 		}
-		out.counts.removed += 1;
 		if (input.dryRun) {
 			out.removed.push({ projectId: p.projectId, tenantId: p.tenantId });
+			out.counts.removed += 1;
 			continue;
 		}
-		const { purgeAfter } = await owner.invoke<{ purgeAfter: string }>('studio/mark-project-removed', {
-			projectId: p.projectId,
-			tenantId: p.tenantId,
-			agentId: agents.idOf(studioAgentName(p.tenantId)),
-			threadIds: [],
-		});
+		// Each mark on its own: one that fails is reported and the page goes on, so the answer, and the
+		// audit row the control plane writes from it, names every mark this run made. A mark written
+		// whose answer was lost is `already` to the next run, which names it by id.
+		let purgeAfter: string;
+		try {
+			({ purgeAfter } = await owner.invoke<{ purgeAfter: string }>('studio/mark-project-removed', {
+				projectId: p.projectId,
+				tenantId: p.tenantId,
+				agentId: agents.idOf(studioAgentName(p.tenantId)),
+				threadIds: [],
+			}));
+		} catch (e) {
+			unreadable(p, `the mark could not be written: ${reasonOf(e)}`);
+			continue;
+		}
 		out.removed.push({ projectId: p.projectId, tenantId: p.tenantId, purgeAfter });
+		out.counts.removed += 1;
 	}
 	return out;
 }

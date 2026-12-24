@@ -150,6 +150,31 @@ describe('the backfill of projects removed before their removal was marked', () 
 		expect(asked).toEqual([]);
 	});
 
+	it('a mark that fails halfway through a page is reported, the page goes on, and the repeat names the marks made by id', async () => {
+		await finished('P1', 'TEAM1', 'T1');
+		await finished('P2', 'TEAM2', 'T2');
+		await finished('P3', 'TEAM3', 'T3');
+		const projects = ['P1', 'P2', 'P3'].map((projectId, i) => ({ projectId, tenantId: `TEAM${i + 1}`, scopeIds: [] }));
+		// The second mark fails: P1 is marked before it, P3 after it.
+		const halfway: typeof agents = { ...agents, idOf: (name) => (name === 'TEAM2' ? (() => { throw new Error('the scope answered 500'); })() : agents.idOf(name)) };
+
+		const run = await retention.backfillRemovedProjects(env, halfway, { dryRun: false, projects });
+		expect(run).toEqual({
+			dryRun: false,
+			removed: [
+				{ projectId: 'P1', tenantId: 'TEAM1', purgeAfter: '2030-03-31T00:00:00.000Z' },
+				{ projectId: 'P3', tenantId: 'TEAM3', purgeAfter: '2030-03-31T00:00:00.000Z' },
+			],
+			unreadable: [{ projectId: 'P2', tenantId: 'TEAM2', reason: 'the mark could not be written: the scope answered 500' }],
+			already: [],
+			counts: { judged: 3, removed: 2, listed: 0, unreadable: 1, already: 0 },
+		});
+
+		const again = await retention.backfillRemovedProjects(env, agents, { dryRun: false, projects });
+		expect(again.already).toEqual([{ projectId: 'P1', tenantId: 'TEAM1' }, { projectId: 'P3', tenantId: 'TEAM3' }]);
+		expect(again.removed).toEqual([{ projectId: 'P2', tenantId: 'TEAM2', purgeAfter: '2030-03-31T00:00:00.000Z' }]);
+	});
+
 	/** P1 of TEAM1, marked by a backfill run and due 30 days later. */
 	const markedAndDue = async () => {
 		const thread = await finished('P1', 'TEAM1', 'T1');

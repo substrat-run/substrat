@@ -119,6 +119,22 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
     expect(await rows()).toEqual([]);
   });
 
+  it('a page that dies halfway writes no row, and the repeat names by id every mark it left', async () => {
+    const answer = builder.getMockImplementation()!;
+    // The studio marked P1, then died before it answered.
+    builder.mockImplementation(async (request) => (request.method === 'POST' ? new Response('worker died', { status: 500 }) : answer(request)));
+    expect((await post({ dryRun: false })).status).toBeGreaterThanOrEqual(500);
+    expect(await rows()).toEqual([]);
+
+    builder.mockImplementation(async (request) => (request.method === 'POST'
+      ? Response.json({ dryRun: false, removed: [], unreadable: [], already: [{ projectId: 'P1', tenantId: team }], counts: { judged: 2, removed: 0, listed: 1, unreadable: 0, already: 1 } })
+      : answer(request)));
+    expect((await post({ dryRun: false })).status).toBe(200);
+    expect((await rows()).map((r) => r.after)).toEqual([
+      { dryRun: false, cursor: null, nextCursor: 'P3', judged: 3, removed: 0, listed: 1, unreadable: 1, already: 1, projectIds: [], alreadyIds: ['P1'] },
+    ]);
+  });
+
   it('the way back: staff drop a mark, deleting nothing, and each call writes a row under the mark\'s team', async () => {
     builder.mockImplementation(async (request) => {
       expect(new URL(request.url).pathname).toBe('/internal/record-backfill/keep');
