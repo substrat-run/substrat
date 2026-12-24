@@ -26,7 +26,7 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
-import { bindingsOf, memoryStore, rateLimitsOn, routedStore, type ExactStore, type RateLimitBinding } from './rate-limits.js';
+import { bindingsOf, carryAddress, memoryStore, rateLimitsOn, routedStore, type ExactStore, type RateLimitBinding } from './rate-limits.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -1315,7 +1315,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         userinfoAudience: `${(await auth.$context).baseURL}/oauth2/userinfo`,
         nowSeconds: Math.floor(Date.now() / 1000),
         authenticate: (clientId, secret) =>
-          authenticateClient(this.ctx.storage.sql, (r) => auth.handler(r), origin, clientId, secret),
+          authenticateClient(this.ctx.storage.sql, (r) => auth.handler(carryAddress(r, request)), origin, clientId, secret),
         verify: async (token) => {
           try {
             const { payload } = await compactVerify(token, keys);
@@ -1457,7 +1457,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (url.pathname === '/__places/report' && request.method === 'POST') {
       return serveReport({
         sql: this.ctx.storage.sql,
-        handler: (r) => auth.handler(r),
+        handler: (r) => auth.handler(carryAddress(r, request)),
         origin: url.origin,
         body: await request.json().catch(() => null),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
@@ -1489,11 +1489,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       }
       const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
       if (translated.authorization) headers.authorization = translated.authorization;
-      const forwarded = new Request(`${url.origin}/api/auth/oauth2/token`, {
+      // The caller's address goes along, so the token endpoint's limits count the caller.
+      const forwarded = carryAddress(new Request(`${url.origin}/api/auth/oauth2/token`, {
         method: 'POST',
         headers,
         body: translated.form.toString(),
-      });
+      }), request);
       return translated.form.get('grant_type') === TOKEN_EXCHANGE_GRANT_TYPE
         ? this.tokenExchange(auth, url.origin, forwarded)
         : auth.handler(forwarded);

@@ -9,6 +9,7 @@ import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { buildAuth } from '../src/auth.js';
 import {
   betterAuthRateLimit,
+  carryAddress,
   CLIENT_AUTH_PATHS,
   CLIENT_AUTH_RULE,
   limitClientAuth,
@@ -84,6 +85,12 @@ describe('the switch', () => {
     // Plain traffic goes to the binding, under this issuer's name, and its refusal is a 429.
     expect((await on('/api/auth/get-session', '198.51.100.7')).status).toBe(200);
     expect(binding.keys).toEqual(['iss|198.51.100.7|/get-session']);
+
+    // The address Cloudflare gives every Worker (folded to its /64 by Better Auth) is nobody's own,
+    // so it is not one shared bucket that any caller could fill for everyone.
+    const fromWorkers = [];
+    for (let i = 0; i < 4; i++) fromWorkers.push((await on('/api/auth/sign-in/email', SHARED_WORKER_ADDRESS, wrongPassword)).status);
+    expect(fromWorkers).toEqual([401, 401, 401, 401]);
   });
 });
 
@@ -98,7 +105,7 @@ describe('routing', () => {
     const exact = counting();
     const binding = fakeBinding(false);
     const store = routedStore({ exact, bindings: { AUTH_RATE_LIMIT_TRAFFIC: binding }, issuer: 'iss' });
-    const paths = ['/sign-in/email', '/sign-up/email', '/request-password-reset', '/reset-password/x', '/phone/verify', '/bankid/email/verify', '/invitation/password'];
+    const paths = ['/sign-in/email', '/sign-up/email', '/request-password-reset', '/reset-password/x', '/phone/verify', '/bankid/email/verify', '/invitation/password', '/verify-password', '/delete-user', '/delete-user/callback', '/supabase/session'];
     for (const path of paths) expect((await store.consume(`1.2.3.4|${path}`, rule)).allowed).toBe(true);
     expect(exact.keys).toHaveLength(paths.length);
     expect(binding.keys).toEqual([]);
@@ -115,6 +122,34 @@ describe('routing', () => {
     expect((await routedStore({ exact, issuer: 'iss' }).consume('1.2.3.4|/jwks', rule)).allowed).toBe(true);
     expect(binding.keys).toEqual(['iss|1.2.3.4|/oauth2/authorize']);
     expect(exact.keys).toEqual(['1.2.3.4|/oauth2/authorize', '1.2.3.4|/jwks']);
+  });
+
+  it('counts nothing for a request with no caller address, and none for the Worker range', async () => {
+    const exact = counting();
+    const binding = fakeBinding(false);
+    const store = routedStore({ exact, bindings: { AUTH_RATE_LIMIT_TRAFFIC: binding }, issuer: 'iss' });
+    for (const key of ['no-trusted-ip|/jwks', 'no-trusted-ip|/oauth2/register', '2a06:98c0:3600:0000:0000:0000:0000:0000|/sign-in/email']) {
+      expect((await store.consume(key, rule)).allowed).toBe(true);
+    }
+    expect([exact.keys, binding.keys]).toEqual([[], []]);
+  });
+
+  it('counts exactly when the binding fails, rather than failing the request', async () => {
+    const exact = counting();
+    const broken: RateLimitBinding = { limit: async () => { throw new Error('unavailable'); } };
+    const store = routedStore({ exact, bindings: { AUTH_RATE_LIMIT_TRAFFIC: broken }, issuer: 'iss' });
+    expect((await store.consume('1.2.3.4|/jwks', rule)).allowed).toBe(true);
+    expect(exact.keys).toEqual(['1.2.3.4|/jwks']);
+  });
+
+  it('keeps each count for its own window when pruning for another rule', async () => {
+    let now = 0;
+    const store = memoryStore(() => now);
+    const reset = { window: 60, max: 1 };
+    await store.consume('1.2.3.4|/request-password-reset', reset);
+    now = 11_000;
+    for (let i = 0; i <= 10_000; i++) await store.consume(`k${i}`, { window: 10, max: 100 });
+    expect(store.over('1.2.3.4|/request-password-reset', reset)).toBe(true);
   });
 
   it('declares in wrangler.jsonc the limit and period the code assumes for each binding', () => {
@@ -148,10 +183,10 @@ describe('the issuer’s own counters', () => {
   it('keep the identifiers, values and expiries erasure reads: a cooldown is one row, a budget its slots', async () => {
     const now = 1_000_000;
     const ctx = adapters(now);
-    const cooldown = reservationStore(ctx, 'sent', () => now);
+    const cooldown = reservationStore(ctx, 'cooldown', 'sent', () => now);
     expect((await cooldown.consume('phone-send:u1', { window: 60, max: 1 })).allowed).toBe(true);
     expect((await cooldown.consume('phone-send:u1', { window: 60, max: 1 })).allowed).toBe(false);
-    const budget = reservationStore(ctx, 'attempt', () => now);
+    const budget = reservationStore(ctx, 'budget', 'attempt', () => now);
     const answers = [];
     for (let i = 0; i < 4; i++) answers.push((await budget.consume('bankid-email-attempt:t', { window: 600, max: 3 })).allowed);
     expect(answers).toEqual([true, true, true, false]);
@@ -166,7 +201,7 @@ describe('the issuer’s own counters', () => {
   it('let a lapsed cooldown go before reserving it again', async () => {
     const ctx = adapters(2_000_000);
     ctx.rows.set('github-email-send:a', { value: 'sent', expiresAt: new Date(1_999_999) });
-    expect((await reservationStore(ctx, 'sent', () => 2_000_000).consume('github-email-send:a', { window: 60, max: 1 })).allowed).toBe(true);
+    expect((await reservationStore(ctx, 'cooldown', 'sent', () => 2_000_000).consume('github-email-send:a', { window: 60, max: 1 })).allowed).toBe(true);
   });
 });
 
@@ -199,6 +234,20 @@ describe('the paths a client authenticates on', () => {
     for (let i = 0; i < CLIENT_AUTH_RULE.max; i++) await token(handle, 'app-a', 'secret-a', SHARED_WORKER_ADDRESS);
     expect(await token(handle, 'app-a', 'secret-a', SHARED_WORKER_ADDRESS)).toBe(429);
     expect(await token(handle, 'app-b', 'secret-b', SHARED_WORKER_ADDRESS)).toBe(200);
+  });
+
+  it('count a client check the issuer builds itself under the caller it was built for', async () => {
+    const handle = handlerWith();
+    const outer = new Request(`${ORIGIN}/oauth/token`, { headers: { [IP_HEADER]: '198.51.100.11' } }) as never;
+    const inner = () => new Request(`${ORIGIN}/api/auth/oauth2/token`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${btoa('app-a:guess')}`, 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=client_credentials',
+    }) as never;
+    for (let i = 0; i < CLIENT_AUTH_RULE.max; i++) await handle(carryAddress(inner(), outer, IP_HEADER) as never);
+    expect((await handle(carryAddress(inner(), outer, IP_HEADER) as never)).status).toBe(429);
+    // Built without carrying an address, it is nobody's: never one bucket for every caller.
+    for (let i = 0; i <= CLIENT_AUTH_RULE.max; i++) expect((await handle(inner() as never)).status).toBe(401);
   });
 
   it('count refusals from any other address by that address', async () => {

@@ -23,6 +23,7 @@
  * interface whichever way the switch stands; their store is the one they always had.
  */
 import type { BetterAuthOptions } from 'better-auth';
+import { log } from './log.js';
 
 /** One limit: at most `max` within `window` seconds. Better Auth's own rule shape. */
 export interface LimitRule {
@@ -91,6 +92,9 @@ const CREDENTIAL_PATHS = [
   '/bankid',
   '/github-email',
   '/invitation',
+  '/verify-password',
+  '/delete-user',
+  '/supabase',
   // The three client-authenticating paths are not here: Better Auth does not count them at all
   // with the switch on, and `limitClientAuth` does (below).
 ];
@@ -108,23 +112,23 @@ export function protectsCredential(key: string): boolean {
  * the next request after it starts a new one, as Better Auth's does.
  */
 export function memoryStore(now: () => number = Date.now): ExactStore {
-  const counts = new Map<string, { count: number; start: number }>();
+  // Each entry keeps its own end, so pruning for one rule never cuts short another rule's window.
+  const counts = new Map<string, { count: number; ends: number }>();
   return {
     over(key, rule) {
       const entry = counts.get(key);
-      return !!entry && now() - entry.start < rule.window * 1000 && entry.count >= rule.max;
+      return !!entry && now() < entry.ends && entry.count >= rule.max;
     },
     async consume(key, rule) {
       const at = now();
-      const windowMs = rule.window * 1000;
-      if (counts.size > 10_000) for (const [k, v] of counts) if (at - v.start >= windowMs) counts.delete(k);
+      if (counts.size > 10_000) for (const [k, v] of counts) if (at >= v.ends) counts.delete(k);
       const entry = counts.get(key);
-      if (!entry || at - entry.start >= windowMs) {
-        counts.set(key, { count: 1, start: at });
+      if (!entry || at >= entry.ends) {
+        counts.set(key, { count: 1, ends: at + rule.window * 1000 });
         return { allowed: true, retryAfter: null };
       }
       if (entry.count >= rule.max) {
-        return { allowed: false, retryAfter: Math.max(1, Math.ceil((entry.start + windowMs - at) / 1000)) };
+        return { allowed: false, retryAfter: Math.max(1, Math.ceil((entry.ends - at) / 1000)) };
       }
       entry.count += 1;
       return { allowed: true, retryAfter: null };
@@ -140,13 +144,54 @@ export function memoryStore(now: () => number = Date.now): ExactStore {
 export function routedStore(opts: { exact: LimitStore; bindings?: RateLimitBindings; issuer: string }): LimitStore {
   return {
     async consume(key, rule) {
+      // No caller to count: a request the object builds itself (the outer request was counted,
+      // or carries its address on), or one from the address Cloudflare gives every Worker. One
+      // bucket for either would let any caller lock everyone out, so they are left uncounted,
+      // as every request is today.
+      if (!callerAddress(key.slice(0, key.indexOf('|')))) return { allowed: true, retryAfter: null };
       if (protectsCredential(key)) return opts.exact.consume(key, rule);
       const binding = bindingFor(opts.bindings, rule);
       if (!binding) return opts.exact.consume(key, rule);
-      const { success } = await binding.limit({ key: `${opts.issuer}|${key}` });
-      return success ? { allowed: true, retryAfter: null } : { allowed: false, retryAfter: rule.window };
+      try {
+        const { success } = await binding.limit({ key: `${opts.issuer}|${key}` });
+        return success ? { allowed: true, retryAfter: null } : { allowed: false, retryAfter: rule.window };
+      } catch (error) {
+        // A binding that fails does not take authorize, discovery and the key set down with it.
+        log.warn('rate limiting binding failed; counted exactly instead', { error: String(error) });
+        return opts.exact.consume(key, rule);
+      }
     },
   };
+}
+
+/**
+ * Cloudflare sets `CF-Connecting-IP` on every Worker's subrequest to another Cloudflare zone to
+ * one address, `2a06:98c0:3600::103` (its HTTP headers reference), and Better Auth folds an IPv6
+ * address to its /64 before keying. Anything in that /48 is every Worker, not one caller.
+ */
+export function isWorkerAddress(address: string): boolean {
+  return address.trim().toLowerCase().startsWith('2a06:98c0:3600:');
+}
+
+/** The address to count a caller under, or null when there is none to count. */
+export function callerAddress(address: string | null | undefined): string | null {
+  const value = address?.split(',')[0]?.trim();
+  if (!value || value === 'no-trusted-ip' || isWorkerAddress(value)) return null;
+  return value;
+}
+
+/**
+ * A request the issuer builds for itself out of a caller's request (the Auth0-style token
+ * endpoint, token exchange's and a places report's client check), carrying the caller's address
+ * so its limits count that caller rather than no one.
+ */
+export function carryAddress(inner: Request, outer: Request, header = 'cf-connecting-ip'): Request {
+  const address = outer.headers.get(header);
+  if (!address) return inner;
+  const headers = new Headers(inner.headers);
+  headers.set(header, address);
+  // The cast is the undici-vs-DOM Request collision of the node tsconfig, not a shape difference.
+  return new Request(inner, { headers }) as unknown as Request;
 }
 
 function bindingFor(bindings: RateLimitBindings | undefined, rule: LimitRule): RateLimitBinding | undefined {
@@ -209,17 +254,23 @@ export interface ReservationAdapters {
  * verification rows stay as they are"). The identifiers are the ones erasure reads
  * (`user-erasure.ts`), so they are written here unchanged:
  *
- *  - `max` 1 is a cooldown: one reservation named `key`, good for `window` from the send; a lapsed
- *    one is removed by a conditional delete, which cannot remove one another request just made.
- *  - `max` above 1 is a budget of slots `key:0` … `key:<max-1>`, each good for `window`.
+ *  - A `cooldown` (`max` 1) is one reservation named `key`, good for `window` from the send; a
+ *    lapsed one is removed by a conditional delete, which cannot remove one another request just made.
+ *  - A `budget` is `max` slots `key:0` … `key:<max-1>`, each good for `window`.
  *
  * `value` is what each row holds (`sent` or `attempt`), as before.
  */
-export function reservationStore(ctx: ReservationAdapters, value: string, now: () => number = Date.now): LimitStore {
+export function reservationStore(
+  ctx: ReservationAdapters,
+  kind: 'cooldown' | 'budget',
+  value: string,
+  now: () => number = Date.now,
+): LimitStore {
   return {
     async consume(key, rule) {
       const expiresAt = new Date(now() + rule.window * 1000);
-      if (rule.max === 1) {
+      if (kind === 'cooldown') {
+        if (rule.max !== 1) throw new Error('a cooldown is one reservation');
         await ctx.adapter.deleteMany({ model: 'verification', where: [
           { field: 'identifier', value: key },
           { field: 'expiresAt', value: new Date(now()), operator: 'lt' },
@@ -239,7 +290,7 @@ export function reservationStore(ctx: ReservationAdapters, value: string, now: (
  *
  * Their callers are mostly servers, and a hosted app's server is a Worker. Cloudflare sets
  * `CF-Connecting-IP` on a Worker's subrequest to another Cloudflare zone to one fixed address,
- * the same for every Worker (`SHARED_WORKER_ADDRESS`), and on a same-zone subrequest to the
+ * the same for every Worker (`SHARED_WORKER_ADDRESS`, and `isWorkerAddress`), and on a same-zone subrequest to the
  * `x-real-ip` the Worker may set itself. Counted per address, every hosted app would share one
  * count per issuer, and one noisy app would answer 429 to everybody's sign-in.
  *
@@ -250,8 +301,9 @@ export function reservationStore(ctx: ReservationAdapters, value: string, now: (
  *    Only such a request adds to the count, so a caller naming another app's id cannot raise it;
  *    a request naming a client at its limit is answered 429 before it is handled.
  *  - Anything else (a refused credential, a public client) is counted under the caller's address,
- *    and an address at its limit is answered 429 before it is handled. The shared Worker address
- *    is never counted, since it is everyone's: those requests are left as they are today.
+ *    and an address at its limit is answered 429 before it is handled. An address in the Worker
+ *    range, or none (a request the object builds without carrying one on), is never counted,
+ *    since it is nobody's own: those requests are left as they are today.
  *
  * Both counts are exact, kept in the object that runs Better Auth, and use Better Auth's default
  * rule (100 in 10 seconds).
@@ -326,8 +378,8 @@ export function limitClientAuth(
     const which = CLIENT_AUTH_PATHS.find((p) => path === `${basePath}${p}`);
     if (!which || request.method !== 'POST') return handler(request);
     const { clientId, credential } = await claimedClient(request);
-    const address = request.headers.get(limits.clientIpHeader)?.split(',')[0]?.trim() || null;
-    const addressKey = address && address !== SHARED_WORKER_ADDRESS ? `address|${address}|${which}` : null;
+    const address = callerAddress(request.headers.get(limits.clientIpHeader));
+    const addressKey = address ? `address|${address}|${which}` : null;
     const clientKey = clientId && credential ? `client|${clientId}|${which}` : null;
     if (clientKey && limits.exact.over(clientKey, rule)) return tooMany(rule.window);
     if (addressKey && limits.exact.over(addressKey, rule)) return tooMany(rule.window);

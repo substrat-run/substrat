@@ -46,7 +46,7 @@ export const phonePlugin = (verifier: PhoneVerifier | undefined) => ({
       // reservation per user, good for a minute from the send: a reservation is never replaced
       // while it is live, so no clock edge lets two sends through. A lapsed one is deleted by a
       // conditional delete, which cannot remove a reservation another request just made.
-      const { allowed: reserved } = await reservationStore(ctx.context, 'sent')
+      const { allowed: reserved } = await reservationStore(ctx.context, 'cooldown', 'sent')
         .consume(`phone-send:${user.id}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 });
       if (!reserved) throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another code' });
       await verifier.send(phone).catch(() => {
@@ -67,7 +67,7 @@ export const phonePlugin = (verifier: PhoneVerifier | undefined) => ({
       if (!challenge || new Date(challenge.expiresAt).getTime() <= Date.now()) throw new APIError('BAD_REQUEST', { message: 'Request a new SMS code' });
       const { phone, enrolled } = JSON.parse(challenge.value) as { phone: string; enrolled: boolean };
       // Account-wide attempt budget; opening another session does not reset it.
-      const { allowed } = await reservationStore(ctx.context, 'attempt')
+      const { allowed } = await reservationStore(ctx.context, 'budget', 'attempt')
         .consume(`phone-attempt:${user.id}:${Math.floor(Date.now() / FRESH_MS)}`, { window: (2 * FRESH_MS) / 1000, max: 5 });
       if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many attempts. Try again in ten minutes.' });
       const approved = await verifier.check(phone, ctx.body.code).catch(() => {

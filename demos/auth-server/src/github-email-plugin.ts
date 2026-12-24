@@ -162,7 +162,7 @@ export const githubEmailPlugin = (opts: { transport: EmailTransport; sender: Ema
         // One reservation per GitHub account, good for a minute from the send: a live one is never
         // replaced, so no clock edge lets two sends through. A lapsed one is deleted by a
         // conditional delete, which cannot remove a reservation another request just made.
-        if (!(await reservationStore(ctx.context, 'sent').consume(`github-email-send:${pending.accountId}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 })).allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another email.' });
+        if (!(await reservationStore(ctx.context, 'cooldown', 'sent').consume(`github-email-send:${pending.accountId}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 })).allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another email.' });
         const token = secret();
         const key = `github-email-proof:${await digest(token)}`;
         await adapter.createVerificationValue({ identifier: key, value: JSON.stringify({ pendingKey, email: ctx.body.email }), expiresAt: row.expiresAt });

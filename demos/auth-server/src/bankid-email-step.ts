@@ -135,11 +135,10 @@ export const bankidEmailEndpoints = (opts: BankIdEmailStepOptions) => {
         // Per address, so nobody uses this to flood one inbox; per step, so one finished order
         // cannot be walked across many inboxes. A lapsed cooldown has to go before it can be
         // reserved again, and the conditional delete cannot remove one another request just made.
-        const sends = reservationStore(ctx.context, 'sent');
-        if (!(await sends.consume(`bankid-email-send:${await digest(email)}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 })).allowed) {
+        if (!(await reservationStore(ctx.context, 'cooldown', 'sent').consume(`bankid-email-send:${await digest(email)}`, { window: SEND_COOLDOWN_MS / 1000, max: 1 })).allowed) {
           throw new APIError('TOO_MANY_REQUESTS', { message: 'Wait a minute before requesting another code' });
         }
-        const { allowed } = await sends.consume(`bankid-email-sends:${tokenHash}`, { window: STEP_TTL_MS / 1000, max: MAX_SENDS });
+        const { allowed } = await reservationStore(ctx.context, 'budget', 'sent').consume(`bankid-email-sends:${tokenHash}`, { window: STEP_TTL_MS / 1000, max: MAX_SENDS });
         if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many codes requested. Start again with BankID.' });
 
         const code = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, '0');
@@ -168,7 +167,7 @@ export const bankidEmailEndpoints = (opts: BankIdEmailStepOptions) => {
         const { tokenHash, identity } = await readStep(ctx, ctx.body.token);
 
         // Per step and never reset by a new code, so more guesses cost a new BankID order.
-        const { allowed } = await reservationStore(ctx.context, 'attempt')
+        const { allowed } = await reservationStore(ctx.context, 'budget', 'attempt')
           .consume(`bankid-email-attempt:${tokenHash}`, { window: STEP_TTL_MS / 1000, max: MAX_ATTEMPTS });
         if (!allowed) throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many attempts. Start again with BankID.' });
 
