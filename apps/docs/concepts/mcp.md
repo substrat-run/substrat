@@ -404,7 +404,7 @@ a method.
 A client says its name and version in `initialize`, and never again. The endpoint keeps no state,
 so it hands the client a session id that carries what it said: `initialize` answers with an
 `Mcp-Session-Id` header, and a client that echoes it on later calls (the transport asks it to) lets
-the vertical read it, in `resolveStub`, with `mcpClientOf(c)`:
+the app read it, in `resolveStub`, with `mcpClientOf(c)`:
 
 ```ts
 const client = mcpClientOf(c);   // { sessionId?, clientInfo?: { name, version }, protocolVersion? } | null
