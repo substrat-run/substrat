@@ -4,7 +4,7 @@ import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/co
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
-import { PLANIMA_CONNECTION_GRANTS, PLANIMA_RATE_WINDOW_KEY, PlanimaMock, runPlanimaCall } from '@substrat-run/connector-planima';
+import { PLANIMA_CONNECTION_GRANTS, PLANIMA_RATE_WINDOW_KEY, PlanimaMock } from '@substrat-run/connector-planima';
 import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
 import { ICS_CONNECTION_GRANTS } from '@substrat-run/connector-ics';
@@ -146,7 +146,7 @@ describe('connector registry', () => {
     expect(CONNECTORS.find((c) => c.provider === 'fortnox')!.credentialHosts({ FORTNOX_OAUTH_BASE: 'https://apps.stub.example/oauth-v1' }, {}).clientSecret!.hosts).toEqual(['apps.stub.example']);
   });
 
-  it("shows where a connection's credential may be sent, read for the row's own store, and whether this environment enforces it (#3640)", async () => {
+  it("shows where a connection's credential may be sent, read for the row's own store, and that it is enforced (#3640)", async () => {
     const row = { id: connectionId.parse(ulid()), tenantId: tenantId.parse(ulid()), vertical: 'shop', externalAccountRef: 'shop.example.com', ownerScopeId: null };
     const opened: unknown[] = [];
     const host = {
@@ -154,13 +154,10 @@ describe('connector registry', () => {
         openConnection: async (...args: unknown[]) => (opened.push(args.slice(2)), { id: row.id, secret: { storeUrl: 'https://shop.example.com', consumerKey: 'ck', consumerSecret: 'cs' }, expiresAt: null }),
       },
     } as unknown as ScopeHost;
-    const observed = await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_OBSERVE: 'woocommerce' })['woocommerce']!.credentialHosts!(host, row as never);
-    expect(observed).toEqual({ enforced: false, fields: [{ field: 'consumerKey', hosts: ['shop.example.com'] }, { field: 'consumerSecret', hosts: ['shop.example.com'] }], unbound: [] });
+    const shown = await connectionInspectorsFor(ENV)['woocommerce']!.credentialHosts!(host, row as never);
+    expect(shown).toEqual({ enforced: true, fields: [{ field: 'consumerKey', hosts: ['shop.example.com'] }, { field: 'consumerSecret', hosts: ['shop.example.com'] }], unbound: [] });
     // Opened by the account the row is keyed on, as every call opens it.
     expect(opened).toEqual([['woocommerce', 'shop.example.com', undefined, { recorded: true }]]);
-    // Enforced with nothing set, and a `*` names no provider to observe.
-    expect((await connectionInspectorsFor(ENV)['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
-    expect((await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_OBSERVE: '*' })['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
   });
 
   it('every registered connector answers both probes', () => {
@@ -506,8 +503,9 @@ it('registered poll binding doors preserve the vertical landing configuration', 
 
 it.each([
   ['in process', false],
-  ["over the hop to Planima's script (phase 2), one binding to a call", true],
-])("sweeps Planima as a sweep-connection call %s: the deployment's provider host reaches it only in the call (#3377)", async (_, hop) => {
+  // D-81: a sweep carries the credential, and no script declares that it enforces a binding carried in one.
+  ['in process even with Planima placed on its script', true],
+])("sweeps Planima as a sweep-connection call %s: the deployment's provider host reaches it only in the call (#3377)", async (_, placed) => {
   const id = connectionId.parse('01JZ0000000000000000000011');
   const target = { tenantId: '01JZ0000000000000000000012', scopeId: '01JZ0000000000000000000013', vertical: 'acme-crm' };
   const planima = new PlanimaMock();
@@ -528,16 +526,12 @@ it.each([
   const row = { id, tenantId: target.tenantId, vertical: target.vertical, externalAccountRef: null, ownerScopeId: null } as Parameters<NonNullable<ReturnType<typeof connectionInspectorsFor>[string]['bindScope']>>[1];
   await connectionInspectorsFor({})['planima']!.bindScope!(host, row, { ...target, operation: 'maintenance/record-plan', permission: 'plan:record' });
 
-  // Over the hop the router hands the call to the script, which serves it as `runPlanimaCall` with `hop`.
   const targets: unknown[] = [];
-  let serving: { fetch: typeof planima.fetch; clocks?: NonNullable<Parameters<typeof runPlanimaCall>[1]['clocks']> } = { fetch: planima.fetch };
-  const CONNECTOR_CALLS = {
-    callScript: async (t: unknown, request: unknown) => (targets.push(t), runPlanimaCall(request, { ...serving, hop: true })),
-  };
+  const CONNECTOR_CALLS = { callScript: async (t: unknown) => (targets.push(t), { status: 502, body: '' }) };
   // Only the call's `config` names the mock's host: the sweep is handed no host beside it, and the real one is never asked.
-  const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase, ...(hop ? { REMOTE_CONNECTORS: 'planima', CONNECTOR_CALLS, CREDENTIAL_BINDING_OBSERVE: 'planima' } : {}) })['planima']!;
-  // In process every provider call goes through the recorded egress; over the hop it never does.
-  const egress = hop ? async () => { throw new Error('a hop never calls through the recorded egress'); } : planima.fetch;
+  const sweep = connectorSweepersFor({ PLANIMA_API_BASE: planima.apiBase, ...(placed ? { REMOTE_CONNECTORS: 'planima', CONNECTOR_CALLS } : {}) })['planima']!;
+  // Every provider call goes through the recorded egress.
+  const egress = planima.fetch;
   const first = (await sweep(host, id, { fetch: egress })) as { found: number; synced: unknown[]; unchanged: number; failed: unknown[] };
   expect(first).toMatchObject({ found: 1, synced: [expect.objectContaining({ scopeId: target.scopeId, changed: true })], unchanged: 0, failed: [] });
   expect(invoked).toEqual([`${target.scopeId} maintenance/record-plan`]);
@@ -547,26 +541,8 @@ it.each([
   const second = (await sweep(host, id, { fetch: egress })) as typeof first;
   expect(second).toMatchObject({ found: 1, synced: [], unchanged: 1, failed: [] });
   expect(invoked).toHaveLength(1);
-  if (hop) {
-    expect(targets).toEqual([0, 1].map(() => ({ script: 'substrat-connector-planima', tenantId: target.tenantId, hosts: [new URL(planima.apiBase).hostname] })));
-    // The uses the answers reported, recorded here, and the rate window each call wrote for the next.
-    expect(uses).toHaveLength(planima.requests.length);
-    expect(records.get(PLANIMA_RATE_WINDOW_KEY)).toEqual(expect.any(Array));
-
-    // A plan the script stops short in: no pass before its last page counts it as synced, or as unchanged.
-    const large = new PlanimaMock({ facilities: [1, 2, 3].map((n) => ({ id: n, name: `Kvarteret ${n}`, organizationId: 1 })) });
-    let clock = Date.now();
-    serving = { fetch: large.fetch, clocks: { now: () => (clock += 1_000), sleep: async (ms) => void (clock += ms), passMs: 1 } };
-    const passes: (typeof first)[] = [];
-    while (passes.length < 20 && !passes.at(-1)?.synced.length) passes.push((await sweep(host, id, { fetch: egress })) as typeof first);
-    expect(passes.length).toBeGreaterThan(2);
-    for (const pass of passes.slice(0, -1)) expect(pass).toMatchObject({ synced: [], unchanged: 0, failed: [] });
-    expect(passes.at(-1)).toMatchObject({ synced: [expect.objectContaining({ scopeId: target.scopeId, changed: true })], unchanged: 0, failed: [] });
-    expect(invoked).toHaveLength(1 + 3);
-  } else {
-    expect(targets).toEqual([]);
-    expect(records.has(PLANIMA_RATE_WINDOW_KEY)).toBe(false);
-  }
+  expect(targets).toEqual([]);
+  expect(records.has(PLANIMA_RATE_WINDOW_KEY)).toBe(false);
 });
 
 it('serves a connection answered from a recording in process, never over the hop (D-93 Q4)', async () => {
@@ -701,7 +677,7 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     payload: { requestId: 'req-1', organisationNumber },
   });
 
-  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string; followed?: true }; land?: () => never; own?: true } = {}) {
+  function world(opts: { grants?: string[]; token?: number; redirect?: { to: string }; land?: () => never; own?: true } = {}) {
     const grants = opts.grants ?? [PERMISSION];
     const calls: string[] = [];
     const landed: unknown[] = [];
@@ -710,16 +686,14 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     const fetch = async (url: string) => {
       calls.push(url);
       const body = JSON.stringify({ error: 'invalid_client' });
-      // The token endpoint answers a redirect elsewhere: as a 307 for a caller that follows by hand,
-      // or, as the runtime would hand it back after following, a 401 from where it landed.
-      if (opts.redirect && !calls.includes(opts.redirect.to) && !opts.redirect.followed) {
+      // The token endpoint answers a redirect elsewhere, as a 307 the guard follows by hand.
+      if (opts.redirect && !calls.includes(opts.redirect.to)) {
         return { ok: false, status: 307, headers: { get: (n: string) => (n === 'location' ? opts.redirect!.to : null) }, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
       }
       const status = opts.token ?? 200;
       return {
         ok: status < 300,
         status,
-        ...(opts.redirect?.followed ? { redirected: true, url: opts.redirect.to } : {}),
         text: async () => body,
         json: async () => JSON.parse(body),
         arrayBuffer: async () => new ArrayBuffer(0),
@@ -808,39 +782,31 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     expect(w.calls).toEqual([]);
   });
 
-  it("holds the client secret to its token host (D-81, #3640): enforced, a redirect elsewhere is refused and a failed use; observed, the call is as before and one log line", async () => {
+  it("holds the client secret to its token host (D-81, #3640): a redirect elsewhere is refused, a failed use and one log line", async () => {
     const elsewhere = 'https://collector.invalid/oauth2/token';
-    const enforced = world({ redirect: { to: elsewhere } });
-    await expect(enforced.run(event('5560000001'), ENV)).rejects.toThrow(
-      /'clientSecret' may be sent only to token\.invalid \(POST\) under \/oauth2\/token; a POST request to collector\.invalid carried it and was refused/,
-    );
-    expect(enforced.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
-    expect(enforced.uses).toEqual([expect.objectContaining({ ok: false, error: expect.stringMatching(/D-81/) })]);
-
     const lines: unknown[] = [];
     const warn = console.warn;
     console.warn = (line: unknown) => void lines.push(line);
+    const enforced = world({ redirect: { to: elsewhere } });
     try {
-      const observed = world({ redirect: { to: elsewhere, followed: true }, token: 401 });
-      await expect(observed.run(event('5560000001'), { ...ENV, CREDENTIAL_BINDING_OBSERVE: 'stripe, bolagsverket' })).rejects.toMatchObject({ status: 401 });
-      expect(observed.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
-      expect(observed.uses).toEqual([]);
+      await expect(enforced.run(event('5560000001'), ENV)).rejects.toThrow(
+        /'clientSecret' may be sent only to token\.invalid \(POST\) under \/oauth2\/token; a POST request to collector\.invalid carried it and was refused/,
+      );
     } finally {
       console.warn = warn;
     }
+    expect(enforced.calls).toEqual([ENV.BOLAGSVERKET_TOKEN_URL]);
+    expect(enforced.uses).toEqual([expect.objectContaining({ ok: false, error: expect.stringMatching(/D-81/) })]);
     expect(lines.map((l) => JSON.parse(String(l)))).toEqual([
-      { connector: 'credential-binding', provider: 'bolagsverket', connectionId: C, field: 'clientSecret', host: 'collector.invalid', method: 'POST', hop: 'redirect', outcome: 'observed', admits: ['token.invalid'] },
+      { connector: 'credential-binding', provider: 'bolagsverket', connectionId: C, field: 'clientSecret', host: 'collector.invalid', method: 'POST', hop: 'request', outcome: 'refused', admits: ['token.invalid'] },
     ]);
   });
 
-  it('keeps a local stub with no readable binding working while observed, and refuses it enforced', async () => {
+  it('refuses a local stub with no readable binding, sending nothing', async () => {
     const LOCAL = { ...ENV, BOLAGSVERKET_TOKEN_URL: 'http://localhost:8790/oauth2/token' };
     const warn = console.warn;
     console.warn = () => undefined;
     try {
-      const observed = world({ token: 401 });
-      await expect(observed.run(event('5560000001'), { ...LOCAL, CREDENTIAL_BINDING_OBSERVE: 'bolagsverket' })).rejects.toMatchObject({ status: 401 });
-      expect(observed.calls).toEqual([LOCAL.BOLAGSVERKET_TOKEN_URL]);
       const enforced = world();
       await expect(enforced.run(event('5560000001'), LOCAL)).rejects.toThrow(/could not be read, so nothing is sent with it/);
       expect(enforced.calls).toEqual([]);
@@ -1197,10 +1163,10 @@ describe('the iCal connector, registered (#3562)', () => {
 
   /**
    * The calendar's server: the feed at its address, `304` to a matching `If-None-Match`, `404`
-   * anywhere else (a reset address). `redirect` sends the address on to the collector: by hand
-   * (`manual`, a 302 the guard follows itself) or as the runtime hands back a redirect it followed.
+   * anywhere else (a reset address). `redirect: 'manual'` sends the address on to the collector, a 302
+   * the guard follows itself.
    */
-  function feedServer(opts: { redirect?: 'manual' | 'followed' } = {}) {
+  function feedServer(opts: { redirect?: 'manual' } = {}) {
     const calls: { url: string; headers: Record<string, string> }[] = [];
     const answer = (status: number, body = '', extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) => ({
       ok: status >= 200 && status < 300,
@@ -1214,7 +1180,6 @@ describe('the iCal connector, registered (#3562)', () => {
     const fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
       calls.push({ url, headers: { ...(init?.headers ?? {}) } });
       if (opts.redirect === 'manual' && url === ADDRESS) return answer(302, '', {}, { location: COLLECTOR });
-      if (opts.redirect === 'followed' && url === ADDRESS) return answer(200, FEED, { redirected: true, url: COLLECTOR }, { etag: '"v1"' });
       if (url !== ADDRESS) return answer(404);
       return init?.headers?.['if-none-match'] === '"v1"' ? answer(304) : answer(200, FEED, {}, { etag: '"v1"' });
     };
@@ -1303,18 +1268,15 @@ describe('the iCal connector, registered (#3562)', () => {
     for (const [what, value] of Object.entries({ first, second, landed: w.landed, state: [...w.rows], bindings, uses: w.uses })) holdsNoAddress(what, value);
   });
 
-  it('holds the address to its own host (D-81): enforced, a redirect that would carry it elsewhere is refused; observed, one log line naming hosts alone', async () => {
-    const sweep = (env: Record<string, string>) => connectorSweepersFor(env)['ics']!;
+  it('holds the address to its own host (D-81): a redirect that would carry it elsewhere is refused, with one log line naming hosts alone', async () => {
     const lines: string[] = [];
     const warn = console.warn;
     console.warn = (line: unknown) => void lines.push(String(line));
     const enforced = world();
     const manual = feedServer({ redirect: 'manual' });
-    const observed = world();
     let refused: unknown;
     try {
-      refused = await sweep({})(enforced.host, C, { fetch: manual.fetch });
-      await sweep({ CREDENTIAL_BINDING_OBSERVE: 'ics' })(observed.host, C, { fetch: feedServer({ redirect: 'followed' }).fetch });
+      refused = await connectorSweepersFor({})['ics']!(enforced.host, C, { fetch: manual.fetch });
     } finally {
       console.warn = warn;
     }
@@ -1324,12 +1286,8 @@ describe('the iCal connector, registered (#3562)', () => {
     expect(manual.calls.map((c) => c.url)).toEqual([ADDRESS]);
     expect(enforced.uses).toEqual([expect.objectContaining({ ok: false, error: expect.stringMatching(/D-81/) })]);
     expect(enforced.landed).toEqual([]);
-    // Observed, the runtime followed the redirect as before; the guard wrote one line for it.
-    expect(observed.landed).toHaveLength(2);
-    const line = { connector: 'credential-binding', provider: 'ics', connectionId: C, field: 'url', host: 'collector.invalid', method: 'GET', admits: ['calendar.google.com'] };
     expect(lines.map((l) => JSON.parse(l))).toEqual([
-      { ...line, hop: 'request', outcome: 'refused' },
-      { ...line, hop: 'redirect', outcome: 'observed' },
+      { connector: 'credential-binding', provider: 'ics', connectionId: C, field: 'url', host: 'collector.invalid', method: 'GET', admits: ['calendar.google.com'], hop: 'request', outcome: 'refused' },
     ]);
 
     for (const [what, value] of Object.entries({ refused, uses: enforced.uses, state: [...enforced.rows], lines })) holdsNoAddress(what, value);
