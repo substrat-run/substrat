@@ -18047,6 +18047,16 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "issuerScopes": {
+                              "maxItems": 32,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128,
+                                "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"
+                              }
                             }
                           },
                           "required": [
@@ -18657,6 +18667,16 @@
                                   "accepts"
                                 ],
                                 "additionalProperties": false
+                              }
+                            },
+                            "issuerScopes": {
+                              "maxItems": 32,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128,
+                                "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"
                               }
                             }
                           },

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
-import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
+import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
@@ -2029,6 +2029,13 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
                 <Pill kind="warning">connector</Pill>
                 <MonoTag>{cc.provider}</MonoTag>
                 <span style={{ color: 'var(--text-secondary)' }}>{connectorNote(cc)}</span>
+              </div>
+            ))}
+            {diff!.issuerScopeChanges.map((ic) => (
+              <div key={ic.scope} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Pill kind={ic.change === 'removed' ? 'danger' : 'warning'}>issuer scope</Pill>
+                <MonoTag>{ic.scope}</MonoTag>
+                <span style={{ color: 'var(--text-secondary)' }}>{issuerScopeNote(ic)}</span>
               </div>
             ))}
           </div>

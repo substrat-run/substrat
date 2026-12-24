@@ -141,6 +141,30 @@ export function issuerScopesOfManifestJson(manifestJson: string | null | undefin
 }
 
 /**
+ * The manifest's `issuerScopes` against the registry's copy (#3134, part 4). The registry is what
+ * the permission digest covers, so the two must name the same scopes: otherwise a push could widen
+ * what its machine client asks for while the promote checkpoint saw nothing move. A function
+ * beside `pushedConnectorProblems`, which holds connectors to their registry copy the same way.
+ */
+export function pushedIssuerScopeProblems(manifest: {
+  issuerScopes?: readonly string[];
+  registry?: { issuerScopes?: readonly string[] };
+}): string[] {
+  const declared = new Set(manifest.issuerScopes ?? []);
+  const registered = new Set(manifest.registry?.issuerScopes ?? []);
+  if (declared.size > 0 && manifest.registry?.issuerScopes === undefined) {
+    return [
+      'issuerScopes: absent from registry.issuerScopes, the copy the promote checkpoint compares; ' +
+        'push with a newer @substrat-run/cli, which carries it',
+    ];
+  }
+  const problems: string[] = [];
+  for (const s of declared) if (!registered.has(s)) problems.push(`issuerScopes ${s}: absent from registry.issuerScopes`);
+  for (const s of registered) if (!declared.has(s)) problems.push(`registry.issuerScopes ${s}: no issuerScopes declares it`);
+  return problems;
+}
+
+/**
  * ## The app's end (#3134, part 2)
  *
  * The control plane, not the dashboard, holds the whole exchange: it reads the declaration off
