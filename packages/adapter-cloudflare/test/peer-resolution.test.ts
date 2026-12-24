@@ -227,6 +227,12 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
   const staging = await read(deskStaging);
   expect(staging.caller).toMatchObject({ state: 'ok', environment: 'staging' });
   expect(staging.target).toMatchObject({ scope_id: crmStaging, deployment_ref: stagingRef, outbound_json: '["staging.example"]' });
+  // #3491: beside the environment, the caller's connection reach by `connectionReachIn`, which a relay is
+  // held to and a peer call is not: given no connections, `none`; given its own, `own`.
+  expect(staging.caller.reach).toBe('none');
+  await host.admin.setEnvironmentEffects(actor, { tenantId: tenant, vertical: desk, name: 'staging' }, 'own-connections');
+  expect((await read(deskStaging)).caller).toMatchObject({ state: 'ok', environment: 'staging', reach: 'own' });
+  await host.admin.setEnvironmentEffects(actor, { tenantId: tenant, vertical: desk, name: 'staging' }, 'none');
   // Answered by the directory alone: the read model's per-app serving entry holds production's policy.
   expect(peerCallEntryOf(key(deskStaging), { row: staging, source })).toBeNull();
   await expect(host.admin.resolvePeerInstance(tenant, deskStaging, crm)).resolves.toMatchObject({ instance: { scopeId: crmStaging } });

@@ -18,7 +18,7 @@ const TARGET_SCOPE = '01JZ0000000000000000TARGET';
 const MESSAGE_ID = '01JZ00000000000000000MSG01';
 
 /** A control-plane namespace answering `peerCallTarget`, the caller's standing as given, recording what it was asked. */
-function directory(callerState: 'ok' | 'unknown' | 'not-primary' = 'ok') {
+function directory(callerState: 'ok' | 'unknown' | 'not-primary' = 'ok', environment?: { environment: string; reach?: 'own' | 'none' }) {
   const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string }[] = [];
   const ns = {
     idFromName: () => 'id',
@@ -26,7 +26,7 @@ function directory(callerState: 'ok' | 'unknown' | 'not-primary' = 'ok') {
       peerCallTarget: async (tenantId: string, callerScopeId: string, callerVertical: string, vertical: string) => {
         asked.push({ tenantId, callerScopeId, callerVertical, vertical });
         return {
-          caller: { state: callerState, status: 'active' },
+          caller: { state: callerState, status: 'active', ...environment },
           outcome: 'resolved',
           count: 0,
           target: { scope_id: TARGET_SCOPE, tenant_id: tenantId, vertical, deployment_ref: 'billing-01jz', outbound_json: '[]', calls_json: null },
@@ -118,6 +118,22 @@ describe('the broker relay over the supervisor transport (#3491)', () => {
       answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining(message) },
     });
     expect(d.sent()).toEqual([]);
+  });
+
+  it("carries a named environment's message only where the directory gives it connections of its own (#3491, D-83)", async () => {
+    const send = async (environment: { environment: string; reach?: 'own' | 'none' }) => {
+      const cp = directory('ok', environment);
+      const d = dispatch();
+      const env = { PLATFORM_SECRET: 'platform-shhh', CONTROL_PLANE: cp, DISPATCH: d, ENVIRONMENT_BROKER_RELAY: 'on' } as unknown as Env;
+      return { out: await handleSupervisorRelay(env, PROPS, SENDER, handoff(), 'open'), sent: d.sent() };
+    };
+    // An environment declared with no effects, or taken back to none: the supervisor's claim is the scope, and it sends nothing.
+    const none = await send({ environment: 'staging', reach: 'none' });
+    expect(none.out).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining('own-connections') } });
+    expect(none.sent).toEqual([]);
+    const own = await send({ environment: 'staging', reach: 'own' });
+    expect(own.out).toEqual({ ok: true, answer: { outcome: 'accepted', duplicate: false } });
+    expect(own.sent).toMatchObject([{ target: { app: 'billing', scopeId: TARGET_SCOPE, environment: 'staging' } }]);
   });
 });
 

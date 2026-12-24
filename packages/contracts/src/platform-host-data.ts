@@ -78,6 +78,8 @@ export const platformHostData = z
     attachments: z.literal(true).optional(),
     /** The door is handed the `delegations` the modules declare (D-96). */
     delegations: z.literal(true).optional(),
+    /** The door is handed the `delegations` the modules declare on the `mcp` channel, for the MCP endpoint (#4532). */
+    mcpDelegations: z.literal(true).optional(),
     /** The door is handed the `offers` the modules declare (D-89). */
     offers: z.literal(true).optional(),
     /** Each session keeps its refresh token (#3161). */

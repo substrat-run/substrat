@@ -338,7 +338,7 @@ export function ListView({ listId, notesOn }: { listId: string; notesOn: boolean
   const [text, setText] = useState('');
   const [email, setEmail] = useState('');
   // The Notes plugin's notes on these items, for someone it lets in (`src/notes-plugin.tsx`).
-  const itemNotes = useItemNotes(listId, notesOn);
+  const itemNotes = useItemNotes(listId, notesOn, items.data);
 
   // `shown` is what the items look like while the write is on its way. A refused write takes it
   // back by itself, so all that is left here is to say why.

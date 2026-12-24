@@ -1605,6 +1605,15 @@ export async function carryRelay(
   // rule, only while this router is switched to (`ENVIRONMENT_BROKER_RELAY`). Off, it is refused as every
   // scope that is not an install was before: its broker relays to no other app.
   if (decision.environment !== null && env.ENVIRONMENT_BROKER_RELAY !== 'on') return refusedRelay(previewCallerMessage(caller.vertical));
+  // #3491: and only from an environment the directory gives connections of its own (`connectionReachIn`
+  // `own`), the rule that told its scope to hand off to a broker at all. An environment given none, or
+  // taken back to none with messages still owed, sends nothing, whatever the sender claims.
+  if (decision.environment !== null && decision.callerReach !== 'own') {
+    return refusedRelay(
+      `'${caller.vertical}' relays nothing from its environment '${decision.environment}': only an environment given ` +
+        `connections of its own runs a broker (substrat environment effects ${decision.environment} own-connections)`,
+    );
+  }
   if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
   const envelope = relayEnvelope.parse({
     tenantId: decision.tenantId,

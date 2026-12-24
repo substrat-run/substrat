@@ -146,6 +146,7 @@ type EntryDoor = Omit<
   | 'services'
   | 'people'
   | 'delegations'
+  | 'mcpDelegations'
   | 'offers'
   | 'refreshTokens'
   | 'signUp'
@@ -238,6 +239,7 @@ export function definePlatformHost(raw: unknown, options: PlatformHostOptions = 
     ...(data.attachments ? { attachments: true } : {}),
     ...(data.services !== undefined ? { services: { roles: SERVICE_ROLES, record: data.services } } : {}),
     ...(data.delegations ? { delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) } : {}),
+    ...(data.mcpDelegations ? { mcpDelegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) } : {}),
     ...(data.offers ? { offers: MODULES.flatMap((m) => m.manifest.offers ?? []) } : {}),
     ...(signUp !== undefined
       ? {

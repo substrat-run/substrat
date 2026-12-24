@@ -1,4 +1,5 @@
 import {
+  connectionReachIn,
   contractListOf,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
@@ -18,7 +19,7 @@ import {
   type PeerTenant,
   type SwitchSql,
 } from '@substrat-run/kernel';
-import { appDependenciesOf, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
+import { appDependenciesOf, type ConnectionReach, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
 
 /**
  * The directory's answer to "may this caller place a peer call to `vertical`, and to which
@@ -52,9 +53,12 @@ export interface PeerCallTargetRow {
    * an install. Present, the target is that environment's pair of the target app, or nothing.
    * `pair`: the environment of the target app a person paired it with (`setEnvironmentPeerPair`), only
    * when there is one; absent, the pair is the environment of its own name.
+   * `reach` (#3491, D-83): the caller's `connectionReachIn`, present exactly beside `environment`. A peer
+   * call ignores it; a relay is carried only from `own`, the one scope that runs a broker, so an
+   * environment given no connections, or taken back to none, sends nothing.
    */
   caller: {
-    state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string;
+    state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string; reach?: ConnectionReach;
     /** D-88: when the caller's tenant's serving hold lapses; absent when it is not held. Caller and target are one tenant. */
     heldUntil?: string;
   };
@@ -426,6 +430,8 @@ export function readPeerCallTarget(
         ...(caller?.serving_held_until ? { heldUntil: caller.serving_held_until } : {}),
         ...(callerEnvironment !== null ? { environment: callerEnvironment } : {}),
         ...(callerEnvironment !== null && callerPair !== null ? { pair: callerPair } : {}),
+        // The one rule every connection door and the broker's handoff ask (#3491): no second rule here.
+        ...(callerEnvironment !== null ? { reach: connectionReachIn(readSql(sql), tenantId, callerScopeId) } : {}),
       },
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,

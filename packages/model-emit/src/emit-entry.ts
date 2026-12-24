@@ -134,6 +134,14 @@ export interface EntryConfig {
    */
   readonly delegations?: boolean;
   /**
+   * An app that owns its people takes a call another app makes to its MCP endpoint for one of them
+   * (#4532, D-96): the door is handed the `delegations` the registered modules declare as
+   * `mcpDelegations`, and a caller one of them names on the `mcp` channel may call the endpoint as a
+   * person this app already knows, within the keys declared for it. Set when such an entry is
+   * declared; absent, the entry is byte for byte as before. Not with `people`.
+   */
+  readonly mcpDelegations?: boolean;
+  /**
    * D-89 (row 14 step 3-2): the door is handed the `offers` the registered modules declare, so an
    * install a tenant bound here for one of the contracts, whose use of it is as the person, may read
    * for the person signed in to it with the keys the offer opens. Set when a module offers keys; absent,
@@ -335,6 +343,7 @@ export function renderEntry(config: EntryConfig): string {
     if (config.join !== undefined) fail('people: an app that takes its people from another app owns none, so it declares no join');
   }
   if (config.delegations && people !== undefined) fail("delegations: an app that takes its people from another app hands its door the master's delegations there");
+  if (config.mcpDelegations && people !== undefined) fail('mcpDelegations: an app that takes its people from another app takes no MCP call made for one of them');
   const signUp = config.signUp;
   if (signUp !== undefined) {
     if (!signUp.role) fail('signUp: name the role a newcomer is given');
@@ -657,6 +666,8 @@ export function renderEntry(config: EntryConfig): string {
     // Who a route's store call is for follows the platform's switch, never a module (K-67).
     // And under the routes facet a module hands the door no code but its hooks, which run in the facet (25d A).
     if (config.storeCalls || routesFacet) omitted.push('storeCalls');
+    // Who may call the MCP endpoint for a person is the modules' declaration, never a door module's (#4532).
+    if (config.mcpDelegations) omitted.push('mcpDelegations');
     line('/** What this app\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
@@ -799,6 +810,12 @@ export function renderEntry(config: EntryConfig): string {
     line('  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules');
     line('  // declare it. The person is who this app\'s own directory knows, and the call only reads.');
     line('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
+  }
+  if (config.mcpDelegations) {
+    line('  // A call another app makes to this app\'s MCP endpoint for a person (#4532, D-96): who may make one,');
+    line('  // and for which keys, as the modules declare it on the `mcp` channel. Only on that endpoint, and only');
+    line('  // as a person this app\'s own directory knows.');
+    line('  mcpDelegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
   }
   if (config.offers) {
     line('  // A call an install bound here makes for a person whose use is as the person (D-89): the keys each');
@@ -1049,6 +1066,7 @@ export function platformHostDataOf(config: EntryConfig): PlatformHostData {
     ...(config.services !== undefined ? { services: config.services } : {}),
     ...(config.attachments ? { attachments: true as const } : {}),
     ...(config.delegations ? { delegations: true as const } : {}),
+    ...(config.mcpDelegations ? { mcpDelegations: true as const } : {}),
     ...(config.offers ? { offers: true as const } : {}),
     ...(config.refreshTokens ? { refreshTokens: true as const } : {}),
     ...(config.storeCalls ? { storeCalls: true as const } : {}),

@@ -12,7 +12,7 @@ import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
-import { CADENCE_EXECUTOR_TEST, cadenceDueHost, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
+import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
 const SCHED = scheduleMod.manifest.id;
@@ -323,5 +323,121 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       expect((await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).checks).toMatchObject([{ eventType: 'sched.ticked', outcome: 'ok' }]);
       expect((await alarmState(s))?.freshness).toBeUndefined();
     });
+  });
+});
+
+describe('executor first attempts run from the scope’s own alarm (K-69, K-74)', () => {
+  // `FirstDueScopeDO`: the classes above with `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` and a minute's grace.
+  const fdHost = cadenceDueHost(env.FIRST_DUE_SCOPE);
+  const fdDo = (s: ScopeId) => env.FIRST_DUE_SCOPE.get(env.FIRST_DUE_SCOPE.idFromName(s));
+  const fdSql = (s: ScopeId, q: string, ...params: unknown[]) =>
+    runInDurableObject(fdDo(s), (_i, state) => state.storage.sql.exec(q, ...params).toArray());
+  const fdState = (s: ScopeId) => runInDurableObject(fdDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+  const executor = () => (slot[CADENCE_EXECUTOR_TEST] ??= { failures: 0, delivered: [] }) as CadenceExecutorTestState;
+  const attempts = async (q: (s: ScopeId, q: string, ...p: unknown[]) => Promise<Record<string, unknown>[]>, s: ScopeId, id: string) =>
+    (await q(s, `SELECT attempts, error FROM _substrat_deliveries WHERE consumer_module = 'executor:ticked-out' AND event_id = ?`, id))[0];
+  const deliveredTimes = (id: string) => executor().delivered.filter((d) => d === id).length;
+  /** Clear the short wait an alarm's run leaves, as if it had lapsed. */
+  const opened = (stub: DurableObjectStub) =>
+    runInDurableObject(stub, async (_i, state) => {
+      const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+    });
+  /**
+   * A `sched.ticked` event whose operation committed and whose own tail never ran (an isolate lost
+   * between the commit and the drain): a copy of the scope's tick event, `agoMs` old, with no delivery.
+   */
+  const lose = (stub: DurableObjectStub, agoMs: number) =>
+    runInDurableObject(stub, (_i, state) => {
+      const row = state.storage.sql.exec(`SELECT * FROM _substrat_outbox WHERE type = 'sched.ticked' ORDER BY id LIMIT 1`).toArray()[0]!;
+      const copy: Record<string, unknown> = { ...row, id: ulid(), occurred_at: new Date(Date.now() - agoMs).toISOString() };
+      const cols = Object.keys(copy);
+      state.storage.sql.exec(`INSERT INTO _substrat_outbox (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...cols.map((c) => copy[c]));
+      return copy['id'] as string;
+    });
+  /** A first-due scope handed over by a pass, whose alarm ran its tick (delivered inline, by the tail). */
+  const handedOver = async () => {
+    Object.assign(executor(), { failures: 0, delivered: [] });
+    const s = scopeId.parse(ulid());
+    await fdHost.provisionScopeLocal({
+      tenantId: tenant,
+      scopeId: s,
+      owner,
+      roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+      ownerRoleKey: 'boss',
+    });
+    await runInDurableObject(fdDo(s), async (_i, state) => {
+      await state.storage.deleteAlarm();
+      const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
+      await state.storage.put(PURGE_ALARM_KEY, { ...held, tenantId: tenant, scopeId: s, notBefore: Date.now() + 365 * DAY } satisfies PurgeAlarmState);
+    });
+    await fdHost.runDueSchedules(SCHED, tenant, s, { alarmRunsPurges: true, alarmRunsDue: true, alarmRunsCadence: true });
+    await opened(fdDo(s));
+    await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
+    expect(await runDurableObjectAlarm(fdDo(s))).toBe(true);
+    expect(executor().delivered).toHaveLength(1);
+    await opened(fdDo(s));
+    return s;
+  };
+  const fireFd = async (s: ScopeId) => {
+    await opened(fdDo(s));
+    await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
+    return runDurableObjectAlarm(fdDo(s));
+  };
+
+  it('a pass leaves a first attempt the tail missed to the alarm, which makes it once, with no pass', async () => {
+    const s = await handedOver();
+    const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+    expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    expect(await fdState(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    expect(await attempts(fdSql, s, lost)).toMatchObject({ attempts: 1, error: null });
+    // The pass beside it still reads none, and the alarm's next run has nothing left to make.
+    expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    await fireFd(s);
+    expect(deliveredTimes(lost)).toBe(1);
+  });
+
+  it('a first attempt younger than the grace is its tail’s: the alarm waits for it, and never repeats it', async () => {
+    const s = await handedOver();
+    const fresh = await lose(fdDo(s), 0);
+    expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    // Armed for the event plus the grace, not at once.
+    const armed = await runInDurableObject(fdDo(s), (_i, state) => state.storage.getAlarm());
+    expect(armed).toBeGreaterThan(Date.now() + FIRST_DUE_GRACE_MS - 10_000);
+    // The alarm fires while the tail is still in flight, for an older event that is due: it makes that
+    // one, and leaves the fresh one alone.
+    const old = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+    await fireFd(s);
+    expect(deliveredTimes(old)).toBe(1);
+    expect(deliveredTimes(fresh)).toBe(0);
+    expect(await attempts(fdSql, s, fresh)).toBeUndefined();
+    // The tail lands (the operation's own drain reads every due delivery)…
+    expect(await fdHost.drainDue(tenant, s)).toMatchObject({ attempted: 1, delivered: 1 });
+    // …and once the grace has passed the alarm finds nothing more to make.
+    await fdSql(s, `UPDATE _substrat_outbox SET occurred_at = ? WHERE id = ?`, new Date(Date.now() - 2 * FIRST_DUE_GRACE_MS).toISOString(), fresh);
+    await fireFd(s);
+    expect(deliveredTimes(fresh)).toBe(1);
+  });
+
+  it('a copy takes nothing on its alarm, and its lost first attempt starts nothing', async () => {
+    const s = await handedOver();
+    await (fdDo(s) as unknown as { markCopy(): Promise<boolean> }).markCopy();
+    const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+    const r = await fdHost.drainDue(tenant, s, { alarmRunsRetries: true });
+    expect(r.delivered).toBe(0);
+    expect((await fdState(s))?.firstAttempts).toBeUndefined();
+    await fireFd(s);
+    expect(deliveredTimes(lost)).toBe(0);
+  });
+
+  it('switched off, the pass makes the first attempt the tail missed, as before', async () => {
+    Object.assign(executor(), { failures: 0, delivered: [] });
+    const s = await running();
+    await opened(scopeDo(s));
+    const lost = await lose(scopeDo(s), 2 * FIRST_DUE_GRACE_MS);
+    expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
+    expect(deliveredTimes(lost)).toBe(1);
+    expect((await runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)))?.firstAttempts).toBeUndefined();
   });
 });
