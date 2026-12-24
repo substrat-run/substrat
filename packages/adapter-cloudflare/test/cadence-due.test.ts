@@ -359,13 +359,22 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
   const handedOver = async () => {
     Object.assign(executor(), { failures: 0, delivered: [] });
     const s = scopeId.parse(ulid());
-    await fdHost.provisionScopeLocal({
-      tenantId: tenant,
-      scopeId: s,
-      owner,
-      roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
-      ownerRoleKey: 'boss',
-    });
+    // Provisioned with no host registered, as `freshScope` does: with one, the projection arms the
+    // scope's alarm at once (`armDueAtProjection`), and that alarm could run the tick before the hold
+    // below lands, beside the pass's own run of it.
+    const hostFor = slot[KEY];
+    delete slot[KEY];
+    try {
+      await fdHost.provisionScopeLocal({
+        tenantId: tenant,
+        scopeId: s,
+        owner,
+        roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+        ownerRoleKey: 'boss',
+      });
+    } finally {
+      slot[KEY] = hostFor;
+    }
     // K-69: the platform's word that the scope is served here, which the switch's roster gate reads (roster-gate.test.ts).
     await fdHost.noteServedLocal(tenant, s);
     await runInDurableObject(fdDo(s), async (_i, state) => {
