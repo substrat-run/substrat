@@ -320,4 +320,37 @@ describe('resolveInjectedCredential', () => {
       await expect(resolveInjectedCredential(broken.d, outsideCaller(), outsideRef())).rejects.toThrow('the bucket did not answer');
     });
   });
+
+  // #4806: an OAuth connector's access token is renewed by the platform before it is injected.
+  describe('for a connector the platform connects by OAuth', () => {
+    const oauthDeclaration = verticalConnectorDeclaration.parse({
+      ...declaration,
+      fields: [{ key: 'apiKey', label: 'Access token', secret: true, sentTo: { hosts: ['api.box.example'] }, injectAs: { as: 'bearer' } }],
+      credential: 'injected',
+      oauth: { authorizeUrl: 'https://box.example/authorize', tokenUrl: 'https://box.example/token', scopes: [], accessField: 'apiKey' },
+    });
+    const due = { apiKey: 'old-token', _oauth_refresh: 'rt', _oauth_access_expires_at: '2026-12-07T11:59:30.000Z' };
+    const opened = (secret: Record<string, string>) => ({ id: CONNECTION, tenantId: TENANT, vertical: SLUG, provider: PROVIDER, secret, expiresAt: null }) as never;
+
+    it('renews a due access token and injects the renewed one', async () => {
+      const { d } = deps({ connectors: [oauthDeclaration], open: opened(due) });
+      const asked: unknown[] = [];
+      d.refresh = async (input) => {
+        asked.push({ connectionId: input.connectionId, provider: input.provider, accessField: input.oauth.accessField });
+        return { ok: true, secret: { apiKey: 'new-token', _oauth_refresh: 'rt2', _oauth_access_expires_at: '2026-12-07T20:00:00.000Z' } };
+      };
+      expect(await resolveInjectedCredential(d, caller(), ref())).toEqual({ ok: true, value: 'new-token', binding: { hosts: ['api.box.example'] }, scheme: BEARER });
+      expect(asked).toEqual([{ connectionId: CONNECTION, provider: PROVIDER, accessField: 'apiKey' }]);
+    });
+
+    it('never injects a due token: with no renewal, or a lapsed grant, it is refused', async () => {
+      const without = deps({ connectors: [oauthDeclaration], open: opened(due) });
+      expect(await resolveInjectedCredential(without.d, caller(), ref())).toMatchObject({ ok: false, status: 409 });
+      const lapsed = deps({ connectors: [oauthDeclaration], open: opened(due) });
+      lapsed.d.refresh = async () => ({ ok: false, status: 409, reason: 'the grant at the provider has lapsed; connect it again' });
+      const answer = await resolveInjectedCredential(lapsed.d, caller(), ref());
+      expect(answer).toEqual({ ok: false, status: 409, reason: 'the grant at the provider has lapsed; connect it again' });
+      expect(JSON.stringify(answer)).not.toContain('old-token');
+    });
+  });
 });

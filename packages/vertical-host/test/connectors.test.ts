@@ -477,6 +477,13 @@ describe('injectedConnector (Track D, #3476)', () => {
     const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
     expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);
   });
+
+  it('carries an oauth declaration into the manifest (#4806)', () => {
+    const oauth = { authorizeUrl: 'https://hub.example/authorize', tokenUrl: 'https://hub.example/token', scopes: ['repo'], accessField: 'accessToken' };
+    const accessToken = { key: 'accessToken', label: 'Access token', secret: true, sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' as const } };
+    const c = defineConnectors({ [P]: injectedConnector({ label: 'hub', description: 'A hub.', fields: [accessToken], oauth, ...probes }) });
+    expect(c.declarations()[0]).toMatchObject({ credential: 'injected', oauth });
+  });
 });
 
 describe('declareConnectorEvents', () => {

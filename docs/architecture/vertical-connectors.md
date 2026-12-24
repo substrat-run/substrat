@@ -338,6 +338,58 @@ connector stops it at the next call. A connection whose provider the running ver
 declares fails its call with a reason naming that, and its bindings are left in place for a later
 version that declares it again.
 
+### 6.5 A connector the platform connects by OAuth (#4806)
+
+A provider whose credential a person cannot paste (a GitHub App's user token, Slack's user scopes) is
+connected by a consent round the **platform** runs, and its token is renewed by the platform. Behind
+`APP_CONNECTOR_OAUTH` on the control plane, set in no environment.
+
+```ts
+export const connectors = defineConnectors({
+  'acme.hub': injectedConnector({
+    label: 'Hub', description: '…',
+    fields: [{ key: 'accessToken', label: 'Access token', secret: true,
+               sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' } }],
+    oauth: {
+      authorizeUrl: 'https://hub.example/login/oauth/authorize',
+      tokenUrl: 'https://hub.example/login/oauth/access_token',
+      scopes: ['repo'],
+      accessField: 'accessToken',
+    },
+    async probeCandidate(_typed, { fetch }) { … },   // names the account: a person's own
+    async probe(ctx) { … },
+  }),
+});
+```
+
+- **The declaration.** `oauth` needs `credential: 'injected'`, and `accessField` names a secret field
+  with `sentTo` and `injectAs`: the access token is never handed to a hook. Every other field is
+  optional, since the round fills only that one. Endpoints are `https`, with no query; extra authorize
+  parameters may not set one the platform sets.
+- **The round.** Minted as every platform-hosted round is (`mintConnectRound`: the connect-url relay or
+  a written connect request), for a provider whose app's serving version declares `oauth`. The browser
+  goes to the control plane's `/connect-oauth/start`, which re-reads the declaration and the platform's
+  approval, and sends it to the provider with an S256 challenge; the verifier stays in a `__Host-`
+  cookie named for that state. The one `redirect_uri` is `/connect-oauth/callback` on the control
+  plane's public origin, the same for every app-defined provider. The callback verifies the state,
+  requires the cookie, exchanges the code at the declared token endpoint, and stores the credential
+  through the upsert relay's core, keyed on the account the connector's probe names, as the person
+  the state names and for the scope it names (`owner: 'scope'` for a scope's own).
+- **The client and its approval.** The platform holds the app's OAuth client (`APP_CONNECTOR_OAUTH_CLIENTS`,
+  keyed `<app>/<provider>`), never the app. A registration names the authorize and token hosts it is
+  approved for, and a round or a renewal runs only while the declaration names the same two.
+- **Where the tokens live.** The access token under its field; the refresh token and the access
+  expiry under `_oauth_refresh` and `_oauth_access_expires_at`, keys a field can never take, so
+  `credentialForCode` never hands them to code and the resolver never injects them.
+- **Renewal.** The credential resolver renews a due access token before injecting it
+  (`refreshConnectorOAuth`), one renewal per connection at a time under a compare-and-swap lease
+  (`vc:oauth:refresh`), and writes it back with `updateConnectionSecret`. A due token is never
+  injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
+  records the connection's health as needing a new round; a new round for the same account renews the
+  connection in place. Any other error leaves the credential as it was.
+
+Not built yet: a door for an app's owner to register its client, and a reconnect view in the dashboard.
+
 ## 7. The door and the gates
 
 ### 7.1 Push
@@ -396,8 +448,6 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 
 ## 9. Out of scope
 
-- **OAuth consent rounds.** The platform owns those `redirect_uri`s. A namespaced OAuth provider
-  needs its own client and a token-refresh hook. Pasted credentials first.
 - **Webhook ingress.** Poll first, as connections.md §5 did.
 - **Mail senders** (#2098) and **certificates.**
 - **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its

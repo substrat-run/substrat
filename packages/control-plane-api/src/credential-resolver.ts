@@ -5,6 +5,7 @@ import {
   credentialRef,
   credentialResolution,
   credentialResolutionCaller,
+  connectorOAuthAccessDue,
   injectionSchemeOf,
   isVerticalConnectorProvider,
   scopeId as scopeIdSchema,
@@ -13,6 +14,8 @@ import {
   type CredentialRef,
   type CredentialResolution,
   type CredentialResolutionCaller,
+  type ConnectorOAuth,
+  type ConnectionId,
   type OpenConnection,
   type OutsideConnectorManifest,
   type ScopeId,
@@ -21,6 +24,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { isPrimaryScope } from '@substrat-run/kernel';
 import type { CredentialCandidate } from './credential-candidate.js';
+import type { ConnectorOAuthRefresh } from './connector-oauth.js';
 import { resolveVerticalConnectorTarget, type VerticalConnectorReads } from './vertical-connectors.js';
 
 /**
@@ -53,7 +57,9 @@ import { resolveVerticalConnectorTarget, type VerticalConnectorReads } from './v
  * and injecting it would hand the app the tenant's account at that provider.
  *
  * **It covers a credential sent as it is** (RFC §8.3): an expired one is refused rather than refreshed,
- * since a refresh needs the connector. A value that could not ride in a header (a control character,
+ * since a refresh needs the connector. The exception is a connector the platform connects by OAuth
+ * (#4806): its access token is the platform's, so a due one is renewed here first (`refresh`, one at a
+ * time per connection) and the renewed value is injected. A due token is never injected. A value that could not ride in a header (a control character,
  * too long) is refused, never trimmed.
  *
  * Bound nowhere yet: the control plane exports it as an entrypoint behind its own switch, and the
@@ -84,11 +90,23 @@ export interface CredentialResolverDeps {
    * is not one (`openCredentialCandidate`). Absent: this control plane tries none without handing it over.
    */
   candidate?(token: string): Promise<CredentialCandidate | null>;
+  /**
+   * #4806: renew a due access token of a connector the platform connects by OAuth
+   * (`refreshConnectorOAuth`). Absent: such a token is refused once it is due, as any expired one is.
+   */
+  refresh?(input: {
+    tenantId: TenantId;
+    vertical: string;
+    provider: string;
+    connectionId: ConnectionId;
+    oauth: ConnectorOAuth;
+    secret: Readonly<Record<string, string>>;
+  }): Promise<ConnectorOAuthRefresh>;
   now(): string;
 }
 
 /** What a resolution opens: a stored connection, as `openConnection` answers it, or the typed credential a trial carries. */
-type OpenedCredential = Pick<OpenConnection, 'secret' | 'expiresAt'>;
+type OpenedCredential = Pick<OpenConnection, 'secret' | 'expiresAt'> & { id?: OpenConnection['id'] };
 
 /** Which connection a caller may have opened, and the scope (null: none) whose running version must declare its connector. */
 interface Opening {
@@ -211,8 +229,23 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
   const scheme = injectionSchemeOf(declared);
   if (!scheme) return refuse(409, `${named} declares no way to be injected (injectAs), so it is never injected`);
 
-  const open = opening.typed ?? (await openStored(deps, tenant.data, vertical, provider, opening));
+  let open = opening.typed ?? (await openStored(deps, tenant.data, vertical, provider, opening));
   if ('ok' in open) return open;
+  // #4806: the platform's own token, renewed before it is sent; a due one is never injected.
+  const oauth = target.declaration.oauth;
+  if (oauth && open.id !== undefined && connectorOAuthAccessDue(open.secret, Date.parse(deps.now()))) {
+    if (!deps.refresh) return refuse(409, `the ${provider} access token has expired, and this control plane renews none; connect it again`);
+    const renewed = await deps.refresh({
+      tenantId: tenant.data,
+      vertical,
+      provider,
+      connectionId: open.id,
+      oauth,
+      secret: open.secret as Readonly<Record<string, string>>,
+    });
+    if (!renewed.ok) return refuse(renewed.status, renewed.reason);
+    open = { ...open, secret: renewed.secret };
+  }
   const value = (open.secret as Record<string, unknown>)[field];
   if (typeof value !== 'string' || value.length === 0) return refuse(404, `the ${provider} ${opening.typed ? 'credential being tried' : 'connection'} holds no value for '${field}'`);
 

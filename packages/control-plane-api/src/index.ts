@@ -886,6 +886,19 @@ export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialR
 
 // Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
 export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
+export {
+  completeConnectorOAuthRound,
+  refreshConnectorOAuth,
+  startConnectorOAuthRound,
+  CONNECTOR_OAUTH_LAPSED_REASON,
+  type ConnectorOAuthCompleteDeps,
+  type ConnectorOAuthFetch,
+  type ConnectorOAuthPage,
+  type ConnectorOAuthRefresh,
+  type ConnectorOAuthRefreshDeps,
+  type ConnectorOAuthRefusal,
+  type ConnectorOAuthRoundDeps,
+} from './connector-oauth.js';
 export { CREDENTIAL_CANDIDATE_TTL_MS, openCredentialCandidate, sealCredentialCandidate, type CredentialCandidate } from './credential-candidate.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima's sweep-connection call, Fortnox's poll of one scope, Scrive's return path).

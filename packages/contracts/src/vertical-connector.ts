@@ -10,6 +10,7 @@ import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest } from './source-item.js';
+import { connectorOAuth } from './connector-oauth.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
@@ -125,9 +126,27 @@ export const verticalConnectorDeclaration = z
     presign: sourcePresignDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
+    // #4806: the platform runs the connector's consent round and refreshes its token
+    // (`connector-oauth.ts`). Optional and present only when declared, so a manifest without it reads
+    // as it did before the field existed.
+    oauth: connectorOAuth.optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.oauth) {
+      const refuse = (message: string, path: (string | number)[] = ['oauth']) => ctx.addIssue({ code: 'custom', path, message });
+      // The token is the platform's to hold and inject: code that could read it could log or forward it.
+      if (d.credential !== 'injected') refuse("a connector whose consent round the platform runs holds no credential (credential: 'injected')", ['credential']);
+      const access = d.fields.find((f) => f.key === d.oauth!.accessField);
+      if (!access) refuse(`oauth.accessField '${d.oauth.accessField}' names no field`, ['oauth', 'accessField']);
+      else if (!access.secret || !access.injectAs || !access.sentTo || access.sentTo.hosts.length === 0) {
+        refuse(`oauth.accessField '${access.key}' is the access token, so it is secret, names the hosts it is sent to and declares injectAs`, ['oauth', 'accessField']);
+      }
+      // The round fills the access field alone, so any other field a person would have to type is refused.
+      for (const [i, f] of d.fields.entries()) {
+        if (f.key !== d.oauth.accessField && !f.optional) refuse(`'${f.key}' is not filled by the consent round, so it is optional on a connector the platform connects by OAuth`, ['fields', i, 'optional']);
+      }
+    }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
         if (f.secret && !f.injectAs) {
