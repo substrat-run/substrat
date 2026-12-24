@@ -21,7 +21,11 @@
  * **Retention (#4379).** A removed project's rows here and its threads in the
  * record are deleted 30 days after the removal. Removing a project marks it
  * (`studio/mark-project-removed`); a daily pass (`studio/purge-removed-project`,
- * record-retention.ts) deletes what is due, a bounded share at a time. The
+ * record-retention.ts) deletes what is due, a bounded share at a time. A mark is
+ * dropped, and nothing deleted, when the project shows it is still in use: a turn
+ * started after the removal (here, as it is recorded, and again before a purge),
+ * or its agent still listing it (`studio/keep-removed-project`, which the pass
+ * calls after asking). A removal that stopped part-way leaves such a project. The
  * event each turn leaves in the scope's outbox names the turn and its outcome
  * only: the outbox is the kernel's, nothing a module runs removes from it, and
  * its prune never takes an entity's only event, so a fuller copy would outlive
@@ -62,6 +66,8 @@ export const TURNS_PERM = {
 export const TURN_RECORDED = 'studio.turn-recorded';
 export const PROJECT_REMOVAL_MARKED = 'studio.project-removal-marked';
 export const PROJECT_RECORD_PURGED = 'studio.project-record-purged';
+/** A removal mark dropped because the project is still in use; nothing was deleted. */
+export const PROJECT_REMOVAL_KEPT = 'studio.project-removal-kept';
 
 /** How long a removed project's record is kept after the removal, as the owner decided (#4379). */
 export const RECORD_RETENTION_DAYS = 30;
@@ -79,18 +85,27 @@ const recordThreadId = z.string().min(1).max(64);
 export const markProjectRemovedInput = z.object({
 	projectId: builderTurnInput.shape.projectId,
 	tenantId: builderTurnInput.shape.tenantId,
-	/** The project's record threads its agent knew of. Its turn rows name the rest. */
+	/** The removing agent's Durable Object id, which a purge asks whether the project is still listed. */
+	agentId: z.string().min(1).max(128),
+	/** The project's record threads its agent knew of, the first 500. Its turn rows name the rest. */
 	threadIds: z.array(recordThreadId).max(500),
 });
 export type MarkProjectRemovedInput = z.infer<typeof markProjectRemovedInput>;
 
 export const purgeRemovedProjectInput = z.object({
+	projectId: builderTurnInput.shape.projectId,
 	threads: z.number().int().min(1).max(100).default(PURGE_THREADS_DEFAULT),
 });
 
+/** A removed project whose retention is over, and the agent to ask whether it is still listed. */
+export const dueRemovedProject = z.object({ projectId: z.string(), tenantId: z.string(), agentId: z.string() });
+export type DueRemovedProject = z.infer<typeof dueRemovedProject>;
+
 export const purgedProject = z.object({
-	/** The project this call worked on, or null when none is due. */
+	/** The project this call worked on, or null when it is not marked or not due. */
 	projectId: z.string().nullable(),
+	/** Whether a turn started after the removal, so the mark was dropped and nothing deleted. */
+	kept: z.boolean(),
 	threadsDeleted: z.number().int(),
 	turnsDeleted: z.number().int(),
 	/** Whether the project is gone whole; false means a later call goes on with it. */
@@ -128,11 +143,23 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 		input: markProjectRemovedInput,
 		output: z.object({ removedAt: z.string(), purgeAfter: z.string() }),
 	},
+	'studio/due-removed-projects': {
+		summary: 'Removed projects whose retention is over, oldest first',
+		permission: 'studio:purge-records',
+		input: z.object({ limit: z.number().int().min(1).max(100).default(20) }),
+		inputOptional: true,
+		output: z.object({ projects: z.array(dueRemovedProject) }),
+	},
+	'studio/keep-removed-project': {
+		summary: "Drop a removed project's mark, deleting nothing, because its agent still lists it",
+		permission: 'studio:purge-records',
+		input: z.object({ projectId: builderTurnInput.shape.projectId, reason: z.literal('listed') }),
+		output: z.object({ kept: z.boolean() }),
+	},
 	'studio/purge-removed-project': {
-		summary: "Delete a bounded share of the oldest due removed project's record",
+		summary: "Delete a bounded share of a due removed project's record, unless a turn started after its removal",
 		permission: 'studio:purge-records',
 		input: purgeRemovedProjectInput,
-		inputOptional: true,
 		output: purgedProject,
 	},
 });
@@ -140,9 +167,27 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 interface RemovedRow {
 	project_id: string;
 	tenant_id: string;
+	agent_id: string;
 	thread_ids: string;
 	removed_at: string;
 	purge_after: string;
+}
+
+const REMOVED = 'project_id, tenant_id, agent_id, thread_ids, removed_at, purge_after';
+
+/**
+ * Drop a removed project's mark, deleting nothing: it is still in use, so its removal never
+ * finished (#4379). A later removal marks it again, with a new date.
+ */
+function keepProject(ctx: OperationContext, marked: RemovedRow, reason: 'listed' | 'turned'): void {
+	ctx.sql.exec('DELETE FROM studio_removed_projects WHERE project_id = ?', [marked.project_id]);
+	ctx.emit({
+		type: PROJECT_REMOVAL_KEPT,
+		schemaVersion: 1,
+		entity: { entityType: 'studio-project', entityId: marked.project_id },
+		piiClass: 'none',
+		payload: { projectId: marked.project_id, tenantId: marked.tenant_id, removedAt: marked.removed_at, reason },
+	});
 }
 
 const COLUMNS =
@@ -226,6 +271,7 @@ const manifest = moduleManifest.parse({
 			{ type: TURN_RECORDED, schemaVersion: 2 },
 			{ type: PROJECT_REMOVAL_MARKED, schemaVersion: 1 },
 			{ type: PROJECT_RECORD_PURGED, schemaVersion: 1 },
+			{ type: PROJECT_REMOVAL_KEPT, schemaVersion: 1 },
 		],
 		consumes: [],
 	},
@@ -278,6 +324,7 @@ CREATE INDEX studio_turns_project ON studio_turns (project_id, id);`,
 			sql: `CREATE TABLE studio_removed_projects (
 	project_id TEXT PRIMARY KEY,
 	tenant_id TEXT NOT NULL,
+	agent_id TEXT NOT NULL,
 	thread_ids TEXT NOT NULL,
 	removed_at TEXT NOT NULL,
 	purge_after TEXT NOT NULL
@@ -326,6 +373,14 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 				piiClass: 'none',
 				payload: { id: row.id, turnId: row.turnId, tenantId: row.tenantId, projectId: row.projectId, outcome: row.outcome },
 			});
+			// A turn started after the project's removal shows the removal never finished: it is in use.
+			if (row.startedAt) {
+				const [marked] = ctx.sql.query<RemovedRow>(`SELECT ${REMOVED} FROM studio_removed_projects WHERE project_id = ? AND removed_at < ?`, [
+					row.projectId,
+					row.startedAt,
+				]);
+				if (marked) keepProject(ctx, marked, 'turned');
+			}
 			return { id: row.id, deduped: false };
 		},
 		'studio/list-turns': async (ctx, input) => {
@@ -373,7 +428,7 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 		'studio/mark-project-removed': async (ctx, input) => {
 			assertAllowed(await ctx.check(TURNS_PERM.purge));
 			const [existing] = ctx.sql.query<RemovedRow>(
-				'SELECT project_id, tenant_id, thread_ids, removed_at, purge_after FROM studio_removed_projects WHERE project_id = ?',
+				`SELECT ${REMOVED} FROM studio_removed_projects WHERE project_id = ?`,
 				[input.projectId],
 			);
 			// A repeated removal (one that stopped part-way) keeps the first date: the clock never restarts.
@@ -385,8 +440,8 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 			const removedAt = ctx.now();
 			const purgeAfter = new Date(Date.parse(removedAt) + RETENTION_MS).toISOString();
 			ctx.sql.exec(
-				'INSERT INTO studio_removed_projects (project_id, tenant_id, thread_ids, removed_at, purge_after) VALUES (?, ?, ?, ?, ?)',
-				[input.projectId, input.tenantId, JSON.stringify([...new Set(input.threadIds)]), removedAt, purgeAfter],
+				'INSERT INTO studio_removed_projects (project_id, tenant_id, agent_id, thread_ids, removed_at, purge_after) VALUES (?, ?, ?, ?, ?, ?)',
+				[input.projectId, input.tenantId, input.agentId, JSON.stringify([...new Set(input.threadIds)]), removedAt, purgeAfter],
 			);
 			ctx.emit({
 				type: PROJECT_REMOVAL_MARKED,
@@ -397,15 +452,39 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 			});
 			return { removedAt, purgeAfter };
 		},
+		'studio/due-removed-projects': async (ctx, input) => {
+			assertAllowed(await ctx.check(TURNS_PERM.purge));
+			const rows = ctx.sql.query<RemovedRow>(
+				`SELECT ${REMOVED} FROM studio_removed_projects WHERE purge_after <= ? ORDER BY purge_after, project_id LIMIT ?`,
+				[ctx.now(), input?.limit ?? 20],
+			);
+			return { projects: rows.map((r) => ({ projectId: r.project_id, tenantId: r.tenant_id, agentId: r.agent_id })) };
+		},
+		'studio/keep-removed-project': async (ctx, input) => {
+			assertAllowed(await ctx.check(TURNS_PERM.purge));
+			const [marked] = ctx.sql.query<RemovedRow>(`SELECT ${REMOVED} FROM studio_removed_projects WHERE project_id = ?`, [input.projectId]);
+			if (!marked) return { kept: false };
+			keepProject(ctx, marked, input.reason);
+			return { kept: true };
+		},
 		'studio/purge-removed-project': async (ctx, input) => {
 			assertAllowed(await ctx.check(TURNS_PERM.purge));
-			const { threads: budget } = purgeRemovedProjectInput.parse(input ?? {});
+			const absent = { projectId: null, kept: false, threadsDeleted: 0, turnsDeleted: 0, done: true };
 			const [due] = ctx.sql.query<RemovedRow>(
-				`SELECT project_id, tenant_id, thread_ids, removed_at, purge_after FROM studio_removed_projects
-				 WHERE purge_after <= ? ORDER BY purge_after, project_id LIMIT 1`,
-				[ctx.now()],
+				`SELECT ${REMOVED} FROM studio_removed_projects WHERE project_id = ? AND purge_after <= ?`,
+				[input.projectId, ctx.now()],
 			);
-			if (!due) return { projectId: null, threadsDeleted: 0, turnsDeleted: 0, done: true };
+			if (!due) return absent;
+			// Judged again here, not only as a turn is recorded: a project in use is never purged.
+			const [turned] = ctx.sql.query<{ n: number }>(
+				'SELECT 1 AS n FROM studio_turns WHERE project_id = ? AND started_at > ? LIMIT 1',
+				[due.project_id, due.removed_at],
+			);
+			if (turned) {
+				keepProject(ctx, due, 'turned');
+				return { ...absent, projectId: due.project_id, kept: true };
+			}
+			const budget = input.threads;
 			// Every thread the project ever wrote to: the ones its agent knew, and the ones its turn rows
 			// name (a chat removed earlier left its thread behind). Each is the recorder's, as the caller is.
 			const named = ctx.sql.query<{ thread_id: string }>(
@@ -426,7 +505,7 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 				// What this call reached is gone; the rest waits for the next call. The turn rows stay until
 				// then, since they are how the threads not in the list are found again.
 				ctx.sql.exec('UPDATE studio_removed_projects SET thread_ids = ? WHERE project_id = ?', [JSON.stringify(left), due.project_id]);
-				return { projectId: due.project_id, threadsDeleted: deleted, turnsDeleted: 0, done: false };
+				return { projectId: due.project_id, kept: false, threadsDeleted: deleted, turnsDeleted: 0, done: false };
 			}
 			const turns = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM studio_turns WHERE project_id = ?', [due.project_id])[0]!.n;
 			ctx.sql.exec('DELETE FROM studio_turns WHERE project_id = ?', [due.project_id]);
@@ -438,7 +517,7 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 				piiClass: 'none',
 				payload: { projectId: due.project_id, tenantId: due.tenant_id, removedAt: due.removed_at, turns },
 			});
-			return { projectId: due.project_id, threadsDeleted: deleted, turnsDeleted: turns, done: true };
+			return { projectId: due.project_id, kept: false, threadsDeleted: deleted, turnsDeleted: turns, done: true };
 		},
 	}),
 };

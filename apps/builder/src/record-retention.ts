@@ -13,20 +13,32 @@
  * **The purge.** `purgeRemovedRecords`, run by the worker's daily cron, deletes what is due:
  * the oldest due project first, at most `threadsPerCall` threads per call and `calls` calls per
  * pass, and a project's turn rows and mark once its last thread is gone. Every step is a no-op
- * the second time, so a pass that stopped is finished by the next. The usage ledger (metering)
+ * the second time, so a pass that stopped is finished by the next.
+ *
+ * **A removal that stopped.** The mark is written before the project's entry is forgotten, so
+ * a removal cut off between the two leaves a project that is marked and still listed, and a
+ * GitHub project of it still usable. Nothing is deleted for such a project: before purging one,
+ * the pass asks the agent that removed it whether it still lists it, and a turn started after
+ * the removal shows it too (turns.ts). Either drops the mark (`studio.project-removal-kept`), and
+ * a later removal marks it again with a new date. A project whose agent cannot answer, or whose
+ * purge is refused, is skipped and logged, and the pass goes on with the next. The usage ledger (metering)
  * is never touched: what a team was charged is the billing's, not the record's.
  *
  * **The sender.** The studio knows a person by their issuer's subject, which is not an id an
  * erasure takes. `studioSenderOf` turns it into one — the same id for the same subject, every
  * time, and nothing stored to map it back — so `shredSubject` on the studio node with that id
- * deletes the messages they sent. Messages recorded before this carry no sender, and none is
+ * deletes the messages they sent. It keys on the subject alone, which names one person only while
+ * the studio signs people in at one issuer; a second issuer would need its name in the hash. It is
+ * a pseudonym, not a secret: anyone holding a subject can compute it. Messages recorded before
+ * this carry no sender, and none is
  * guessed for them. The studio attaches no files to a message (it sends text only), so
  * engine-assistant's `purgeAssistantSenderFiles`, which an erasure runs first where a message
  * lists files, has nothing to remove here; once the studio sends files, an erasure of a studio
  * sender runs it before `shredSubject`.
  */
 import { studioScope, type StudioEnv } from './studio.js';
-import type { MarkProjectRemovedInput, PurgedProject } from './turns.js';
+import { reasonOf } from './tenant-sign-in.js';
+import type { DueRemovedProject, MarkProjectRemovedInput, PurgedProject } from './turns.js';
 
 /** One pass's bounds: `calls` purge calls, each deleting at most `threadsPerCall` threads. */
 export const PURGE_DEFAULTS = { calls: 20, threadsPerCall: 10 } as const;
@@ -52,23 +64,73 @@ export async function markProjectRemoved(env: StudioEnv, input: MarkProjectRemov
 	await owner.invoke('studio/mark-project-removed', input);
 }
 
+/** Whether the agent that removed a project still lists it. Throws when it cannot say. */
+export type ProjectListing = (project: DueRemovedProject) => Promise<boolean>;
+
+/** Ask the agent by its Durable Object id, as the mark names it (agent.ts, `/internal/project-listed`). */
+export function agentListing(agents: DurableObjectNamespace): ProjectListing {
+	return async ({ agentId, tenantId, projectId }) => {
+		const url = `https://agent/internal/project-listed?id=${encodeURIComponent(projectId)}`;
+		const res = await agents.get(agents.idFromString(agentId)).fetch(new Request(url, { headers: { 'x-substrat-tenant': tenantId } }));
+		if (!res.ok) throw new Error(`the agent answered ${res.status}`);
+		const { listed } = (await res.json()) as { listed?: unknown };
+		if (typeof listed !== 'boolean') throw new Error('the agent did not say whether it lists the project');
+		return listed;
+	};
+}
+
+export interface PurgePass {
+	/** Projects whose record is deleted whole. */
+	purged: string[];
+	/** Projects found still in use, whose mark was dropped and nothing deleted. */
+	kept: string[];
+	/** Projects that could not be judged or purged this pass; the next pass tries again. */
+	skipped: { projectId: string; reason: string }[];
+	/** Whether the pass ran out of calls with work left. */
+	pending: boolean;
+}
+
 /**
- * One bounded pass over what is due. `purged` names each project deleted whole; `pending` is
- * whether the pass stopped part-way through one, which the next pass goes on with.
+ * One bounded pass over what is due: each due project, oldest first, is asked about, then kept or
+ * purged. At most `calls` calls are spent on keeping and purging, and a project that cannot be
+ * judged never holds up the ones behind it.
  */
 export async function purgeRemovedRecords(
 	env: StudioEnv,
+	listed: ProjectListing,
 	bounds: { calls?: number; threadsPerCall?: number } = {},
-): Promise<{ purged: string[]; pending: boolean }> {
+): Promise<PurgePass> {
 	const { calls, threadsPerCall } = { ...PURGE_DEFAULTS, ...bounds };
 	const owner = await studioScope(env);
-	const purged: string[] = [];
-	let pending = false;
-	for (let i = 0; i < calls; i++) {
-		const step = await owner.invoke<PurgedProject>('studio/purge-removed-project', { threads: threadsPerCall });
-		if (step.projectId === null) break;
-		pending = !step.done;
-		if (step.done) purged.push(step.projectId);
+	const { projects } = await owner.invoke<{ projects: DueRemovedProject[] }>('studio/due-removed-projects', { limit: Math.min(calls, 100) });
+	const pass: PurgePass = { purged: [], kept: [], skipped: [], pending: false };
+	let left = calls;
+	for (const project of projects) {
+		if (left === 0) {
+			pass.pending = true;
+			break;
+		}
+		const { projectId } = project;
+		try {
+			if (await listed(project)) {
+				left -= 1;
+				if ((await owner.invoke<{ kept: boolean }>('studio/keep-removed-project', { projectId, reason: 'listed' })).kept) pass.kept.push(projectId);
+				continue;
+			}
+			for (;;) {
+				left -= 1;
+				const step = await owner.invoke<PurgedProject>('studio/purge-removed-project', { projectId, threads: threadsPerCall });
+				if (step.kept) pass.kept.push(projectId);
+				else if (step.projectId !== null && step.done) pass.purged.push(projectId);
+				if (step.done) break;
+				if (left === 0) {
+					pass.pending = true;
+					break;
+				}
+			}
+		} catch (e) {
+			pass.skipped.push({ projectId, reason: reasonOf(e) });
+		}
 	}
-	return { purged, pending };
+	return pass;
 }

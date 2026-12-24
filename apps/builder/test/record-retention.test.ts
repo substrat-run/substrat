@@ -8,10 +8,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MARKUP_SEED, dataSubjectId, platformActorId, type BuilderTurn } from '@substrat-run/contracts';
+import { MARKUP_SEED, dataSubjectId, platformActorId, type BuilderTurn, type ProjectRepository } from '@substrat-run/contracts';
 import type { AssistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 import { manualClock, ulid } from '@substrat-run/kernel';
 import { startStudio, stopStudio } from './studio-shim.js';
+import { deleteProject } from '../src/scope-workspace.js';
 
 vi.mock('@substrat-run/adapter-cloudflare', () => import('./studio-shim.js'));
 
@@ -22,6 +23,9 @@ type MeteringModule = typeof import('../src/metering.js');
 
 const env = { SCOPE: {} } as unknown as import('../src/studio.js').StudioEnv;
 const DAY = 86_400_000;
+const AGENT = 'agent-of-team1';
+/** The removing agent's answer: it lists none of the marked projects, as after a finished removal. */
+const unlisted = async () => false;
 
 const turn = (threadId: string | null, turnId: string, over: { projectId?: string; actor?: string | null; message?: string } = {}) => ({
 	threadId,
@@ -81,15 +85,15 @@ describe("a removed project's record, and a message's sender", () => {
 		const other = await finished(null, 'T4', { projectId: 'P2' });
 		await metering.recordTurnUsage(env, { projectId: 'P1', turnId: 'T1', model: 'anthropic:claude-opus-5', inputTokens: 100, outputTokens: 10 });
 
-		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', threadIds: [a1] });
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: [a1] });
 
 		clock.advance(30 * DAY - 1);
-		expect(await retention.purgeRemovedRecords(env)).toEqual({ purged: [], pending: false });
+		expect(await retention.purgeRemovedRecords(env, unlisted)).toEqual({ purged: [], kept: [], skipped: [], pending: false });
 		expect(await turnsOf('P1')).toEqual(['T3', 'T2', 'T1']);
 		expect((await rec.readRecord(env, a1, 0)).events.length).toBeGreaterThan(0);
 
 		clock.advance(1);
-		expect(await retention.purgeRemovedRecords(env)).toEqual({ purged: ['P1'], pending: false });
+		expect(await retention.purgeRemovedRecords(env, unlisted)).toEqual({ purged: ['P1'], kept: [], skipped: [], pending: false });
 		expect(await threadGone(a1)).toBe(true);
 		expect(await threadGone(a2)).toBe(true);
 		expect(await turnsOf('P1')).toEqual([]);
@@ -100,32 +104,106 @@ describe("a removed project's record, and a message's sender", () => {
 		expect(usage.byProject.find((p) => p.projectId === 'P1')).toMatchObject({ input: 100, output: 10 });
 
 		// A repeat finds nothing to do.
-		expect(await retention.purgeRemovedRecords(env)).toEqual({ purged: [], pending: false });
+		expect(await retention.purgeRemovedRecords(env, unlisted)).toEqual({ purged: [], kept: [], skipped: [], pending: false });
 	});
 
 	it('a pass is bounded: it deletes at most its share of threads and the next pass finishes', async () => {
 		const threads = [await finished(null, 'T1'), await finished(null, 'T2'), await finished(null, 'T3')];
-		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', threadIds: threads });
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: threads });
 		clock.advance(30 * DAY);
 
-		expect(await retention.purgeRemovedRecords(env, { calls: 1, threadsPerCall: 2 })).toEqual({ purged: [], pending: true });
+		expect(await retention.purgeRemovedRecords(env, unlisted, { calls: 1, threadsPerCall: 2 })).toEqual({ purged: [], kept: [], skipped: [], pending: true });
 		expect((await Promise.all(threads.map(threadGone))).filter(Boolean)).toHaveLength(2);
 		// Nothing of the turn rows goes until every thread has.
 		expect(await turnsOf('P1')).toHaveLength(3);
 
-		expect(await retention.purgeRemovedRecords(env, { calls: 1, threadsPerCall: 2 })).toEqual({ purged: ['P1'], pending: false });
+		expect(await retention.purgeRemovedRecords(env, unlisted, { calls: 1, threadsPerCall: 2 })).toEqual({ purged: ['P1'], kept: [], skipped: [], pending: false });
 		expect(await turnsOf('P1')).toEqual([]);
 		expect(retention.PURGE_DEFAULTS).toEqual({ calls: 20, threadsPerCall: 10 });
 	});
 
 	it('a repeated mark keeps the first removal date and adds the threads it names', async () => {
 		const a1 = await finished(null, 'T1');
-		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', threadIds: [] });
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: [] });
 		clock.advance(10 * DAY);
-		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', threadIds: [a1] });
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: [a1] });
 		clock.advance(20 * DAY);
-		expect(await retention.purgeRemovedRecords(env)).toEqual({ purged: ['P1'], pending: false });
+		expect(await retention.purgeRemovedRecords(env, unlisted)).toEqual({ purged: ['P1'], kept: [], skipped: [], pending: false });
 		expect(await threadGone(a1)).toBe(true);
+	});
+
+	it('a removal that stops between the mark and forgetting the entry purges nothing: the project is still listed, so the mark goes', async () => {
+		const a1 = await finished(null, 'T1');
+		const listed = new Set(['P1']);
+		const entry = { id: 'P1', repository: { kind: 'github', owner: 'acme', repo: 'lists', branch: 'main' } as unknown as ProjectRepository };
+		await expect(
+			deleteProject(entry, {
+				repositories: { delete: async () => false },
+				destroySandbox: async () => undefined,
+				markRemoved: (p) => retention.markProjectRemoved(env, { projectId: p.id, tenantId: 'TEAM1', agentId: AGENT, threadIds: [a1] }),
+				forget: async () => {
+					throw new Error('the isolate went away');
+				},
+			}),
+		).rejects.toThrow(/isolate/);
+
+		clock.advance(30 * DAY);
+		const asked: unknown[] = [];
+		const listing = async (p: { projectId: string; agentId: string; tenantId: string }) => (asked.push(p), listed.has(p.projectId));
+		expect(await retention.purgeRemovedRecords(env, listing)).toEqual({ purged: [], kept: ['P1'], skipped: [], pending: false });
+		expect(asked).toEqual([{ projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT }]);
+		expect(await turnsOf('P1')).toEqual(['T1']);
+		expect((await rec.readRecord(env, a1, 0)).events.length).toBeGreaterThan(0);
+
+		// The mark went with it, so nothing is due; a removal that finishes later marks it again, from then.
+		expect(await retention.purgeRemovedRecords(env, listing)).toEqual({ purged: [], kept: [], skipped: [], pending: false });
+		listed.delete('P1');
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: [a1] });
+		clock.advance(30 * DAY - 1);
+		expect((await retention.purgeRemovedRecords(env, listing)).purged).toEqual([]);
+		clock.advance(1);
+		expect((await retention.purgeRemovedRecords(env, listing)).purged).toEqual(['P1']);
+		expect(await threadGone(a1)).toBe(true);
+	});
+
+	it('a turn started after the removal drops the mark; one that was already running when it began does not', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: new Date('2030-02-28T23:00:00.000Z') });
+		// Opened an hour before the removal, finished after it: the removal waited for nothing of it.
+		const running = (await rec.TurnRecord.open(env, turn(null, 'T1')))!;
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: [] });
+		await running.finish({ kind: 'done' });
+		clock.advance(30 * DAY);
+		expect((await retention.purgeRemovedRecords(env, unlisted)).purged).toEqual(['P1']);
+
+		// A second project, removed, then used again: its next turn shows the removal never finished.
+		const b1 = await finished(null, 'T2', { projectId: 'P2' });
+		await retention.markProjectRemoved(env, { projectId: 'P2', tenantId: 'TEAM1', agentId: AGENT, threadIds: [b1] });
+		vi.setSystemTime(new Date(Date.parse(clock.read()) + 60_000));
+		await finished(b1, 'T3', { projectId: 'P2' });
+		clock.advance(30 * DAY);
+		expect(await retention.purgeRemovedRecords(env, unlisted)).toEqual({ purged: [], kept: [], skipped: [], pending: false });
+		expect(await turnsOf('P2')).toEqual(['T3', 'T2']);
+		expect((await rec.readRecord(env, b1, 0)).events.length).toBeGreaterThan(0);
+	});
+
+	it('a project whose agent cannot answer is skipped and tried again, and never holds up the next one', async () => {
+		const a1 = await finished(null, 'T1');
+		const b1 = await finished(null, 'T2', { projectId: 'P2' });
+		await retention.markProjectRemoved(env, { projectId: 'P1', tenantId: 'TEAM1', agentId: AGENT, threadIds: [a1] });
+		await retention.markProjectRemoved(env, { projectId: 'P2', tenantId: 'TEAM1', agentId: AGENT, threadIds: [b1] });
+		clock.advance(30 * DAY);
+		const failing = async (p: { projectId: string }) => {
+			if (p.projectId === 'P1') throw new Error('the agent answered 500');
+			return false;
+		};
+		expect(await retention.purgeRemovedRecords(env, failing)).toEqual({
+			purged: ['P2'],
+			kept: [],
+			skipped: [{ projectId: 'P1', reason: 'the agent answered 500' }],
+			pending: false,
+		});
+		expect(await threadGone(a1)).toBe(false);
+		expect((await retention.purgeRemovedRecords(env, unlisted)).purged).toEqual(['P1']);
 	});
 
 	it("erasing a message's sender deletes their message and leaves no id of theirs in the record; a message without one is kept", async () => {

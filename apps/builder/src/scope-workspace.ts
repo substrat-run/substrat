@@ -34,9 +34,10 @@ export interface ProjectHold<P extends StoredProject> {
  * project listed and the removal retryable, never a repository no entry points at any more. A GitHub
  * repository is the team's own and is never deleted.
  *
- * Its conversation record is marked last before the entry goes, so it is never marked while anything
- * of the project can still be used, and a mark that fails leaves the project listed for a repeat.
- * The record itself is deleted 30 days later (#4379).
+ * Its conversation record is marked last before the entry goes, and a mark that fails leaves the
+ * project listed for a repeat. The record itself is deleted 30 days later (#4379), unless the project
+ * is by then still listed or has run a turn since: a removal that stopped after the mark leaves it in
+ * use, and the purge keeps it (record-retention.ts).
  */
 export async function deleteProject<P extends StoredProject>(entry: P, hold: ProjectHold<P>): Promise<void> {
 	if (entry.repository.kind === 'artifacts') await hold.repositories.delete(entry.repository.name);

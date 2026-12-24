@@ -31,7 +31,7 @@ import { Hono, type Context } from 'hono';
 import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
-import { purgeRemovedRecords } from './record-retention.js';
+import { agentListing, purgeRemovedRecords } from './record-retention.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -740,8 +740,11 @@ export default {
 	fetch: app.fetch,
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
 		ctx.waitUntil(
-			purgeRemovedRecords(env).then(
-				(pass) => console.log(JSON.stringify({ msg: 'studio.record.purged', ...pass })),
+			purgeRemovedRecords(env, agentListing(env.BUILDER_AGENT)).then(
+				(pass) => {
+					console.log(JSON.stringify({ msg: 'studio.record.purged', ...pass }));
+					if (pass.skipped.length) console.error(JSON.stringify({ msg: 'studio.record.purge-skipped', skipped: pass.skipped }));
+				},
 				(e: unknown) => console.error(JSON.stringify({ msg: 'studio.record.purge-failed', reason: reasonOf(e) })),
 			),
 		);
