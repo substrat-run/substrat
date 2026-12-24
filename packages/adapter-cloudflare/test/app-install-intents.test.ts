@@ -49,6 +49,12 @@ describe('install intents (K-68 step 3f, option A)', () => {
     expect(await index(vertical).provisionedVersionsOf(vertical, null, tenantId)).toEqual([]);
     expect(await index(vertical).status()).toMatchObject({ installs: 0 });
     expect(await index(vertical).intentStatus()).toMatchObject({ open: 2, overdue: 0 });
+    // The directory's reads, with the index read in shadow (#5144): the copy answers alone, so the committed
+    // install is listed before the index has its row, and the stopped intent is listed nowhere.
+    await runInDurableObject(cp, async (instance) => {
+      Object.assign(instance, { env: { ...env, ...INTENTS_ON, DIRECTORY_INSTALL_INDEX_READS: 'on' } });
+      expect((await instance.listScopes({ vertical })).map((r) => r.scope_id)).toEqual([committed]);
+    });
 
     // The tenant's projection holding the row settles its intent; the stopped one is not overdue yet.
     const row = { scope_id: committed, tenant_id: tenantId, vertical, status: 'provisioning', created_at: new Date().toISOString() };
