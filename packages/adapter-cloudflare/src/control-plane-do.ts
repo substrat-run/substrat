@@ -370,6 +370,7 @@ import {
   ROUTE_READ_MODEL_TABLE_GLOB,
   RouteReadModelPublisher,
   routeKvWriterOf,
+  routeReadRowOf,
   uninstallRouteReadModel,
   type RouteKvWriter,
   type RouteReadModelFlush,
@@ -1051,6 +1052,39 @@ const routeSql = (regional: boolean) => `SELECT ${regional ? `
             AND (s.jurisdiction IS NULL OR s.jurisdiction = 'global')` : ''}`;
 
 export const READ_ROUTE_SQL = routeSql(false);
+
+/**
+ * K-68 step 3f: who answers the router's miss read (`readRoute`) for a tenant cut over with every table the
+ * read joins. Unset or `off`, this directory's copy, for every tenant; `compare`, the copy, with a line where
+ * the tenant's object answers otherwise; `object`, the tenant's object, and the copy where it cannot be asked.
+ * A tenant not cut over is answered by the copy in every mode.
+ */
+export const ROUTE_READS_SWITCH = 'DIRECTORY_ROUTE_READS';
+/** How long the router's miss read waits for a tenant's object before the copy answers (`routeReadLimits`). */
+export const ROUTE_READ_TIMEOUT_MS = 500;
+/** How many `compare` comparisons may run at once; one past it is skipped and counted. */
+export const ROUTE_READ_COMPARES_IN_FLIGHT = 8;
+
+/** `p`, or a rejection once `ms` has passed. A `p` that loses the race has its rejection handled, not left loose. */
+function withinMs<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
+  });
+  p.catch(() => undefined);
+  return Promise.race([p, late]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+/** At most one route-read line a minute of each kind (`routeReadNote`). */
+const ROUTE_READ_NOTE_MS = 60_000;
+
+/** The fields in which two route reads differ, by name; empty when they agree (both absent included). */
+export function routeRowDifference(a: RouteRow | undefined, b: RouteRow | undefined): string[] {
+  if (!a || !b) return a === b ? [] : ['route'];
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].filter((k) => JSON.stringify((a as unknown as Record<string, unknown>)[k] ?? null) !== JSON.stringify((b as unknown as Record<string, unknown>)[k] ?? null)).sort();
+}
 const REGION_ROUTE_SQL = routeSql(true);
 
 // #1706: the peer-call read lives beside the read model that publishes from it (#3395).
@@ -7064,8 +7098,133 @@ export class ControlPlaneDO extends DurableObject {
    * `publish` (#3395) is the router's read-model miss: the route is queued for publishing
    * unless it is published already. The answer is the same either way.
    */
-  readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined {
-    const row = this.routeRow(hostname, false);
+  readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined | Promise<RouteRow | undefined> {
+    const copied = this.routeRow(hostname, false);
+    const mode = Reflect.get(this.env as object, ROUTE_READS_SWITCH) as string | undefined;
+    // Unswitched, the hot path is what it was: one statement, answered in the same turn.
+    if (mode !== 'compare' && mode !== 'object') return this.routeAnswered(hostname, copied, opts);
+    return this.readRouteSwitched(hostname, copied, mode, opts);
+  }
+
+  /**
+   * `readRoute` with `DIRECTORY_ROUTE_READS` on. Under `compare` the copy answers at once and the
+   * comparison runs after it, off the request (`compareRouteRead`). Under `object` the tenant's object
+   * answers, given `routeReadLimits().timeoutMs`; past it, or on a throw, the copy answers as it stands
+   * (`routeCopyAsItStands`).
+   */
+  private async readRouteSwitched(hostname: string, copied: RouteRow | undefined, mode: 'compare' | 'object', opts?: { publish?: boolean }): Promise<RouteRow | undefined> {
+    if (mode === 'compare') {
+      this.compareRouteRead(hostname, copied);
+      return this.routeAnswered(hostname, copied, opts);
+    }
+    const { timeoutMs } = this.routeReadLimits();
+    let there: { tenantId: string; row: RouteRow | undefined } | undefined;
+    try {
+      there = await withinMs(this.routeReadElsewhere(hostname), timeoutMs);
+    } catch (err) {
+      this.routeReadNote('error', () => console.error('directory: a cut-over tenant’s object could not be asked for a route, the copy answered', err));
+      return this.routeAnswered(hostname, this.routeCopyAsItStands(hostname, copied), opts);
+    }
+    return this.routeAnswered(hostname, there ? there.row : copied, opts);
+  }
+
+  /** The route reads' bounds: the production defaults, other in a test directory. */
+  protected routeReadLimits(): { timeoutMs: number; comparesInFlight: number } {
+    return { timeoutMs: ROUTE_READ_TIMEOUT_MS, comparesInFlight: ROUTE_READ_COMPARES_IN_FLIGHT };
+  }
+
+  /** The comparisons still running (`compareRouteRead`), at most `routeReadLimits().comparesInFlight`. */
+  private readonly routeCompares = new Set<Promise<void>>();
+
+  /**
+   * `compare`'s half after the answer: the tenant's object asked for the route the copy gave, within the
+   * timeout, and a difference logged by field name. Past its bound of comparisons running, one is skipped
+   * and counted, so a slow object holds no more than that many asks open.
+   */
+  private compareRouteRead(hostname: string, copied: RouteRow | undefined): void {
+    const { timeoutMs, comparesInFlight } = this.routeReadLimits();
+    if (this.routeCompares.size >= comparesInFlight) {
+      this.routeReadNote('skipped', (suppressed) => console.warn(JSON.stringify({ msg: 'directory: route read comparisons at their bound, one skipped', suppressed })));
+      return;
+    }
+    const run: Promise<void> = (async () => {
+      const there = await withinMs(this.routeReadElsewhere(hostname), timeoutMs);
+      if (!there) return;
+      const fields = routeRowDifference(copied, there.row);
+      if (fields.length === 0) return;
+      // Counts and field names only: neither the name nor any value leaves the directory in a log line.
+      this.routeReadNote('differs', (suppressed) => console.warn(JSON.stringify({
+        msg: 'directory: route read differs between the directory’s copy and the tenant’s object, the copy answered',
+        tenant: there.tenantId, copy: copied ? 'route' : 'none', object: there.row ? 'route' : 'none', fields, suppressed,
+      })));
+    })()
+      .catch((err: unknown) => this.routeReadNote('error', () => console.error('directory: a cut-over tenant’s object could not be asked for a route, the copy answered', err)))
+      .finally(() => this.routeCompares.delete(run));
+    this.routeCompares.add(run);
+    this.ctx.waitUntil(run);
+  }
+
+  /**
+   * `object`'s fallback: the copy's answer as it stands. It is not drained first, as `readRegionRoute` drains:
+   * a drain is an exclusive step (`scopeStep`, `blockConcurrencyWhile`) that asks the same tenant object, and
+   * this fallback is taken exactly when that object is slow or down, so the drain would hold every call to
+   * this directory, for every tenant, behind it. Where the copy may lack a write its object holds
+   * (`scopesBehind`, a suspension among them), a line says so; the cut-over's alarm drains it.
+   */
+  private routeCopyAsItStands(hostname: string, copied: RouteRow | undefined): RouteRow | undefined {
+    const tenantId = copied?.tenant_id ?? hostnameTenantIn(this.sql, hostname);
+    if (tenantId && this.directoryCutover?.scopesBehind(tenantId)) {
+      this.routeReadNote('behind', (suppressed) => console.error(JSON.stringify({
+        msg: 'directory: a route’s copy may be behind its tenant’s object, which could not be asked; the copy answered as it stands',
+        tenant: tenantId, suppressed,
+      })));
+    }
+    return copied;
+  }
+
+  /**
+   * K-68 step 3f: a hostname's route read where its tenant's rows are, for a tenant cut over with every
+   * table the route read joins (its hostnames, its scopes, its own row and its environments), the version
+   * and serving policy read from the registry's rows here (`routeReadRowOf`). The tenant is the one this
+   * copy routes the name to, else the registry's live claim on it. `undefined` when no such tenant holds
+   * the name: the copy's answer stands. Throws when the object cannot be asked.
+   */
+  private async routeReadElsewhere(hostname: string): Promise<{ tenantId: string; row: RouteRow | undefined } | undefined> {
+    if (!this.directoryCutover?.anyCutOver()) return undefined;
+    const tenantId = hostnameTenantIn(this.sql, hostname) ?? (await durableRegistryReads(this.env)?.hostnameClaim(hostname))?.tenantId ?? null;
+    if (tenantId === null || !this.routesCutOver(tenantId)) return undefined;
+    const read = await this.tenantRouteSource(tenantId, hostname);
+    if (read === undefined) return undefined;
+    return { tenantId, row: (read ? routeReadRowOf(read, this.sql) : null) ?? undefined };
+  }
+
+  /** One hostname's route source in a cut-over tenant's object (`routeSources`); `undefined` where none is bound. */
+  private async tenantRouteSource(tenantId: string, hostname: string): Promise<RouteSourceRead | null | undefined> {
+    const sources = durableMirrorSender(this.env)?.routeSources;
+    if (!sources) return undefined;
+    return (await sources(tenantOwnerOf(tenantId), [hostname]))[0] ?? null;
+  }
+
+  /** Whether every table the route read joins is a tenant's object's (`routeReadElsewhere`). */
+  private routesCutOver(tenantId: string): boolean {
+    return this.hostnamesCutOver(tenantId) && this.scopesCutOver(tenantId) && this.tenantRowCutOver(tenantId) && this.environmentsCutOver(tenantId);
+  }
+
+  /** The last minute's route-read notes, per kind: at most one line a minute each, the rest counted. */
+  private routeReadNotes = new Map<string, { at: number; suppressed: number }>();
+  private routeReadNote(kind: string, log: (suppressed: number) => void): void {
+    const now = Date.now();
+    const held = this.routeReadNotes.get(kind);
+    if (held && now - held.at < ROUTE_READ_NOTE_MS) {
+      held.suppressed++;
+      return;
+    }
+    this.routeReadNotes.set(kind, { at: now, suppressed: 0 });
+    log(held?.suppressed ?? 0);
+  }
+
+  /** The answer, queued for the read model on the router's miss (`publish`). */
+  private routeAnswered(hostname: string, row: RouteRow | undefined, opts?: { publish?: boolean }): RouteRow | undefined {
     if (!row) return undefined;
     if (opts?.publish === true && this.routePublisher) {
       // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The

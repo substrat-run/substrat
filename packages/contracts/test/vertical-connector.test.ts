@@ -234,6 +234,20 @@ describe('vertical-defined connectors', () => {
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', injectsConnectionCalls: true, fields: [user, injected] }).success).toBe(true);
     });
 
+    it('refuses presign where the code holds no secret to sign with, and process where nothing is bound (#4315)', () => {
+      const presign = { scheme: 's3-sigv4', urlStyle: 'path' };
+      const held = password({ hosts: ['api.docbox.example'] });
+      const injected = { ...held, injectAs: { as: 'bearer' } };
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, presign, fields: [user, held] }).success).toBe(true);
+      for (const extra of [{ credential: 'injected', fields: [user, injected] }, { fields: [user, injected] }, { fields: [user] }]) {
+        const refused = verticalConnectorDeclaration.safeParse({ ...DECL, presign, ...extra });
+        expect(refused.error?.issues.map((i) => i.path.join('.'))).toEqual(['presign']);
+      }
+      const process = { tasks: ['extract-text'] };
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, binds: true, process }).success).toBe(true);
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, binds: false, process }).error?.issues[0]?.path).toEqual(['process']);
+    });
+
     it.each([
       ['the host', { hostname: 'api.docbox.example', method: 'post', pathname: '/oauth/token' }, true],
       ['a path under the prefix', { hostname: 'api.docbox.example', method: 'POST', pathname: '/oauth/token/x' }, true],
