@@ -988,14 +988,16 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
       row = chosen;
     } else if (boundOwn.length === 1) {
       row = boundOwn[0]!;
-    } else if (boundOwn.length > 1) {
-      return {
-        status: 'failed',
-        error:
-          `scope ${ctx.scopeId} has ${boundOwn.length} '${provider}' connections of its own bound, and event ${payload.event.id} names none of them: ` +
-          `its payload's connectionId names the one it is for`,
-      };
     } else {
+      // Several of its own bound and none named: chosen exactly as before #4854 (the scope's own are
+      // passed over), because installs live today route such events and must keep being delivered.
+      // The warning tells the owner which app should start naming its connection.
+      if (boundOwn.length > 1) {
+        console.warn(
+          `connector:${provider}: app '${ctx.vertical}' has ${boundOwn.length} of its own '${provider}' connections bound to scope ${ctx.scopeId}, ` +
+            `and event ${payload.event.id} names none of them; it is dispatched as before. A top-level connectionId in the event's payload chooses one.`,
+        );
+      }
       // With no own connection bound, an environment's event is settled refused, never sent through another.
       if (ownOnly) {
         return {

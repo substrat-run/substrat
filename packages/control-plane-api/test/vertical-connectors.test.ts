@@ -837,7 +837,7 @@ describe('vertical-defined connectors — the platform side', () => {
       const naming = (connection?: string) => intent(kind, { executorId: PROVIDER, event: event('ok', connection ? { payload: { marker: 'ok', connectionId: connection } } : {}) });
       const used = () => calls.map((c) => (c.request as { connection: { id: string } }).connection.id);
 
-      it('delivers through the one bound, which an unbound own connection never shadows, and through the one the event names of two', async () => {
+      it('delivers through the one bound, which an unbound own connection never shadows, and through the one the event names of several', async () => {
         answer = async () => ok({});
         const unbound = await own(a, false);
         const first = await own(a, true);
@@ -845,17 +845,26 @@ describe('vertical-defined connectors — the platform side', () => {
         expect((await drain([naming()], true)).size).toBe(1);
         const second = await own(a, true);
         const named = naming(second);
-        const unnamed = naming();
 
-        const settled = await drain([named, unnamed], true);
-
-        expect(settled.get(named.id)).toMatchObject({ status: 'done' });
-        expect(settled.get(unnamed.id)).toMatchObject({
-          status: 'failed',
-          lastError: `scope ${a} has 2 '${PROVIDER}' connections of its own bound, and event ${(unnamed.payload as { event: { id: string } }).event.id} names none of them: its payload's connectionId names the one it is for`,
-        });
+        expect((await drain([named], true)).get(named.id)).toMatchObject({ status: 'done' });
         expect(used()).toEqual([first, second]);
         expect(used()).not.toContain(unbound);
+      });
+
+      it("sends an event naming none, from a scope with five of its own bound (two in error), exactly as before #4854, and warns with the app and the count", async () => {
+        answer = async () => ok({});
+        const bound = [];
+        for (let i = 0; i < 5; i++) bound.push(await own(a, true));
+        for (const id of bound.slice(3)) await host.admin.recordConnectionUse(id, { ok: false, error: 'the provider refused the token' });
+        expect((await host.admin.listConnections(staff, { tenantId: t, ownerScopeId: a })).map((c) => c.status).sort()).toEqual(['active', 'active', 'active', 'error', 'error']);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const unnamed = naming();
+
+        // Before #4854 too: none of the scope's own is chosen, so the event goes through the tenant's connection.
+        expect((await drain([unnamed], true)).get(unnamed.id)).toMatchObject({ status: 'done' });
+        expect(used()).toEqual([row.id]);
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`app '${SLUG}' has 5 of its own '${PROVIDER}' connections bound to scope ${a}`));
       });
 
       it("refuses alike an event naming an unknown, revoked, unbound or another scope's connection, and admits the tenant's one bound on the scope", async () => {

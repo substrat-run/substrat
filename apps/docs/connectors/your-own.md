@@ -217,17 +217,19 @@ it. Delivery is **at least once**, so key what you do on the event id.
 
 Which connection the event goes through is decided by the scope that emitted it:
 
-- **Its own connection bound to it**, when there is exactly one. An own connection the scope has
-  unbound (after changing account, say) is never chosen.
 - **The one the event names**, when its payload carries a top-level `connectionId`. Only a
   connection bound to that scope can be named: its own, or the tenant's bound there. Naming any
   other (unknown, revoked, unbound, another scope's) settles the event failed, in the same words for
   each.
-- **The tenant's connection**, when the scope has none of its own bound and the event names none.
-  With no live one, or with two, the event is retried until the attempt ceiling.
+- **Its own connection bound to it**, when there is exactly one. An own connection the scope has
+  unbound (after changing account, say) is never chosen.
+- **The tenant's connection** otherwise. With no live one, or with two, the event is retried until
+  the attempt ceiling.
 
-A scope with two of its own connections bound has its events refused until they name one, so an app
-that binds several accounts of one provider puts the `connectionId` in every event it routes.
+A scope with several of its own bound whose event names none is sent through the tenant's
+connection, as it always was, and the platform logs a warning naming the app and how many are
+bound. An app that binds several accounts of one provider should put the `connectionId` in every
+event it routes.
 
 ## What the context gives you
 
