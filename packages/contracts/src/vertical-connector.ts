@@ -588,6 +588,20 @@ function connectorCallRequestOf<
           state: connectorCallState,
         })
         .strict(),
+      // #4315 (source-item-presign.md §4.9): one file under the scope's binding for the platform's header
+      // check. Scoped like `presign`, and handed `fetch` (it may list the folder) but no landing. The
+      // answer's `result` is `sourcePresignSampleAnswer`; the platform signs that item itself with the
+      // check's values through `presign`, judges it, and fetches one byte.
+      z
+        .object({
+          role: z.literal('presign-sample'),
+          provider,
+          connection,
+          scopeId,
+          binding: verticalConnectorBinding,
+          state: connectorCallState,
+        })
+        .strict(),
       z
         .object({
           role: z.literal('dispatch'),

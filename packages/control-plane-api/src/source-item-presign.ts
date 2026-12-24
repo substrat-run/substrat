@@ -55,8 +55,11 @@ export interface SourceItemPresignRelayOptions {
   settle(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadSettleBody): Promise<void>;
   /** The binding, declaration and typed host of a vertical-defined connection, and its signer (`verticalConnectorPresigner`). */
   presigner(connection: Connection, scopeId: ScopeId): Promise<SourcePresignPrepared>;
-  /** Whether the connection's server honours the bound response headers (§4.9). */
-  headersVerified(connection: Connection): Promise<boolean>;
+  /**
+   * Whether the connection's server honours the bound response headers (§4.9), for a browser link:
+   * `sourceReadHeadersAdmit`, which reads the stored check and runs one when it is due.
+   */
+  headersVerified(connection: Connection, prepared: Extract<SourcePresignPrepared, { ok: true }>): Promise<boolean>;
   /** K-54's active types (`isActiveContentType`), never bound into a link. */
   isActive(type: string): boolean;
   /** The platform's clock, in milliseconds. */
@@ -131,7 +134,9 @@ export async function relaySourceItemPresign(
   if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.presigner(connection, scope.id);
   if (!prepared.ok) return refuse(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
-  if (redeemed.audience === 'browser' && !(await options.headersVerified(connection))) return refuse(SOURCE_READ_REASON.presignUnsupported);
+  if (redeemed.audience === 'browser' && !(await options.headersVerified(connection, prepared).catch(() => false))) {
+    return refuse(SOURCE_READ_REASON.presignUnsupported);
+  }
   if (sourceItemIdRefusal(input.itemId) !== null) return refuse(SOURCE_READ_REASON.itemGone);
   // The root is the stored binding's, never the request's.
   const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
