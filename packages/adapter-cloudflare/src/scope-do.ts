@@ -875,6 +875,14 @@ export interface ScopeDoEnv {
    */
   SUBSTRAT_CADENCE_DUE?: string;
   /**
+   * K-69, K-74: `alarm` gives this scope's executor first attempts an owner other than the sweeper,
+   * where its alarm already takes the retries (`SUBSTRAT_CADENCE_DUE=alarm` and a pass's word): a first
+   * attempt the operation's own tail did not make (an isolate lost between the commit and the drain)
+   * is made by the alarm, `executorFirstAttemptGraceMs` after its event, and the pass then reads none.
+   * Unset (the default), the pass makes them, as before; nothing binds it yet (`EXECUTOR_FIRST_DUE_BINDING`).
+   */
+  SUBSTRAT_EXECUTOR_FIRST_DUE?: string;
+  /**
    * D-85: `on` records each container pass of this scope's job runs (`jobPassOpen`): what it ran on,
    * from when to when, and how it ended. Unset (the default), no pass record is written. The uploader
    * binds it from the control plane's `VERTICAL_PASS_RECORDS` (`PASS_RECORDS_BINDING`).
@@ -964,7 +972,26 @@ export interface PurgeAlarmState {
    * stale wakes it. Only a pass's word sets it, as `retries`; the pass sends the windows each time.
    */
   readonly freshness?: Readonly<Record<string, number>>;
+  /**
+   * K-69, K-74: a pass left this scope's executor first attempts to the alarm as well, under
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`: the deliveries it asked about, by delivery id, with the event
+   * type each reads. The alarm makes a first attempt its tail missed once the grace has passed, and the
+   * pass reads none. Set beside `retries` only, and only by a pass's word; the alarm's own drain
+   * rewrites it with what its host registers, so an executor removed from the app stops arming it.
+   */
+  readonly firstAttempts?: Readonly<Record<string, string>>;
 }
+
+/** K-69, K-74: the script binding that puts executor first attempts on the scope's alarm. Unbound everywhere today. */
+export const EXECUTOR_FIRST_DUE_BINDING = 'SUBSTRAT_EXECUTOR_FIRST_DUE';
+/** K-69, K-74: its one value. */
+export const EXECUTOR_FIRST_DUE_BY_ALARM = 'alarm';
+/**
+ * K-69, K-74: how long after its event a first attempt is the operation's own tail's, before the alarm
+ * makes it. Longer than a tail takes (an executor's handler, bounded by its timeout), so the alarm does
+ * not make an attempt the tail is still making; and no longer than a lost attempt waited for the pass.
+ */
+export const EXECUTOR_FIRST_ATTEMPT_GRACE_MS = 5 * 60_000;
 
 const earliestOf = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
 
@@ -2455,6 +2482,10 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * before it pauses at the next page boundary (`budgetMs`, default `FACET_MOVE_WAKE_BUDGET_MS`),
    * and the page size (`maxBytes`, the exporter's default). Only a test gives either.
    *
+   * K-69, K-74: `executorFirstAttemptGraceMs` is how long after its event a first attempt is left to the
+   * operation's own tail before the alarm makes it, where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` (default
+   * `EXECUTOR_FIRST_ATTEMPT_GRACE_MS`). Only a test gives it.
+   *
    * K-82: `ownRoles` declares this scope's roles its own, so it effects membership in its own
    * store. At such a scope every door that gives or takes a person's scope role records, in its own
    * task, a `membership.roles-changed` event on the person's `membership` entity and a row in the
@@ -2475,6 +2506,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
     rpc?: 'listed';
     personProfiles?: ScopePersonProfiles<E>;
     facetMoveWake?: FacetMoveWakeOptions;
+    executorFirstAttemptGraceMs?: number;
     ownRoles?: boolean | ((env: E) => boolean);
     declaredRoles?: { roles: readonly RoleDefinition[]; when?: boolean | ((env: E) => boolean) };
   } = {},
@@ -2488,6 +2520,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
       ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
       ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
       ...(options.facetMoveWake === undefined ? {} : { facetMoveWake: options.facetMoveWake }),
+      ...(options.executorFirstAttemptGraceMs === undefined ? {} : { executorFirstAttemptGraceMs: options.executorFirstAttemptGraceMs }),
       ...(options.ownRoles === undefined ? {} : { ownRoles: ownRolesOf(options.ownRoles) }),
       ...(options.declaredRoles === undefined
         ? {}
@@ -2557,6 +2590,8 @@ function scopeClass(
     permissions?: DeclaredPermissions;
     personProfiles?: ScopePersonProfiles;
     facetMoveWake?: FacetMoveWakeOptions;
+    /** K-69, K-74: the grace a first attempt is left to its tail (`EXECUTOR_FIRST_ATTEMPT_GRACE_MS`). */
+    executorFirstAttemptGraceMs?: number;
     /** K-82: whether this scope's roles are its own, read from the object's env at each write. */
     ownRoles?: (env: ScopeDoEnv) => boolean;
     /** #1343 2b: the declared role definitions a check inside the scope reads while `when` answers true. */
@@ -2565,6 +2600,7 @@ function scopeClass(
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   const facetMoveWake = { budgetMs: FACET_MOVE_WAKE_BUDGET_MS, ...options.facetMoveWake };
+  const firstAttemptGraceMs = options.executorFirstAttemptGraceMs ?? EXECUTOR_FIRST_ATTEMPT_GRACE_MS;
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
@@ -2674,6 +2710,8 @@ function scopeClass(
     #purgeAlarmRunning = false;
     /** K-69: whether that run was asked for by a fixed cadence alone, which is what the bill counts it as. */
     #alarmByCadence = false;
+    /** K-69, K-74: the deliveries the alarm's own drain asked about this run (`pendingExecutorDeliveries`), else null. */
+    #firstAttemptsAsked: Map<string, string> | null = null;
     /** #116: the operations that declared `idempotency: false` — refusals, not participants. */
     private readonly operationIdempotencyOptOut = new Set<string>();
     /** #2821: the operations that declared `impersonation: 'refused'` — no session may invoke them. */
@@ -6418,6 +6456,7 @@ function scopeClass(
         ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
         ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
         ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
+        ...(env.SUBSTRAT_EXECUTOR_FIRST_DUE !== undefined ? { executorFirstDue: env.SUBSTRAT_EXECUTOR_FIRST_DUE } : {}),
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
@@ -6570,7 +6609,13 @@ function scopeClass(
      * sweeper takes `runScopeDue` (`schedules`), the `due: 'event'` schedules that have run under
      * that form (`scheduleDueAt`). Earliest wins.
      */
-    private dueAtNow(now: number, schedules: boolean, retries = false, freshness: Readonly<Record<string, number>> | null = null): number | null {
+    private dueAtNow(
+      now: number,
+      schedules: boolean,
+      retries = false,
+      freshness: Readonly<Record<string, number>> | null = null,
+      firstAttempts: Readonly<Record<string, string>> | null = null,
+    ): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
       // D-85: a declared job's live runs, on the same condition as the schedules: the due work the
@@ -6581,7 +6626,9 @@ function scopeClass(
       const retried = retries ? this.executorRetryDueAt() : null;
       // K-69: the freshness records the alarm runs (`freshnessOnAlarm`), read by its own run only.
       const fresh = freshness !== null ? this.freshnessDueAt(now, freshness) : null;
-      const due = [purges, events, jobs, retried, fresh].filter((at): at is number => at !== null);
+      // K-69, K-74: the first attempts a pass left to the alarm (`firstAttemptsOnAlarm`), read by its own run only.
+      const first = firstAttempts !== null ? this.firstAttemptDueAt(firstAttempts, null) : null;
+      const due = [purges, events, jobs, retried, fresh, first].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
     }
 
@@ -6605,6 +6652,90 @@ function scopeClass(
      */
     private retriesOnAlarm(state: PurgeAlarmState | null): boolean {
       return state?.retries === true && this.alarmTakesPassWork(state);
+    }
+
+    /** K-69, K-74: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` on this script. */
+    private executorFirstDueSwitched(): boolean {
+      return this.platformSwitches().executorFirstDue === EXECUTOR_FIRST_DUE_BY_ALARM;
+    }
+
+    /**
+     * K-69, K-74: whether the alarm may make this scope's executor first attempts: it takes the retries
+     * already (`retriesOnAlarm`, so every gate a retry has holds here too) and the script says so. The
+     * pass's word is `firstAttempts` on top of this (`firstAttemptsOnAlarm`). Switching it off is the
+     * rollback: the pass reads the first attempts again at its next drain.
+     */
+    private firstAttemptsMayBeAlarms(state: PurgeAlarmState | null): boolean {
+      return this.executorFirstDueSwitched() && this.retriesOnAlarm(state);
+    }
+
+    /** K-69, K-74: the deliveries whose first attempts a pass left to the alarm, or null where it left none. */
+    private firstAttemptsOnAlarm(state: PurgeAlarmState | null): Readonly<Record<string, string>> | null {
+      return state?.firstAttempts !== undefined && this.firstAttemptsMayBeAlarms(state) ? state.firstAttempts : null;
+    }
+
+    /**
+     * K-69, K-74: when the earliest first attempt of these deliveries falls to the alarm: its event's
+     * time plus the grace its tail has, or null for none. `since` bounds the events read (a commit's
+     * own, `noteFirstAttemptDue`); null reads them all.
+     */
+    private firstAttemptDueAt(pairs: Readonly<Record<string, string>>, since: string | null): number | null {
+      let earliest: number | null = null;
+      for (const [deliveryId, eventType] of Object.entries(pairs)) {
+        const row = this.sql
+          .exec(
+            `SELECT MIN(o.occurred_at) AS at FROM _substrat_outbox o
+              LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?)`,
+            deliveryId,
+            eventType,
+            since,
+            since,
+          )
+          .toArray()[0] as { at: string | null } | undefined;
+        const at = row?.at ? Date.parse(row.at) + firstAttemptGraceMs : null;
+        if (at !== null && (earliest === null || at < earliest)) earliest = at;
+      }
+      return earliest;
+    }
+
+    /**
+     * K-69, K-74: a pass that left the retries to the alarm (`leavesExecutorRetries`) leaves this
+     * delivery's first attempts too, where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`. The delivery is
+     * remembered (`firstAttempts`), the alarm is armed for its earliest one past the grace, and the pass
+     * reads none, so no first attempt is the pass's and the alarm's both. A no changes nothing.
+     */
+    private async leavesFirstAttempts(deliveryId: string, eventType: string): Promise<boolean> {
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (!held || !this.firstAttemptsMayBeAlarms(held)) return false;
+      if (held.firstAttempts?.[deliveryId] !== eventType) {
+        await this.ctx.storage.put(PURGE_ALARM_KEY, {
+          ...held,
+          firstAttempts: { ...(held.firstAttempts ?? {}), [deliveryId]: eventType },
+        } satisfies PurgeAlarmState);
+      }
+      const at = this.firstAttemptDueAt({ [deliveryId]: eventType }, null);
+      if (at !== null) await this.armAlarmBy(at);
+      return true;
+    }
+
+    /**
+     * K-69, K-74: after a commit, where the alarm makes the first attempts, arm it for the events this
+     * commit wrote, the grace after them: if the operation's tail is lost, the alarm makes them; if not,
+     * the alarm finds nothing left. Reads only the last grace's events, on `(type, occurred_at)`. Never
+     * fails the commit: the pass beside it still arms the alarm (`leavesFirstAttempts`).
+     */
+    private async noteFirstAttemptDue(): Promise<void> {
+      if (runtime === 'facet' || !this.executorFirstDueSwitched()) return;
+      try {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        const pairs = this.firstAttemptsOnAlarm(held);
+        if (pairs === null || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        const at = this.firstAttemptDueAt(pairs, new Date(Date.now() - firstAttemptGraceMs).toISOString());
+        if (at !== null) await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: executor first attempt not armed after a commit; the next pass arms it', err);
+      }
     }
 
     /** K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the vertical's own host. */
@@ -6772,6 +6903,7 @@ function scopeClass(
           ...(defers ? { passDefers: true as const } : {}),
           ...(samePair && held?.retries ? { retries: true as const } : {}),
           ...(samePair && held?.freshness ? { freshness: held.freshness } : {}),
+          ...(samePair && held?.firstAttempts ? { firstAttempts: held.firstAttempts } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
@@ -6788,6 +6920,8 @@ function scopeClass(
       if (this.#purgeAlarmRunning) return;
       // K-69: a type this commit emitted may be fresh again, where the alarm runs the checks.
       await this.noteFreshnessDue();
+      // K-69, K-74: and an event it wrote is the alarm's to deliver if its tail is lost.
+      await this.noteFirstAttemptDue();
       if (!this.commitMakesDue()) return;
       try {
         await this.armPurgeAlarm(tenantId, scopeId);
@@ -6899,6 +7033,8 @@ function scopeClass(
         // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
         let retriesKept = state.retries === true;
         let freshnessKept = state.freshness !== undefined;
+        // K-69, K-74: the first attempts a pass left here, rewritten below with what this run's host asked about.
+        let firstKept = state.firstAttempts;
         const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
@@ -6907,6 +7043,7 @@ function scopeClass(
           ...(state.passDefers ? { passDefers: true as const } : {}),
           ...(retriesKept ? { retries: true as const } : {}),
           ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
+          ...(retriesKept && firstKept ? { firstAttempts: firstKept } : {}),
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
@@ -6917,8 +7054,10 @@ function scopeClass(
         const retries = this.retriesOnAlarm(state);
         // K-69: the freshness checks, where a pass left them here (`freshnessByAlarm`).
         const freshness = this.freshnessOnAlarm(state);
+        // K-69, K-74: the first attempts, where a pass left them here (`leavesFirstAttempts`).
+        const first = this.firstAttemptsOnAlarm(state);
         const now = Date.now();
-        const eventAt = this.dueAtNow(now, schedules, retries, freshness);
+        const eventAt = this.dueAtNow(now, schedules, retries, freshness, first);
         const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
         if (at === null) {
           await settle();
@@ -6938,6 +7077,7 @@ function scopeClass(
           const host = state.passDefers === true || schedules ? this.dueRunHost() : null;
           if (host) {
             const { tenantId, scopeId } = state;
+            if (first !== null) this.#firstAttemptsAsked = new Map();
             answer = await runScopeDueWork(host, tenantId, scopeId, schedules, {
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
@@ -6958,8 +7098,14 @@ function scopeClass(
           this.#purgeAlarmRunning = false;
           this.#alarmByCadence = false;
         }
+        // K-69, K-74: a drain that ran through is what the host registers now, so an executor the app
+        // removed stops arming the alarm; one that did not keeps what the pass said.
+        const asked = this.#firstAttemptsAsked;
+        this.#firstAttemptsAsked = null;
+        if (first !== null && asked !== null && 'ran' in answer && answer.drained === true) firstKept = Object.fromEntries(asked);
+        const firstNext = first !== null && retriesKept && firstKept ? firstKept : null;
         const after = Date.now();
-        const nextEvent = this.dueAtNow(after, schedules, retries, freshness);
+        const nextEvent = this.dueAtNow(after, schedules, retries, freshness, firstNext);
         const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
         if (next === null) {
           await settle();
@@ -11192,16 +11338,47 @@ function scopeClass(
        * (`retriesOnAlarm`). LAST, as a positional RPC's new argument must be.
        */
       leaveRetries = false,
-    ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true }> {
+      /**
+       * K-69, K-74: the scope's own alarm draining (`runScopeDueWork`). Where it makes the first
+       * attempts (`SUBSTRAT_EXECUTOR_FIRST_DUE`), it reads only those past the grace, so it never makes
+       * one an operation's tail is still making, and it notes which deliveries its host asked about.
+       * LAST, as a positional RPC's new argument must be; an older host never sends it.
+       */
+      alarmDrain = false,
+    ): Promise<{
+      events: DomainEvent[];
+      undecodable: { eventId: string; error: string }[];
+      retriesOnAlarm?: true;
+      firstAttemptsOnAlarm?: true;
+    }> {
       const firstOnly = leaveRetries && (await this.leavesExecutorRetries());
-      return { ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly), ...(firstOnly ? { retriesOnAlarm: true as const } : {}) };
+      if (firstOnly && (await this.leavesFirstAttempts(deliveryId, eventType))) {
+        // The pass reads nothing for this delivery: its retries and its first attempts are the alarm's.
+        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true };
+      }
+      let firstBefore: string | null = null;
+      if (alarmDrain && !leaveRetries) {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        if (this.firstAttemptsMayBeAlarms(held)) {
+          firstBefore = new Date(Date.now() - firstAttemptGraceMs).toISOString();
+          this.#firstAttemptsAsked?.set(deliveryId, eventType);
+        }
+      }
+      return {
+        ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly, firstBefore),
+        ...(firstOnly ? { retriesOnAlarm: true as const } : {}),
+      };
     }
 
-    /** `pendingExecutorDeliveries`'s read: with `firstOnly`, the deliveries never attempted alone. */
+    /**
+     * `pendingExecutorDeliveries`'s read: with `firstOnly`, the deliveries never attempted alone; with
+     * `firstBefore` (K-69, K-74), first attempts only of events no later than it.
+     */
     private readExecutorDeliveries(
       deliveryId: string,
       eventType: string,
       firstOnly: boolean,
+      firstBefore: string | null = null,
     ): { events: DomainEvent[]; undecodable: { eventId: string; error: string }[] } {
       const rows = this.sql
         .exec(
@@ -11209,11 +11386,13 @@ function scopeClass(
            LEFT JOIN _substrat_deliveries d
              ON d.event_id = o.id AND d.consumer_module = ?
            WHERE o.type = ? AND ${emittedHere('o.')}
-             AND (d.event_id IS NULL
+             AND ((d.event_id IS NULL AND (? IS NULL OR o.occurred_at <= ?))
                   OR (? = 0 AND d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
            ORDER BY o.id`,
           deliveryId,
           eventType,
+          firstBefore,
+          firstBefore,
           firstOnly ? 1 : 0,
           new Date().toISOString(),
         )

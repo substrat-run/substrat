@@ -130,6 +130,8 @@
       // K-69: scopes whose ordinary schedules run from their own alarm too — cadence-due.test.ts.
       { "name": "CADENCE_DUE_SCOPE", "class_name": "CadenceDueScopeDO" },
       { "name": "CADENCE_DUE_SWEEPER", "class_name": "CadenceDueSweeperDO" },
+      // K-69, K-74: the same, with executor first attempts on the alarm too — cadence-due.test.ts.
+      { "name": "FIRST_DUE_SCOPE", "class_name": "FirstDueScopeDO" },
       // #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts.
       { "name": "SCOPE_TYPES_SCOPE", "class_name": "ScopeTypesScopeDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
@@ -401,6 +403,10 @@
     {
       "tag": "v53",
       "new_sqlite_classes": ["DeclaredRolesScopeDO"]
+    },
+    {
+      "tag": "v54",
+      "new_sqlite_classes": ["FirstDueScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
