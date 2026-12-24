@@ -628,6 +628,7 @@ import {
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
+  startThenRun,
   closeJobPass,
   loseSettledJobPasses,
   loseVanishedJobPasses,
@@ -11155,8 +11156,8 @@ function scopeClass(
     ): Promise<T> {
       const liveSince = scope ? this.liveHighWaterMark() : null;
       let ended = false;
-      const out = this.revision.transactionSync(() =>
-        write((id) => {
+      const out = this.revision.transactionSync(() => {
+        const announce = (id: string): void => {
           if (!scope) return;
           const run = this.sql.exec('SELECT * FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as unknown as JobRunRow | undefined;
           if (!run) return;
@@ -11179,10 +11180,15 @@ function scopeClass(
           for (const rec of records) this.sql.exec(rec.sql, ...rec.params);
           this.sql.exec(st.sql, ...st.params);
           ended = true;
-        }, () => {
+          // #3822: a done run's declared `then` starts in this transaction; one whose payload is
+          // refused is failed on its record and announced the same way.
+          const failed = startThenRun(doSpineSql(this.sql), run, this.declaredJobs, ulid, stamp.now);
+          if (failed) announce(failed.id);
+        };
+        return write(announce, () => {
           ended = true;
-        }),
-      );
+        });
+      });
       if (ended && scope) {
         // #1525: null — a pass's end is the platform's write, not a vertical caller's.
         await this.queue.enqueue(() => this.settleCommitted(scope.tenantId, scope.scopeId, liveSince, null));

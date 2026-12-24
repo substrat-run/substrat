@@ -1611,6 +1611,8 @@ export {
   jobRunLedgerOutbox,
   jobSystemKeysOf,
   jobKeySeats,
+  startThenRun,
+  JOB_THEN_PAYLOAD_INVALID,
   assertProcessReplay,
   processDelegationOf,
   startedUnderOf,

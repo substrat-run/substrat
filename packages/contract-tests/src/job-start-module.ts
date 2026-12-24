@@ -7,6 +7,11 @@
  * - `js-orphan` — declared, started by the same key, and given no handler anywhere: the drive fails
  *   its run on the record (`JOB_NOT_PLACED_NOTE`) rather than leaving it due forever.
  *
+ * - `js-download` — declares `then: 'js-transcode'` (#3822): a run that ends `done` starts a
+ *   `js-transcode` run for the same instance, with its result as that run's payload. The suite's handler
+ *   ends it with `{ path }`, or with a number for `path` when its payload says `bad`.
+ * - `js-transcode` — payload `{ path }`, the next job of the chain.
+ *
  * `js/start` starts or joins one, and with `fail` throws after the start, so the run must roll back
  * with it. Inert for every other suite: nothing else invokes a `js/*` operation or starts these jobs.
  *
@@ -35,6 +40,13 @@ export const jobStartMod: ModuleRegistration = {
   jobs: {
     'js-encode': { version: 2, start: { permission: JOB_START_KEY }, payload: z.object({ episodeId: z.string() }) },
     'js-orphan': { version: 1, start: { permission: JOB_START_KEY }, payload: z.object({}) },
+    'js-download': {
+      version: 1,
+      start: { permission: JOB_START_KEY },
+      payload: z.object({ episodeId: z.string(), bad: z.boolean().optional() }),
+      then: 'js-transcode',
+    },
+    'js-transcode': { version: 3, start: { permission: JOB_START_KEY }, payload: z.object({ path: z.string() }) },
   },
   migrations: [
     {

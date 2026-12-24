@@ -32,6 +32,11 @@ describe('declaredJobsOf', () => {
     ['a name two modules declare', [mod('@a/one', { encode: job() }), mod('@a/two', { encode: job() })], /already declares/],
     ['a version that is not a positive integer', [mod('@a/one', { encode: job({ version: 0 }) })], /positive integer/],
     ['a start key the manifest does not declare', [mod('@a/one', { encode: job({ permission: 'a:other' }) })], /does not declare/],
+    // #3822: a `then` names a job of its own module that is not a process, and no chain comes back round.
+    ['a then naming no job of its module', [mod('@a/one', { encode: { ...job(), then: 'upload' } }), mod('@a/two', { upload: job() })], /then 'upload', which it does not declare/],
+    ['a then naming a process', [mod('@a/one', { encode: { ...job(), then: 'review' }, review: { ...job(), process: { holdMs: 1000 } } })], /a process runs as the person/],
+    ['a then from a process', [mod('@a/one', { review: { ...job(), process: { holdMs: 1000 }, then: 'encode' }, encode: job() })], /a process runs as the person/],
+    ['a chain that comes back round', [mod('@a/one', { encode: { ...job(), then: 'upload' }, upload: { ...job(), then: 'encode' } })], /comes back to 'encode'/],
   ])('refuses %s', (_, modules, message) => {
     expect(() => declaredJobsOf(modules)).toThrow(message);
   });
