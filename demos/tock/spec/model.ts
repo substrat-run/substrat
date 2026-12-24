@@ -1714,6 +1714,9 @@ export const tockOperations = defineOperations(tockEntities, TOCK_PERMISSIONS)({
    * The answer comes from what is stored and from nothing else — no clock, no "now" — so the
    * same read gives the same answer until something is recorded. `undimensionedDays` are days
    * counted without a breakdown: their totals are in `totals` and in no row.
+   *
+   * `asOf` is when the count was recorded, not the end of the window it covers: a late retry with
+   * a different input becomes the newest, so a day's number can go down between two reads.
    */
   'tock/pacing-read': {
     summary: 'Impressions so far by flight or campaign, final apart from provisional',
