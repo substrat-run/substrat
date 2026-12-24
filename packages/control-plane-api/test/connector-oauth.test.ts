@@ -3,6 +3,8 @@ import {
   CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
   CONNECTOR_OAUTH_REFRESH_KEY,
   CONNECTOR_OAUTH_REFRESH_LEASE_KEY,
+  CONNECTOR_OAUTH_REFRESH_LEASE_MS,
+  CONNECTOR_OAUTH_TOKEN_DEADLINE_MS,
   connectionId,
   pkceChallenge,
   tenantId,
@@ -278,5 +280,86 @@ describe('refreshConnectorOAuth on the SQLite host', () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * The review of #5222: a token host slower than the lease. A second caller takes the lease over and
+ * renews; the first caller's answer arrives after, and must write nothing over the second's secret.
+ */
+describe('refreshConnectorOAuth when the lease is outlived', () => {
+  const ID = connectionId.parse('01JZ00000000000000000000C8');
+  const DUE = { accessToken: 'old', [CONNECTOR_OAUTH_REFRESH_KEY]: 'rt-1', [CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY]: '2026-12-24T09:59:00.000Z' };
+
+  function race() {
+    let clock = NOW;
+    let secret: Record<string, string> = { ...DUE };
+    const state = new Map<string, string>();
+    const writes: Record<string, string>[] = [];
+    // Each token request takes the next answer; the first one waits until it is let go.
+    const answers: { gate: Promise<void>; response: () => Response }[] = [];
+    const deps: ConnectorOAuthRefreshDeps = {
+      actor: 'platform:test' as never,
+      admin: {
+        getConnectorState: async (_id, key) => (state.has(key) ? JSON.parse(state.get(key)!) : undefined),
+        swapConnectorState: async (_id, key, expected, value) => {
+          const held = state.has(key) ? state.get(key) : undefined;
+          if (held !== (expected === undefined ? undefined : JSON.stringify(expected))) return false;
+          state.set(key, JSON.stringify(value ?? null));
+          return true;
+        },
+        updateConnectionSecret: async (_actor, _id, next) => {
+          writes.push({ ...next });
+          secret = { ...next };
+        },
+        recordConnectionUse: async () => {},
+      },
+      reopen: async () => secret,
+      client: () => CLIENT,
+      now: () => clock,
+      fetch: async () => {
+        const next = answers.shift()!;
+        await next.gate;
+        return next.response();
+      },
+    };
+    const input = { tenantId: tenantId.parse(TENANT), vertical: 'acme-docs', provider: PROVIDER, connectionId: ID, oauth: OAUTH };
+    return { deps, input, answers, writes, advance: (ms: number) => (clock += ms), secret: () => secret };
+  }
+
+  it.each([
+    ['refuses the reused refresh token', () => Response.json({ error: 'invalid_grant' })],
+    ['renews it too', () => Response.json({ access_token: 'late', refresh_token: 'rt-late', expires_in: 3600 })],
+  ])('writes nothing from the slow caller when its token host %s after the lease moved on', async (_why, late) => {
+    const w = race();
+    let letGo: () => void = () => {};
+    w.answers.push({ gate: new Promise<void>((r) => (letGo = r)), response: late });
+    w.answers.push({ gate: Promise.resolve(), response: () => Response.json({ access_token: 'fresh', refresh_token: 'rt-2', expires_in: 3600 }) });
+    const slow = refreshConnectorOAuth(w.deps, { ...w.input, secret: DUE });
+    await new Promise((r) => setTimeout(r, 0));
+    w.advance(31_000);
+    const second = await refreshConnectorOAuth(w.deps, { ...w.input, secret: DUE });
+    expect(second).toMatchObject({ ok: true, secret: { accessToken: 'fresh', [CONNECTOR_OAUTH_REFRESH_KEY]: 'rt-2' } });
+    letGo();
+    expect(await slow).toMatchObject({ ok: false, status: 503 });
+    expect(w.writes).toHaveLength(1);
+    expect(w.secret()).toMatchObject({ accessToken: 'fresh', [CONNECTOR_OAUTH_REFRESH_KEY]: 'rt-2' });
+  });
+
+  it('gives up on a token host that does not answer well inside the lease, and writes nothing', async () => {
+    const w = race();
+    w.answers.push({ gate: new Promise<void>(() => {}), response: () => Response.json({}) });
+    expect(await refreshConnectorOAuth({ ...w.deps, deadlineMs: 20 }, { ...w.input, secret: DUE })).toMatchObject({ ok: false, status: 503 });
+    expect(w.writes).toEqual([]);
+    expect(CONNECTOR_OAUTH_TOKEN_DEADLINE_MS * 3).toBeLessThanOrEqual(CONNECTOR_OAUTH_REFRESH_LEASE_MS);
+  });
+
+  it('gives up on a code exchange that does not answer in time, and stores nothing', async () => {
+    const { deps, stored } = roundDeps({ fetch: () => new Promise<Response>(() => {}), deadlineMs: 20 });
+    const state = await stateFor();
+    const start = await startConnectorOAuthRound(deps, state);
+    const page = await completeConnectorOAuthRound(deps, { state, code: 'c', error: null, cookieHeader: cookieHeaderOf((start as { cookie: string }).cookie) });
+    expect(page).toMatchObject({ kind: 'redirect', location: `${RETURN}?error=oauth_exchange_failed` });
+    expect(stored).toEqual([]);
   });
 });

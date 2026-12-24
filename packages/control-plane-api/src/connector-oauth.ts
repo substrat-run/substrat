@@ -4,6 +4,7 @@ import {
   CONNECTOR_OAUTH_REFRESH_KEY,
   CONNECTOR_OAUTH_REFRESH_LEASE_KEY,
   CONNECTOR_OAUTH_REFRESH_LEASE_MS,
+  CONNECTOR_OAUTH_TOKEN_DEADLINE_MS,
   connectorOAuthAccessDue,
   connectorOAuthApprovalProblem,
   connectorOAuthAuthorizeUrl,
@@ -28,6 +29,41 @@ import type { HostAdmin } from '@substrat-run/kernel';
 
 /** Sends the one token request the declaration names. A worker passes `(r) => fetch(r)`; it is never handed a redirect to follow. */
 export type ConnectorOAuthFetch = (request: Request) => Promise<Response>;
+
+/**
+ * Send one token request and read its answer, within `deadlineMs` for both: past it the request is aborted
+ * and the answer is `deadline`, so a slow token host costs one failed call, never a write after the lease.
+ */
+async function tokenAnswerWithin(
+  fetch: ConnectorOAuthFetch,
+  oauth: ConnectorOAuth,
+  request: Request,
+  nowMs: number,
+  deadlineMs: number,
+): Promise<ConnectorOAuthTokenAnswer> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<ConnectorOAuthTokenAnswer>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve({ ok: false, error: 'deadline', lapsed: false });
+    }, deadlineMs);
+  });
+  const answered = (async (): Promise<ConnectorOAuthTokenAnswer> => {
+    try {
+      const response = await fetch(new Request(request, { signal: controller.signal }));
+      if (response.status >= 300 && response.status < 400) return { ok: false, error: 'redirected', lapsed: false };
+      return await readConnectorOAuthTokenAnswer(oauth, response, nowMs);
+    } catch {
+      return { ok: false, error: controller.signal.aborted ? 'deadline' : 'unreachable', lapsed: false };
+    }
+  })();
+  try {
+    return await Promise.race([answered, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 import { connectStateKeyProblem, verifyConnectState, type ConnectStateClaim, type ConnectStateKeys } from './connect-state.js';
 
 /**
@@ -102,6 +138,8 @@ export interface ConnectorOAuthCompleteDeps extends ConnectorOAuthRoundDeps {
   }): Promise<{ account: string | null }>;
   /** A log line: names and codes only. */
   log?(line: Record<string, string | number | boolean>): void;
+  /** How long the code exchange may take. Default {@link CONNECTOR_OAUTH_TOKEN_DEADLINE_MS}. */
+  deadlineMs?: number;
 }
 
 /** The round's lifetime in the browser: the connect state's own ceiling. */
@@ -206,20 +244,18 @@ export async function completeConnectorOAuthRound(
   if (typeof round === 'string') return refusal(claim, round, cleared);
 
   const nowMs = deps.now();
-  let answer: ConnectorOAuthTokenAnswer;
-  try {
-    const response = await deps.fetch(
-      connectorOAuthTokenRequest(round.oauth, round.client, {
-        grant_type: 'authorization_code',
-        code: input.code,
-        redirect_uri: redirectUriOf(deps.publicOrigin),
-        code_verifier: verifier,
-      }),
-    );
-    answer = response.status >= 300 && response.status < 400 ? { ok: false, error: 'redirected', lapsed: false } : await readConnectorOAuthTokenAnswer(round.oauth, response, nowMs);
-  } catch {
-    answer = { ok: false, error: 'unreachable', lapsed: false };
-  }
+  const answer = await tokenAnswerWithin(
+    deps.fetch,
+    round.oauth,
+    connectorOAuthTokenRequest(round.oauth, round.client, {
+      grant_type: 'authorization_code',
+      code: input.code,
+      redirect_uri: redirectUriOf(deps.publicOrigin),
+      code_verifier: verifier,
+    }),
+    nowMs,
+    deps.deadlineMs ?? CONNECTOR_OAUTH_TOKEN_DEADLINE_MS,
+  );
   if (!answer.ok) {
     deps.log?.({ event: 'connector-oauth.exchange-refused', provider: claim.provider, error: answer.error });
     return refusal(claim, 'oauth_exchange_failed', cleared);
@@ -260,6 +296,8 @@ export interface ConnectorOAuthRefreshDeps {
   fetch: ConnectorOAuthFetch;
   now(): number;
   log?(line: Record<string, string | number | boolean>): void;
+  /** How long a refresh's token request may take. Default {@link CONNECTOR_OAUTH_TOKEN_DEADLINE_MS}, well inside the lease. */
+  deadlineMs?: number;
 }
 
 /** A renewed credential, or why there is none. A refusal names no value. */
@@ -296,7 +334,9 @@ export async function refreshConnectorOAuth(
   const held = await deps.admin.getConnectorState(input.connectionId, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, of);
   const lease = connectorOAuthRefreshLease.safeParse(held);
   if (lease.success && lease.data.until > nowMs) return { ok: false, status: 503, reason: `the ${input.provider} token is being renewed; try again in a moment` };
-  const mine = { until: nowMs + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder: globalThis.crypto.randomUUID() };
+  const holder = globalThis.crypto.randomUUID();
+  // The lease this caller holds now: moved forward each time it is re-taken, and what `finally` releases.
+  let mine: { until: number; holder: string } = { until: nowMs + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
   // `held` as read: `undefined` for no row yet, `null` for a released lease, which the directory keeps as a row.
   if (!(await deps.admin.swapConnectorState(input.connectionId, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, held, mine, of))) {
     return { ok: false, status: 503, reason: `the ${input.provider} token is being renewed; try again in a moment` };
@@ -309,20 +349,35 @@ export async function refreshConnectorOAuth(
     const refreshToken = current[CONNECTOR_OAUTH_REFRESH_KEY];
     if (!refreshToken) return { ok: false, status: 409, reason: CONNECTOR_OAUTH_LAPSED_REASON };
 
-    let answer: ConnectorOAuthTokenAnswer;
-    try {
-      const response = await deps.fetch(connectorOAuthTokenRequest(input.oauth, client, { grant_type: 'refresh_token', refresh_token: refreshToken }));
-      answer = response.status >= 300 && response.status < 400 ? { ok: false, error: 'redirected', lapsed: false } : await readConnectorOAuthTokenAnswer(input.oauth, response, nowMs);
-    } catch {
-      answer = { ok: false, error: 'unreachable', lapsed: false };
-    }
+    const answer = await tokenAnswerWithin(
+      deps.fetch,
+      input.oauth,
+      connectorOAuthTokenRequest(input.oauth, client, { grant_type: 'refresh_token', refresh_token: refreshToken }),
+      nowMs,
+      deps.deadlineMs ?? CONNECTOR_OAUTH_TOKEN_DEADLINE_MS,
+    );
+    // Every write below is made only while the lease is still this caller's: re-taken first, by a swap
+    // from the lease it holds. One that outlived its lease (another caller took it over and may have
+    // renewed already) writes nothing, so it can neither overwrite a newer token nor lapse a live grant.
+    const stillMine = async (): Promise<boolean> => {
+      const next = { until: deps.now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
+      if (!(await deps.admin.swapConnectorState(input.connectionId, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, next, of))) return false;
+      mine = next;
+      return true;
+    };
+    const outlived: ConnectorOAuthRefresh = { ok: false, status: 503, reason: `the ${input.provider} token was renewed by another call meanwhile; try again in a moment` };
     if (answer.ok) {
+      if (!(await stillMine())) {
+        deps.log?.({ event: 'connector-oauth.refresh-outlived', provider: input.provider });
+        return outlived;
+      }
       const renewed = { ...withoutOAuthKeys(current), ...connectorOAuthSecretOf(input.oauth, answer, refreshToken) };
       await deps.admin.updateConnectionSecret(deps.actor, input.connectionId, renewed, answer.refreshExpiresAt ?? undefined, of);
       return { ok: true, secret: renewed };
     }
     deps.log?.({ event: 'connector-oauth.refresh-refused', provider: input.provider, error: answer.error, lapsed: answer.lapsed });
     if (!answer.lapsed) return { ok: false, status: 503, reason: `${input.provider} did not renew the token (${answer.error}); try again later` };
+    if (!(await stillMine())) return outlived;
     // The refresh token goes, so nothing retries a dead grant. The access token and its expiry stay: it is
     // due, so it is never injected again, and the resolver says to connect again instead.
     const { [CONNECTOR_OAUTH_REFRESH_KEY]: _dead, ...lapsed } = current;

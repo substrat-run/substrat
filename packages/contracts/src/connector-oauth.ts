@@ -39,6 +39,12 @@ export const CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY = '_oauth_access_expires_at';
 export const CONNECTOR_OAUTH_REFRESH_LEASE_KEY = 'vc:oauth:refresh';
 /** How long a refresh lease holds before another caller may take it over. */
 export const CONNECTOR_OAUTH_REFRESH_LEASE_MS = 30_000;
+/**
+ * How long a token request (a code exchange or a refresh) may take, its answer read included: well inside
+ * the lease, so a caller gives up before another may take the lease over. A refresh also re-takes the lease
+ * before it writes, so one that outlived it writes nothing.
+ */
+export const CONNECTOR_OAUTH_TOKEN_DEADLINE_MS = 10_000;
 /** An access token this close to its expiry is refreshed before it is injected. */
 export const CONNECTOR_OAUTH_REFRESH_SKEW_MS = 60_000;
 

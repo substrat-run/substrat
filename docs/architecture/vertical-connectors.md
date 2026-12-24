@@ -375,6 +375,10 @@ export const connectors = defineConnectors({
   requires the cookie, exchanges the code at the declared token endpoint, and stores the credential
   through the upsert relay's core, keyed on the account the connector's probe names, as the person
   the state names and for the scope it names (`owner: 'scope'` for a scope's own).
+- **Who the round is bound to.** The state is bound to the browser that started it (the cookie), not to
+  the person the state names: as in the platform's existing rounds, a person who opens someone else's
+  connect link and approves at the provider connects their own account, and the provider's consent
+  screen is the only guard.
 - **The client and its approval.** The platform holds the app's OAuth client (`APP_CONNECTOR_OAUTH_CLIENTS`,
   keyed `<app>/<provider>`), never the app. A registration names the authorize and token hosts it is
   approved for, and a round or a renewal runs only while the declaration names the same two.
@@ -383,8 +387,10 @@ export const connectors = defineConnectors({
   `credentialForCode` never hands them to code and the resolver never injects them.
 - **Renewal.** The credential resolver renews a due access token before injecting it
   (`refreshConnectorOAuth`), one renewal per connection at a time under a compare-and-swap lease
-  (`vc:oauth:refresh`), and writes it back with `updateConnectionSecret`. A due token is never
-  injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
+  (`vc:oauth:refresh`), and writes it back with `updateConnectionSecret`. A token request (a refresh or
+  a code exchange) is given up after 10 s, well inside the 30 s lease, and a refresh re-takes the lease
+  before each write and writes only if it is still its own, so a caller that outlived its lease cannot
+  overwrite a newer token or lapse a live grant. A due token is never injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
   records the connection's health as needing a new round; a new round for the same account renews the
   connection in place. Any other error leaves the credential as it was.
 
