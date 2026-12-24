@@ -1,14 +1,15 @@
 import {
-  SOURCE_HEADER_CHECK_KEY,
   SOURCE_HEADER_CHECK_TIMEOUT_MS,
   fileSourceRoot,
   judgeSourceReadLink,
   resolvedInsideRoot,
   sourceHeaderCheck,
   sourceHeaderCheckDue,
+  sourceHeaderCheckKey,
   sourceHeaderCheckHonoured,
   sourceHeaderCheckRespond,
   sourceHeadersVerified,
+  sourceReadLinkHost,
   sourceItemIdRefusal,
   typedHostRefusal,
   type Connection,
@@ -126,38 +127,53 @@ export async function runSourceHeaderCheck(
     : 'ignored';
 }
 
-/** Run the check and record its result on the connection, against the typed host it ran for. */
+/**
+ * The host a read through `prepared`'s binding names (`sourceReadLinkHost`): the typed host, or
+ * `<bucket>.<typed host>` in virtual-hosted style. The check is recorded and admitted against it, so a
+ * pass earned on one bucket's server, or on the path-style host, never admits links to another. A
+ * binding whose root does not read as one has none, and gets no link anyway.
+ */
+export function sourceReadLinkHostOf(prepared: Extract<SourcePresignPrepared, { ok: true }>): string | null {
+  const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
+  return root.success ? sourceReadLinkHost(prepared.typedHost, prepared.presign.urlStyle, root.data.bucket) : null;
+}
+
+/** Run the check and record its result on the connection, against the link host it ran for. */
 export async function checkSourceReadHeaders(
   deps: SourceHeaderCheckDeps,
   connection: Connection,
   prepared: Extract<SourcePresignPrepared, { ok: true }>,
 ): Promise<SourceHeaderCheck> {
   const outcome = await runSourceHeaderCheck(deps, connection, prepared);
-  const record = sourceHeaderCheck.parse({ host: prepared.typedHost, checkedAt: new Date(deps.now()).toISOString(), outcome });
-  await deps.host.admin.putConnectorState(connection.id, SOURCE_HEADER_CHECK_KEY, record, { tenantId: connection.tenantId });
+  // A root that does not parse is `refused` above; its record, under the typed host, admits nothing.
+  const host = sourceReadLinkHostOf(prepared) ?? prepared.typedHost.toLowerCase();
+  const record = sourceHeaderCheck.parse({ host, checkedAt: new Date(deps.now()).toISOString(), outcome });
+  await deps.host.admin.putConnectorState(connection.id, sourceHeaderCheckKey(host), record, { tenantId: connection.tenantId });
   return record;
 }
 
-/** The stored result for `connection`, as written; null when none is. */
-export async function storedSourceHeaderCheck(host: ScopeHost, connection: Pick<Connection, 'id' | 'tenantId'>): Promise<unknown> {
-  return host.admin.getConnectorState(connection.id, SOURCE_HEADER_CHECK_KEY, { tenantId: connection.tenantId });
+/** The stored result for `connection` against `linkHost`, as written; null when none is. */
+export async function storedSourceHeaderCheck(host: ScopeHost, connection: Pick<Connection, 'id' | 'tenantId'>, linkHost: string): Promise<unknown> {
+  return host.admin.getConnectorState(connection.id, sourceHeaderCheckKey(linkHost), { tenantId: connection.tenantId });
 }
 
 /**
- * Whether a browser link may be issued for `connection` now (§4.13 row 6): a stored pass on its current
- * typed host within its age, or, when a check is due (none yet, an address change, a pass aged out, or a
- * failure older than the retry interval), one run now and recorded. A failure inside the retry interval
- * answers no without calling the server again.
+ * Whether a browser link may be issued through `prepared`'s binding now (§4.13 row 6): a stored pass on
+ * the host its links name, within its age, or, when a check is due (none yet, an address, bucket or style
+ * change, a pass aged out, or a failure older than the retry interval), one run now and recorded. A
+ * failure inside the retry interval answers no without calling the server again.
  */
 export async function sourceReadHeadersAdmit(
   deps: SourceHeaderCheckDeps,
   connection: Connection,
   prepared: Extract<SourcePresignPrepared, { ok: true }>,
 ): Promise<boolean> {
+  const linkHost = sourceReadLinkHostOf(prepared);
+  if (linkHost === null) return false;
   const now = deps.now();
-  const stored = await storedSourceHeaderCheck(deps.host, connection);
-  if (sourceHeadersVerified(stored, prepared.typedHost, now)) return true;
-  if (!sourceHeaderCheckDue(stored, prepared.typedHost, now)) return false;
+  const stored = await storedSourceHeaderCheck(deps.host, connection, linkHost);
+  if (sourceHeadersVerified(stored, linkHost, now)) return true;
+  if (!sourceHeaderCheckDue(stored, linkHost, now)) return false;
   return (await checkSourceReadHeaders(deps, connection, prepared)).outcome === 'verified';
 }
 

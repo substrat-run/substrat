@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SOURCE_HEADER_CHECK_KEY, type Connection, type ScopeId, type SourcePresignAnswer, type SourcePresignRequest, type TenantId } from '@substrat-run/contracts';
+import { sourceHeaderCheckKey, type Connection, type ScopeId, type SourcePresignAnswer, type SourcePresignRequest, type TenantId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import {
   checkSourceReadHeaders,
@@ -21,11 +21,12 @@ const NOW = Date.parse('2026-12-24T12:00:00Z');
 const HOST = 'files.example.net';
 const OWN = ['substrat.run', 'substrat.net'];
 const NONCE = 'n0nce';
-const TYPE = 'application/x-substrat-header-check';
-const DISPOSITION = `attachment; filename="substrat-header-check-${NONCE}.bin"`;
+const TYPE = `application/x-${NONCE}`;
+const DISPOSITION = `attachment; filename="${NONCE}.bin"`;
+const KEY = sourceHeaderCheckKey(HOST);
 const ITEM = 'reports/report.pdf';
 
-function link(over: { origin?: string; type?: string; disposition?: string } = {}): string {
+function link(over: { origin?: string; path?: string; type?: string; disposition?: string } = {}): string {
   const params: Record<string, string> = {
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
     'X-Amz-Credential': 'AKIDEXAMPLE/20261224/us-east-1/s3/aws4_request',
@@ -37,7 +38,7 @@ function link(over: { origin?: string; type?: string; disposition?: string } = {
     'response-content-disposition': over.disposition ?? DISPOSITION,
   };
   const query = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  return `${over.origin ?? `https://${HOST}`}/archive/team/reports/report.pdf?${query}`;
+  return `${over.origin ?? `https://${HOST}`}${over.path ?? '/archive/team/reports/report.pdf'}?${query}`;
 }
 
 const resolved = { itemId: ITEM, path: 'team/reports/report.pdf', size: 2048, contentType: 'text/html', etag: null };
@@ -61,9 +62,13 @@ function world(
     typedHost?: string;
     platformDomains?: readonly string[];
     stored?: unknown;
+    /** One connection's state, shared by two bindings of it. */
+    state?: Map<string, unknown>;
+    /** A virtual-hosted binding to this bucket: its links go to `<bucket>.<host>`. */
+    bucket?: string;
   } = {},
 ) {
-  const state = new Map<string, unknown>(over.stored === undefined ? [] : [[SOURCE_HEADER_CHECK_KEY, over.stored]]);
+  const state = over.state ?? new Map<string, unknown>(over.stored === undefined ? [] : [[KEY, over.stored]]);
   const host = {
     admin: {
       getConnectorState: async (id: string, key: string, at: { tenantId: string }) => (id === connection.id && at.tenantId === TENANT ? state.get(key) ?? null : null),
@@ -83,14 +88,17 @@ function world(
       scopeId: SCOPE,
       operation: 'files/land',
       permission: 'files:land',
-      options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } },
+      options: { fileSourceRoot: { bucket: over.bucket ?? 'archive', prefix: 'team' } },
       declared: {},
       boundAt: '2026-12-01T00:00:00.000Z',
     } as never,
-    presign: { scheme: 's3-sigv4', urlStyle: 'path' },
+    presign: { scheme: 's3-sigv4', urlStyle: over.bucket ? 'virtual-hosted' : 'path' },
     typedHost: over.typedHost ?? HOST,
     sample: async () => ((samples += 1), over.sample ?? { ok: true, itemId: ITEM }),
-    sign: async (request) => (signs.push(request), over.sign ?? { ok: true, answer: signedOk() }),
+    sign: async (request) => (
+      signs.push(request),
+      over.sign ?? { ok: true, answer: signedOk(over.bucket ? { url: link({ origin: `https://${over.bucket}.${HOST}`, path: '/team/reports/report.pdf' }) } : {}) }
+    ),
   };
   const answer = over.answer ?? { status: 206, headers: { 'content-type': TYPE, 'content-disposition': DISPOSITION } };
   const fetch: SourceHeaderCheckFetch = async (url, init) => {
@@ -102,7 +110,8 @@ function world(
   return {
     check: () => checkSourceReadHeaders(deps, connection, prepared),
     admit: () => sourceReadHeadersAdmit(deps, connection, prepared),
-    stored: () => state.get(SOURCE_HEADER_CHECK_KEY),
+    stored: () => state.get(KEY),
+    state,
     signs,
     fetched,
     faults,
@@ -219,5 +228,21 @@ describe('admitting a browser link (#4315, §4.9, §4.13 row 6)', () => {
     const w = world({ sample: { ok: true, itemId: null } });
     expect(await w.admit()).toBe(false);
     expect(w.stored()).toMatchObject({ host: HOST, outcome: 'no-file' });
+  });
+
+  it('records a virtual-hosted pass for the one bucket server it reached: another binding of the connection is checked apart', async () => {
+    const state = new Map<string, unknown>();
+    const honours = world({ state, bucket: 'a-files' });
+    expect(await honours.admit()).toBe(true);
+    expect(state.get(sourceHeaderCheckKey(`a-files.${HOST}`))).toMatchObject({ host: `a-files.${HOST}`, outcome: 'verified' });
+    // The same connection, bound by another scope to bucket B, whose server ignores the overrides.
+    const ignores = world({ state, bucket: 'b-files', answer: { status: 206, headers: { 'content-type': 'text/html' } } });
+    expect(await ignores.admit()).toBe(false);
+    expect(ignores.fetched.map((f) => new URL(f.url).host)).toEqual([`b-files.${HOST}`]);
+    // A pass on the path-style host admits no virtual-hosted link either.
+    const pathPass = new Map<string, unknown>([[KEY, { host: HOST, checkedAt: new Date(NOW - 60_000).toISOString(), outcome: 'verified' }]]);
+    const restyled = world({ state: pathPass, bucket: 'archive', answer: { status: 206, headers: {} } });
+    expect(await restyled.admit()).toBe(false);
+    expect(restyled.fetched).toHaveLength(1);
   });
 });

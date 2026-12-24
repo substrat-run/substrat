@@ -824,6 +824,7 @@ export {
   sourceHeaderCheckFact,
   sourceReadHeadersAdmit,
   storedSourceHeaderCheck,
+  sourceReadLinkHostOf,
   type SourceHeaderCheckDeps,
   type SourceHeaderCheckFetch,
 } from './source-read-headers.js';
