@@ -11,6 +11,7 @@ import {
   pkceChallenge,
   pkceVerifier,
   readConnectorOAuthTokenAnswer,
+  connectorOAuthClients,
   verticalConnectorDeclaration,
   type ConnectorOAuth,
 } from '../src/index.js';
@@ -120,6 +121,16 @@ describe('a token answer', () => {
     expect(nested).toMatchObject({ ok: true, accessToken: 'user', refreshToken: 'r' });
     expect(await readConnectorOAuthTokenAnswer(OAUTH, Response.json({ error: 'bad_refresh_token', error_description: 'gone' }), NOW)).toEqual({ ok: false, error: 'bad_refresh_token', lapsed: true });
     expect(await readConnectorOAuthTokenAnswer(OAUTH, Response.json({ error: 'invalid_client' }, { status: 401 }), NOW)).toEqual({ ok: false, error: 'invalid_client', lapsed: false });
+    // Only the exact code lapses a grant: one that reads as it only once cleaned does not.
+    expect(await readConnectorOAuthTokenAnswer(OAUTH, Response.json({ error: 'invalid_grant!' }), NOW)).toEqual({ ok: false, error: 'invalid_grant', lapsed: false });
     expect(await readConnectorOAuthTokenAnswer(OAUTH, new Response('access_token=f&scope=repo', { headers: { 'content-type': 'application/x-www-form-urlencoded' } }), NOW)).toMatchObject({ ok: true, accessToken: 'f', scopes: ['repo'] });
+  });
+});
+
+describe('connectorOAuthClients', () => {
+  it('keys a client by the app, bare or with its team prefix, and the provider', () => {
+    const client = { clientId: 'c', clientSecret: 's', authorizeHost: 'box.example', tokenHost: 'box.example' };
+    for (const key of ['docs/acme.hub', 'team/docs/acme.hub']) expect(connectorOAuthClients.safeParse({ [key]: client }).success).toBe(true);
+    for (const key of ['acme.hub', 'docs/hub', 'a/b/c/acme.hub', 'Docs/acme.hub']) expect(connectorOAuthClients.safeParse({ [key]: client }).success).toBe(false);
   });
 });

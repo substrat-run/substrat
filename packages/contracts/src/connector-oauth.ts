@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verticalSlug } from './ids.js';
 
 /**
  * The consent round and the token refresh the platform runs for an app-defined connector (#4806, the
@@ -151,7 +152,15 @@ export const connectorOAuthClient = z
 export type ConnectorOAuthClient = z.infer<typeof connectorOAuthClient>;
 
 /** The registry, keyed `<app slug>/<provider>`. */
-export const connectorOAuthClients = z.record(z.string().regex(/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/, 'a key is <app slug>/<namespace>.<name>'), connectorOAuthClient);
+// The app half is a registry id, so it may carry its team's prefix (`team/docs`): split at the last `/`.
+const clientKeyProvider = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/;
+export const connectorOAuthClients = z.record(
+  z.string().refine((key) => {
+    const at = key.lastIndexOf('/');
+    return at > 0 && verticalSlug.safeParse(key.slice(0, at)).success && clientKeyProvider.test(key.slice(at + 1));
+  }, 'a key is <app slug>/<namespace>.<name>'),
+  connectorOAuthClient,
+);
 export type ConnectorOAuthClients = z.infer<typeof connectorOAuthClients>;
 
 export const connectorOAuthClientKey = (vertical: string, provider: string): string => `${vertical}/${provider}`;
@@ -251,8 +260,11 @@ export async function readConnectorOAuthTokenAnswer(oauth: Pick<ConnectorOAuth, 
     raw = Object.fromEntries(new URLSearchParams(text));
   }
   const top = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
-  const error = typeof top.error === 'string' && top.error.length > 0 ? top.error.slice(0, 80).replace(/[^a-z0-9_.-]/gi, '') : null;
-  if (error) return { ok: false, error, lapsed: CONNECTOR_OAUTH_LAPSED_ERRORS.has(error) };
+  if (typeof top.error === 'string' && top.error.length > 0) {
+    // Judged as the provider wrote it: only an exact code lapses the grant. The cleaned copy is for the log.
+    const error = top.error.slice(0, 80).replace(/[^a-z0-9_.-]/gi, '') || 'unnamed_error';
+    return { ok: false, error, lapsed: CONNECTOR_OAUTH_LAPSED_ERRORS.has(top.error) };
+  }
   if (!response.ok) return { ok: false, error: `http_${response.status}`, lapsed: false };
   let nested: unknown = top;
   for (const key of oauth.tokenPath ?? []) nested = typeof nested === 'object' && nested !== null ? (nested as Record<string, unknown>)[key] : undefined;

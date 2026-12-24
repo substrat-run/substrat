@@ -351,6 +351,12 @@ describe('resolveInjectedCredential', () => {
       const answer = await resolveInjectedCredential(lapsed.d, caller(), ref());
       expect(answer).toEqual({ ok: false, status: 409, reason: 'the grant at the provider has lapsed; connect it again' });
       expect(JSON.stringify(answer)).not.toContain('old-token');
+      // A renewal whose token is already due on a fresh clock is not injected either.
+      const short = deps({ connectors: [oauthDeclaration], open: opened(due) });
+      short.d.refresh = async () => ({ ok: true, secret: { apiKey: 'short-token', _oauth_refresh: 'rt2', _oauth_access_expires_at: '2026-12-07T12:00:30.000Z' } });
+      const shortAnswer = await resolveInjectedCredential(short.d, caller(), ref());
+      expect(shortAnswer).toMatchObject({ ok: false, status: 503 });
+      expect(JSON.stringify(shortAnswer)).not.toContain('short-token');
     });
   });
 });

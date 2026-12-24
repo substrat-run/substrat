@@ -324,7 +324,7 @@ describe('refreshConnectorOAuth when the lease is outlived', () => {
       },
     };
     const input = { tenantId: tenantId.parse(TENANT), vertical: 'acme-docs', provider: PROVIDER, connectionId: ID, oauth: OAUTH };
-    return { deps, input, answers, writes, advance: (ms: number) => (clock += ms), secret: () => secret };
+    return { deps, input, answers, writes, advance: (ms: number) => (clock += ms), secret: () => secret, reconnect: (next: Record<string, string>) => (secret = { ...next }) };
   }
 
   it.each([
@@ -344,6 +344,24 @@ describe('refreshConnectorOAuth when the lease is outlived', () => {
     expect(await slow).toMatchObject({ ok: false, status: 503 });
     expect(w.writes).toHaveLength(1);
     expect(w.secret()).toMatchObject({ accessToken: 'fresh', [CONNECTOR_OAUTH_REFRESH_KEY]: 'rt-2' });
+  });
+
+  it.each([
+    ['refuses the old refresh token', () => Response.json({ error: 'invalid_grant' })],
+    ['renews the old grant', () => Response.json({ access_token: 'late', refresh_token: 'rt-late', expires_in: 3600 })],
+  ])('keeps a reconnect made while its token host was asked, when the host %s', async (_why, late) => {
+    const w = race();
+    let letGo: () => void = () => {};
+    w.answers.push({ gate: new Promise<void>((r) => (letGo = r)), response: late });
+    const slow = refreshConnectorOAuth(w.deps, { ...w.input, secret: DUE });
+    await new Promise((r) => setTimeout(r, 0));
+    // The consent round stores the reconnected account's credential without the lease.
+    const reconnected = { accessToken: 'reconnected', [CONNECTOR_OAUTH_REFRESH_KEY]: 'rt-new', [CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY]: '2026-12-24T11:00:00.000Z' };
+    w.reconnect(reconnected);
+    letGo();
+    expect(await slow).toEqual({ ok: true, secret: reconnected });
+    expect(w.writes).toHaveLength(0);
+    expect(w.secret()).toEqual(reconnected);
   });
 
   it('gives up on a token host that does not answer well inside the lease, and writes nothing', async () => {

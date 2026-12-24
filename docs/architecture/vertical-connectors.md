@@ -390,7 +390,7 @@ export const connectors = defineConnectors({
   (`vc:oauth:refresh`), and writes it back with `updateConnectionSecret`. A token request (a refresh or
   a code exchange) is given up after 10 s, well inside the 30 s lease, and a refresh re-takes the lease
   before each write and writes only if it is still its own, so a caller that outlived its lease cannot
-  overwrite a newer token or lapse a live grant. A due token is never injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
+  overwrite a newer token or lapse a live grant. A reconnect stores its credential without the lease, so a refresh also reads the credential again just before it writes and writes only over the one it renewed; a reconnect landing in the few milliseconds between that read and the write is the one case left, and closing it needs a conditional secret write in the directory (a stored version). A renewed token is judged again on a fresh clock before it is injected, and only the provider's exact error code lapses a grant. A due token is never injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
   records the connection's health as needing a new round; a new round for the same account renews the
   connection in place. Any other error leaves the credential as it was.
 

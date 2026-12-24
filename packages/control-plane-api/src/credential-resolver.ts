@@ -244,6 +244,11 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
       secret: open.secret as Readonly<Record<string, string>>,
     });
     if (!renewed.ok) return refuse(renewed.status, renewed.reason);
+    // Judged again on a fresh clock: the token request, the write and the lease took time, and a token
+    // the provider issued for less than the skew is due the moment it arrives.
+    if (connectorOAuthAccessDue(renewed.secret, Date.parse(deps.now()))) {
+      return refuse(503, `the renewed ${provider} access token is already due; try again in a moment`);
+    }
     open = { ...open, secret: renewed.secret };
   }
   const value = (open.secret as Record<string, unknown>)[field];

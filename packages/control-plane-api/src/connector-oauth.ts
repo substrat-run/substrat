@@ -306,6 +306,11 @@ export type ConnectorOAuthRefresh = { ok: true; secret: Record<string, string> }
 /** The sentence a lapsed grant is told with: the connection stays, and a new round for the same account revives it. */
 export const CONNECTOR_OAUTH_LAPSED_REASON = 'the grant at the provider has lapsed; connect it again, and the connection is renewed in place';
 
+const sameCredential = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>) => {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && a[k] === b[k]);
+};
+
 const withoutOAuthKeys = (secret: Readonly<Record<string, string>>) =>
   Object.fromEntries(Object.entries(secret).filter(([k]) => k !== CONNECTOR_OAUTH_REFRESH_KEY && k !== CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY));
 
@@ -366,11 +371,23 @@ export async function refreshConnectorOAuth(
       return true;
     };
     const outlived: ConnectorOAuthRefresh = { ok: false, status: 503, reason: `the ${input.provider} token was renewed by another call meanwhile; try again in a moment` };
+    // A reconnect writes the credential without the lease, so the lease alone cannot see it: read the
+    // credential again and write only over the one this caller renewed. A replaced one is the newer and
+    // is kept: handed on if it is not due, else the caller retries and renews that one.
+    const replaced = async (): Promise<ConnectorOAuthRefresh | null> => {
+      const now = await deps.reopen();
+      if (now && sameCredential(now, current)) return null;
+      deps.log?.({ event: 'connector-oauth.refresh-replaced', provider: input.provider });
+      if (now && !connectorOAuthAccessDue(now, deps.now())) return { ok: true, secret: { ...now } };
+      return now ? outlived : { ok: false, status: 409, reason: `the ${input.provider} connection is no longer live` };
+    };
     if (answer.ok) {
       if (!(await stillMine())) {
         deps.log?.({ event: 'connector-oauth.refresh-outlived', provider: input.provider });
         return outlived;
       }
+      const moved = await replaced();
+      if (moved) return moved;
       const renewed = { ...withoutOAuthKeys(current), ...connectorOAuthSecretOf(input.oauth, answer, refreshToken) };
       await deps.admin.updateConnectionSecret(deps.actor, input.connectionId, renewed, answer.refreshExpiresAt ?? undefined, of);
       return { ok: true, secret: renewed };
@@ -378,6 +395,8 @@ export async function refreshConnectorOAuth(
     deps.log?.({ event: 'connector-oauth.refresh-refused', provider: input.provider, error: answer.error, lapsed: answer.lapsed });
     if (!answer.lapsed) return { ok: false, status: 503, reason: `${input.provider} did not renew the token (${answer.error}); try again later` };
     if (!(await stillMine())) return outlived;
+    const moved = await replaced();
+    if (moved) return moved;
     // The refresh token goes, so nothing retries a dead grant. The access token and its expiry stay: it is
     // due, so it is never injected again, and the resolver says to connect again instead.
     const { [CONNECTOR_OAUTH_REFRESH_KEY]: _dead, ...lapsed } = current;
