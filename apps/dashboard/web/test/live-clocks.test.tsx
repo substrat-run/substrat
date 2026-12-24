@@ -74,3 +74,25 @@ it('nothing is asked for while the tab is hidden', async () => {
   await wait(600_000);
   expect(asked()).toEqual([1, 1, 1, 1]);
 });
+
+it('usage is read on its own slow clock, apps and members on the short one', async () => {
+  const more = { listApps: vi.fn(), listMembers: vi.fn(), readMeteredUsage: vi.fn(), readPlatformUsage: vi.fn() };
+  for (const fn of Object.values(more)) fn.mockResolvedValue({ entries: [], nextCursor: null });
+  goLive(more as never);
+  function Pages() {
+    useLive(reads.listApps({}));
+    useLive(reads.listMembers({}));
+    useLive(reads.readMeteredUsage());
+    useLive(reads.readPlatformUsage({ days: 30 }));
+    return null;
+  }
+  await act(async () => root.render(<Pages />));
+  await wait(10);
+  const n = () => Object.values(more).map((f) => f.mock.calls.length);
+  expect(n()).toEqual([1, 1, 1, 1]);
+  await wait(300_000);
+  // Five minutes: the two lists ten more times; the usage reads, which move a day at a time, not at all.
+  expect(n()).toEqual([11, 11, 1, 1]);
+  await wait(300_000);
+  expect(n()).toEqual([21, 21, 2, 2]);
+});

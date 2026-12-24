@@ -1,7 +1,7 @@
 import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
+import { SupportWidget } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
@@ -329,6 +329,34 @@ export function App() {
   const deploymentsLive = useLive(currentTeamId ? reads.listDeployments({}) : undefined);
   // The catalog follows what is pushed to it (#4454): a vertical published elsewhere shows within half a minute.
   const catalogLive = useLive(currentTeamId ? reads.listCatalog() : undefined);
+  // The apps and the members are live reads too (#4454): each is asked again every half minute while the tab is
+  // visible, and when it is looked at again. The first page of each is what the lists below walk from; the
+  // pages "Load more" appended go when a fresh first page comes in, as they did when a write reloaded it.
+  const appsAnswered = useRef(false);
+  const appsLive = useLive(currentTeamId && !DEV_MOCK ? reads.listApps({}) : undefined);
+  const membersLive = useLive(currentTeamId && !DEV_MOCK ? reads.listMembers({}) : undefined);
+  useEffect(() => {
+    if (appsLive.status === 'ready') {
+      setApps(appsLive.data.entries);
+      setAppsCursor(appsLive.data.nextCursor);
+      setAppsError(null);
+      setAppsLoading(false);
+      appsAnswered.current = true;
+    } else if ((appsLive.status === 'refused' || appsLive.status === 'failed') && !appsAnswered.current) {
+      // A refresh that failed leaves the list there was; only a first read with no answer is an error.
+      setAppsError({ error: appsLive.error });
+      setAppsLoading(false);
+    }
+  }, [appsLive]);
+  useEffect(() => {
+    if (membersLive.status === 'ready') {
+      setMembersReq(requestOk(membersLive.data.entries));
+      setMembersCursor(membersLive.data.nextCursor);
+    } else if (membersLive.status === 'refused' || membersLive.status === 'failed') {
+      // Keeps the roster shown when there was one (#3244).
+      setMembersReq(settleFailure<Member[]>(membersLive.error));
+    }
+  }, [membersLive]);
   const catalogReq = useMemo<RequestState<CatalogEntry[]>>(() => requestOf(catalogLive), [catalogLive]);
   const catalog = useMemo(() => valueOr(catalogReq, NO_CATALOG), [catalogReq]);
   const deploymentsReq = useMemo<RequestState<Deployment[]>>(() => requestOf(deploymentsLive), [deploymentsLive]);
@@ -390,6 +418,7 @@ export function App() {
     setApps(page.entries);
     setAppsCursor(page.nextCursor);
     setAppsError(null);
+    appsAnswered.current = true;
   }, [currentTeamId]);
 
   const appsMoreRef = useRef(false);
@@ -521,24 +550,7 @@ export function App() {
       setMe(m);
       // A teamless login (onboarding) has nothing to load yet — skip the fetches.
       if (m && !needsOnboarding(m)) {
-        // Three independent reads beside the live one, each settling its own list (#3244): one slow read no
-        // longer holds the others, and a failed one is that list's error, not its empty page.
-        const team = teamApi(m.currentTeamId);
-        const isLive = () => live;
-        void team.listApps({}).then(
-          (a) => {
-            if (!live) return;
-            setApps(a.entries);
-            setAppsCursor(a.nextCursor);
-            setAppsLoading(false);
-          },
-          (error) => {
-            if (!live) return;
-            setAppsError({ error });
-            setAppsLoading(false);
-          },
-        );
-        void settleInto(setMembersReq, readMembers(team, setMembersCursor), isLive);
+        // The team's lists are live reads (#4454), asked for as soon as `currentTeamId` is known.
         return;
       }
       setAppsLoading(false);
@@ -585,7 +597,10 @@ export function App() {
   // is event-driven (create/retry/resume all reload explicitly).
   useEffect(() => {
     if (DEV_MOCK || !apps.some((a) => a.status === 'provisioning')) return;
-    const t = setInterval(() => void reloadApps().catch(() => {}), 5000);
+    const t = setInterval(() => {
+      // A hidden tab asks for nothing (#4454); coming back to it asks at once, through the live read.
+      if (document.visibilityState === 'visible') void reloadApps().catch(() => {});
+    }, 5000);
     return () => clearInterval(t);
   }, [apps, reloadApps]);
 
@@ -902,16 +917,6 @@ export function App() {
     // is the page's error when there was none — never an empty roster (#3244).
     await settleInto(setMembersReq, readMembers(teamApi(currentTeamId), setMembersCursor), () => true);
   }, [currentTeamId]);
-
-  // Keep the dashboard live without a manual browser reload: refetch when the tab
-  // regains focus, plus a 30s poll while it stays visible (the provisioning poll
-  // above stays — 5s is the right cadence for an install in flight). The catalog, the
-  // deployments and the pages' own reads are `useLive` ones with a clock of their own.
-  const refreshAll = useCallback(async () => {
-    if (DEV_MOCK || !currentTeamId) return;
-    await Promise.all([reloadApps(), reloadMembers()]);
-  }, [reloadApps, reloadMembers, currentTeamId]);
-  useAutoRefresh(refreshAll, { enabled: !DEV_MOCK && me != null && !needsOnboarding(me) && !inviteBlock });
 
   const membersMoreRef = useRef(false);
   const loadMoreMembers = useCallback(async () => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useAutoRefresh } from '@substrat-run/ui';
 import { Badge, Button, Dialog, Input, Select, Tabs } from '@substrat-run/ui/wa';
 import { ApiError, type FindingEntry, type FindingRuleEntry } from '../lib/api.generated';
 import { relativeTime, untilTime } from '../lib/format';
@@ -63,6 +64,13 @@ type Load =
 
 const STATUSES = FINDING_TABS.map((t) => t.value);
 
+/**
+ * How often an open page asks again (#4454). One look is six requests, and findings are the failure record,
+ * which nobody waits for by the second: the clock of the other failure reads (`SELDOM` in `lib/live.ts`).
+ * Nothing is asked while the tab is hidden, and coming back to it asks at once.
+ */
+const LOOK_EVERY_MS = 300_000;
+
 export function Findings({
   client,
   tab,
@@ -86,6 +94,8 @@ export function Findings({
   // Every finding or rule with a request in flight: one row's work never frees or spins another's.
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const latest = useRef(0);
+  // The tabs "Load more" has walked since the page was read: their cursors are not the first page's.
+  const walked = useRef<Set<FindingStatus>>(new Set());
   const [suppressing, setSuppressing] = useState<FindingEntry | null>(null);
   const [notice, setNotice] = useState('');
   // The tab whose next page is being fetched, and why the last such fetch failed. The failure
@@ -118,6 +128,7 @@ export function Findings({
     const mine = ++latest.current;
     setLoad({ state: 'loading' });
     setMoreError('');
+    walked.current = new Set();
     void read().then((l) => mine === latest.current && setLoad(l));
     return () => {
       latest.current += 1;
@@ -132,9 +143,33 @@ export function Findings({
     const mine = ++latest.current;
     const next = await read();
     if (mine !== latest.current) return;
-    if (next.state === 'ready') setLoad(next);
+    if (next.state === 'ready') { walked.current = new Set(); setLoad(next); }
     else setActionError('The list could not be refreshed, so what is shown may be out of date.');
   };
+
+  /**
+   * A look at the page while it is open. What came in is merged over what is shown: a page the person walked
+   * with "Load more" stays, and so does the cursor behind it, since the first pages say nothing of what lies
+   * past them. A tab whose walk was never started takes the fresh cursor. A failure, or a look while a change
+   * is in flight, leaves the page as it is and says nothing: nobody asked for it.
+   */
+  const look = useCallback(async () => {
+    if (busy.size > 0) return;
+    const mine = latest.current;
+    const next = await read();
+    if (next.state !== 'ready' || mine !== latest.current) return;
+    setLoad((l) =>
+      l.state !== 'ready'
+        ? l
+        : {
+            state: 'ready',
+            entries: mergeFindings(l.entries, next.entries),
+            cursors: Object.fromEntries(STATUSES.map((status) => [status, walked.current.has(status) ? l.cursors[status] : next.cursors[status]])) as FindingCursors,
+            rules: next.rules,
+          },
+    );
+  }, [read, busy]);
+  useAutoRefresh(look, { intervalMs: LOOK_EVERY_MS });
 
   /**
    * The next page of one tab, appended and de-duplicated by id. A failure keeps what is loaded
@@ -148,6 +183,7 @@ export function Findings({
     try {
       const page = await client.listFindings({ status: tab, cursor });
       if (mine !== latest.current) return;
+      walked.current.add(tab);
       setLoad((l) =>
         l.state === 'ready'
           ? { ...l, entries: mergeFindings(l.entries, page.entries), cursors: { ...l.cursors, [tab]: { next: page.nextCursor ?? null, cut: page.cut === true } } }

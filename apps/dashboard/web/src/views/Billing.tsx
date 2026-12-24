@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react';
 import { Page } from '../components/layout';
 import { Allowance } from '../components/Allowance';
 import { PaymentCard } from '../components/PaymentCard';
 import { PlatformUsage } from '../components/PlatformUsage';
 import { UsageChart } from '../components/UsageChart';
 import { card, PageTitle, Pill, type PillKind } from '../components/ui';
-import { isApiError, teamApi } from '../lib/api';
+import type { teamApi } from '../lib/api';
+import { reads, useLive } from '../lib/live';
 import { shortBytes, shortNumber, verticalLabel, type VerticalNames } from '../lib/usage-days';
 import { isExactUsageFigure, type UsageScalar } from '../lib/usage-precision';
 
 type Usage = Awaited<ReturnType<ReturnType<typeof teamApi>['readMeteredUsage']>>;
-type UsageResult = { teamId: string; usage: Usage | null; error: 'forbidden' | 'unavailable' | null };
+type UsageResult = { usage: Usage | null; error: 'forbidden' | 'unavailable' | null };
 const number = (value: number) => new Intl.NumberFormat('en-US').format(value);
 const minutes = (ms: number) => `${number(Math.ceil(ms / 60_000))} min`;
 /** A plane's decimal dollar string, for display only: the plane did the arithmetic. */
@@ -163,22 +163,12 @@ function UsageCards({ usage, names }: { usage: Usage; names: VerticalNames }) {
 
 /** The team's persisted usage, per vertical by name; no payments. Code reviews and platform usage show what they would cost. */
 export function Billing({ teamId, canRead, names }: { teamId: string; canRead: boolean; names: VerticalNames }) {
-  const [usageResult, setUsageResult] = useState<UsageResult | null>(null);
-
-  useEffect(() => {
-    if (!canRead) return;
-    let current = true;
-    setUsageResult(null);
-    void teamApi(teamId).readMeteredUsage().then(
-      (usage) => { if (current) setUsageResult({ teamId, usage, error: null }); },
-      (error: unknown) => {
-        if (current) setUsageResult({ teamId, usage: null, error: isApiError(error) && error.status === 403 ? 'forbidden' : 'unavailable' });
-      },
-    );
-    return () => { current = false; };
-  }, [teamId, canRead]);
-
-  const shownUsage = usageResult?.teamId === teamId ? usageResult : null;
+  // A live read (#4454): the closed days move once a day, so it is asked again every ten minutes.
+  const live = useLive(canRead ? reads.readMeteredUsage() : undefined);
+  const shownUsage: UsageResult | null =
+    live.status === 'ready' ? { usage: live.data, error: null }
+    : live.status === 'refused' || live.status === 'failed' ? { usage: null, error: live.error.status === 403 ? 'forbidden' : 'unavailable' }
+    : null;
   const refused = !canRead || shownUsage?.error === 'forbidden';
   return (
     <Page maxWidth={960}>
@@ -203,7 +193,7 @@ export function Billing({ teamId, canRead, names }: { teamId: string; canRead: b
         </>
       )}
       {/* Its own read with its own states: a failed metered read does not hide it. */}
-      {!refused && <PlatformUsage teamId={teamId} names={names} />}
+      {!refused && <PlatformUsage names={names} />}
     </Page>
   );
 }
