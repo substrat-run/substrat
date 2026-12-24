@@ -49,7 +49,7 @@ export const notBilledOf = (r: { costUsd: string; markupUsd: string | null; pric
   r.priceUsd === null || r.markupUsd === null ? r.costUsd : addDecimal(addDecimal(r.costUsd, `-${r.priceUsd}`), r.markupUsd);
 
 /**
- * A tenant's days with its share of the script fee beside each, which no figure of the day carries (null: the
+ * A tenant's days with its share of the script fee and its own R2 beside each, which no figure of the day carries (null: the
  * plane sent no per-day fee). A day with a fee and no usage gets a row too, so the days add up to the tenant's.
  */
 export function tenantDaysOf(
@@ -81,7 +81,28 @@ export const DIMENSION_LABEL: Record<string, string> = {
   'container-disk': 'Container disk',
   'container-egress': 'Container egress',
   wfp_script_days: 'Script fee',
+  r2_storage_bytes: 'R2 storage',
+  r2_class_a_ops: 'R2 class A operations',
+  r2_class_b_ops: 'R2 class B operations',
 };
+
+/** An unbilled line with no tenant: the platform's own when it is R2 on the platform's buckets, else no one could be named. */
+const R2_DIMENSIONS: ReadonlySet<string> = new Set(['r2_storage_bytes', 'r2_class_a_ops', 'r2_class_b_ops']);
+
+/**
+ * R2 over the window (#3316): its cost summed over the days its R2 was read (null when none was), and
+ * the read days whose R2 was not read, which are unknown rather than $0. Null for a plane from before R2.
+ */
+export function r2CoverageOf(reading: StaffPlatformCosts): { costUsd: string | null; readDays: number; totalDays: number; notRead: string[] } | null {
+  if (!reading.r2) return null;
+  const read = reading.r2.days.filter((d) => d.read);
+  return {
+    costUsd: read.length === 0 ? null : read.reduce((n, d) => addDecimal(n, d.costUsd ?? '0'), '0'),
+    readDays: read.length,
+    totalDays: reading.r2.days.length,
+    notRead: reading.r2.days.filter((d) => !d.read).map((d) => d.day),
+  };
+}
 
 /** Whether the plane's answer carries the per-day cuts the class and app breakdowns need. */
 export const hasSeries = (r: StaffPlatformCosts): boolean => r.series !== undefined;
@@ -151,7 +172,9 @@ export function costChartModel(
         add(collect(rows, UNATTRIBUTED, 'Unattributed'), d.day, addDecimal(d.unmapped, d.unknown));
       }
       for (const u of unbilled) {
-        const r = u.tenantId ? collect(rows, u.tenantId, nameOf(u.tenantId), u.tenantId) : collect(rows, UNATTRIBUTED, 'Unattributed');
+        const r = u.tenantId
+          ? collect(rows, u.tenantId, nameOf(u.tenantId), u.tenantId)
+          : R2_DIMENSIONS.has(u.dimension) ? collect(rows, PLATFORM, 'Platform') : collect(rows, UNATTRIBUTED, 'Unattributed');
         add(r, u.day, u.costUsd);
       }
     }

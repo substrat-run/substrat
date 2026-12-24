@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PLATFORM_FEATURE_ROUTES_FACET, PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER } from '@substrat-run/contracts';
+import { PLATFORM_FEATURE_PLATFORM_HOST, PLATFORM_FEATURE_ROUTES_FACET, PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER } from '@substrat-run/contracts';
 import { CannotRun } from '../src/changeset.js';
 import { assertScopesDeployable, entryVerdict, routesFacetDeclarationRefusal, servesRoutesFacet } from '../src/entry.js';
-import { assertPlaneShipsRoutesFacet, declaresRoutesFacet } from '../src/push.js';
+import { assertPlaneShipsPlatformHost, assertPlaneShipsRoutesFacet, declaresPlatformHost, declaresRoutesFacet } from '../src/push.js';
 import { bundleRoutesFacet } from '../src/scope-facet.js';
 import { localConfigFor } from '../src/serve.js';
 
@@ -136,5 +136,17 @@ describe('a push asks the plane whether it ships the routes facet', () => {
     );
     plane(`${PLATFORM_FEATURE_SCOPE_FACET}, ${PLATFORM_FEATURE_ROUTES_FACET}`);
     await expect(assertPlaneShipsRoutesFacet(opts)).resolves.toBeUndefined();
+  });
+
+  it('asks the same of the platform\'s own host (RFC §6.4): refused where the plane lists only the routes facet', async () => {
+    expect(declaresPlatformHost(root)).toBe(false);
+    write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { ...ENTRY, platformHost: true } } }));
+    expect(declaresPlatformHost(root)).toBe(true);
+    plane(`${PLATFORM_FEATURE_SCOPE_FACET}, ${PLATFORM_FEATURE_ROUTES_FACET}`);
+    await expect(assertPlaneShipsPlatformHost(opts)).rejects.toThrow(
+      new RegExp(`does not say it uploads one \\(no '${PLATFORM_FEATURE_PLATFORM_HOST}'[^]*Remove substrat\\.entry\\.platformHost`),
+    );
+    plane(`${PLATFORM_FEATURE_ROUTES_FACET}, ${PLATFORM_FEATURE_PLATFORM_HOST}`);
+    await expect(assertPlaneShipsPlatformHost(opts)).resolves.toBeUndefined();
   });
 });

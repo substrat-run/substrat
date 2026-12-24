@@ -327,7 +327,13 @@ test('readersOf: an engine manifest selects the console and contracts, nothing e
   assert.deepEqual(readersOf(['engines/notifications/src/index.ts']), ['@substrat-run/console', '@substrat-run/contracts']);
   assert.deepEqual(readersOf(['engines/a/src/index.ts', 'engines/b/src/index.ts']), ['@substrat-run/console', '@substrat-run/contracts']);
   assert.deepEqual(readersOf(['engines/notifications/src/send.ts', 'engines/notifications/test/index.ts']), []);
-  assert.deepEqual(readersOf(['apps/console/src/index.ts']), []);
+  assert.deepEqual(readersOf(['apps/console/test/skus.test.ts']), []);
+});
+test("readersOf: a billing judge's source selects contracts, whose suite lists every judge of a payer (D-88)", () => {
+  for (const file of ['packages/control-plane-api/src/api.ts', 'apps/dashboard/web/src/views/Billing.tsx', 'apps/console/src/lib/not-billed.ts', 'connectors/stripe/src/card.ts']) {
+    assert.deepEqual(readersOf([file]), ['@substrat-run/contracts']);
+  }
+  assert.deepEqual(readersOf(['packages/control-plane-api/test/api.test.ts', 'apps/dashboard/package.json']), []);
 });
 test('readersOf: kernel and adapter-sqlite source select the CLI, whose push links both into a fixture (#2321)', () => {
   assert.deepEqual(readersOf(['packages/kernel/src/migration-replay.ts']), ['@substrat-run/cli']);

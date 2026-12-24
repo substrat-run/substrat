@@ -528,6 +528,8 @@ import {
   pruneCostDayRows,
   recordCostDayRows,
   recordCostContainerRows,
+  recordCostR2Rows,
+  costR2DueRows,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   type CostDayFilter,
@@ -535,6 +537,7 @@ import {
   type CostDayTotalsFilter,
   type CostDayReadInput,
   type CostContainersInput,
+  type CostR2Input,
   type CostRollupDayFilter,
   type ScopeObjectReadInput,
   METER_DAYS_DDL,
@@ -16412,7 +16415,8 @@ export class SqliteScopeHost implements ScopeHost {
             existing &&
             existing.expires_at === next.expiresAt &&
             existing.quota === next.quota &&
-            existing.plan === next.plan
+            existing.plan === next.plan &&
+            input.note === undefined
           ) {
             return false;
           }
@@ -16440,7 +16444,8 @@ export class SqliteScopeHost implements ScopeHost {
           existing
             ? { entitlementKey, expiresAt: existing.expires_at, quota: existing.quota, plan: existing.plan }
             : null,
-          { entitlementKey, ...next },
+          // #3186: a note is the row's alone, never the grant's.
+          { entitlementKey, ...next, ...(input.note !== undefined ? { note: input.note } : {}) },
         ));
       },
       revokeEntitlement: async (actor: PlatformActorId, tenantId: TenantId, entitlementKey: string) => {
@@ -18028,6 +18033,9 @@ export class SqliteScopeHost implements ScopeHost {
       }),
       recordCostContainers: async (_actor, input: CostContainersInput) =>
         this.directory.transaction(() => recordCostContainerRows(redactionSqlOf(this.directory), input))(),
+      listCostR2Due: async (_actor, window: { since: string; until: string }) => costR2DueRows(redactionSqlOf(this.directory), window),
+      recordCostR2: async (_actor, input: CostR2Input) =>
+        this.directory.transaction(() => recordCostR2Rows(redactionSqlOf(this.directory), input))(),
       listCostDays: async (actor, filter?: CostDayFilter) => {
         const rows = listCostDayRows(redactionSqlOf(this.directory), filter);
         this.recordAccess(

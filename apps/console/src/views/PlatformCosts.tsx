@@ -4,7 +4,8 @@ import { Badge, Card, Segmented, Stat, Table } from '../components';
 import type { TableColumn } from '../components';
 import type { Api } from '../lib/api';
 import { ApiError } from '../lib/api';
-import { notBilledOf, tenantDaysOf } from '../lib/cost-series';
+import { DIMENSION_LABEL, notBilledOf, r2CoverageOf, tenantDaysOf } from '../lib/cost-series';
+import { notBilledCost, type NotBilled } from '../lib/not-billed';
 
 /**
  * Platform cost (#3316), staff only: what each tenant's usage costs the platform at Cloudflare's
@@ -55,8 +56,31 @@ const attributedBy = (r: { byAttribution?: { attribution: string; costUsd: strin
 /** A text-like button: reset only what draws a box, so the browser's focus ring still shows. */
 const plain = { background: 'none', border: 0, padding: 0, margin: 0, font: 'inherit', color: 'inherit', cursor: 'pointer' } as const;
 
-export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenants: Map<TenantId, Tenant>; onOpenTenant: (id: TenantId) => void }) {
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+type Shown = 'all' | 'not-billable';
+const SHOWN: { value: Shown; label: string }[] = [
+  { value: 'all', label: 'All tenants' },
+  { value: 'not-billable', label: 'Not-billable teams' },
+];
+
+export function PlatformCosts({
+  api,
+  tenants,
+  onOpenTenant,
+  notBilled,
+}: {
+  api: Api;
+  tenants: Map<TenantId, Tenant>;
+  onOpenTenant: (id: TenantId) => void;
+  /**
+   * Tenants staff marked not billable, or whose payer is (D-88 amendment, proposed): badged, filterable and
+   * summed. Undefined while the fleet's grants are unread or failed to read: the sum then reads as unavailable
+   * and the filter is withheld, never as zero teams.
+   */
+  notBilled?: ReadonlyMap<TenantId, NotBilled>;
+}) {
   const [period, setPeriod] = useState<Period>('30');
+  const [shown, setShown] = useState<Shown>('all');
   const [reading, setReading] = useState<StaffPlatformCosts | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | undefined>();
@@ -74,9 +98,12 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
   }, [api, period]);
   useEffect(load, [load]);
 
+  // #3316: R2 over the days its R2 was read; the others are unknown, never $0.
+  const r2 = reading ? r2CoverageOf(reading) : null;
   const nameOf = (id: string) => tenants.get(id as TenantId)?.name ?? id;
   // Cost Cloudflare charges the account that no tenant is billed on, per tenant (the scripts a tenant's
-  // versions and previews leave in the dispatch namespace): list price, no markup, charged to no one.
+  // versions and previews leave in the dispatch namespace, and its own R2 file buckets): list price, no
+  // markup, charged to no one.
   const unbilledOf = new Map((reading?.unbilled?.tenants ?? []).map((t) => [t.tenantId, t.costUsd]));
   const priced = <T extends { costUsd: string; markupUsd: string | null; priceUsd: string | null; previewCostUsd: string }>(): TableColumn<T>[] => [
     { header: 'Cost', align: 'right', render: (r) => <span style={mono}>{usd(r.costUsd)}</span> },
@@ -102,6 +129,9 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
           <button type="button" onClick={(e) => { e.stopPropagation(); onOpenTenant(r.tenantId); }} style={{ ...plain, fontWeight: 500 }}>
             {nameOf(r.tenantId)}
           </button>
+          {notBilled?.has(r.tenantId as TenantId) && (
+            <Badge status="warning">Not billed</Badge>
+          )}
         </span>
       ),
     },
@@ -111,7 +141,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
       header: 'Attributed by',
       render: (r) => <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{attributedBy(r)}</span>,
     },
-    { header: 'Scripts (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(unbilledOf.get(r.tenantId) ?? '0')}</span> },
+    { header: 'Scripts and R2 (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(unbilledOf.get(r.tenantId) ?? '0')}</span> },
     {
       header: 'Top verticals',
       render: (r) => (
@@ -124,7 +154,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
   const dayColumns: TableColumn<ReturnType<typeof tenantDaysOf>[number]>[] = [
     ...priced<ReturnType<typeof tenantDaysOf>[number]>(),
     { header: 'Not billed', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(notBilledOf(r))}</span> },
-    { header: 'Scripts (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.scriptsUsd)}</span> },
+    { header: 'Scripts and R2 (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.scriptsUsd)}</span> },
   ];
   const residualColumns: TableColumn<StaffPlatformCosts['residual']['days'][number]>[] = [
     { header: 'Day', key: 'day', mono: true },
@@ -192,11 +222,31 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
             <Stat label="Preview share" value={share(reading.totals.previewCostUsd, reading.totals.costUsd)} meta={`${usd(reading.totals.previewCostUsd)} of cost`} />
             <Stat label="Not billed" value={usd(reading.totals.unbilledCostUsd ?? null)} meta="attributed, in no tenant's price" />
             <Stat label="Unattributed" value={usd(reading.totals.residualCostUsd)} meta="cost no tenant is charged for" />
+            <Stat
+              label="Not-billable teams"
+              value={notBilled ? usd(notBilledCost(reading.tenants, (r) => r.costUsd, notBilled)) : '—'}
+              meta={
+                notBilled
+                  ? `attributed cost of the ${plural(new Set([...notBilled.values()].map((n) => n.payer)).size, 'team')} staff marked not billable, and the tenants they pay for`
+                  : 'unavailable until the fleet directory is read'
+              }
+            />
             {reading.unbilled && (
               <Stat
-                label="Dispatch scripts"
+                label="Scripts and R2"
                 value={usd(reading.unbilled.costUsd)}
-                meta={`${reading.unbilled.byDimension.map((d) => `${d.dimension === 'wfp_script_days' ? 'script fee' : d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price, charged to no tenant`}
+                meta={`${reading.unbilled.byDimension.map((d) => `${DIMENSION_LABEL[d.dimension] ?? d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price before the free tier, charged to no tenant`}
+              />
+            )}
+            {r2 && (
+              <Stat
+                label="R2"
+                value={r2.costUsd === null ? 'not read' : usd(r2.costUsd)}
+                meta={
+                  r2.notRead.length === 0
+                    ? `read on all ${r2.totalDays} days; in the figure beside it`
+                    : `read on ${r2.readDays} of ${r2.totalDays} days, the figure for those only; not read: ${r2.notRead.length > 3 ? `${r2.notRead.slice(0, 3).join(', ')} and ${r2.notRead.length - 3} more` : r2.notRead.join(', ')}`
+                }
               />
             )}
           </div>
@@ -217,10 +267,15 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
               <span style={muted}>{failing.map((d) => d.day).join(', ')}</span>
             </div>
           )}
+          {notBilled && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Segmented label="Tenants shown" options={SHOWN} value={shown} onChange={setShown} />
+            </div>
+          )}
           <Table
             label="Platform cost per tenant"
             columns={tenantColumns}
-            rows={reading.tenants}
+            rows={shown === 'all' || !notBilled ? reading.tenants : reading.tenants.filter((r) => notBilled.has(r.tenantId as TenantId))}
             rowKey={(r) => r.tenantId}
             expanded={open}
             onRowClick={(r) => setOpen(open === r.tenantId ? undefined : r.tenantId)}

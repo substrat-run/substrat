@@ -450,6 +450,24 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-rae')).toBeDefined();
     });
 
+    // #5136 review: the roster is revoked before the login is severed, so a removal whose unlink failed
+    // (under `shared`, the shared half refused) used to find no member when asked again, and kept the login.
+    it('a removal whose unlink failed severs the login when asked again, and removes nobody twice', async () => {
+      const t = await team('sub-owner');
+      await join_(t, 'sub-rae', 'member');
+      const row = (await rowOf(t, 'sub-rae@team.test'))!;
+      const admin = host.admin;
+      const unlink = vi.spyOn(admin, 'unlinkIdentity').mockRejectedValueOnce(new Error('the shared directory refused the unlink'));
+      expect((await req('DELETE', inTeam(t, `/members/${row.id}`))).ok).toBe(false);
+      expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-rae')).toBeDefined();
+      const again = await req('DELETE', inTeam(t, `/members/${row.id}`));
+      expect(again.status, await again.clone().text()).toBe(200);
+      expect(await again.json()).toEqual({ removed: false, pending: false });
+      expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-rae')).toBeUndefined();
+      expect(unlink).toHaveBeenCalledTimes(2);
+      unlink.mockRestore();
+    });
+
     it('the owner row is not removable: `removed: false`, and the owner is still active and linked', async () => {
       const t = await team('sub-owner');
       await join_(t, 'sub-admin', 'admin');

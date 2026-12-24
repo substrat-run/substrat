@@ -1,8 +1,7 @@
 {
   "name": "@substrat-run/platform-host",
-  "version": "0.0.1",
-  "private": true,
-  "description": "Substrat's own host for an app version whose scopes and routes all run in their facets: the generated entry as one function the platform builds, reading the app's declarations as data (scope-facets.md §9).",
+  "version": "0.286.0",
+  "description": "Substrat's own host for an app version whose scopes and routes all run in their facets, prebuilt: dist/platform-host.js is the one module a release carries in place of the app's entry, reading the app's declarations as data, and the platform trusts it by its digest (scope-facets.md \u00a79, broker RFC \u00a76.4).",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
@@ -16,14 +15,17 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./platform-host.js": "./dist/platform-host.js"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "tsc -p tsconfig.json && node build-host.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "dependencies": {
     "@substrat-run/adapter-cloudflare": "workspace:^",
@@ -35,6 +37,13 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
-    "typescript": "catalog:"
+    "@substrat-run/control-plane-api": "workspace:^",
+    "esbuild": "0.28.2",
+    "miniflare": "^4.20260310.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

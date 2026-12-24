@@ -37,6 +37,9 @@ import {
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FACET_EGRESS_ENTRYPOINT,
+  PLATFORM_HOST_DATA_MODULE,
+  PLATFORM_HOST_DATA_VERSION,
+  PLATFORM_HOST_MODULE,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
   PLATFORM_PASS_EGRESS_ENTRYPOINT,
@@ -52,8 +55,10 @@ import {
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
+  platformHostBuildState,
   sweeperConflict,
   type DeployManifest,
+  type PlatformHostBuildState,
 } from '@substrat-run/contracts';
 import type { VerticalBundle } from './deploy.js';
 import {
@@ -102,18 +107,26 @@ const SHARES_THE_STAMP = 'substrat.invocation-stamp';
 const isScript = (m: VerticalBundle['modules'][number]) =>
   m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
 
-/** The facets a supervised release carries as text (#3466): a scope's, its broker's, and its routes' (25d A). */
-const FACET_MODULES: ReadonlySet<string> = new Set([PLATFORM_SCOPE_FACET_MODULE, PLATFORM_BROKER_FACET_MODULE, PLATFORM_ROUTES_FACET_MODULE]);
+/**
+ * The modules a release carries as text: the facets of a supervised release (#3466), a scope's, its
+ * broker's and its routes' (25d A), and the app's data a platform host release reads (RFC §6.4).
+ */
+const TEXT_MODULES: ReadonlySet<string> = new Set([
+  PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_HOST_DATA_MODULE,
+]);
 
 /**
  * The text of each of the vertical's OWN script modules — never ours, never an asset, and never a
- * supervised scope's or broker's facet (#3466), which the script holds as text, by name too, since a
- * copy read back from the archive with no type would otherwise pass for script.
+ * supervised scope's or broker's facet (#3466) or a platform host's data, which the script holds as
+ * text, by name too, since a copy read back from the archive with no type would otherwise pass for script.
  */
 export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
   const decoder = new TextDecoder();
   for (const m of bundle.modules) {
-    if (!PLATFORM_MODULES.has(m.name) && !FACET_MODULES.has(m.name) && isScript(m)) yield decoder.decode(m.content);
+    if (!PLATFORM_MODULES.has(m.name) && !TEXT_MODULES.has(m.name) && isScript(m)) yield decoder.decode(m.content);
   }
 }
 
@@ -433,6 +446,69 @@ export function platformBrokerFacetDecision(
   return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
 }
 
+/** sha256 of `bytes`, lowercase hex: how a platform host build is named (`PLATFORM_HOST_BUILDS`). */
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
+  return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** What {@link platformHostDecision} says of a release whose main module is the platform's host. */
+export interface PlatformHostSupply {
+  readonly supply: true;
+  /** sha256 of the host module's bytes, as received. */
+  readonly digest: string;
+  /** What this deployment's `PLATFORM_HOST_BUILDS` says of it. Only `trusted` may ever carry a mark. */
+  readonly state: PlatformHostBuildState | 'unknown';
+}
+
+/**
+ * Whether a version's main module is the platform's own host (RFC §6.4, scope-facets.md §9), and which
+ * build. Read from the bundle, as the facets' decisions are, so every upload of the version (push,
+ * promote, re-serve, backout) gives the same answer without a record: the bundle carries
+ * {@link PLATFORM_HOST_MODULE} exactly when `substrat push` built a release on
+ * `substrat.entry.platformHost`. Whether this plane takes one at all is the push route's switch
+ * (`platformHost`), not this. Refused, never uploaded, when:
+ *
+ * - the host is not the release's entry, or the release carries its data without the host;
+ * - the release carries any script of its own beside the host: the host runs alone in the script's
+ *   isolate, which is the whole of what it is for, so a release that adds code is not one;
+ * - its data is missing, is not JSON, or is not the version of the data this plane reads;
+ * - or its scopes or its routes do not run in their facets: the host serves only such an app.
+ *
+ * A build this deployment does not know, or has revoked, is uploaded all the same: it runs as any app's
+ * entry does, and its `state` is what keeps a mark off it. Nothing marks a release yet.
+ */
+export async function platformHostDecision(
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+): Promise<{ supply: false } | PlatformHostSupply | { refuse: string }> {
+  const host = bundle.modules.find((m) => m.name === PLATFORM_HOST_MODULE);
+  const data = bundle.modules.find((m) => m.name === PLATFORM_HOST_DATA_MODULE);
+  if (host === undefined && data === undefined) return { supply: false };
+  const refuse = (why: string) => ({ refuse: `cannot serve this version on the platform's host: ${why}` });
+  if (host === undefined) return refuse(`it carries the host's data (${PLATFORM_HOST_DATA_MODULE}) and no host (${PLATFORM_HOST_MODULE})`);
+  if (bundle.entry !== PLATFORM_HOST_MODULE) return refuse(`its entry is '${bundle.entry}', and the host must be the release's entry`);
+  const others = bundle.modules.filter((m) => m !== host && !PLATFORM_MODULES.has(m.name) && !TEXT_MODULES.has(m.name) && isScript(m));
+  if (others.length > 0) {
+    return refuse(`it carries script of its own beside the host (${others.map((m) => m.name).join(', ')}), and the host runs alone in the script`);
+  }
+  if (data === undefined) return refuse(`it carries no data for the host (${PLATFORM_HOST_DATA_MODULE})`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(data.content));
+  } catch {
+    return refuse(`its data (${PLATFORM_HOST_DATA_MODULE}) is not JSON`);
+  }
+  const v = (parsed as { v?: unknown } | null)?.v;
+  if (typeof parsed !== 'object' || parsed === null || v !== PLATFORM_HOST_DATA_VERSION) {
+    return refuse(`its data is version ${String(v)}, and this platform reads version ${PLATFORM_HOST_DATA_VERSION}`);
+  }
+  for (const [module, what] of [[PLATFORM_SCOPE_FACET_MODULE, 'scopes'], [PLATFORM_ROUTES_FACET_MODULE, 'routes']] as const) {
+    if (!bundle.modules.some((m) => m.name === module)) return refuse(`its ${what} do not run in their facet, and the host serves only an app whose do`);
+  }
+  const digest = await sha256Hex(host.content);
+  return { supply: true, digest, state: platformHostBuildState(digest) };
+}
+
 /** The compatibility flags a release with a routes facet may not declare ({@link platformRoutesFacetDecision}). */
 const ROUTES_FACET_REFUSED_FLAGS: readonly string[] = ['disable_ctx_exports', 'disallow_importable_env'];
 
@@ -615,9 +691,9 @@ export function withPlatformEntry<
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
       ...(routesSource !== undefined ? [{ name: PLATFORM_ROUTES_MODULE, content: encode(routesSource), contentType: kind }] : []),
       ...(facet ? [{ name: PLATFORM_FACET_EGRESS_MODULE, content: encode(PLATFORM_FACET_EGRESS_SOURCE), contentType: kind }] : []),
-      // A facet is the vertical's own module, kept in the archive script; it is always a Text module,
-      // whatever type a copy read back from the archive came with.
-      ...own.map((m) => (FACET_MODULES.has(m.name) ? { ...m, contentType: TEXT_MODULE } : m)),
+      // A facet, or a platform host's data, is the vertical's own module, kept in the archive script; it is
+      // always a Text module, whatever type a copy read back from the archive came with.
+      ...own.map((m) => (TEXT_MODULES.has(m.name) ? { ...m, contentType: TEXT_MODULE } : m)),
     ],
     ...(facet && !(supply || broker || passes)
       ? { bindings: [...(bundle.bindings ?? []), scopeLoaderBinding] }

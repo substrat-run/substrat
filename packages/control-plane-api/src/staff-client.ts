@@ -34,6 +34,8 @@ import type {
   EdgeHealthReport,
   EntitlementGrant,
   EntitlementGrantInput,
+  NotBillableInput,
+  NotBillableReading,
   HostnameBinding,
   HostnameStatus,
   ImportCursorMove,
@@ -439,6 +441,12 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.json('PUT', `/tenants/${id}/entitlements/${seg(key)}`, plan);
   revokeEntitlement = (id: TenantId, key: string): Promise<EntitlementGrant[]> =>
     this.json('DELETE', `/tenants/${id}/entitlements/${seg(key)}`);
+  // Staff's mark that the platform does not bill a team (D-88 amendment, proposed): a reason is
+  // required, and ending it keeps the month it ended in unbilled.
+  readNotBillable = (id: TenantId): Promise<NotBillableReading> => this.call(`/tenants/${id}/billing/not-billable`);
+  markNotBillable = (id: TenantId, input: NotBillableInput): Promise<NotBillableReading> =>
+    this.json('PUT', `/tenants/${id}/billing/not-billable`, input);
+  endNotBillable = (id: TenantId): Promise<NotBillableReading> => this.json('DELETE', `/tenants/${id}/billing/not-billable`);
 
   // -- platform --------------------------------------------------------------
 

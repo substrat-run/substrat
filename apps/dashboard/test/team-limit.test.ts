@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PAYMENT_METHOD_ENTITLEMENT, PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, tenantId, type TenantId } from '@substrat-run/contracts';
+import { NOT_BILLABLE_ENTITLEMENT, PAYMENT_METHOD_ENTITLEMENT, PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES } from '../src/index.js';
 import { TEAM_LIMIT_DETAIL, TEAM_LIMIT_REASON } from '../src/team-limit.js';
@@ -117,6 +117,12 @@ describe('team limit', () => {
 
     await card(mine, null);
     expect((await create('sam')).status).toBe(201);
+  });
+
+  it('still refuses an owner whose team staff marked not billable: a mark is not a card (D-88 amendment)', async () => {
+    const mine = await firstTeam('lee');
+    await plane.admin.grantEntitlement(staff, mine, NOT_BILLABLE_ENTITLEMENT, { expiresAt: null, plan: null });
+    expect(await create('lee')).toEqual(refused);
   });
 
   it('lets the team through when the control plane cannot be read', async () => {

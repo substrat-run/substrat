@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,9 @@ import {
   PLATFORM_PASSES_MODULE,
   PLATFORM_ROUTES_DOOR_ENTRYPOINT,
   PLATFORM_ROUTES_DOOR_KEY,
+  PLATFORM_HOST_DATA_MODULE,
+  PLATFORM_HOST_DATA_VERSION,
+  PLATFORM_HOST_MODULE,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_ROUTES_HOOKS_KEY,
   PLATFORM_ROUTES_LIVE_ENTRYPOINT,
@@ -68,6 +72,7 @@ import {
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
+  platformHostDecision,
   platformRoutesFacetDecision,
   platformScopeFacetDecision,
   platformEntrySkipReason,
@@ -922,5 +927,52 @@ describe('the platform\'s routes module in front of a routes facet (25d A, scope
     const alone = withPlatformEntry({ ...bundle([current, routesFacet]), bindings: [], supplyRoutesFacet: true });
     expect(alone.modules.map((m) => m.name)).not.toContain(PLATFORM_ROUTES_MODULE);
     expect(textOf(alone.modules[0]!)).toContain('"./worker.js"');
+  });
+});
+
+describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope-facets.md §9)', () => {
+  const HOST = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; export default {}`;
+  const text = (name: string, body: string) => ({ name, content: new TextEncoder().encode(body), contentType: TEXT_MODULE });
+  const host = js(PLATFORM_HOST_MODULE, HOST);
+  const data = text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, app: 'widgets' }));
+  const facets = [text(PLATFORM_SCOPE_FACET_MODULE, 'export {}'), text(PLATFORM_ROUTES_FACET_MODULE, 'export default {}')];
+  const release = (modules: VerticalBundle['modules'], entry = PLATFORM_HOST_MODULE) => ({ entry, modules });
+
+  it('names the build by the digest of the host\'s bytes, and a build this deployment has no row for is unknown', async () => {
+    expect(await platformHostDecision(release([host, data, ...facets]))).toEqual({
+      supply: true,
+      digest: createHash('sha256').update(HOST).digest('hex'),
+      state: 'unknown',
+    });
+    expect(await platformHostDecision(bundle())).toEqual({ supply: false });
+  });
+
+  it('refuses a release that is not the host alone over its data and both facets', async () => {
+    const cases: [VerticalBundle['modules'], string, RegExp][] = [
+      [[data, ...facets], PLATFORM_HOST_MODULE, /carries the host's data .* and no host/],
+      [[host, data, ...facets, js('worker.js', 'export default {}')], 'worker.js', /its entry is 'worker\.js'/],
+      // A script of the app's own beside the host, whatever it is named or typed as.
+      [[host, data, ...facets, js('app.js', 'export {}')], PLATFORM_HOST_MODULE, /script of its own beside the host \(app\.js\)/],
+      [[host, data, ...facets, { ...text('jobs.mjs', 'export {}'), contentType: '' }], PLATFORM_HOST_MODULE, /\(jobs\.mjs\)/],
+      [[host, ...facets], PLATFORM_HOST_MODULE, /carries no data for the host/],
+      [[host, text(PLATFORM_HOST_DATA_MODULE, '{'), ...facets], PLATFORM_HOST_MODULE, /is not JSON/],
+      [[host, text(PLATFORM_HOST_DATA_MODULE, '{"v":2}'), ...facets], PLATFORM_HOST_MODULE, /version 2, and this platform reads version 1/],
+      [[host, data, facets[0]!], PLATFORM_HOST_MODULE, /its routes do not run in their facet/],
+      [[host, data, facets[1]!], PLATFORM_HOST_MODULE, /its scopes do not run in their facet/],
+    ];
+    for (const [modules, entry, why] of cases) {
+      expect(await platformHostDecision(release(modules, entry)), String(why)).toEqual({ refuse: expect.stringMatching(why) });
+    }
+  });
+
+  it('is uploaded behind the platform\'s routes module, its data a Text module however it was read back', () => {
+    const uploaded = withPlatformEntry({
+      ...release([host, { ...data, contentType: 'application/javascript+module' }, ...facets]),
+      supplyScopeFacet: true,
+      supplyRoutesFacet: true,
+    });
+    expect(uploaded.entry).toBe(PLATFORM_ENTRY_MODULE);
+    expect(textOf(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_MODULE)!)).toContain(`"./${PLATFORM_HOST_MODULE}"`);
+    expect(uploaded.modules.find((m) => m.name === PLATFORM_HOST_DATA_MODULE)?.contentType).toBe(TEXT_MODULE);
   });
 });
