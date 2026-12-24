@@ -668,11 +668,11 @@ export const CONNECTOR_SCRIPT_BINDING_MAX_FIELDS = 16;
  * somewhere its binding does not admit is refused before it is sent, and a redirect is judged hop by
  * hop, exactly as the control plane's own guard enforces in process.
  *
- * Carried on a probe only where this environment enforces the provider's binding
- * (every provider its `CREDENTIAL_BINDING_OBSERVE` does not name) AND the deployed script has declared that it reads one
- * ({@link connectorScriptDescription}). A script built before the field existed refuses a call carrying
- * it (the contract is strict) before anything is sent, so a rollback between the declaration and the
- * call leaves the credential nowhere but the script. A call that carries none is served as before.
+ * Every provider's binding is enforced (D-81), and a probe is sent to a script only where the deployed
+ * script has declared that it reads one ({@link connectorScriptDescription}), carrying it. A script built
+ * before the field existed refuses a call carrying it (the contract is strict) before anything is sent,
+ * so a rollback between the declaration and the call leaves the credential nowhere but the script. A
+ * call that carries none is held by the script to its connector's own declaration (Bolagsverket's is).
  */
 export const connectorScriptCredentialBinding = z
   .record(z.string().min(1).max(64), credentialBinding)
@@ -730,7 +730,8 @@ const firstPartyCallRequest = connectorCallRequestOf(
   // §5.2 (owner decision 2026-12-08): a send placed on a script carries the nonce the platform claimed
   // for it, which the script's door consumes before anything is sent (`connector-send-nonce.ts`). A send
   // served in process crosses no wire and carries none.
-  { nonce: connectorCallNonce.optional() },
+  // D-81, B16: and the credential's binding, for the script to enforce, as a probe placed there carries it.
+  { nonce: connectorCallNonce.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
 );
 
 /**

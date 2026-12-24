@@ -170,7 +170,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
     'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'selectConnectorReleaseAndAudit', 'revokeConnection', 'linkIdentity',
-    'unlinkIdentity'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
+    'unlinkIdentity', 'scopeIdentityLink'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
     '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction. For a cut-over tenant (step 3e, #4133) ' +

@@ -205,7 +205,6 @@ import {
   opensDelivery,
   placedActivity,
   placedBind,
-  placedConnectionSweep,
   placedDispatch,
   placedProbes,
   placedSend,
@@ -213,7 +212,7 @@ import {
   type ConnectorScriptSpec,
 } from './connector-scripts.js';
 import { platformBindings } from './platform-bindings.js';
-import { credentialGuard, enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
+import { credentialGuard } from './credential-guard.js';
 import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type LoopbackMailEnv } from './loopback-mail.js';
 
 /**
@@ -221,7 +220,7 @@ import { LOOPBACK_MAIL_PROVIDER, loopbackMailSender, loopbackProbe, type Loopbac
  * second connector's configuration arrives with the connector instead of in a second
  * file. `Env` extends this, which is what makes one entry below the whole edit.
  */
-export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv, CredentialGuardEnv, LoopbackMailEnv {
+export interface ConnectorEnv extends MailInEnv, ConnectorScriptEnv, LoopbackMailEnv {
   /**
    * Scrive API base for the platform-run connector pass (#574/#96) — the sweep, the
    * webhook ingress and the inspection reads (#605) all go through it.
@@ -521,10 +520,10 @@ function credentialBindingsOf(raw: Readonly<Record<string, { hosts: string[]; me
 /**
  * D-81 (#3640): the guard every `fetch` handed to `provider`'s code beside a connection's credential
  * goes through, read from the registration's own `credentialHosts` for this deployment and that
- * credential. Enforcing unless `CREDENTIAL_BINDING_OBSERVE` names the provider (`credential-guard.ts`).
+ * credential. Enforcing for every provider, with no setting (`credential-guard.ts`).
  */
 function guardFor(env: ConnectorEnv, provider: string): CredentialGuard {
-  return credentialGuard(env, provider, bindingsFor(env, provider));
+  return credentialGuard(provider, bindingsFor(env, provider));
 }
 
 /** `provider`'s binding for an opened credential: its registration's `credentialHosts` for this deployment. */
@@ -866,9 +865,9 @@ const planimaConfig = (env: ConnectorEnv) => planimaCallConfig(env.PLANIMA_API_B
 
 /**
  * Planima over the one call contract (D-73, #3377): its probes and its sweep are `runPlanimaCall`
- * calls. It has no dispatch. Its script serves the sweep (`PLANIMA_SCRIPT_ROLES`, phase 2): with
- * `planima` in `REMOTE_CONNECTORS`, which no environment sets, a sweep's calls go there, one binding to
- * a call; its probes stay in this process.
+ * calls. It has no dispatch. Its registration declares a script for the sweep (`PLANIMA_SCRIPT_ROLES`,
+ * phase 2), but a sweep carries the connection's credential and every binding is enforced (D-81), and no
+ * script declares that it enforces a binding carried in a sweep, so every call is served in this process.
  */
 function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
@@ -890,20 +889,18 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * A plan too large for one pass is read and landed over several: the call stops short of the pass's
  * limit and answers how far it came, as that scope's state, and the next pass's call carries it.
  *
- * Placed on Planima's script (`placedConnectionSweep`, phase 2, test environment only), a call carries
- * one binding and answers the wire's result, which has no `report`: a scope that landed is read back
- * off its pages (`planimaSyncOfPages`), a call that landed nothing and has no `more` found its plan unchanged, and a
- * scope whose read failed is its call's failure, which the platform already counts.
+ * An answer in the wire's shape, which has no `report` (what Planima's script answers), is read too: a
+ * scope that landed is read back off its pages (`planimaSyncOfPages`), a call that landed nothing and has
+ * no `more` found its plan unchanged. No call is placed on the script today (see {@link planimaSpec}).
  */
 async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of, inactiveScopes }: SweepIo): Promise<PlanimaSweepResult> {
-  const placed = placedConnectionSweep(env, planimaSpec(env), host);
+  const spec = planimaSpec(env);
   type Answered = PlanimaConnectionSweepResult | { scopes: { scopeId: string; land: unknown[] }[]; more: boolean; report?: undefined };
   const swept = await sweepFirstPartyConnection<Answered>(host, id, 'planima', { fetch, of, guard: guardFor(env, 'planima') }, {
     bindings: planimaConnectionBindings,
     inactiveScopes,
     config: planimaConfig(env),
-    serve: placed.serve,
-    ...(placed.bindingsPerCall ? { bindingsPerCall: placed.bindingsPerCall } : {}),
+    serve: (request, io) => spec.serve(request, { fetch: io.fetch }),
   });
   const landed = new Set(swept.landed);
   const synced: PlanimaSyncResult[] = [];
@@ -1719,7 +1716,8 @@ function credentialHostsOf(env: ConnectorEnv, c: ConnectorRegistration): NonNull
     });
     const secret = Object.fromEntries(Object.entries(open.secret as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
     return {
-      enforced: enforcesCredentialBinding(env, c.provider),
+      // D-81: every provider's binding is enforced; the field stays for the console that reads it.
+      enforced: true,
       fields: Object.entries(c.credentialHosts(env, secret)).map(([field, binding]) => ({ field, ...binding })),
       unbound: [],
     };

@@ -51,6 +51,11 @@ export const WIRE_UP_CALLS = {
   ],
   /** E: the scope's inbound mail address. */
   'mail-in': ['/internal/mail-in/address'],
-  /** F: the Auth Server's platform sign-in self-heal, at the social relay (`SOCIAL_RELAY_SELF_PATH`). */
+  /**
+   * F: the Auth Server's platform sign-in self-heal, at the social relay (`SOCIAL_RELAY_SELF_PATH`). Made
+   * on the proven caller alone since #3374 (d)(2); a build since K-58 step 7's mark carries
+   * `SOCIAL_RELAY_SELF_PROVEN_HEADER` beside the path, which the control plane never lets in on the
+   * credential, so such a module is not counted. One from before names the path alone and still counts.
+   */
   'social-relay-self': ['/internal/social-relay/self'],
 } as const satisfies Record<WireUpCall, readonly string[]>;

@@ -704,7 +704,7 @@ import {
 } from './directory-tenant-entitlements.js';
 export type { EntitlementRow } from './directory-tenant-entitlements.js';
 // K-68 step 3e, the fifth family: a tenant's identity links (directory-tenant-identities.ts).
-import { dumpIdentityRows, IDENTITIES, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
+import { dumpIdentityRows, IDENTITIES, linkIdentityIn, resolveIdentityIn, scopeIdentityLinkIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
 // K-68 step 3e, the sixth family: a tenant's connect links (directory-tenant-connect-links.ts).
 import {
   CONNECT_LINKS,
@@ -10223,6 +10223,32 @@ export class ControlPlaneDO extends DurableObject {
       });
     }
     return this.writeAndAudit(() => unlinkIdentityIn({ sql: this.sql }, tenantId, principal), audit);
+  }
+
+  /**
+   * Name `scopeId` on the link `provider:externalId` that `principal` holds in the tenant with no scope,
+   * in one statement (`scopeIdentityLinkIn`), so the link is never absent while it moves (#1343 phase 4:
+   * the links the dashboard's `/api/me` mirror wrote named no scope). False, with no admin row, when there
+   * is no such link: a link naming a scope already is never moved.
+   */
+  scopeIdentityLink(
+    tenantId: string,
+    provider: string,
+    externalId: string,
+    principal: string,
+    scopeId: string,
+    audit?: AdminEntryInput,
+  ): boolean | Promise<boolean> {
+    if (this.identitiesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<{ scoped: boolean }>(tenantId, {
+        kind: 'scopeIdentityLink', provider, externalId, principal, scopeId, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
+      }).then((r) => {
+        // An object from before this write answers nothing, having written nothing.
+        if (!r || !('scoped' in r)) throw new Error(`tenant object did not scope ${provider}:${externalId}: it predates the write`);
+        return r.scoped;
+      });
+    }
+    return this.writeAndAudit(() => scopeIdentityLinkIn({ sql: this.sql }, tenantId, provider, externalId, principal, scopeId), audit);
   }
 
   resolveIdentity(

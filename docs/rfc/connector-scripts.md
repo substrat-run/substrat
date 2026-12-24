@@ -135,6 +135,11 @@ dispatches a connector call into a vertical.
 
 ### 3.6 Measurement
 
+*Removed once read.* TEST's timing was read on 2026-12-23, and the comparison, its var and the local
+opt-in probe are gone; what it measured is recorded in [the target document](../target-architecture.md)
+(D-73's row). Every connector's credential binding is now enforced (D-81), so a probe reaches the script
+only carrying its binding, where the deployed script declares it enforces one. As written:
+
 `PROBE_CONNECTOR_HOP` (a control-plane var, set in the test environment only) runs each probe both ways, in a random
 order, answers from where `REMOTE_CONNECTORS` places it, and writes one `connector-hop-probe` log line
 per call: each side's wall clock, the provider's share of it (the sum of its calls' durations), and
@@ -152,17 +157,13 @@ The figure that decides anything is the log line from the test environment.
    `pnpm --filter @substrat-run/connector-bolagsverket cf:deploy:test`
    (`wrangler deploy --dispatch-namespace substrat-verticals-test`). The script imports
    `@substrat-run/kernel` and `@substrat-run/contracts`, which resolve from their built `dist`.
-3. Turn the flag on for TEST only: add `"REMOTE_CONNECTORS": "bolagsverket"` (and, to measure,
-   `"PROBE_CONNECTOR_HOP": "bolagsverket"`) to `env.test.vars` in `apps/control-plane/wrangler.jsonc`,
+3. Turn the flag on for TEST only: add `"REMOTE_CONNECTORS": "bolagsverket"` to `env.test.vars` in `apps/control-plane/wrangler.jsonc`,
    in a reviewed change the test deploy carries. A var set by hand in the Cloudflare dashboard works
    too, until the next deploy of the control plane replaces the vars with the file's.
-4. Press **Test connection** on a Bolagsverket connection, or paste a candidate pair, and read the
-   `connector-hop-probe` lines from `substrat-control-plane-test`'s logs.
+4. Press **Test connection** on a Bolagsverket connection, or paste a candidate pair.
 
-To turn it off, remove **both** vars, `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` (or let the next
-deploy drop hand-set ones): with `REMOTE_CONNECTORS` alone removed, the answer is in-process again but
-the hop probe still calls the script for its comparison. Once the control plane runs without either
-var, every call is in-process and there is nothing else to undo. Only then delete the script, if
+To turn it off, remove `REMOTE_CONNECTORS` (or let the next deploy drop a hand-set one). Once the control
+plane runs without it, every call is in-process and there is nothing else to undo. Only then delete the script, if
 wanted, from the `substrat-verticals-test` namespace in the Cloudflare dashboard.
 
 ## 4. Later phases
@@ -296,6 +297,10 @@ here so it can be reversed by a later decision rather than discovered in code.
 
 - **The claim.** `placedSend` places a send on the connector's script only where the registration
   declares a script serving `send` and `REMOTE_CONNECTORS` names the provider. Microsoft 365 declares none.
+  D-81 holds on that path as it does for a probe (B16): the deployed script must declare, asked first and
+  with no credential, that it enforces a binding carried in the call, and the send carries the credential's
+  binding (`credentialBinding`). A script that does not declare it is never sent the credential, and the
+  send is served in process through the guard.
   There, before anything leaves the control plane, it mints a nonce, builds the call carrying it, and
   claims it in the connection's state (`substrat:send-nonce:<nonce>`, `claimConnectorNonce` in
   control-plane-api). The claim is bound to the `send` role and to the SHA-256 of the call's canonical
@@ -327,7 +332,7 @@ here so it can be reversed by a later decision rather than discovered in code.
 - **Off:** the egress worker's door (`CONNECTOR_NONCES`, bound to the control plane's
   `ConnectorSendNonceCalls`) is bound in no environment, so every consume is refused `unavailable` and a
   script's door sends nothing. To turn a send on for one provider, it needs three things. The provider's
-  registration declares a script serving `send`. Its script consumes through the gate before it sends.
+  registration declares a script serving `send`. Its script consumes through the gate before it sends, enforces the binding the call carries and declares so.
   And the binding and `REMOTE_CONNECTORS` are set in a reviewed change for that environment.
 
 Until then, `send` is served in process, where no wire is crossed.

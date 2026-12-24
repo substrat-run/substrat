@@ -20,7 +20,7 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, WIRE_UP_CALL_FAMILIES, wireRolloutOf, type WireRollout, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, wireRolloutOf, type WireRollout, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import {
   wireUploadSettings,
@@ -219,6 +219,12 @@ const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegE
  * binding beside the drain route asks over it (`scopePromptOf`, which is the one place a kernel that
  * knows the door writes the route), so its drain prompt is no credential up-call. A module from before
  * the door names the route alone and still counts.
+ *
+ * The Auth Server's self-heal (`social-relay-self`) is made on the caller the egress proves alone
+ * (#3374 (d)(2)), and a build since K-58 step 7's mark says so with `SOCIAL_RELAY_SELF_PROVEN_HEADER`,
+ * which the control plane never lets in on the shared credential. A module naming the mark beside the
+ * path is therefore no credential up-call. One built before names the path alone, may still send the
+ * credential, and still counts.
  */
 export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][], scopePrompts = false): WireUpCall[] {
   const decoder = new TextDecoder();
@@ -228,6 +234,7 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
     const text = decoder.decode(m.content);
     for (const [family, pattern] of UP_CALL_PATTERNS) {
       if (family === 'drain-prompt' && scopePrompts && text.includes(SCOPE_PROMPTS_BINDING)) continue;
+      if (family === 'social-relay-self' && text.includes(SOCIAL_RELAY_SELF_PROVEN_HEADER)) continue;
       if (!found.has(family) && pattern.test(text)) found.add(family);
     }
   }
