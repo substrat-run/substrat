@@ -52,7 +52,7 @@ interface Route {
    * the team's id: the link is written by the repo's link DO, which knows the team's id and
    * not its URL slug, so it rides the query string.
    */
-  request?: { team?: string; repo: string; pr: number };
+  request?: { team?: string; repo: string; pr: number; slug?: string };
   /** For `build`, the platform build a check run links to; `team` is the tenant's id, as above. */
   build?: { team?: string; id: string };
   /**
@@ -129,7 +129,7 @@ function parsePath(): Route {
     const q = new URLSearchParams(window.location.search);
     const pr = Number(q.get('pr'));
     const repo = q.get('repo') ?? '';
-    if (repo && Number.isInteger(pr) && pr > 0) return { section: 'preview-request', team, request: { team: q.get('team') ?? undefined, repo, pr } };
+    if (repo && Number.isInteger(pr) && pr > 0) return { section: 'preview-request', team, request: { team: q.get('team') ?? undefined, repo, pr, ...(q.get('slug') ? { slug: q.get('slug')! } : {}) } };
     return { section: 'verticals', team };
   }
   // One platform build: where its check runs on GitHub link (`buildPagePath`). `team` is the tenant it is for.
@@ -1334,10 +1334,11 @@ export function App() {
       ) : route.section === 'preview-request' && route.request ? (
         // Keyed by the request: another PR is another page, never this one's state and polls.
         <PreviewRequest
-          key={`${route.request.team ?? me.currentTeamId}/${route.request.repo}#${route.request.pr}`}
+          key={`${route.request.team ?? me.currentTeamId}/${route.request.repo}${route.request.slug ? `:${route.request.slug}` : ''}#${route.request.pr}`}
           teamId={route.request.team ?? me.currentTeamId}
           repo={route.request.repo}
           pr={route.request.pr}
+          slug={route.request.slug}
         />
       ) : route.section === 'build' && route.build ? (
         <BuildPage

@@ -20037,6 +20037,16 @@
             }
           },
           {
+            "name": "slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          {
             "name": "pr",
             "in": "query",
             "required": true,
@@ -20162,6 +20172,11 @@
                     "type": "string",
                     "pattern": "^[^/\\s]+\\/[^/\\s]+$"
                   },
+                  "slug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
                   "pr": {
                     "type": "integer",
                     "exclusiveMinimum": 0,
@@ -20267,6 +20282,16 @@
               "type": "string",
               "pattern": "^[^/\\s]+\\/[^/\\s]+$"
             }
+          },
+          {
+            "name": "slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
           }
         ],
         "responses": {
@@ -20369,6 +20394,11 @@
                     "type": "string",
                     "pattern": "^[^/\\s]+\\/[^/\\s]+$"
                   },
+                  "slug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
                   "branch": {
                     "type": "string",
                     "minLength": 1,
@@ -20459,6 +20489,16 @@
             "schema": {
               "type": "string",
               "pattern": "^[^/\\s]+\\/[^/\\s]+$"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
             }
           }
         ],
@@ -34865,6 +34905,11 @@
                   "repo": {
                     "type": "string",
                     "pattern": "^[^/\\s]+\\/[^/\\s]+$"
+                  },
+                  "slug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
                   },
                   "on": {
                     "type": "boolean"

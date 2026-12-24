@@ -160,8 +160,9 @@ export function previewActionFor(
  * slug; the page reads the team from `team` and every call it makes names that team in its
  * own URL, so membership is checked where it always is.
  */
-export function previewRequestUrl(origin: string, tenantId: string, repo: string, prNumber: number): string {
-  const q = new URLSearchParams({ team: tenantId, repo, pr: String(prNumber) });
+export function previewRequestUrl(origin: string, tenantId: string, repo: string, prNumber: number, slug?: string): string {
+  // `slug` names the app when the repo deploys more than one of the team's (#2949): the page asks for it.
+  const q = new URLSearchParams({ team: tenantId, repo, pr: String(prNumber), ...(slug ? { slug } : {}) });
   return `${origin.replace(/\/+$/, '')}/preview-request?${q.toString()}`;
 }
 
