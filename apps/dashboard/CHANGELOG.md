@@ -1,5 +1,40 @@
 # @substrat-run/dashboard
 
+## 0.57.15
+
+### Patch Changes
+
+- a62439e: Ask in the dashboard shows the query it ran: numbered reads with rows and time, to everyone with a seat in the team (#1749).
+- 6e21537: A named environment's Settings → Integrations lists the connections its own scope holds, read-only, and says whether its outside-effects choice lets it reach them (#3530, D-83). The team's connections are production's and are never listed there, nor an install's own. New team route: `GET /apps/{scopeId}/environments/{name}/connections`, for the team that owns the app.
+- defc3e5: An app's declared issuer scopes (`substrat.issuerScopes`) are now part of its permission surface. `substrat push` carries them in the registry the permission digest covers, and the control plane refuses a push whose declaration and registry copy disagree, so a version that adds or drops a scope cannot be promoted without the permission acknowledgement. The promote diff names each scope gained or lost, in `substrat promote`, the dashboard's promote dialog, Permissions tab and release ledger, and the console. A promote or rollback that moves the scopes settles the machine client of every install it moved in the same request, so a narrowing is taken from the client at once; the answer reports it as `machineClients`. An app that declares issuer scopes needs this CLI to push.
+- fd57ead: Two apps of one repository keep their own preview comment on a PR, the setup card asks which app it is about when the repository has several, and two setups of one team started together no longer pick the same workflow file (#2949).
+- Updated dependencies [376fbee]
+- Updated dependencies [924d807]
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [79ba2a1]
+- Updated dependencies [c63ea58]
+- Updated dependencies [49395ca]
+- Updated dependencies [defc3e5]
+- Updated dependencies [d61d865]
+- Updated dependencies [aa2728c]
+- Updated dependencies [8683815]
+- Updated dependencies [5f74a5a]
+- Updated dependencies [fd57ead]
+- Updated dependencies [e6f9aab]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/adapter-cloudflare@0.288.0
+  - @substrat-run/vertical-host@0.288.0
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+  - @substrat-run/control-plane-api@0.288.0
+  - @substrat-run/model-providers@0.8.0
+  - @substrat-run/engine-protocol@0.18.0
+  - @substrat-run/control-plane-client@0.25.0
+
 ## 0.57.14
 
 ### Patch Changes

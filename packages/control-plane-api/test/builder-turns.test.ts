@@ -91,4 +91,50 @@ describe('builder turns, relayed for the console', () => {
     builder.mockResolvedValueOnce(Response.json({ entries: [{ turnId: 'T1' }], nextCursor: null }));
     expect((await app.request('/builder-turns', { headers: asStaff })).status).toBe(502);
   });
+
+  it("relays a staff erasure of one person's studio messages: a dry run by default, and the staff actor with an erasure", async () => {
+    const answer = {
+      dryRun: true,
+      runId: null,
+      projects: [{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2, historyEntries: 2, titles: 1 }],
+      unattributed: { messages: 3, historyEntries: 1, titles: 0 },
+      erased: { threads: 0, messages: 0, historyEntries: 0, titles: 0 },
+      agents: { visited: 1, busy: 0, failed: 0 },
+      agentsNext: null,
+      more: false,
+    };
+    builder.mockImplementation(async () => Response.json(answer));
+    const post = (body: unknown, headers: Record<string, string> = asStaff) =>
+      app.request('/builder-erasures', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    const dry = await post({ subject: 'auth0|anna' });
+    expect(dry.status, await dry.clone().text()).toBe(200);
+    expect(await dry.json()).toEqual(answer);
+    const asked = builder.mock.calls[0]![0];
+    expect(new URL(asked.url).pathname).toBe('/internal/sender-erasure');
+    expect(asked.headers.get('x-service-token')).toBe('service-token');
+    expect(asked.headers.get('x-substrat-actor')).toBe(staff);
+    expect(await asked.json()).toEqual({ subject: 'auth0|anna', apply: false });
+
+    builder.mockClear();
+    builder.mockImplementation(async () =>
+      Response.json({ ...answer, dryRun: false, runId: 'RUN1', erased: { threads: 1, messages: 2, historyEntries: 2, titles: 1 }, more: true, agentsNext: 'ab12' }),
+    );
+    await post({ subject: 'auth0|anna', apply: true, agentsAfter: 'ab01' });
+    expect(await builder.mock.calls[0]![0].json()).toEqual({ subject: 'auth0|anna', apply: true, agentsAfter: 'ab01' });
+
+    // One admin-log row per run, the dry run included: who asked and how much, never whom.
+    const rows = await host.admin.auditLog(staff, { action: 'eraseBuilderSender' });
+    expect(rows.map((r) => [r.actor, r.tenantId, r.after])).toEqual([
+      [staff, null, { runId: null, dryRun: true, projects: 1, threads: 1, messages: 2, historyEntries: 2, titles: 1, unattributed: answer.unattributed, agents: answer.agents, more: false }],
+      [staff, null, { runId: 'RUN1', dryRun: false, projects: 1, threads: 1, messages: 2, historyEntries: 2, titles: 1, unattributed: answer.unattributed, agents: answer.agents, more: true }],
+    ]);
+    expect(JSON.stringify(rows)).not.toContain('anna');
+
+    builder.mockClear();
+    expect((await post({ apply: true })).status).toBe(400);
+    const token = await mintPushToken(secret, { actor: await pushActorFor(tenant), tenantId: tenant, tenantSlug: 'acme' });
+    expect((await post({ subject: 'auth0|anna', apply: true }, { 'x-service-token': token })).status).toBe(403);
+    expect(builder).not.toHaveBeenCalled();
+  });
 });

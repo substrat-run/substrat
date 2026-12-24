@@ -1,0 +1,216 @@
+---
+status: building
+layer: plan
+description: The order in which the directory split's remaining switches are tried in the test environment, what each trial must show, its way back, and which trials need people signed in to a test team.
+---
+
+# Trying the directory split's remaining switches in the test environment
+
+> **Target architecture — this document describes one part of the target.** Whether each part of the
+> directory split is decided, and how much of it is built, is in
+> [target §10](../target-architecture.md#10-the-platforms-own-data-at-scale).
+
+[directory-switch-watch.md](directory-switch-watch.md) is the cost guard and the production runbook for
+the first switches of [K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md).
+This page covers the switches that are on in **no** environment yet. For each one it gives the trial in the
+test environment that comes before production: what the trial must show, how to turn the switch back off,
+and whether it needs people signed in to a test team. It names only what is on `main`, plus the app delete's
+close of its install index from #5184. A switch is ready for its trial when the code it runs is deployed to the
+test environment. Turning one on in production is the owner's step, and it still follows
+[directory-switch-watch.md §3](directory-switch-watch.md#3-watching-a-switch-scriptsdirectory-switch-watchmjs).
+
+## Already on in the test environment
+
+`apps/control-plane/wrangler.jsonc`, `env.test.vars`: `DIRECTORY_MIRROR=all`, `DIRECTORY_BACKFILL=all`,
+`DIRECTORY_VERIFY=on`, `DIRECTORY_CUTOVER=on`, `DIRECTORY_TENANT_SUMMARY=on`, `DIRECTORY_INSTALL_INDEX=on`
+and `DIRECTORY_INSTALL_INDEX_READS=on`. Every trial below assumes all seven are still on.
+
+## How a test trial is made
+
+- **On and off.** In the test environment a switch is a line in `env.test.vars` of the script that reads it,
+  marked `// differs`. It is turned on by a PR that adds the line, and off by a PR that removes it. Both take
+  effect at the test deploy that follows the merge. `ControlPlaneDO` reads its switches when the object is
+  built, so a change reaches a running directory minutes after the deploy.
+- **One at a time.** Each trial gets its own PR. The next switch waits for a clean day after the last.
+- **The cost watch.** It runs at once and then at the top of every hour for the first day:
+  `node scripts/directory-switch-watch.mjs --switch <SWITCH> --env test --at <deploy time>`. STOP (exit 3) means
+  removing the line again. The watch reads only the control-plane script's namespaces.
+- **Staff reads.** These are made from the browser console of a tab signed in to `https://console-test.substrat.net`
+  as staff, as in [directory-switch-watch.md §3](directory-switch-watch.md#3-watching-a-switch-scriptsdirectory-switch-watchmjs).
+- **Log lines.** These are read in the test control plane's Workers logs.
+- **Who does what.** No step is run by an agent except the watch, which only reads.
+
+**Signed-in traffic** below means requests from a person signed in to a test team (the dashboard at
+`app-test.substrat.net`, or an app the team runs). No staff read or script can stand in for them.
+
+## The order
+
+| # | Switch (value) | Script | Needs | Signed-in traffic |
+|---|---|---|---|---|
+| 1 | `DIRECTORY_CONNECTION_LOOKUP` (`compare`, then `registry`) | control plane | the mirror | **Yes**, for callbacks |
+| 2 | `LOGIN_TEAMS_FROM_KV` (`on`) | dashboard | — | **Yes** |
+| 3 | `DIRECTORY_CUTOVER_AUTHORITY` (`registry`) | control plane | `DIRECTORY_CUTOVER` | No: staff flips |
+| 4 | `DIRECTORY_INSTALL_INTENTS` (`on`) | control plane | `DIRECTORY_INSTALL_INDEX` | **Yes**, or staff provisions |
+| 5 | `DIRECTORY_INSTALL_INDEX_WALKS` (`on`) | control plane | #4, and #5184 deployed | No: an app's developer or staff |
+| 6 | `DIRECTORY_FLEET_LISTS` (`registry`) | control plane | the summary's and the index's backfills run | No: staff lists |
+| 7 | `DIRECTORY_TENANT_CLAIMS` (`registry`) | control plane | the mirror | **Yes**, or staff creates |
+
+The first three either only compare or move one decision for one tenant at a time. Numbers 4 and 5 go
+together: the walks' guarantee holds only with the intents on. The fleet lists read what 4 and 5 keep
+level. The tenant claims come last because they decide every new team, and a refusal there is a team
+nobody can create.
+
+`DIRECTORY_CONNECTIONS_LAKE`, and the connection half of `DIRECTORY_FLEET_LISTS=registry`, **have no test
+trial**. The stream they need (`DIRECTORY_LAKE_STREAM`) and the lake's bucket (`LAKE_BUCKET`) are bound in
+production only. In the test environment `GET /connections/health` keeps reading the copy, with the switch
+on or off. Their first trial is the owner's in production.
+
+## 1. `DIRECTORY_CONNECTION_LOOKUP`
+
+Who a provider's callback (a connection id) or a delivered mail (its address's tag) belongs to.
+
+**Steps.**
+1. Turn on `compare`, and leave it a day.
+2. Then turn on `registry` in its own PR.
+
+**Signed-in traffic.** A callback arrives only after a person signed in to a test team connects or reconnects
+a provider. A mail sent to an app's address needs no one signed in. Make at least one of each in the day.
+
+**Must show.**
+- **Under `compare`:** no warn line `directory: the registry and the directory name different tenants for a
+  connection`, and no `directory: the registry could not be asked for a connection’s tenant`.
+- **Under `registry`:** both kinds of traffic still reach their tenant.
+- A connection made during the trial is claimed in the registry by the mirror. Its callback reaching its team
+  is the evidence.
+
+**Way back.** Remove the line, or step back from `registry` to `compare`. Nothing is stored by the switch.
+
+## 2. `LOGIN_TEAMS_FROM_KV`
+
+The dashboard's team switcher, read from what the dashboard's own directory publishes to its `ROUTES`
+namespace (`substrat-dashboard-routes-test`). The team a person lands in is still confirmed by that tenant.
+The switch goes in **`apps/dashboard/wrangler.jsonc`**, `env.test.vars`.
+
+**Signed-in traffic.** All of it. Only a signed-in dashboard request reads the list. Use several people,
+each in more than one test team.
+
+**Must show.**
+- **Same teams.** Each person sees the same teams as with the switch off.
+- **New team.** A team created during the trial, once selected, appears for its creator at once: it is
+  confirmed and added.
+- **Removed member.** A person removed from a team no longer lands in it.
+- **Suspended team.** A suspended team is not landed in.
+
+A fallback to the directory writes no log line, so what a person sees is the only evidence. The watch does
+not read the dashboard's own directory: read its Durable Object metrics for the `substrat-dashboard-test`
+script in Cloudflare's dashboard.
+
+**Way back.** Remove the line. The dashboard's directory takes its read model down at its next build
+(`installRouteReadModel` uninstalls where no namespace is handed over), and the published keys stay, read by
+nothing.
+
+## 3. `DIRECTORY_CUTOVER_AUTHORITY=registry`
+
+Who decides a tenant's flip onto its own object: the registry's want, adopted by the directory through the
+same gate.
+
+**Signed-in traffic.** None needed. Staff flip a test tenant on and off with
+`POST /api/directory-split/cutover/:tenantId`.
+
+**Must show.**
+- A flip asked of the registry is adopted at the call, or from the directory's alarm if the call could not
+  decide it.
+- `GET /api/directory-split/cutover/parity` reports no drift, no want `pending` for long, and only the `refused`
+  wants staff caused on purpose. One way to cause one is to flip on a tenant whose comparison has not verified.
+- `GET /api/directory-split/cutover/:tenantId/preflight` agrees with what was adopted.
+
+**Way back.** Remove the line, and the directory decides again. The flag of each tenant stays where it is,
+and the wants stay recorded in the registry. Turning `DIRECTORY_CUTOVER` itself off is a different step: it
+drains every tenant back, and the parity read then shows each adopted want as `overridden`.
+
+## 4. `DIRECTORY_INSTALL_INTENTS`
+
+An install is registered in its app's index before the scope row that adds it commits.
+
+**Signed-in traffic.** Yes, or staff provisions. The trial covers:
+- a person in a test team installing an app from the dashboard;
+- a move of a scope onto an app;
+- a rewind or restore of an object of a tenant that is not cut over
+  (`POST /api/directory-split/objects/:object/rewind`, staff).
+
+**Must show.**
+- Every install, move, rewind and restore goes through.
+- No error line `install index: an install of '…' could not be registered, and was refused`.
+- No error line `install index: the installs of '…' could not be registered before a …`.
+- After an hour, `GET /api/directory-split/install-index/:vertical/compare` is level for each app installed
+  during the trial.
+
+**Way back.** Remove the line. Intents already open still settle: by a projection of their tenant, or by the
+index's own ask (`installIntentTruth`) once their 10-minute lease has passed. The switch is not read for
+either. Their table stays in each index that took one.
+
+## 5. `DIRECTORY_INSTALL_INDEX_WALKS`
+
+An app's delete, and the peer re-check after an app's version or serving changes, read the app's install
+index beside the copy. With #5184 the delete first closes the index to new installs of that app.
+
+**Ready when** #5184 is deployed to the test environment, with #4 on.
+
+**Signed-in traffic.** None from a team. The trial covers:
+- an app's developer or staff deleting an app that has installs (refused) and one that has none (goes
+  through);
+- a push or promote of an app that other apps' installs call.
+
+**Must show.**
+- A delete is refused while an install is live, archived or being added. One with none goes through.
+- No warn line `install index: app delete differs from the directory's copy, which answered`.
+- No warn line `install index: peer re-check differs …`.
+- An install of the app made while its delete runs is refused with the retryable `unavailable`
+  ("app '…' is being deleted"), and nothing is written. A person retrying a minute later succeeds if the
+  delete was refused.
+- At rest, each index's `_substrat_install_index_closures` holds no live row. A delete lifts its own close
+  when it ends, and a close that was never lifted lapses after 60 s.
+
+**Way back.** Remove the line. The delete and the re-check are judged on the copy alone. A close still
+standing lapses with its lease.
+
+## 6. `DIRECTORY_FLEET_LISTS=registry`
+
+The staff team list (`GET /tenants`), read from the summaries the tenant objects project into the registry.
+The fleet's scope list naming no tenant and no app (`GET /scopes`) is read from the apps' install indexes.
+
+**Before.** Run `POST /api/directory-split/summary/backfill` and `POST /api/directory-split/install-index/backfill`
+page by page until their `next` is empty, so tenants at rest are listed.
+
+**Signed-in traffic.** None. Staff reads.
+
+**Must show.**
+- **Team list.** `GET /tenants` answers with `asOf`, and holds the same tenants as `GET /tenants?order=desc`,
+  which still reads the copy, reversed.
+- **Scope list.** `GET /scopes` holds every scope that belongs to an app. A scope with no app is in no index
+  and is not listed: that is the one expected difference.
+- **Connection list.** `GET /connections/health` naming no tenant is unchanged (see the order above).
+- No error line `install index: the fleet’s scopes could not be read from the indexes, answered from the
+  directory's copy`.
+
+**Way back.** Remove the line, and the lists read the copy.
+
+## 7. `DIRECTORY_TENANT_CLAIMS=registry`
+
+The registry decides a team's creation and removal. It leases the id and the slug before the directory
+writes the row. When a team is reaped, it tombstones the id and frees the slug before the rows are emptied.
+
+**Signed-in traffic.** Yes, or staff creates. The trial covers:
+- a person creating a team in the test dashboard;
+- staff creating one;
+- a team deleted and reaped;
+- a second team asking for a slug already taken, which must be refused.
+
+**Must show.**
+- **Creates.** Creation and refusal answer as with the switch off.
+- **Comparison.** The next run of `GET /api/directory-split/verify` reports the registry `verified`.
+- **Reaped slug.** A reaped team's slug is still refused, because the copy keeps it until it is dropped.
+- **No stuck team.** No team stays `deleting` past the reap pass that follows.
+
+**Way back.** Remove the line, and the copy decides again, with the mirror copying the claims afterwards. A
+lease left by a create that did not finish lapses after 5 minutes (`TENANT_CLAIM_LEASE_MS`).

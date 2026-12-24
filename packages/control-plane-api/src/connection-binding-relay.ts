@@ -13,6 +13,7 @@ import {
 import {
   permissionKey,
   connectionBindRequest,
+  connectionEntityBindRequest,
   connectionBindResult,
   connectionUnbindRequest,
   connectionUnbindResult,
@@ -30,7 +31,9 @@ import {
   type ConnectionReach,
   type ConnectionBindingsResult,
   type ConnectionSyncResult,
+  type ConnectionBindRequest,
   type ConnectionBindResult,
+  type EntityRef,
   type ConnectionCheckoutRequest,
   type ConnectionCheckoutResult,
   type ConnectionUnbindResult,
@@ -167,7 +170,29 @@ export async function relayConnectionBind(
   body: unknown,
   options: ConnectionBindingRelayOptions,
 ): Promise<ConnectionBindResult> {
-  const input = parsed(connectionBindRequest, body, 'connection bind');
+  return bindOn(host, actor, parsed(connectionBindRequest, body, 'connection bind'), options);
+}
+
+/**
+ * `/internal/connections/bind-entity` (#4857): the bind, with the landing key granted on ONE entity of
+ * the scope. A route of its own, so a control plane from before it answers 404 rather than stripping the
+ * entity and binding the whole scope. The entity's existence is not checked.
+ */
+export async function relayConnectionEntityBind(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: ConnectionBindingRelayOptions,
+): Promise<ConnectionBindResult> {
+  return bindOn(host, actor, parsed(connectionEntityBindRequest, body, 'connection entity bind'), options);
+}
+
+async function bindOn(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  input: Omit<ConnectionBindRequest, 'entity'> & { entity?: EntityRef },
+  options: ConnectionBindingRelayOptions,
+): Promise<ConnectionBindResult> {
   const { scope, connection, binder } = await ownConnection(host, actor, input, options);
   if (scope.status !== 'active') throw new ConnectionRelayError(`scope ${scope.id} is ${scope.status}, not active`, 409);
   const declared = await onRequestLandingFor(host.admin, actor, options.landings.read, scope, connection.provider);
@@ -186,7 +211,17 @@ export async function relayConnectionBind(
   } catch (err) {
     throw new ConnectionRelayError(said(err), 422);
   }
-  const target = { ...bindingOptions, tenantId: scope.tenantId, scopeId: scope.id, vertical: connection.vertical, operation: landing.operation, permission: landing.permission };
+  const target = {
+    ...bindingOptions,
+    tenantId: scope.tenantId,
+    scopeId: scope.id,
+    vertical: connection.vertical,
+    operation: landing.operation,
+    permission: landing.permission,
+    // #4857: a binder's own preflight asks for the key on the whole scope. A bind on one entity grants it
+    // there itself, below, so it has answered that preflight for the target it asked for.
+    ...(input.entity ? { grantPreflighted: true } : {}),
+  };
   const refused = (err: unknown) => new ConnectionRelayError(`the ${connection.provider} connector refused the binding: ${said(err)}`, 422);
   const node = { tenantId: scope.tenantId, scopeId: scope.id };
 
@@ -210,11 +245,22 @@ export async function relayConnectionBind(
       throw refused(err);
     }
   }
+  // #4857: held means held on the target asked for — the scope, or the one entity named. Held on
+  // another, the grant below moves it there.
+  const keyTarget = (e: { entityType: string; entityId: string } | undefined) => (e ? `${e.entityType}:${e.entityId}` : '');
   const held = await host.connectionGrantsInScope(scope.tenantId, scope.id);
-  const granted = !held.some((g) => g.connectionId === connection.id && g.permission === landing.permission);
+  const granted = !held.some(
+    (g) => g.connectionId === connection.id && g.permission === landing.permission && keyTarget(g.entity) === keyTarget(input.entity),
+  );
   if (granted) {
     try {
-      await host.admin.grantToConnection(actor, { connectionId: connection.id, permission: landing.permission, node, grantedBy: actor });
+      await host.admin.grantToConnection(actor, {
+        connectionId: connection.id,
+        permission: landing.permission,
+        node,
+        ...(input.entity ? { entity: input.entity } : {}),
+        grantedBy: actor,
+      });
     } catch (err) {
       if (binder.bindBeforeGrant && !current) await binder.unbind?.(host, connection, scope.id);
       throw new ConnectionRelayError(`the landing key '${landing.permission}' cannot be granted to this connection: ${said(err)}`, 409);

@@ -1,11 +1,13 @@
 /**
  * The asking end. `ask/queue` writes a `peer-invoke` intent in this transaction, which the platform
- * delivers to edge-answer afterwards. The import handler records each `answer.given` that arrives.
- * In a named environment (D-83) both reach that environment's pair or nothing, never an install.
+ * delivers to edge-answer afterwards. The use handler records each `given` that arrives through
+ * `@edge-answer/answers@1` (D-89): this app names edge-answer only in its one dependency, and takes the
+ * event from whichever install the tenant bound for the contract. In a named environment (D-83) both
+ * reach that environment's pair or nothing, never an install.
  */
-import { eventsEmittedBy, isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, PEER_INVOKE_KIND, peerInvokeAnswerOf, peersDeclaredBy, permissionKey, substratError, z } from '@substrat-run/contracts';
+import { eventsEmittedBy, isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, PEER_INVOKE_KIND, peerInvokeAnswerOf, permissionKey, substratError, usesDeclaredBy, z } from '@substrat-run/contracts';
 import { assertAllowed, operationsFor, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
-import { askEntities, askOperations } from '../spec/model.js';
+import { ANSWERS_CONTRACT, askContracts, askEntities, askOperations } from '../spec/model.js';
 
 export const ASK_PERM = {
   ask: permissionKey.parse('ask:ask'),
@@ -40,14 +42,15 @@ const manifest = moduleManifest.parse({
   ...manifestOperations(askOperations, {
     permissions: {
       'ask:ask': 'Ask edge-answer, and read what came back',
-      'ask:receive': 'Record an answer.given event from edge-answer',
+      'ask:receive': 'Record a given event from the app bound for @edge-answer/answers@1',
     },
   }),
-  events: { emits: eventsEmittedBy(askOperations), consumes: [{ from: 'edge-answer', type: 'answer.given', schemaVersion: 1 }] },
+  // D-89: the event is taken through the use, by contract and member, not imported by naming its sender.
+  events: { emits: eventsEmittedBy(askOperations), consumes: [], uses: [{ use: ANSWERS_CONTRACT, event: 'given' }] },
   ...manifestEntities(askEntities, {}),
   lists: listsDeclaredBy(askOperations, askEntities),
-  // Receive-only: edge-answer may call nothing here, and its events run under this key.
-  ...peersDeclaredBy(askOperations, { 'edge-answer': { permissions: ['ask:receive'] } }),
+  // D-89 Q3: whom the use acts as (this app) and that it takes no personal data, for PERMISSIONS.md.
+  ...usesDeclaredBy(askContracts),
   entitlementKey: 'edge-ask',
 });
 
@@ -97,8 +100,9 @@ export const askModule: ModuleRegistration = {
   migrations,
   ...bound,
   imports: {
-    'edge-answer': {
-      'answer.given': async (ctx, event) => {
+    // A use's handler sits under the contract's name and the member's, and runs as this app.
+    [ANSWERS_CONTRACT]: {
+      given: async (ctx, event) => {
         assertAllowed(await ctx.check(ASK_PERM.receive));
         const answer = answerGiven.parse(event.payload);
         ctx.sql.exec('INSERT INTO edge_received (id, answered_by, received_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [answer.id, answer.scope_id, ctx.now()]);

@@ -129,6 +129,8 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   _substrat_connection_secrets: { to: 'tenant', rfc: 'D, sealed as today' },
   _substrat_connection_keys: { to: 'tenant', rfc: 'D' },
   _substrat_connection_grants: { to: 'tenant', rfc: 'D' },
+  // #4857: a connection grant narrowed to one entity of its scope, beside the family it rides with.
+  _substrat_connection_entity_grants: { to: 'tenant', rfc: 'D' },
   _substrat_connector_state: { to: 'tenant', rfc: 'D' },
   _substrat_identities: { to: 'tenant', rfc: 'D; the cross-tenant "which tenants does this person belong to" read to X' },
   _substrat_access_log: { to: 'both', rfc: 'written in the object read (D or G), shipped to L' },

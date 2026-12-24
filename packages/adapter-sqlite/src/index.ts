@@ -117,6 +117,7 @@ import {
   verticalVersion,
   objectRef,
   entityObjectRef,
+  entityOfGrantObject,
   assertModuleEmittableType,
   assertKernelAuthoredType,
   grantRefFromProof,
@@ -282,6 +283,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  builderSenderErasureAudit,
   facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
@@ -771,7 +773,9 @@ import {
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
-  contractBindingsToIn,
+  scopeContractBindingsIn,
+  environmentScopesBoundFromIn,
+  environmentScopesOfAppsIn,
   withPersonalUses,
   withPersonalUsesOfTargets,
   contractsColumnAfter,
@@ -2798,7 +2802,7 @@ const admitByDelivery = (
 };
 
 /** One grant tuple as `connectionGrantsInScope` reads it — either tuple store, same shape. */
-type TupleReadRow = { subject: string; relation: string; expires_at: string | null };
+type TupleReadRow = { subject: string; relation: string; object: string; expires_at: string | null };
 
 /**
  * #119: this thread's claim on each host directory it has open, by real path — the OS lock and
@@ -3829,6 +3833,23 @@ export class SqliteScopeHost implements ScopeHost {
       -- (tenant-wide) target collides with itself and a re-grant upserts in place.
       CREATE UNIQUE INDEX IF NOT EXISTS _substrat_connection_grants_key
         ON _substrat_connection_grants (connection_id, permission, COALESCE(scope_id, ''));
+      -- #4857: a connection's key held on ONE entity of a scope (entity is <entityType>:<entityId>).
+      -- A table of its own rather than a column on the one above: code from before the entity existed
+      -- reads that table alone and would deliver a narrowed row as a scope-wide grant. A (connection,
+      -- permission, scope) is live in at most one of the two; each write tombstones the other's row.
+      CREATE TABLE IF NOT EXISTS _substrat_connection_entity_grants (
+        connection_id TEXT NOT NULL,
+        tenant_id     TEXT NOT NULL,
+        vertical      TEXT NOT NULL,
+        permission    TEXT NOT NULL,
+        scope_id      TEXT NOT NULL,
+        entity        TEXT NOT NULL,
+        expires_at    TEXT,
+        granted_by    TEXT NOT NULL,
+        granted_at    TEXT NOT NULL,
+        revoked_at    TEXT,
+        PRIMARY KEY (connection_id, permission, scope_id)
+      );
       -- A connector's own durable state (#101 gap 3), keyed by connection. The
       -- dispatch-idempotency ledger: (connection, event key) -> what was done,
       -- so a redelivery skips instead of repeating an outward effect. Directory-
@@ -10528,26 +10549,29 @@ export class SqliteScopeHost implements ScopeHost {
     const rows = [
       ...(this.readDb(rt)
         .prepare(
-          `SELECT subject, relation, expires_at FROM _substrat_tuples
+          `SELECT subject, relation, object, expires_at FROM _substrat_tuples
            WHERE subject GLOB 'connection:*' AND relation GLOB 'granted:*'
              AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
         )
         .all(now) as TupleReadRow[]),
       ...(this.directory
         .prepare(
-          `SELECT subject, relation, expires_at FROM _substrat_tenant_tuples
+          `SELECT subject, relation, object, expires_at FROM _substrat_tenant_tuples
            WHERE tenant_id = ? AND subject GLOB 'connection:*' AND relation GLOB 'granted:*'
              AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
         )
         .all(tenantId, now) as TupleReadRow[]),
     ].sort((a, b) => a.subject.localeCompare(b.subject) || a.relation.localeCompare(b.relation));
-    return rows.map((r) =>
-      projectedConnectionGrant.parse({
+    return rows.map((r) => {
+      // #4857: a key held on one entity is reported with it, never as if it reached the scope.
+      const entity = entityOfGrantObject(r.object);
+      return projectedConnectionGrant.parse({
         connectionId: r.subject.slice('connection:'.length),
         permission: r.relation.slice('granted:'.length),
+        ...(entity ? { entity } : {}),
         ...(r.expires_at ? { expiresAt: r.expires_at } : {}),
-      }),
-    );
+      });
+    });
   }
 
   migrationFrontier(): MigrationFrontier {
@@ -12779,18 +12803,27 @@ export class SqliteScopeHost implements ScopeHost {
         // given a key reserved to a system principal — refused before the tuple and the directory
         // row, so a refused grant is gathered by no later provision. A grant recorded before stays.
         this.refuseReservedGrant([grant.permission]);
+        // #4857: refused before anything is written, so a malformed ref records nothing.
+        const entityObject = grant.entity ? entityObjectRef(grant.entity, 'grantToConnection') : null;
         // Once BEFORE the turn, so a refused grant never opens (and so creates) the scope's
         // file; then again inside it, in ONE body on the scope actor (#1678), so the tuple
         // cannot roll back with a stranger's transaction.
         check();
-        const tuple = () =>
-          writeGrant(
-            subjectRef({ kind: 'connection', id: grant.connectionId }),
-            grant.permission,
-            grant.node,
-            undefined,
-            grant.expiresAt,
-          );
+        const subject = subjectRef({ kind: 'connection', id: grant.connectionId });
+        const tuple = () => {
+          // #4857: a connection holds a key in a scope on ONE target, as its record does: a re-grant
+          // on another entity, or on the whole scope, takes the key off the target it held before.
+          // Taken off first, so an interrupted re-grant leaves the key narrower, never wider.
+          if (grant.node.scopeId) {
+            this.runtime(grant.node.tenantId, grant.node.scopeId).db
+              .prepare(
+                `UPDATE _substrat_tuples SET revoked_at = ?
+                 WHERE subject = ? AND relation = ? AND object <> ? AND revoked_at IS NULL`,
+              )
+              .run(new Date().toISOString(), subject, `granted:${grant.permission}`, entityObject ?? `scope:${grant.node.scopeId}`);
+          }
+          writeGrant(subject, grant.permission, grant.node, grant.entity, grant.expiresAt);
+        };
         await onNode(grant.node, () => {
           // #2526: the check, the directory record (#592) and the admin row are one directory unit,
           // with the tuple too at the tenant node, where it is a directory row. A scope tuple lives
@@ -12800,23 +12833,56 @@ export class SqliteScopeHost implements ScopeHost {
           this.directory.transaction(() => {
             const conn = check();
             if (!grant.node.scopeId) tuple();
-            this.directory
-              .prepare(
-                `INSERT OR REPLACE INTO _substrat_connection_grants
-                   (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-                    granted_by, granted_at, revoked_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-              )
-              .run(
-                grant.connectionId,
-                grant.node.tenantId,
-                conn.vertical,
-                grant.permission,
-                grant.node.scopeId ?? null,
-                grant.expiresAt ?? null,
-                grant.grantedBy,
-                new Date().toISOString(),
-              );
+            const now = new Date().toISOString();
+            // #4857: the key is live on one target, so the record is live in one table: the other
+            // table's row for this (connection, permission, scope) is tombstoned first.
+            if (grant.node.scopeId) {
+              this.directory
+                .prepare(
+                  `UPDATE ${entityObject ? '_substrat_connection_grants' : '_substrat_connection_entity_grants'}
+                   SET revoked_at = ?
+                   WHERE connection_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+                )
+                .run(now, grant.connectionId, grant.permission, grant.node.scopeId);
+            }
+            if (entityObject) {
+              this.directory
+                .prepare(
+                  `INSERT OR REPLACE INTO _substrat_connection_entity_grants
+                     (connection_id, tenant_id, vertical, permission, scope_id, entity, expires_at,
+                      granted_by, granted_at, revoked_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+                )
+                .run(
+                  grant.connectionId,
+                  grant.node.tenantId,
+                  conn.vertical,
+                  grant.permission,
+                  grant.node.scopeId,
+                  entityObject,
+                  grant.expiresAt ?? null,
+                  grant.grantedBy,
+                  now,
+                );
+            } else {
+              this.directory
+                .prepare(
+                  `INSERT OR REPLACE INTO _substrat_connection_grants
+                     (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
+                      granted_by, granted_at, revoked_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+                )
+                .run(
+                  grant.connectionId,
+                  grant.node.tenantId,
+                  conn.vertical,
+                  grant.permission,
+                  grant.node.scopeId ?? null,
+                  grant.expiresAt ?? null,
+                  grant.grantedBy,
+                  now,
+                );
+            }
             this.recordAdmin(
               actor,
               'grantToConnection',
@@ -12827,6 +12893,7 @@ export class SqliteScopeHost implements ScopeHost {
                 provider: conn.provider,
                 permission: grant.permission,
                 node: grant.node,
+                ...(grant.entity ? { entity: grant.entity } : {}),
               },
             );
           })();
@@ -12852,20 +12919,24 @@ export class SqliteScopeHost implements ScopeHost {
         const tupleChanged = await onNode(revoke.node, () =>
           this.runtime(revoke.node.tenantId, revoke.node.scopeId).db
             .prepare(
+              // #4857: whichever target the key is held on in this scope, the scope or one entity of it.
               `UPDATE _substrat_tuples SET revoked_at = ?
-               WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+               WHERE subject = ? AND relation = ? AND revoked_at IS NULL`,
             )
-            .run(at, subjectRef({ kind: 'connection', id: revoke.connectionId }), `granted:${revoke.permission}`, `scope:${revoke.node.scopeId}`)
+            .run(at, subjectRef({ kind: 'connection', id: revoke.connectionId }), `granted:${revoke.permission}`)
             .changes > 0,
         );
         this.directoryWriteAndAudit(
           () =>
-            this.directory
-              .prepare(
-                `UPDATE _substrat_connection_grants SET revoked_at = ?
-                 WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
-              )
-              .run(at, revoke.connectionId, revoke.node.tenantId, revoke.permission, revoke.node.scopeId).changes > 0 || tupleChanged,
+            // #4857: the record is in whichever table holds the key's target; both are tombstoned.
+            ['_substrat_connection_grants', '_substrat_connection_entity_grants']
+              .map((table) => this.directory
+                .prepare(
+                  `UPDATE ${table} SET revoked_at = ?
+                   WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+                )
+                .run(at, revoke.connectionId, revoke.node.tenantId, revoke.permission, revoke.node.scopeId).changes > 0)
+              .some(Boolean) || tupleChanged,
           () =>
             this.recordAdmin(
               actor,
@@ -13281,7 +13352,7 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
       contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
-        const rows = withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId));
+        const rows = withPersonalUses(switchSqlOf(this.directory), scopeContractBindingsIn(switchSqlOf(this.directory), tenantId, targetScopeId));
         this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
         return rows;
       },
@@ -13329,8 +13400,8 @@ export class SqliteScopeHost implements ScopeHost {
       releaseEnvironmentServe: async (_actor, input, claim) => {
         releaseEnvironmentServeIn(switchSqlOf(this.directory), input, claim);
       },
-      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge, change) =>
-        this.directory.transaction(() => {
+      setEnvironmentServing: async (actor, input, next, expected, claim, acknowledge, change) => {
+        const served = this.directory.transaction(() => {
           // #3638: judged against what this environment serves, in the write that moves it.
           const ack = acknowledge === undefined ? undefined : environmentServeAcknowledgement.parse(acknowledge);
           const out = setEnvironmentServingIn(switchSqlOf(this.directory), input, next, expected, claim, ack, change);
@@ -13343,7 +13414,11 @@ export class SqliteScopeHost implements ScopeHost {
             // #3638: the acknowledgement is recorded with this environment's serve, as a promote's is with prod's.
             { vertical: input.vertical, scopeId: out.scopeId, ref: next.ref, versionId: next.versionId, ...(ack ? { acknowledged: ack } : {}),
               ...environmentServeChangeAudit(change) });
-        })(),
+          return out.scopeId;
+        })();
+        // D-83 with D-89: what the environment now runs names what its uses take, so its pairs are converged.
+        await this.convergeEnvironmentsLocal(input.tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), input.tenantId, served === null ? [] : [served]));
+      },
       // #3530 step 6: an environment given connections of its own, and the rule every connection door asks.
       setEnvironmentEffects: async (actor, input, effects) =>
         this.directory.transaction(() => {
@@ -13381,15 +13456,23 @@ export class SqliteScopeHost implements ScopeHost {
           return { changed: out.changed, had: out.had };
         })();
       },
-      setEnvironmentPeerPair: async (actor, input, target, pair) =>
-        this.directory.transaction(() => {
+      setEnvironmentPeerPair: async (actor, input, target, pair) => {
+        const answer = this.directory.transaction(() => {
           const out = setEnvironmentPeerPairIn(switchSqlOf(this.directory), input, target, pair);
           if (out.changed) {
             this.recordAdmin(actor, 'setEnvironmentPeerPair', { tenantId: input.tenantId, scopeId: out.scopeId, vertical: input.vertical },
               { paired: out.before !== null, pair: out.before }, { vertical: input.vertical, scopeId: out.scopeId, target, paired: pair !== null, pair });
           }
           return { changed: out.changed, before: out.before };
-        })(),
+        })();
+        // D-83 with D-89: a pair moved moves which of the target app's environments is bound from production.
+        if (answer.changed) {
+          const targets = (this.directory.prepare('SELECT scope_id FROM scopes WHERE tenant_id = ? AND vertical = ?').all(input.tenantId, target) as { scope_id: string }[])
+            .map((r) => r.scope_id);
+          await this.convergeEnvironmentsLocal(input.tenantId, environmentScopesOfAppsIn(switchSqlOf(this.directory), input.tenantId, targets.slice(0, 1)));
+        }
+        return answer;
+      },
       setEnvironmentSetting: async (actor, input, key, value) =>
         this.directory.transaction(() => {
           const out = setEnvironmentSettingIn(switchSqlOf(this.directory), input, key, value);
@@ -13476,6 +13559,8 @@ export class SqliteScopeHost implements ScopeHost {
           return { changed, previous };
         })();
         for (const target of touched) await this.convergeContractBindingsLocal(tenantId, target);
+        // D-83 with D-89: and the environments of the apps whose bindings moved, which are bound from them.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesOfAppsIn(switchSqlOf(this.directory), tenantId, touched));
         return out;
       },
       resolveHostname: async (raw: string) => {
@@ -14363,6 +14448,8 @@ export class SqliteScopeHost implements ScopeHost {
             || (opts?.expectedServing !== undefined && !this.servesNow(opts.expectedServing));
           throw raced ? lost() : substratError('precondition_failed', 'scope binding changed; reload the scope and retry');
         }
+        // D-83 with D-89: the caller's running version names what its bindings take, its environments' pairs' too.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
@@ -14555,6 +14642,8 @@ export class SqliteScopeHost implements ScopeHost {
         });
       },
       setVerticalServing: async (actor, verticalSlug: string, state, expected, opts) => {
+        // Moved as one unit; the environments it reaches are converged after it.
+        await (async () => {
         const parsed = verticalServingState.parse(state);
         const supersede = opts?.supersede;
         const r = this.directory
@@ -14661,6 +14750,15 @@ export class SqliteScopeHost implements ScopeHost {
           },
         ));
         if (raced) throw servingRaceRefusal(verticalSlug);
+        })();
+        // D-83 with D-89: a promote moves the running version of every install born on the app's script, and so
+        // what their bindings take; the environments bound from them are converged with it, in each tenant.
+        const tenants = this.directory.prepare("SELECT DISTINCT tenant_id, scope_id FROM scopes WHERE vertical = ? AND status IN ('active', 'suspended')")
+          .all(verticalSlug) as { tenant_id: string; scope_id: string }[];
+        for (const tenant of new Set(tenants.map((r) => r.tenant_id))) {
+          const callers = tenants.filter((r) => r.tenant_id === tenant).map((r) => r.scope_id);
+          await this.convergeEnvironmentsLocal(tenant as TenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenant, callers));
+        }
       },
       versionManifest: async (actor, verticalSlug: string, versionId: string) => {
         const v = this.directory
@@ -16023,7 +16121,7 @@ export class SqliteScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
-      archiveScope: async (actor, tenantId, scopeId) =>
+      archiveScope: async (actor, tenantId, scopeId) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
@@ -16036,9 +16134,15 @@ export class SqliteScopeHost implements ScopeHost {
             transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
           }
           transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
-        })(),
-      unarchiveScope: async (actor, tenantId, scopeId) =>
-        transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active'),
+        })();
+        // D-83 with D-89: an archived install is bound no more, nor are the environments bound from it.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+      },
+      unarchiveScope: async (actor, tenantId, scopeId) => {
+        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active');
+        // D-83 with D-89: an install returned is bound again, and so are the environments bound from it.
+        await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+      },
       reapScope: async (actor, tenantId, scopeId, opts) => {
         // #2995: a child does not outlive its parent, so a parent's reap reaps its children first,
         // each as its own reap with its own audit row. Everything that could refuse is checked over
@@ -16943,11 +17047,20 @@ export class SqliteScopeHost implements ScopeHost {
         // grants are tombstoned by the revoke cascade and absent by construction.
         const rows = this.directory
           .prepare(
-            `SELECT * FROM _substrat_connection_grants
-             WHERE tenant_id = ? AND revoked_at IS NULL
+            // #4857: a key held on one entity is recorded in a table of its own, read here beside
+            // the scope-wide and tenant-wide rows.
+            `SELECT connection_id, tenant_id, vertical, permission, scope_id, NULL AS entity,
+                    expires_at, granted_by, granted_at, revoked_at
+               FROM _substrat_connection_grants
+              WHERE tenant_id = ? AND revoked_at IS NULL
+             UNION ALL
+             SELECT connection_id, tenant_id, vertical, permission, scope_id, entity,
+                    expires_at, granted_by, granted_at, revoked_at
+               FROM _substrat_connection_entity_grants
+              WHERE tenant_id = ? AND revoked_at IS NULL
              ORDER BY connection_id, permission`,
           )
-          .all(tenantId) as {
+          .all(tenantId, tenantId) as {
           connection_id: string;
           tenant_id: string;
           vertical: string;
@@ -16957,21 +17070,24 @@ export class SqliteScopeHost implements ScopeHost {
           granted_by: string;
           granted_at: string;
           revoked_at: string | null;
+          entity: string | null;
         }[];
         this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
-        return rows.map((r) =>
-          connectionGrantRecord.parse({
+        return rows.map((r) => {
+          const entity = entityOfGrantObject(r.entity);
+          return connectionGrantRecord.parse({
             connectionId: r.connection_id,
             tenantId: r.tenant_id,
             vertical: r.vertical,
             permission: r.permission,
             scopeId: r.scope_id,
+            ...(entity ? { entity } : {}),
             expiresAt: r.expires_at,
             grantedBy: r.granted_by,
             grantedAt: r.granted_at,
             revokedAt: r.revoked_at,
-          }),
-        );
+          });
+        });
       },
 
       updateConnectionSecret: async (
@@ -17042,12 +17158,11 @@ export class SqliteScopeHost implements ScopeHost {
           .run(id);
         // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
         // next gather, so no later provision/reconcile delivers them again.
-          this.directory
-          .prepare(
-            `UPDATE _substrat_connection_grants SET revoked_at = ?
-             WHERE connection_id = ? AND revoked_at IS NULL`,
-          )
-            .run(now, id);
+          for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
+            this.directory
+              .prepare(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`)
+              .run(now, id);
+          }
           return true;
         }, () => this.recordAdmin(
           actor,
@@ -17434,6 +17549,10 @@ export class SqliteScopeHost implements ScopeHost {
       recordDeliveryRedrive: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
+      },
+      /** #4379: one staff run of the builder studio's sender erasure. Platform-wide, counts only. */
+      recordBuilderSenderErasure: async (actor, entry) => {
+        this.recordAdmin(actor, 'eraseBuilderSender', { tenantId: null }, null, builderSenderErasureAudit.parse(entry));
       },
       /** Track B: one staff move on a scope's place, written after the scope's own answer. */
       recordFacetMove: async (actor, entry) => {
@@ -20109,12 +20228,21 @@ export class SqliteScopeHost implements ScopeHost {
     await rt.actor.turn(() => this.seatContractBindingsInTurn(rt, tenantId, scopeId));
   }
 
+  /**
+   * D-83 with D-89: converge the named environments' scopes whose contract bindings derive from production's
+   * (`scopeContractBindingsIn`), each as `convergeContractBindingsLocal` converges an install, in the same call
+   * that moved production's: an environment then never holds what its app's install no longer does.
+   */
+  private async convergeEnvironmentsLocal(tenantId: TenantId, scopeIds: readonly string[]): Promise<void> {
+    for (const s of new Set(scopeIds)) await this.convergeContractBindingsLocal(tenantId, s as ScopeId);
+  }
+
   /** Make the scope's bound markers the directory's list, on the caller's turn. */
   private seatContractBindingsInTurn(rt: ScopeRuntime, tenantId: TenantId, scopeId: ScopeId): void {
     const typed = this.scopeTypePlan.declared ? this.modulesOf(scopeId) : null;
     applyContractBindings(switchSqlOf(rt.db), {
       scopeId,
-      bindings: withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId)),
+      bindings: withPersonalUses(switchSqlOf(this.directory), scopeContractBindingsIn(switchSqlOf(this.directory), tenantId, scopeId)),
       peers: typed ? collectPeers(typed) : this.peerDeclarations(),
       offers: typed ? collectOffers(typed) : this.offerDeclarations(),
       at: new Date().toISOString(),

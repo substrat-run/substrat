@@ -1,5 +1,11 @@
 # @substrat-run/engine-protocol
 
+## 0.18.0
+
+### Minor Changes
+
+- e6f9aab: `getProtocol` / `protocol/get` also answer `waitingRequestIds`: the pending signature requests whose signing step has not come, read off the stored order (#4703).
+
 ## 0.17.0
 
 ### Minor Changes

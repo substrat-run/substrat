@@ -582,7 +582,15 @@ export function peerContractSuite(adapterName: string, makeFixture: () => Promis
 export function verticalResolutionContractSuite(
   adapterName: string,
   makeFixture: () => Promise<ScopeHostFixture>,
+  /**
+   * D-83 with D-89: whether this host binds a named environment from production's contract bindings. The
+   * hosted directory does only where the tenant's reconciles run from its alarm (`RECONCILE_OWNER`), and
+   * otherwise binds an environment for no contract (`ENVIRONMENT_CONTRACT_BINDINGS_WAIT`): `false` holds it
+   * to that fail-closed answer, production's own bindings unchanged.
+   */
+  options: { environmentContractBindings?: boolean } = {},
 ): void {
+  const environmentBound = options.environmentContractBindings ?? true;
   describe(`vertical instance resolution (#1706): ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
@@ -1027,6 +1035,64 @@ export function verticalResolutionContractSuite(
         await expect(resolve(ends.deskProd)).resolves.toEqual(resolved(ends.crmProd));
         await expect(resolve(ends.deskStaging)).resolves.toEqual(resolved(ends.crmStaging));
         await expect(resolve(ends.deskQa)).resolves.toEqual(resolved(ends.crmQa));
+      });
+
+      // D-83 with D-89: a contract binding is between installs, and an environment binds as its install
+      // does, to its pair of the target app. What a named environment's scope is seated with
+      // (`contractBindingsTo`) names the caller's environment of the same pair, and production's
+      // install never names an environment's scope, nor an environment's scope production's.
+      it('an environment is bound for a contract where its install is, to its pair and never to production', async () => {
+        const CONTRACT = '@env/edge@1';
+        const callers = async (target: ScopeId) =>
+          (await host.admin.contractBindingsTo(staff, e, target)).map((b) => [b.callerScopeId, b.vertical, b.contracts]);
+        // Unbound in production: no environment is bound either.
+        expect(await callers(ends.crmStaging)).toEqual([]);
+        await host.admin.setPeerBinding(staff, e, ends.deskProd, crm, ends.crmProd, [CONTRACT]);
+        expect(await callers(ends.crmProd)).toEqual([[ends.deskProd, desk, [CONTRACT]]]);
+        expect(await callers(ends.crmStaging)).toEqual(environmentBound ? [[ends.deskStaging, desk, [CONTRACT]]] : []);
+        expect(await callers(ends.crmQa)).toEqual(environmentBound ? [[ends.deskQa, desk, [CONTRACT]]] : []);
+        // The caller's side is no target of its own binding in any environment.
+        expect(await callers(ends.deskStaging)).toEqual([]);
+        // Production's binding taken away takes every environment's with it.
+        await host.admin.setPeerBinding(staff, e, ends.deskProd, crm, null);
+        expect(await callers(ends.crmStaging)).toEqual([]);
+        expect(await callers(ends.crmQa)).toEqual([]);
+      });
+
+      // An environment may serve a version production has not promoted, and an environment forked from
+      // production holds its people: what its use takes is never wider than production's install's.
+      it("an environment's binding takes personal data only where production's does, and acts as whom production's does", async () => {
+        const [from, to] = [`pe-${ulid().toLowerCase().slice(-8)}`, `pt-${ulid().toLowerCase().slice(-8)}`];
+        const [A, B] = ['@env/a@1', '@env/b@1'];
+        await host.admin.registerVertical(staff, { slug: from, name: from, source: 'cli' });
+        const version = async (uses: unknown): Promise<string> => {
+          const vid = ulid();
+          await host.admin.publishVersion(staff, await heldVersion({
+            id: vid, verticalSlug: from, version: fixtureVersion(vid), manifestDigest: `m-${vid}`, permissionDigest: 'p', migrationDigest: 'g',
+            deploymentRef: `${from}-${vid.toLowerCase()}`,
+            manifestJson: JSON.stringify({
+              version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+              registry: { permissions: [], roles: [], entityGrants: [], uses }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+            }),
+          }));
+          await host.admin.admitVersion(staff, vid);
+          return vid;
+        };
+        const [fromProd, toProd] = [await live(from), await live(to)];
+        const [fromEnv, toEnv] = [await environment(from, 'staging', fromProd), await environment(to, 'staging', toProd)];
+        // Production uses A as the app without personal data, B as the person with it; the environment the reverse, and A with it too.
+        await host.admin.bindScopeVersion(staff, e, fromProd, await version([
+          { contract: A, as: 'app', personalData: false }, { contract: B, as: 'person', personalData: true },
+        ]));
+        await host.admin.bindScopeVersion(staff, e, fromEnv, await version([
+          { contract: A, as: 'person', personalData: true }, { contract: B, as: 'app', personalData: true },
+        ]));
+        await host.admin.setPeerBinding(staff, e, fromProd, to, toProd, [A, B]);
+        const flags = async (target: ScopeId) =>
+          (await host.admin.contractBindingsTo(staff, e, target)).map((b) => [b.callerScopeId, b.personal ?? [], b.person ?? []]);
+        expect(await flags(toProd)).toEqual([[fromProd, [B], [B]]]);
+        expect(await flags(toEnv)).toEqual(environmentBound ? [[fromEnv, [B], [B]]] : []);
+        await host.admin.setPeerBinding(staff, e, fromProd, to, null);
       });
 
       it('an environment with no pair is answered by nothing: never production, never a preview no environment names', async () => {

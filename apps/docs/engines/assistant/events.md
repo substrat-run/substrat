@@ -2,7 +2,7 @@
 
 ## Emitted milestones
 
-All six events have `schemaVersion: 1`. Import the `AssistantEvents` type from
+All eight events have `schemaVersion: 1`. Import the `AssistantEvents` type from
 `@substrat-run/engine-assistant` for an app's consumers.
 
 | Event | Payload |
@@ -13,6 +13,8 @@ All six events have `schemaVersion: 1`. Import the `AssistantEvents` type from
 | `assistant.approval-requested` | `threadId`, `callId`, `tool` |
 | `assistant.approval-resolved` | `threadId`, `callId`, `tool`, `approved` |
 | `assistant.thread-closed` | `threadId` |
+| `assistant.thread-deleted` | `threadId` |
+| `assistant.sender-erased` | `threadId`, `messages` (how many of one sender's messages went; never who) |
 
 These are milestones, not the conversation stream. Text deltas and tool results live
 in `assistant_events` and are read through `readEvents`; each delta does not produce

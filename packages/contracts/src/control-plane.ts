@@ -17,6 +17,7 @@ import {
 // none of these modules imports this one, so no cycle.
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
+import { entityRef } from './events.js';
 import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
@@ -327,6 +328,9 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // #4379 — staff counted (a dry run) or erased one person's messages in the builder studio: its
+  // record and the team agents' copies. Counts only: never the person, their sender id or their words.
+  'eraseBuilderSender',
   // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
   // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
   // answered and the class serving it after. No data: the move copies within the app's deployment.
@@ -446,6 +450,29 @@ export const deliveryRedriveAudit = z
   })
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
+
+const count = z.number().int().nonnegative();
+/**
+ * #4379: one staff run of the builder studio's sender erasure, as the admin log keeps it — the run's
+ * id (null for a dry run, which changes nothing), how much it found or erased, what nobody can be
+ * named for, the team agents it reached, and whether some is left. Counts only: the person, their
+ * sender id and their words are never on the log.
+ */
+export const builderSenderErasureAudit = z
+  .object({
+    runId: z.string().min(1).max(64).nullable(),
+    dryRun: z.boolean(),
+    projects: count,
+    threads: count,
+    messages: count,
+    historyEntries: count,
+    titles: count,
+    unattributed: z.object({ messages: count, historyEntries: count, titles: count }).strict(),
+    agents: z.object({ visited: count, busy: count, failed: count }).strict(),
+    more: z.boolean(),
+  })
+  .strict();
+export type BuilderSenderErasureAudit = z.infer<typeof builderSenderErasureAudit>;
 
 /**
  * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
@@ -1975,10 +2002,32 @@ export const connectionBindRequest = z.object({
   scopeId,
   connectionId,
   options: z.record(z.string().min(1), z.unknown()).optional(),
+  /**
+   * #4857: refused here, never dropped. This route binds the whole scope; a bind on one entity goes to
+   * `/internal/connections/bind-entity` (`connectionEntityBindRequest`). A control plane from before the
+   * entity would strip it and bind on the whole scope, so the narrowed bind has a route such a control
+   * plane answers 404.
+   */
+  entity: z
+    .never({ error: 'a bind on one entity goes to /internal/connections/bind-entity: this route binds the whole scope' })
+    .optional(),
   /** The tenant principal whose permission-checked act authorized the bind. */
   boundBy: z.string().min(1).max(200),
 });
 export type ConnectionBindRequest = z.infer<typeof connectionBindRequest>;
+
+/**
+ * The body a hosted vertical POSTs to `/internal/connections/bind-entity` (#4857): the bind above, with
+ * the landing key granted on ONE entity of the scope (the folder a connector files into, say) instead of
+ * the whole scope. A rebind on another entity, or a scope-wide bind, moves the key. The entity's
+ * existence is not checked: the key is held on the reference as given, and reaches what the scope's
+ * entity graph puts under it, now or later.
+ *
+ * A control plane from before this route answers 404 and grants nothing: read that as "this platform
+ * cannot bind on one entity yet", never as a scope-wide bind.
+ */
+export const connectionEntityBindRequest = connectionBindRequest.omit({ entity: true }).extend({ entity: entityRef });
+export type ConnectionEntityBindRequest = z.infer<typeof connectionEntityBindRequest>;
 
 /** What the bind relay answers: the binding as the connector stored it. Never a secret. */
 export const connectionBindResult = z.object({

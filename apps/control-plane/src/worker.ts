@@ -291,6 +291,8 @@ import {
   pruneScopeBackups,
   createCustomHostnameProvisioner,
   reconcileEnvironmentOwnScope,
+  namedEnvironmentOf,
+  reconcileEnvironmentScope,
   reconcilePayloadFor,
   reconcileOutcomeOf,
   reconcileThenReassert,
@@ -341,6 +343,7 @@ import {
   relayConnectionUpsert,
   relayConnectionBind,
   relayConnectionBindings,
+  relayConnectionEntityBind,
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
@@ -559,8 +562,12 @@ import { boxCanaryOf } from './box-canary.js';
 import {
   BROKER_KICK,
   BROKER_LAKE_KICK,
+  BROKER_PEER_RETURNED_KICK,
+  BROKER_SEED_KICK,
   brokerAskedFor,
   brokerHoldFrom,
+  brokerPeerHoldOf,
+  peerCallsReturnedIn,
   lakeHoldOf,
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
@@ -621,13 +628,18 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
   // object comes back for what its drain left pending, until the scope has none or its app is not live.
   later: {
     waitsMs: BROKER_INTENT_RETURNS_MS,
-    of: (wants) => (brokerAskedFor(wants, 'intents') ? ['intents', BROKER_KICK] : null),
+    // D-90 (§5): a return keeps the peer calls the live receiver handed back, so it follows them (a started process).
+    of: (wants) =>
+      brokerAskedFor(wants, 'intents')
+        ? ['intents', BROKER_KICK, ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`)]
+        : null,
   },
   run: async (env, { tenantId: t, scopeId: s }, wants, returns) => {
     // K-69: only what the kicks asked for. Each intent run spends one of its attempts, whose ceiling
     // is set for the pass's cadence, so a kick that asked for the lake alone must not run them too.
     const asked = (part: (typeof PLATFORM_DRAIN_PARTS)[number]) => wants === null || wants.has(part);
     const more: string[] = [];
+    const keep: string[] = [];
     let intentsLeft = true;
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
@@ -637,11 +649,26 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         // A5: a broker's kick among those this pass covers drains the scope unheld.
         byBroker,
         onlyIfRetired: returns >= BROKER_INTENT_RETURNS_MS.length,
+        // D-90 (§5): but for the queued peer calls the broker's peer receiver owns, unless handed back.
+        peerReturned: peerCallsReturnedIn(wants),
+        brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
       });
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
-      if (report.more === true) more.push('intents', ...(byBroker ? [BROKER_KICK] : []));
+      // D-90 (§5): and the calls handed back, and the seed's exemption, are still the rest's.
+      if (report.more === true) {
+        more.push(
+          'intents',
+          ...(byBroker ? [BROKER_KICK] : []),
+          ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`),
+          ...(wants?.has(BROKER_SEED_KICK) === true ? [BROKER_SEED_KICK] : []),
+        );
+      }
+      // D-90 (§5): a young call the going-live pass ran is no broker's; the return follows it as handed back.
+      keep.push(...(report.peerSeeded ?? []).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`));
       // A deployment out of reach was not asked, so nothing says its intents are settled.
-      intentsLeft = report.unreachable === true || (report.brokerOwned === true && (report.pending > 0 || report.more === true));
+      // D-90 (§5): a peer call left to the broker's peer receiver is its to retry, not this object's to come back for.
+      const left = report.pending - (report.peerLeftToBroker ?? 0);
+      intentsLeft = report.unreachable === true || (report.brokerOwned === true && (left > 0 || report.more === true));
     }
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
@@ -654,7 +681,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
       if (full) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    return { more, ...(intentsLeft ? {} : { later: false as const }) };
+    return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
   onError: (err) => console.error('platform drain kick: the drain failed; the sweep is the backstop', err),
 });
@@ -989,11 +1016,21 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise
  * durable, so a lost kick costs latency and the sweep is the backstop. K-69: `wants` names what the
  * drain is for, the scope's intents unless said otherwise.
  */
+/** What a kick may ask the scope's drain object for. */
+type PlatformDrainWant =
+  | (typeof PLATFORM_DRAIN_PARTS)[number]
+  | typeof BROKER_KICK
+  | typeof BROKER_LAKE_KICK
+  | typeof SCOPE_WAKE_KICK
+  | typeof LAKE_BACKLOG_KICK
+  | typeof BROKER_SEED_KICK
+  | `${typeof BROKER_PEER_RETURNED_KICK}${string}`;
+
 export async function kickPlatformDrain(
   env: Pick<Env, 'PLATFORM_DRAIN_KICK'>,
   scope: { tenantId: TenantId; scopeId: ScopeId },
   // K-74: each marker lifts only the broker hold of the phase it names.
-  wants: readonly ((typeof PLATFORM_DRAIN_PARTS)[number] | typeof BROKER_KICK | typeof BROKER_LAKE_KICK | typeof SCOPE_WAKE_KICK | typeof LAKE_BACKLOG_KICK)[] = ['intents'],
+  wants: readonly PlatformDrainWant[] = ['intents'],
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
@@ -3447,7 +3484,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
   };
   return {
-    bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    bind: (input) => (input.entity ? relayConnectionEntityBind : relayConnectionBind)(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     unbind: (input) => relayConnectionUnbind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revoke: (input) => relayConnectionRevoke(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revokeLink: (input) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, input),
@@ -3735,17 +3772,35 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
         attachmentId: a.attachmentId,
         eventId: a.eventId,
       }),
-    grant: async (a) =>
-      (await clientFor(a.tenantId, a.scopeId)).connectorGrant({
-        connectionId: a.connectionId,
-        scopeId: a.scopeId,
-        permission: a.permission,
-        expiresAt: a.expiresAt,
-        // The deployment holds the scope to it before it writes.
-        tenantId: a.tenantId,
-      }),
+    grant: async (a) => connectorGrantThrough(await clientFor(a.tenantId, a.scopeId), a),
     revoke: async (a) => connectorRevokeThrough(await clientFor(a.tenantId, a.scopeId), a),
   };
+}
+
+/**
+ * `grant`, over the client of the deployment serving the scope (#574). A grant on one entity (#4857)
+ * takes its own route: a deployment built before it answers 404 (or 501), which is refused here as
+ * "redeploy the app", having seated nothing. The scope-wide route is never asked to carry an entity,
+ * since such a deployment would drop it and seat the key on the whole scope.
+ */
+export async function connectorGrantThrough(
+  client: Pick<VerticalClient, 'connectorGrant' | 'connectorEntityGrant'>,
+  a: Parameters<ConnectorDelegation['grant']>[0],
+): Promise<void> {
+  // The deployment holds the scope to the tenant before it writes.
+  const common = { connectionId: a.connectionId, scopeId: a.scopeId, permission: a.permission, expiresAt: a.expiresAt, tenantId: a.tenantId };
+  if (!a.entity) return client.connectorGrant(common);
+  try {
+    await client.connectorEntityGrant({ ...common, entity: a.entity });
+  } catch (e) {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) {
+      throw new ControlPlaneError(
+        409,
+        `app '${a.vertical}' cannot hold a connection's key on one entity until it is redeployed on a newer vertical-host; nothing was granted in the scope`,
+      );
+    }
+    throw e;
+  }
 }
 
 /**
@@ -5138,6 +5193,25 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       return next === null ? 'done' : { at: next };
     }
     if (row.kind === 'reconcile') {
+      // D-83 with D-89: a named environment's scope, armed beside the installs its contract bindings derive
+      // from (the directory's `armingReconcile`), is seated as an environment's, with what its pair holds now.
+      const record = await admin.getScopeRecord(RECONCILE_ALARM_ACTOR, t, scopeId.parse(row.unit));
+      if (record?.vertical && !isPrimaryScope(record)) {
+        // No longer an environment's (removed since it was armed): nothing is seated as one.
+        if (record.status !== 'active' || (await namedEnvironmentOf(admin, RECONCILE_ALARM_ACTOR, record)) === null) return 'done';
+        try {
+          await reconcileEnvironmentScope({
+            admin: admin as unknown as Parameters<typeof reconcileEnvironmentScope>[0]['admin'],
+            actor: RECONCILE_ALARM_ACTOR,
+            deploymentFor: deploymentForScopeFor(env),
+          }, record);
+          return 'done';
+        } catch (e) {
+          // What the deployment answered is staff's (#2540): logged, and the alarm tries again.
+          console.warn(JSON.stringify({ event: 'environment.seat.failed', tenantId: t, scopeId: record.id, message: e instanceof Error ? e.message : String(e) }));
+          return 'retry';
+        }
+      }
       return runOwnedReconcile({
         admin,
         actor: RECONCILE_ALARM_ACTOR,
@@ -5457,6 +5531,7 @@ export async function reconcileReachedScope(
         entitlements: payload.entitlements as never,
         identityLinks: payload.identityLinks as never,
         connectionGrants: payload.connectionGrants as never,
+        connectionEntityGrants: payload.connectionEntityGrants as never,
         connectionKeys: payload.connectionKeys as never,
         ...(payload.entityGrants ? { entityGrants: payload.entityGrants } : {}),
         // #2263: a vertical with no owner of record still seats what its version declares.
@@ -5555,6 +5630,7 @@ export function drainKickOf(body: {
   brokerEnvironments?: unknown;
   lake?: unknown;
   peerIntent?: unknown;
+  peerCall?: unknown;
 }): {
   intents: boolean;
   exports: boolean;
@@ -5563,6 +5639,7 @@ export function drainKickOf(body: {
   brokerEnvironments: boolean;
   lake: boolean;
   peerIntent: PlatformRequestId | null;
+  peerCall: PlatformRequestId | null;
 } {
   const legacy = body.platformRequests === undefined && body.exports === undefined && body.events === undefined;
   // K-69: `events` is a scope's own wake asking for its lake shipment (`scope-wake.ts`).
@@ -5581,6 +5658,9 @@ export function drainKickOf(body: {
     // D-90 (§5): a broker's peer receiver asking for ONE queued peer call to be delivered now. Only a
     // broker's own ask, naming a well-formed intent id; anything else asks for no delivery.
     peerIntent: body.broker === true ? (platformRequestId.safeParse(body.peerIntent).data ?? null) : null,
+    // D-90 (§5): a broker's live receiver asking for the scope's drain as its delivery of ONE queued peer
+    // call, which it names: the way back from the broker's peer receiver. Only a broker's own ask.
+    peerCall: body.broker === true ? (platformRequestId.safeParse(body.peerCall).data ?? null) : null,
   };
 }
 
@@ -5684,6 +5764,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     brokerEnvironments?: unknown;
     lake?: unknown;
     peerIntent?: unknown;
+    peerCall?: unknown;
     source?: unknown;
   };
   const ids = tenantId.safeParse(body.tenantId);
@@ -5762,15 +5843,20 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
   }
   if (intentScopes) {
     const [routed, named] = intentScopes;
+    // D-90 (§5): what a broker's kick says of the scope's queued peer calls, where they are the broker's.
+    const peerWay = brokerPeerWayOf(kick, body.source, delivery.peer === true);
     const drain = (s: { scopeId: ScopeId; rec: Scope | undefined }) =>
-      drainOneScope(env, ids.data, s.scopeId, { ...(s.rec ? { rec: s.rec } : {}), byBroker: kick.broker && s.scopeId === sids.data }).then(
-        withoutAttempted,
-      );
+      drainOneScope(env, ids.data, s.scopeId, {
+        ...(s.rec ? { rec: s.rec } : {}),
+        byBroker: kick.broker && s.scopeId === sids.data,
+        ...(s.scopeId === sids.data && peerWay.returned ? { peerReturned: [peerWay.returned] } : {}),
+        ...(s.scopeId === sids.data && peerWay.seed ? { brokerSeed: true } : {}),
+      }).then(withoutAttempted);
     if (env.PLATFORM_DRAIN_KICK) {
       // #3365: handed to the scope's drain object, which runs it from its alarm and again while
       // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
       // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
-      const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[]) =>
+      const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: PlatformDrainWant[]) =>
         s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
       // A scope's own wake that also asked for its lake gets both from the one pass.
       const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
@@ -5778,6 +5864,8 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
         drain: await queue(routed!, [
           'intents',
           ...(kick.broker ? ([BROKER_KICK] as const) : []),
+          ...(peerWay.returned ? ([`${BROKER_PEER_RETURNED_KICK}${peerWay.returned}`] as const) : []),
+          ...(peerWay.seed ? ([BROKER_SEED_KICK] as const) : []),
           // #3461: the scope's own wake asking for its intents, which its drain object remembers.
           ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
         ]),
@@ -5805,6 +5893,21 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
   const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
   if (!isKickableProducer(rec)) return Response.json({ ...report, wake, crossVertical: 'not-a-producer' });
   return Response.json({ ...report, wake, crossVertical: await kickCrossVertical(env, { tenantId: ids.data, scopeId: sids.data }) });
+}
+
+/**
+ * D-90 (§5): what a broker's kick says of the scope's queued peer calls, only where the switch gives them
+ * to the broker (`peer`); nothing otherwise, so with the switch off every kick drains as before. `returned`:
+ * the call a live receiver named, the way back from the broker's peer receiver. `seed`: the scope's own
+ * kick as it goes live, whose pending calls no broker was handed.
+ */
+export function brokerPeerWayOf(
+  kick: { broker: boolean; peerCall: PlatformRequestId | null },
+  source: unknown,
+  peer: boolean,
+): { returned?: PlatformRequestId; seed?: true } {
+  if (!peer || !kick.broker) return {};
+  return { ...(kick.peerCall ? { returned: kick.peerCall } : {}), ...(source === 'scope' ? { seed: true as const } : {}) };
 }
 
 /**
@@ -6436,6 +6539,10 @@ async function drainOneScope(
     onlyIfRetired?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
+    /** D-90 (§5): the queued peer calls a broker's live receiver named, run past the peer hold (`brokerPeerHoldOf`). */
+    peerReturned?: readonly string[];
+    /** D-90 (§5): the broker's kick a scope makes as it goes live, which holds no peer call. */
+    brokerSeed?: boolean;
     /** A scheduled reserve pass delegates the selected issuer to the same runner as the kicks. */
     issuerMailReserve?: true;
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
@@ -6475,6 +6582,13 @@ async function drainOneScope(
   const brokerOverdueBefore = delivery.drainRetired && brokerHold !== undefined
     ? brokerHoldFrom(delivery.mode, false, now, opts?.brokerHoldMs)
     : undefined;
+  // D-90 (§5): where the broker delivers the scope's queued peer calls, a drain that holds nothing else for
+  // it still leaves a young one to its peer receiver, which owns its retries. Undefined while the switch is off.
+  const brokerPeerHold = brokerPeerHoldOf(delivery, brokerHold, now, {
+    ...(opts?.brokerHoldMs !== undefined ? { holdMs: opts.brokerHoldMs } : {}),
+    ...(opts?.peerReturned ? { returned: opts.peerReturned } : {}),
+    ...(opts?.brokerSeed ? { seed: true } : {}),
+  });
   // The managed-tenant capability (#412/#444): who may create tenants is the registry's
   // `tenantProvisioner` flag — a staff grant read by admitManager at drain time. The
   // handlers are ALWAYS registered: an ungranted vertical's refusal settles `failed`
@@ -6616,6 +6730,7 @@ async function drainOneScope(
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
       ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
+      ...(brokerPeerHold ? { brokerPeerHold } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       ...(backgroundPause ? { backgroundPause } : {}),
       attempted,
@@ -8191,7 +8306,7 @@ export default {
         }
       };
     const bindingChange =
-      (run: typeof relayConnectionBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
+      (run: typeof relayConnectionBind | typeof relayConnectionEntityBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
         run(host, CONNECTION_RELAY_ACTOR, body, {
           proven,
           landings: {
@@ -8286,6 +8401,8 @@ export default {
       }
     });
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
+    // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
+    app.post('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
     app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
     app.post(
       '/internal/connections/bindings',
@@ -9022,6 +9139,8 @@ export default {
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
+        // D-83 with D-89: the directory binds environments for contracts only where K-69 owns the reconciles.
+        ...(reconcileOwnedByTenant(env) ? { environmentContractBindings: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

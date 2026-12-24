@@ -3,7 +3,7 @@
  * changed price fails here, so it is a reviewed diff.
  */
 import { describe, expect, it } from 'vitest';
-import { DECISION_MODELS, decisionModelFor, listCostOfSteps, rateFor } from '../src/index.js';
+import { DECISION_BYTES_PER_TOKEN, DECISION_MODELS, decisionModelFor, listCostOfSteps, listCostOfUnits, listRateOfUnits, rateFor } from '../src/index.js';
 
 describe('decision models', () => {
 	it('names each Clef row by its exact id, with the selector its input must carry', () => {
@@ -23,5 +23,17 @@ describe('decision models', () => {
 		// One tier, so the platform's backstop prices an unrecorded call the same way.
 		expect(rateFor('cloudflare:@cf/cloudflare/clef-2')?.tiers).toHaveLength(1);
 		expect(rateFor('cloudflare:@cf/cloudflare/clef-3')).toBeNull();
+	});
+
+	it('prices the request bytes of a call that reported no usage at the stated bytes-per-token basis', () => {
+		expect(DECISION_BYTES_PER_TOKEN).toBe(4);
+		// $0.24 per 1M tokens at 4 bytes a token: $60 000 per 10^12 bytes.
+		expect(listRateOfUnits('cloudflare:@cf/cloudflare/clef-2', 'request-byte')).toBe('60000');
+		expect(listCostOfUnits('cloudflare:@cf/cloudflare/clef-2', 'request-byte', 4_000_000)).toBe('0.24');
+		expect(listCostOfUnits('cloudflare:@cf/cloudflare/clef-flash', 'request-byte', 4_000_000)).toBe('0.038');
+		// Each unit belongs to its own kind of model: never priced across.
+		expect(listRateOfUnits('cloudflare:@cf/openai/whisper', 'request-byte')).toBeNull();
+		expect(listRateOfUnits('cloudflare:@cf/cloudflare/clef-2', 'audio-byte')).toBeNull();
+		expect(listRateOfUnits('cloudflare:@cf/cloudflare/clef-3', 'request-byte')).toBeNull();
 	});
 });

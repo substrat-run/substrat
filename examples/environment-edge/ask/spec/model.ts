@@ -6,7 +6,7 @@
  * (`src/routes.ts`) that asks `ask/authorize` first. It reads (`answer/peek`); the write in
  * edge-answer is queued (`ask/queue`), as every write across apps is (D-90).
  */
-import { commandAnswer, defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
+import { appContractsOf, commandAnswer, defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
 
 export const askEntities = defineEntities({
   /** A question queued for edge-answer: its id is the platform request's. */
@@ -67,5 +67,27 @@ export const askOperations = defineOperations(askEntities, ASK_PERMISSIONS)({
   },
 });
 
+/**
+ * edge-answer's contract (D-89), as this app uses it: the shapes are written here, not imported, since
+ * this app reads them by its own parse. The install a tenant binds for it is the one this app's calls
+ * and its `given` events come from; a named environment is bound as its install is, to its pair (D-83).
+ */
+export const ANSWERS_CONTRACT = '@edge-answer/answers@1';
+
+export const askContracts = appContractsOf(askOperations, {
+  uses: {
+    [ANSWERS_CONTRACT]: {
+      operations: {
+        give: {
+          input: z.object({ text: z.string() }),
+          output: z.object({ id: z.string(), text: z.string(), scope_id: z.string(), created_at: z.string() }),
+        },
+        peek: { input: z.object({ text: z.string() }), output: z.object({ text: z.string(), scope_id: z.string() }) },
+      },
+      events: { given: { payload: z.object({ id: z.string(), scope_id: z.string() }) } },
+    },
+  },
+});
+
 /** The emitted model `substrat surface` re-emits model.json from (D-76). */
-export const askModel = emitModel(askEntities, { operations: askOperations });
+export const askModel = emitModel(askEntities, { operations: askOperations, appContracts: askContracts });

@@ -25,8 +25,9 @@ Modules declare no HTTP paths. A composing app binds operations with
 ## In-scope functions
 
 `createThread`, `listThreads`, `getThread`, `readEvents`, `sendMessage`,
-`authorizeFileUpload`, `resolveApproval`, `closeThread`, `deleteThread`, `acquireRun`, `releaseRun`,
-`appendEvents`, `claimExecution` and `claimApproved` are exported for composition inside the caller's transaction.
+`authorizeFileUpload`, `resolveApproval`, `closeThread`, `deleteThread`, `senderMessages`,
+`unattributedMessages`, `eraseSenderMessages`, `acquireRun`, `releaseRun`, `appendEvents`,
+`claimExecution` and `claimApproved` are exported for composition inside the caller's transaction.
 
 The caller checks permissions before invoking them. In particular, `getThread` and
 `readEvents` do not decide visibility: check `assistant:use` at the boundary and
@@ -45,7 +46,8 @@ operation returns a page, ordered by most recent activity. `readEvents` returns
   `holder: 'system'`; a person's role cannot hold it. It drives leases, appends and claims.
 - `assistant:delete` deletes one of the caller's own threads whole; somebody else's reads as
   absent. It is the only way
-  anything leaves the record apart from an erasure, and no event is ever removed alone. Give
+  anything leaves the record apart from an erasure of its owner or of a sender, and no event
+  is ever removed alone. Give
   it to the principal that runs a retention purge, not to a person's everyday role. Purge a
   thread's files with `purgeAssistantThreadFiles` first: a thread that still has any is
   refused (`thread_has_files`).
@@ -61,3 +63,21 @@ Erasure does not reach the files a sender's messages list: they belong to the th
 shredding a sender, the host calls `purgeAssistantSenderFiles(storage, read, sender)` from
 `/files`, with `read` bound to `HostAdmin.readSubject` for that sender. It removes every file
 their messages attached, including one another message also refers to.
+
+### Erasing a sender without the kernel's erasure
+
+A host whose scope cannot run `HostAdmin.shredSubject` (one with no control plane) reaches the
+same rows in place. These functions have no registered operation and check no key, so the
+composing operation checks its own first:
+
+- `senderMessages(ctx, { sender, after?, limit? })` lists the caller's own threads that hold a
+  message of `sender`, paged by thread id. Each entry is `{ threadId, messages, files }`, where
+  `files` counts the messages that list a stored file.
+- `unattributedMessages(ctx)` counts the messages in the caller's own threads that carry no
+  sender. Nobody can be named for them, and no erasure of a sender reaches them.
+- `eraseSenderMessages(ctx, { threadId, sender })` deletes that sender's `user-message` rows in
+  one of the caller's threads, which are exactly the rows an erasure of the sender deletes.
+  The answers to them and every other row stay. Somebody else's thread erases nothing. It is
+  refused (`sender_has_files`) while one of those messages lists a file, so remove the files
+  first. It emits `assistant.sender-erased` `{ threadId, messages }`, which names neither the
+  sender nor anything they wrote. A repeat erases nothing and emits nothing.

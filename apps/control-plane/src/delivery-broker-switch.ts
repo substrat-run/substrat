@@ -227,6 +227,46 @@ export const BROKER_LIVE_HOLD_MS = 10 * 60_000;
 /** A broker's intent kick (`KickWants`). Kept distinct from the broker's lake request. */
 export const BROKER_KICK = 'broker';
 export const BROKER_LAKE_KICK = 'broker-lake';
+/**
+ * D-90 (§5): a broker's live receiver delivering a queued peer call names it, `broker-peer-returned:<id>`
+ * among the drain object's wants: the recorded way back from the broker's peer receiver (it handed the
+ * call back, or the call was handed off before the scope was told `peer`). Only that call is run past
+ * the peer hold ({@link brokerPeerHoldOf}).
+ */
+export const BROKER_PEER_RETURNED_KICK = 'broker-peer-returned:';
+/**
+ * D-90 (§5): the broker's kick a scope makes when it has only just heard that it is live. What it holds
+ * then was committed before its handoff began, so no broker owes it: that pass holds no peer call.
+ */
+export const BROKER_SEED_KICK = 'broker-seed';
+
+/** D-90 (§5): the calls a pass's wants name as handed back (`BROKER_PEER_RETURNED_KICK`). */
+export function peerCallsReturnedIn(wants: ReadonlySet<string> | null): string[] {
+  return wants ? [...wants].filter((w) => w.startsWith(BROKER_PEER_RETURNED_KICK)).map((w) => w.slice(BROKER_PEER_RETURNED_KICK.length)) : [];
+}
+
+/**
+ * D-90 (§5): the hold a drain keeps for the broker's peer receiver, or undefined for none. Only where the
+ * switch gives the scope's peer calls to the broker (`delivery.peer`) and the drain holds nothing else for
+ * the broker (`brokerHold` undefined: the broker's kick, the drain object's return): every other drain
+ * already leaves a young intent of any kind to the broker. A young `peer-invoke` intent is then the
+ * broker's, retries included, unless the live receiver named it (`returned`) or this is the scope's own
+ * kick as it goes live (`seed`): that pass holds none, and names the ones it ran so its return follows
+ * them. An older one is the drain's, as for every intent: the backstop.
+ */
+export function brokerPeerHoldOf(
+  delivery: { mode: DeliveryBrokerMode; peer?: true },
+  brokerHold: string | undefined,
+  now: number,
+  opts: { holdMs?: number; returned?: readonly string[]; seed?: boolean } = {},
+): { from: string; returned: ReadonlySet<string>; seed?: true } | undefined {
+  if (delivery.mode !== 'live' || delivery.peer !== true || brokerHold !== undefined) return undefined;
+  return {
+    from: new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString(),
+    returned: new Set(opts.returned ?? []),
+    ...(opts.seed === true ? { seed: true as const } : {}),
+  };
+}
 
 /** The coalescer unions wants. A broker request can lift only its own phase's hold. */
 export function brokerAskedFor(wants: ReadonlySet<string> | null, phase: 'intents' | 'events'): boolean {

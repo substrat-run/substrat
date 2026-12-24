@@ -49,5 +49,102 @@
         "additionalProperties": false
       }
     }
+  },
+  "offers": {
+    "@edge-answer/answers@1": {
+      "operations": {
+        "give": {
+          "operation": "answer/give",
+          "input": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "scope_id": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "text",
+              "scope_id",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "peek": {
+          "operation": "answer/peek",
+          "input": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "scope_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "scope_id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "events": {
+        "given": {
+          "type": "answer.given",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "scope_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "scope_id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
   }
 }

@@ -362,7 +362,9 @@ const peerFixture = async () => {
   return { host, seatTenantGrant, refuseAdminRows, refuseSwitchRecord, cleanup: async () => host.close() };
 };
 peerContractSuite('adapter-cloudflare', peerFixture);
-verticalResolutionContractSuite('adapter-cloudflare', peerFixture);
+// This pool sets no RECONCILE_OWNER, as production today: the directory binds a named environment for no
+// contract (fail closed). The bound answer is held with the switch on in apps/control-plane's reconcile-owner test.
+verticalResolutionContractSuite('adapter-cloudflare', peerFixture, { environmentContractBindings: false });
 
 // #1686: attachments through a capability, on the DO path — the ScopeDO resolves the
 // session hash inside its queue and checks each read as `{ capability }`; the coordinator
