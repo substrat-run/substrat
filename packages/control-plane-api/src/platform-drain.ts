@@ -352,8 +352,8 @@ export interface DrainBackgroundPause {
 
 /**
  * The allowance pause one drain of one scope reads (D-88), or undefined when there is nothing to read:
- * the control plane's `BILLING_ALLOWANCE_PAUSE` switch is off (`on: false`), so no pause can have been
- * written; the host cannot say whose background work is paused; or the scope's app is one the pause
+ * the control plane's `BILLING_ALLOWANCE_PAUSE` and `BILLING_SERVING_CEILING` switches are both off
+ * (`on: false`), so neither a pause nor a hold can have been written (#4280); the host cannot say whose background work is paused; or the scope's app is one the pause
  * never reaches (`exempt`: the sign-in issuer, whose mail is how a person signs in to read, and the
  * billing app, through which a card lifts the pause).
  *
@@ -365,13 +365,14 @@ export interface DrainBackgroundPause {
  * as every reader of it does.
  */
 export function drainAllowancePause(
-  admin: Partial<Pick<ScopeHost['admin'], 'backgroundPauseOf'>>,
+  admin: Partial<Pick<ScopeHost['admin'], 'backgroundPauseOf' | 'backgroundHoldOf'>>,
   actor: PlatformActorId,
   tenantId: TenantId,
   vertical: string,
   opts: { on: boolean; now?: () => Date; exempt?: (vertical: string) => boolean },
 ): DrainBackgroundPause | undefined {
-  const read = admin.backgroundPauseOf?.bind(admin);
+  // #4280: a team held at the serving ceiling waits too, in the same one read (`backgroundHoldOf`).
+  const read = (admin.backgroundHoldOf ?? admin.backgroundPauseOf)?.bind(admin);
   if (!opts.on || !read || opts.exempt?.(vertical)) return undefined;
   const now = opts.now ?? (() => new Date());
   let answer: Promise<string | null> | undefined;

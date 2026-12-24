@@ -1,6 +1,7 @@
 /**
  * D-88's hard cap at the free allowance (2026-12-21): whether a tenant's background work is paused,
- * as the work that skips it asks (`HostAdmin.setBackgroundPause`). Each reader reads the tenant's OWN
+ * as the work that skips it asks (`HostAdmin.setBackgroundPause`), or held at the serving ceiling
+ * (`setServingHold`, #4280), which waits the same way. Each reader reads the tenant's OWN
  * row, never a walk over tenants (K-69), once per reader for each tenant: a reader is made for one
  * pass, so a pass reads each tenant at most once.
  *
@@ -21,12 +22,14 @@ export type BackgroundPauseReader = (tenantId: TenantId) => Promise<string | nul
  * it logs `background-pause.skipped` once, with the tenant, the lapse and the work.
  */
 export function backgroundPauseReader(
-  admin: Pick<HostAdmin, 'backgroundPauseOf'>,
+  admin: Pick<HostAdmin, 'backgroundPauseOf' | 'backgroundHoldOf'>,
   actor: PlatformActorId,
   work: string,
   now: () => Date = () => new Date(),
 ): BackgroundPauseReader {
-  const read = admin.backgroundPauseOf?.bind(admin);
+  // #4280: a team held at the serving ceiling waits as a paused one does. The host's one read answers
+  // the later of the pause and the hold on the tenant's row; a host without it answers the pause alone.
+  const read = (admin.backgroundHoldOf ?? admin.backgroundPauseOf)?.bind(admin);
   if (!read) return async () => null;
   const seen = new Map<TenantId, Promise<string | null>>();
   return (tenantId) => {

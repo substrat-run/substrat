@@ -1021,13 +1021,14 @@ export interface ControlPlaneStub {
   ): Promise<Tenant | null>;
   setTenantStatus(tenantId: string, status: TenantStatus, audit: AdminEntry): Promise<string>;
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
-  setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
+  setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   servingHoldOf(tenantId: string): Promise<string | null>;
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
+  backgroundHoldOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -12419,6 +12420,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // the row's subject (the payer) and `before`. Unknown tenant: not_found.
         const held = await this.directory('setServingHold', tenantId, until,
           this.adminEntry(actor, 'setServingHold', { tenantId }, null, { until }));
+        // #4280: the scopes of a CP-less app hold their background work while the team is held, as they
+        // hold the pause: each changed tenant's scopes are delivered the hold now, and the heal sweep
+        // delivers any this misses, since the write moved the tenant's revision. Never throws.
+        for (const changed of held.changed ?? []) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: held.payer as TenantId, tenants: held.tenants.map((t) => t as TenantId) };
       },
       servingHoldOf: async (_actor, tenantId) => this.cp.servingHoldOf(tenantId),
@@ -12440,6 +12445,7 @@ export class CloudflareScopeHost implements ScopeHost {
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
+      backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
@@ -15012,6 +15018,8 @@ export class CloudflareScopeHost implements ScopeHost {
       revision: { epoch: t.epoch, scope: t.scope_rev, tenant: t.tenant_rev },
       // D-88: the tenant's pause rides its lifecycle; a lapsed one is sent too, and the scope judges it.
       ...(t.paused_until ? { pausedUntil: t.paused_until } : {}),
+      // #4280: the tenant's serving hold rides it too, holding background work and no write.
+      ...(t.held_until ? { heldUntil: t.held_until } : {}),
     });
     return parsed.success ? parsed.data : null;
   }
