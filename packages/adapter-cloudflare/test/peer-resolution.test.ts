@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
-import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
@@ -305,7 +305,7 @@ it("the directory confirms a gated call's caller by its own rows: tenant, app, s
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   const actor = platformActorId.parse(ulid());
   const [tenant, other] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
-  const [install, preview, fork, otherApp, foreign] = [0, 1, 2, 3, 4].map(() => scopeId.parse(ulid()));
+  const [install, preview, fork, otherApp, foreign] = [0, 1, 2, 3, 4].map(() => scopeId.parse(ulid())) as [ScopeId, ScopeId, ScopeId, ScopeId, ScopeId];
   for (const id of [tenant, other]) await host.admin.createTenant(actor, { id, slug: `gated-${id.toLowerCase()}`, name: 'Gated' });
   for (const [id, scope, vertical, extra] of [
     [tenant, install, 'acme/crm', {}],

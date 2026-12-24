@@ -30,8 +30,9 @@ let UPLOAD: unknown = undefined;
 const resolved: unknown[] = [];
 const verdicts: string[] = [];
 
-const directory = {
-  invoke: async () => ({}),
+const directory: EgressEnv['PEER_CALLS'] = {
+  // Never reached: a gated call asks the directory only who calls.
+  invoke: async () => { throw new Error('the gate made a peer call'); },
   gatedCaller: async ({ tenantId, scopeId, app }: { tenantId: string; scopeId: string; app: string }) => {
     const s = DIRECTORY[scopeId];
     if (!s || s.tenant !== tenantId || s.app !== app) return { state: 'unknown', primary: false };
