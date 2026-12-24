@@ -37,6 +37,7 @@ import {
   type ScopeWorkState,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions, typedPermissions } from './fixture/module.js';
+import { batchStaged, bound, crashPoints, evictedAfter, lastPageStaged, loadStep, type MoveCall } from './move-sides.js';
 import { PLATFORM_CONTROL_PLANE_URL, type FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
@@ -625,31 +626,6 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
   // An eviction between any two steps of the last stage: the run stops there, holding no claim it can
   // renew and cleaning up nothing, and the next wake continues from what the run last recorded. Writes
   // land during the copy and between the two wakes, updates among them (which no row count sees).
-  const lastPageStaged = (c: MoveCall) =>
-    c.method === 'stageDumpPage' && (c.before as { value?: { next: string | null } } | undefined)?.value?.next === null;
-  const batchStaged = (final: boolean) => (c: MoveCall) =>
-    c.method === 'stageDumpChanges' && (c.before as { value?: { final: boolean } } | undefined)?.value?.final === final;
-  /** The `n`th step of the load in pieces, not its last. */
-  const loadStep = (n: number) => {
-    let seen = 0;
-    return (c: MoveCall) => c.method === 'loadStagedStep' && !(c.out as { done?: true }).done && ++seen === n;
-  };
-  const crashPoints: [string, (c: MoveCall) => boolean, boolean][] = [
-    ['after the last page is staged, before it is recorded', lastPageStaged, false],
-    ['after the last page is staged and recorded', lastPageStaged, true],
-    ['after a change batch that is not the last, before it is recorded', batchStaged(false), false],
-    ['after a change batch that is not the last, recorded', batchStaged(false), true],
-    ['after the final change batch, before it is recorded', batchStaged(true), false],
-    ['after the final change batch, recorded', batchStaged(true), true],
-    ['after the load begins, before it is recorded', loadStep(1), false],
-    ['after the load begins, recorded', loadStep(1), true],
-    ['after a piece of rows, before it is recorded', loadStep(2), false],
-    ['after a piece of rows, recorded', loadStep(2), true],
-    ['after the load commits, before it is recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, false],
-    ['after the load commits, recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, true],
-    ["after the target takes the scope's unfinished work", (c) => c.method === 'takeScopeWorkState', false],
-    ['after the seal, before the route', (c) => c.method === 'wipeCarried' && c.out === true, false],
-  ];
   it.each(crashPoints)('loses, doubles and shows half of nothing when its wake is evicted %s', async (_label, step, recorded) => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
@@ -1617,71 +1593,3 @@ describe('the delivery broker and the lake writer follow a moved scope', () => {
     expect(await relay.exports.exportOne({ tenantId: t, scopeId: s, consumer: 'sibling', message })).toMatchObject({ outcome: 'unexported' });
   });
 });
-
-/** A side's methods bound to it, so a test can replace one and keep the rest. */
-const SIDE_METHODS: (keyof FacetMoveSide)[] = [
-  'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
-  'loadStagedStep', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
-  'loadMarker', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
-  'noteFacetCopy', 'noteObjectCopy',
-];
-
-function bound(stub: FacetMoveSide): FacetMoveSide {
-  return Object.fromEntries(
-    SIDE_METHODS.map((n) => [n, (...args: unknown[]) => (stub[n] as (...a: unknown[]) => unknown)(...args)]),
-  ) as unknown as FacetMoveSide;
-}
-
-/** One call a move made, and what it answered. */
-interface MoveCall {
-  side: 'from' | 'to';
-  method: keyof FacetMoveSide;
-  out: unknown;
-  /** The other side's last answer: for a stage call, the export it stages. */
-  before?: unknown;
-}
-
-/**
- * A move's two sides as a run evicted right after one step sees them: the step reaches its object and
- * completes there, then the isolate is gone, so nothing after it runs, the run's own clean-up included.
- * `recorded`: the run lives on until it has recorded the boundary after the step, and is evicted there.
- */
-function evictedAfter(from: FacetMoveSide, to: FacetMoveSide, step: (call: MoveCall) => boolean, recorded: boolean) {
-  const state = { dead: false, armed: false, reached: false };
-  const evicted = () => {
-    state.dead = true;
-    state.reached = true;
-    return new Error('evicted');
-  };
-  const last: Partial<Record<'from' | 'to', unknown>> = {};
-  const wrap = (real: FacetMoveSide, side: 'from' | 'to') =>
-    Object.fromEntries(
-      SIDE_METHODS.map((method) => [
-        method,
-        async (...args: unknown[]) => {
-          if (state.dead) throw new Error('evicted');
-          const out = await (real[method] as (...a: unknown[]) => unknown)(...args);
-          const before = last[side === 'to' ? 'from' : 'to'];
-          last[side] = out;
-          if (!state.armed && step({ side, method, out, before })) {
-            state.armed = true;
-            if (!recorded) throw evicted();
-          }
-          return out;
-        },
-      ]),
-    ) as unknown as FacetMoveSide;
-  return {
-    state,
-    from: wrap(from, 'from'),
-    to: wrap(to, 'to'),
-    /** The wake's record of the copy, kept until the eviction. */
-    record(save: (p: FacetMoveCopyProgress) => unknown) {
-      return async (p: FacetMoveCopyProgress) => {
-        if (state.dead) throw new Error('evicted');
-        await save(p);
-        if (state.armed && recorded) throw evicted();
-      };
-    },
-  };
-}
