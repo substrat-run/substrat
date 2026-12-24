@@ -140,6 +140,14 @@ export const scopeLifecycle = z.object({
    * deployment from before the field drops it and runs as it did.
    */
   pausedUntil: instant.optional(),
+  /**
+   * D-88's serving ceiling (#4280): when the tenant's serving hold lapses, absent when it is not
+   * held. The router already refuses the team's traffic; this holds the scope's background work as
+   * `pausedUntil` does (schedules, the due alarm, the sweeper's pass, retries, jobs), and refuses no
+   * write. Delivered as the pause is, through the tenant's revision; judged against the scope's clock.
+   * A deployment from before the field drops it and runs as it did.
+   */
+  heldUntil: instant.optional(),
 });
 export type ScopeLifecycle = z.infer<typeof scopeLifecycle>;
 

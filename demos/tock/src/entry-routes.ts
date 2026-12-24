@@ -25,8 +25,10 @@
  * second copy of the personal data `row:read` guards, outside `tock_rows`, which is why this
  * vertical declares nothing searchable. The run keeps the name the file was delivered under.
  *
- * Written against the `Env` and `EntryRoutes` the generated entry exports, so this file is
- * compiled with the entry (`tsconfig.worker.json`) and left out of the node program.
+ * Written against the `RoutesEnv` and `EntryRoutes` the generated entry exports, so this file is
+ * compiled with the entry (`tsconfig.worker.json`) and left out of the node program. Tock's routes run in
+ * their facet (`substrat.entry.routesFacet`, scope-facets.md §9): `RoutesEnv` holds the two handles alone,
+ * so a route reaching one of the script's bindings does not compile, and goes through the door instead.
  */
 import type { Hono } from 'hono';
 import { substratError } from '@substrat-run/contracts';
@@ -34,7 +36,7 @@ import { problemResponse, refuse, refuseStatus } from '@substrat-run/vertical-ho
 import { tockOperations } from '../spec/model.js';
 import { API_DOCUMENT } from './api.js';
 import { contentHashOf, PROFILE_BATCH, parseDeliveredFile, sniffDelimiter, sniffFormat, type ReadPlan } from './ingest.js';
-import type { EntryRoutes, Env } from './worker.generated.js';
+import type { EntryRoutes, RoutesEnv } from './worker.generated.js';
 
 interface Run {
   id: string;
@@ -66,7 +68,7 @@ const LEGACY_PLAN: ReadPlan = { format: 'csv', delimiter: ',', timeField: 'occur
  */
 const countAllBody = tockOperations['tock/count-run'].input.omit({ runId: true });
 
-export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub }: EntryRoutes): void {
+export function mountRoutes(app: Hono<{ Bindings: RoutesEnv }>, { door, stub }: EntryRoutes): void {
   app.get('/openapi.json', (c) => c.json(API_DOCUMENT));
 
   /**

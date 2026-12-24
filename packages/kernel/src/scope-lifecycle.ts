@@ -172,16 +172,22 @@ export function pausedUntilAt(state: Pick<ScopeLifecycle, 'pausedUntil'> | null,
   return Number.isFinite(ms) && ms > now.getTime() ? until : null;
 }
 
-/** Why a paused scope runs no background work: the refusal's message (`pausedUntilAt`), or null. */
+/**
+ * Why a paused or held scope runs no background work, or null. The pause (`pausedUntilAt`) is judged
+ * first, since it also refuses writes; then D-88's serving hold (`heldUntil`, #4280), judged the same
+ * way, which holds the background doors only: the router refuses the held team's traffic itself.
+ */
 export function backgroundPauseRefusal(
-  state: Pick<ScopeLifecycle, 'pausedUntil'> | null,
+  state: Pick<ScopeLifecycle, 'pausedUntil' | 'heldUntil'> | null,
   now: Date,
   ids?: { tenantId: string; scopeId: string },
 ): string | null {
+  const of = ids ? ` (${ids.tenantId}, ${ids.scopeId})` : '';
   const until = pausedUntilAt(state, now);
-  if (until === null) return null;
-  return `background work is paused until ${until}: the team's free allowance for the month is used and no card is on file` +
-    (ids ? ` (${ids.tenantId}, ${ids.scopeId})` : '');
+  if (until !== null) return `background work is paused until ${until}: the team's free allowance for the month is used and no card is on file${of}`;
+  const held = pausedUntilAt(state?.heldUntil ? { pausedUntil: state.heldUntil } : null, now);
+  if (held === null) return null;
+  return `background work is held until ${held}: the team's month reached its serving limit and no card is on file${of}`;
 }
 
 /** The reason a write refused by the pause carries, the change gate's own (`payment_required`). */
