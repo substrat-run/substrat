@@ -7379,6 +7379,7 @@ function scopeClass(
         // reap can land inside it: the scope is then not this deployment's to wake, and a record written
         // here would arm one more alarm for the gate to drop. Nothing is armed and no record is kept.
         if (this.ownPathHeld()) {
+          this.#firstAttemptsAsked = null;
           await this.ctx.storage.delete(PURGE_ALARM_KEY);
           return;
         }
