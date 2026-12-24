@@ -29,7 +29,11 @@
  *
  * A rollback is the same function the other way: from the supervisor into **the scope's own
  * object-form object** (the only one its id names), whose tombstone the load replaces, then the
- * facet's copy tombstoned, fenced, then the record cleared.
+ * facet's copy tombstoned, fenced, then the record cleared. Both loads run in bounded steps
+ * (`loadStagedStep`), so neither has to fit in one request of its target. The rollback's run records
+ * how far it got in the object form (`FACET_ROLLBACK_KEY`), so the platform's next rollback continues
+ * one whose run stopped, and a copy a rollback leaves in the object form without routing to it is
+ * marked there (`OBJECT_COPY_KEY`), for its failure, an erasure and a deletion to wipe.
  *
  * **The record.** Kept in the object form's own object, in its key-value storage (the runtime's
  * `_cf_KV`, which no load drops and no dump or module statement reaches), so it survives the load a
@@ -81,6 +85,30 @@ export const FACET_MOVE_KEY = 'substrat:facet-move';
  * move that gives up, an erasure and a deletion wipe it. Kept in key-value storage, which no load drops.
  */
 export const FACET_COPY_KEY = 'substrat:facet-copy';
+/**
+ * The object form's mark that it may hold a copy of this scope it does not serve (its value is the
+ * scope id): written before a rollback stages anything into it, cleared once the route moves back here
+ * or the copy is wiped (`wipeObjectCopy`). While the facet serves the scope, anything in this object
+ * but the move's tombstone (a stage, a load part done, a whole load not yet routed to) is a copy of the
+ * scope's rows that nothing reads: a rollback that fails, an erasure and a deletion wipe it back to the
+ * tombstone. Kept in key-value storage, which no load drops.
+ */
+export const OBJECT_COPY_KEY = 'substrat:object-copy';
+
+/**
+ * The object form's record of how far the platform's rollback got (`FacetRollbackProgress`): written at
+ * every boundary of its copy, under its claim's token only, so the next rollback continues one whose run
+ * stopped (an eviction, a lost request) from there rather than meet a stage and a load nobody holds.
+ * Cleared with the route moved back, and with the copy wiped.
+ */
+export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
+
+/** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
+export interface FacetRollbackProgress {
+  fence: number;
+  copy: FacetMoveCopyProgress;
+}
+
 /** The object form's key-value key holding the one transition (a move or a rollback) under way. */
 export const SCOPE_TRANSITION_KEY = 'substrat:scope-transition';
 
@@ -158,8 +186,8 @@ export interface FacetMoveRegistration {
  *
  * The last stage pauses at its boundaries too: after the last page (`cursor` null), after each change
  * batch (`batches`), once the drain has settled (`final`, the load next) and once the load has
- * committed (`loaded`, the check and the seal next). A forward move's load runs in bounded steps on
- * the target (`loadStagedStep`) and pauses after each (`loading`); the target goes on from the step it
+ * committed (`loaded`, the check and the seal next). The load runs in bounded steps on the target,
+ * either way (`loadStagedStep`), and pauses after each (`loading`); the target goes on from the step it
  * recorded itself, and serves nothing until the last. A continuation that finds the target further on
  * than this (a run evicted after a step and before it recorded the step) copies again from the start
  * rather than skip what the target already holds: a change batch is served afresh when asked again,
@@ -215,6 +243,13 @@ export interface FacetMoveWakeOptions {
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
  *  (from the object form, with the token its record names: `ScopeClassRecord.under`). */
 export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number };
+
+/**
+ * Methods the object form answers first even for a scope a facet serves, never under a moved hint: an
+ * erasure and a deletion, which wipe a copy a rollback left in the object form (`OBJECT_COPY_KEY`)
+ * before the facet runs them, so neither finishes with a copy it never reached. Both are rare.
+ */
+const REACHES_OBJECT_COPY: ReadonlySet<string> = new Set(['redactSubject', 'destroyStorage']);
 
 /** How many moved scopes one isolate remembers before it forgets them all. */
 const MOVED_HINTS_MAX = 10_000;
@@ -287,7 +322,7 @@ export function servingScopeStub<T extends object>(
     // A held method skips the hint: the supervisor spends the proof's nonce before its facet can answer
     // that the route moved, and a second send of the same proof is a replay. The object form answers
     // first instead, and the supervisor is asked once, under the record (#3466). Held calls are rare.
-    if (under !== undefined && !signed(method)) {
+    if (under !== undefined && !signed(method) && !REACHES_OBJECT_COPY.has(method)) {
       const answer = (await supervisor().serveCall!(method, args, under)) as ServedCall;
       if ('served' in answer) return answer.served;
       hints.delete(scopeId);
@@ -385,19 +420,7 @@ export interface FacetMoveSide {
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
   stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
-  commitStagedDumpChecked(
-    stageId: string,
-    destScopeId: ScopeId,
-    opts: {
-      sourceScopeId?: ScopeId;
-      exact?: boolean;
-      markCopy?: boolean;
-      provisionedFor?: TenantId;
-      expect?: LoadMarker;
-      transitionFence?: number;
-    },
-  ): Promise<CheckedLoadAnswer>;
-  /** A forward move's load, one bounded step a call (the facet's `loadStagedStep`): `done` on the last. */
+  /** A move's or a rollback's load, one bounded step a call (`loadStagedStep`): `done` on the last. */
   loadStagedStep(
     stageId: string,
     destScopeId: ScopeId,
@@ -428,6 +451,8 @@ export interface FacetMoveSide {
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
   /** The object form, as a forward move's source: the facet may hold a copy of `scopeId` (`FACET_COPY_KEY`). */
   noteFacetCopy(scopeId: ScopeId): Promise<void>;
+  /** The object form, as a rollback's target: it may hold a copy of `scopeId` it does not serve (`OBJECT_COPY_KEY`). */
+  noteObjectCopy(scopeId: ScopeId): Promise<void>;
 }
 
 /** Inside `copyAndSeal`: the source turned out sealed, so the attempt stops before any load. */
@@ -681,6 +706,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             throw new CopyBehind('the target is no longer the load this copy committed');
           }
         } else {
+          // Before anything is staged into the object form: a copy it does not serve is one a failed
+          // rollback, an erasure and a deletion can find and wipe, whatever stops this rollback.
+          if (toClass === 'object') await to.noteObjectCopy(scopeId);
           if (!pagesDone) {
             do {
               const page: ScopeDumpPage = unwrapReply(
@@ -727,13 +755,15 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             expect: target,
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
           };
-          // Into a facet the load runs in bounded steps, each recorded by the target and followed by a
-          // boundary, so a scope of any size loads over as many wakes as it needs. The rollback's target
-          // is the object form, which holds the scope's route: its load stays one request.
+          // The load runs in bounded steps either way, each recorded by the target and followed by a
+          // boundary, so a scope of any size loads over as many wakes or requests as it needs. The target
+          // serves nothing until the last step: the facet by refusing, the object form so too, its route
+          // held on the facet by the record until the rollback moves it back.
           for (;;) {
-            const out = toClass === 'supervised'
-              ? await to.loadStagedStep(stageId, scopeId, { ...loadOpts, ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}) })
-              : { ...(await to.commitStagedDumpChecked(stageId, scopeId, loadOpts)), done: true as const };
+            const out = await to.loadStagedStep(stageId, scopeId, {
+              ...loadOpts,
+              ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
+            });
             if (out.refused === 'changed') {
               // Another move loaded the target, or it served a write, since this attempt read it; or, on
               // a continued copy, a run evicted after its load already took the stage.
