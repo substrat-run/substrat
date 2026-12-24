@@ -31,7 +31,9 @@ describe('a plan that takes several passes', () => {
   /** Per scope: the pages staged, and the action ids of the plan in force. */
   let staged: Map<string, Map<number, PlanimaPlanPage>>;
   let inForce: Map<string, number[]>;
-  let landings: { scope: string; page: PlanimaPlanPage }[];
+  let landings: { scope: string; page: PlanimaPlanPage; pass: number }[];
+  /** Which pass a landing came from. */
+  let passes: number;
   let refuse: (page: PlanimaPlanPage, scope: string) => boolean;
 
   const module: ModuleRegistration = {
@@ -49,7 +51,7 @@ describe('a plan that takes several passes', () => {
       [OPERATION]: (async (ctx, page: PlanimaPlanPage) => {
         assertAllowed(await ctx.check(PLAN_RECORD));
         if (refuse(page, ctx.scopeId)) throw new Error('the consumer refused the page');
-        landings.push({ scope: ctx.scopeId, page });
+        landings.push({ scope: ctx.scopeId, page, pass: passes });
         const key = `${ctx.scopeId}:${page.syncId}`;
         const pages = page.page === 0 ? new Map<number, PlanimaPlanPage>() : (staged.get(key) ?? new Map<number, PlanimaPlanPage>());
         staged.set(key, pages.set(page.page, page));
@@ -71,8 +73,9 @@ describe('a plan that takes several passes', () => {
     });
 
   /** Every request takes a second, so a pass of 7 s is the facility list and two facilities. */
-  const pass = (passMs = 7_000, over: FetchLike = planima.fetch) =>
-    sweepOn(host, conn, {
+  const pass = (passMs = 7_000, over: FetchLike = planima.fetch) => {
+    passes += 1;
+    return sweepOn(host, conn, {
       apiBase: planima.apiBase,
       fetch: async (input, init) => {
         clock += 1_000;
@@ -82,6 +85,7 @@ describe('a plan that takes several passes', () => {
       sleep: async (ms) => void (clock += ms),
       passMs,
     });
+  };
   const bind = (scope = s) =>
     bindPlanimaScope(bindingDoorOn(host, conn), { tenantId: t, scopeId: scope, vertical: 'maintenance', operation: OPERATION, permission: PLAN_RECORD, window: { fromYear: 2026, toYear: 2030 } });
   const cursor = async (scope = s) => (await listPlanimaBindings(stateOn(host, conn))).find((b) => b.scopeId === scope)!.lastSync;
@@ -103,6 +107,7 @@ describe('a plan that takes several passes', () => {
     staged = new Map();
     inForce = new Map();
     landings = [];
+    passes = 0;
     refuse = () => false;
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)), fetch: planima.fetch });
     host.registerModule(module);
@@ -147,7 +152,9 @@ describe('a plan that takes several passes', () => {
     expect(landings.map((l) => l.page.page)).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(new Set(landings.map((l) => l.page.syncId)).size).toBe(1);
     expect(landings.map((l) => l.page.final)).toEqual([false, false, false, false, false, false, true]);
-    expect(await cursor()).toMatchObject({ facilities: 7, actions: 7, contentHash: landings[0]!.page.syncId });
+    // Landed over several passes, so under an identity of that landing's own; the cursor is the plan's hash.
+    expect(await cursor()).toMatchObject({ facilities: 7, actions: 7, contentHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect((await cursor())!.contentHash).not.toBe(landings[0]!.page.syncId);
 
     // The next round reads it all again, over passes, and lands nothing.
     await finish();
@@ -179,6 +186,77 @@ describe('a plan that takes several passes', () => {
       actions: ids.map((id) => action(id)),
     });
 
+  /** Every (syncId, page) that was delivered with two different contents: none, ever. */
+  const contentsOnce = () => {
+    const seen = new Map<string, string>();
+    const twice: string[] = [];
+    for (const { page } of landings) {
+      const key = `${page.syncId}:${page.page}`;
+      const content = JSON.stringify(page);
+      if (seen.has(key) && seen.get(key) !== content) twice.push(key);
+      seen.set(key, content);
+    }
+    return twice;
+  };
+  /**
+   * The plan in force (action id → name) at two consumers of what landed, each staging by `syncId`
+   * and swapping on `final`: one skips a (syncId, page) it already holds, the other a sync it already
+   * swapped in.
+   */
+  const consumers = () => {
+    const run = (skip: (page: PlanimaPlanPage, held: Set<string>, done: Set<string>) => boolean) => {
+      const held = new Set<string>();
+      const done = new Set<string>();
+      const stagedBy = new Map<string, Map<number, PlanimaPlanPage>>();
+      let plan = new Map<number, string>();
+      for (const { page } of landings) {
+        if (skip(page, held, done)) continue;
+        held.add(`${page.syncId}:${page.page}`);
+        const pages = stagedBy.get(page.syncId) ?? new Map<number, PlanimaPlanPage>();
+        stagedBy.set(page.syncId, pages.set(page.page, page));
+        if (page.final && pages.size === page.pageCount) {
+          plan = new Map([...pages.values()].flatMap((p) => p.actions.map((a) => [a.id, a.name] as const)));
+          done.add(page.syncId);
+        }
+      }
+      return Object.fromEntries([...plan].sort(([a], [b]) => a - b));
+    };
+    return {
+      byPage: run((page, held) => held.has(`${page.syncId}:${page.page}`)),
+      bySync: run((page, _held, done) => done.has(page.syncId)),
+    };
+  };
+  const named = (names: Record<number, string> = {}) => Object.fromEntries(ALL.map((id) => [id, names[id] ?? `Åtgärd ${id - 1000}`]));
+
+  it('never re-sends a page it may have landed with other rows: a landing refused partway, then an edit', async () => {
+    // Refuse a page once, in a pass that landed the page before it: the consumer holds that one.
+    let edited: number | undefined;
+    refuse = (page) => {
+      if (edited !== undefined || !landings.some((l) => l.pass === passes && l.page.page === page.page - 1)) return false;
+      edited = landings.find((l) => l.pass === passes && l.page.page === page.page - 1)!.page.facility!.id;
+      return true;
+    };
+    while (edited === undefined) await pass();
+    refuse = () => false;
+    planima.setAction(action(edited, 'Ändrad'));
+    await finish();
+    expect(contentsOnce()).toEqual([]);
+    const plan = named({ [1000 + edited]: 'Ändrad' });
+    expect(consumers()).toEqual({ byPage: plan, bySync: plan });
+  });
+
+  it('never lands a later sync under an earlier one\'s id: an edit made while it lands, then reverted', async () => {
+    while (landings.length === 0) await pass();
+    planima.setAction(action(7, 'Tidigarelagd'));
+    await finish();
+    expect(consumers().bySync).toEqual(named({ 1007: 'Tidigarelagd' }));
+    planima.setAction(action(7));
+    await finish();
+    expect(new Set(landings.filter((l) => l.page.final).map((l) => l.page.syncId)).size).toBe(2);
+    expect(contentsOnce()).toEqual([]);
+    expect(consumers()).toEqual({ byPage: named(), bySync: named() });
+  });
+
   it('finishes the sync it started when a facility changes while it lands, and lands the change with it', async () => {
     while (landings.length === 0) await pass();
     const started = landings[0]!.page.syncId;
@@ -202,6 +280,7 @@ describe('a plan that takes several passes', () => {
     expect([...bySync().values()]).toEqual([[0, 1, 2, 3, 4, 5, 6]]);
     expect(landings.filter((l) => l.page.final)).toHaveLength(1);
     expect(inForce.get(s)).toEqual(ALL);
+    expect(contentsOnce()).toEqual([]);
   });
 
   it('leaves a facility added while it lands to the next sync', async () => {
@@ -237,7 +316,8 @@ describe('a plan that takes several passes', () => {
     expect(inForce.get(s)).toHaveLength(FACILITIES + 500);
   });
 
-  it('finishes a landing the previous version left half done, a facility changed since', async () => {
+  /** The walk row the version before this one left mid-landing, put in place; answers that landing's `syncId`. */
+  const upgradeMidLanding = async () => {
     // The row the version before this one wrote after landing page 0 of this plan, captured from it.
     const SYNC = '4b1099b1f51bdd7a3a040d6d321ec2c89625a899b101355a0894fc900310698c';
     const ROW = {
@@ -261,10 +341,28 @@ describe('a plan that takes several passes', () => {
     await bindPlanimaScope(bindingDoorOn(host, conn), { tenantId: t, scopeId: s, vertical: 'maintenance', operation: OPERATION, permission: PLAN_RECORD, window: { fromYear: 2026, toYear: 2030 }, now: () => Date.parse(ROW.boundAt) });
     await stateOn(host, conn).put(`planima:walk:${s}`, ROW);
     staged.set(`${s}:${SYNC}`, new Map([[0, { syncId: SYNC, page: 0, pageCount: 7, final: false, actions: [{ id: 1001 }] } as PlanimaPlanPage]]));
-    planima.setAction(action(7, 'Tidigarelagd'));
+    return SYNC;
+  };
+
+  it('finishes a landing the previous version left half done', async () => {
+    const SYNC = await upgradeMidLanding();
     await finish();
     expect([...bySync()]).toEqual([[SYNC, [1, 2, 3, 4, 5, 6]]]);
     expect(inForce.get(s)).toEqual(ALL);
+    expect(contentsOnce()).toEqual([]);
+  });
+
+  it('starts a landing the previous version left half done over once, under a new identity, when a facility it holds changed', async () => {
+    const SYNC = await upgradeMidLanding();
+    // Its identity is the plan's content hash, so it cannot carry the changed facility.
+    planima.setAction(action(7, 'Tidigarelagd'));
+    await finish();
+    const syncs = [...bySync()];
+    expect(syncs.map(([id]) => id)).toEqual([SYNC, expect.not.stringMatching(SYNC)]);
+    expect(syncs[1]![1]).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(landings.at(-1)!.page).toMatchObject({ final: true, actions: [{ name: 'Tidigarelagd' }] });
+    expect(inForce.get(s)).toEqual(ALL);
+    expect(contentsOnce()).toEqual([]);
   });
 
   it('lands the same pages again when the consumer refused one, and never past it', async () => {

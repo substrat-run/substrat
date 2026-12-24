@@ -163,8 +163,10 @@ export async function runPlanimaCall(body: unknown, deps: PlanimaCallDeps): Prom
     const options = apiBase ? { apiBase } : {};
     if (req.role === 'sweep-connection' && deps.hop) {
       if (req.bindings.length !== 1) return { status: 400, body: { error: `a sweep-connection call over a hop carries one binding, not ${req.bindings.length}` } };
-      const { result, window } = await sweepOneOverHop(req, fetch, { ...deps.clocks, ...options });
-      return { status: 200, body: { ok: true, result, state: [{ key: PLANIMA_RATE_WINDOW_KEY, value: window }], uses } };
+      const { result, window, before } = await sweepOneOverHop(req, fetch, { ...deps.clocks, ...options });
+      // The call's own writes land before its pages do: the rate window, and what a landing is about to send.
+      const state = [{ key: PLANIMA_RATE_WINDOW_KEY, value: window as unknown }, ...Object.entries(before).map(([key, value]) => ({ key, value }))];
+      return { status: 200, body: { ok: true, result, state, uses } };
     }
     if (req.role === 'sweep-connection') {
       const { result, attempted } = await sweepConnectionCall(req, fetch, { ...deps.clocks, ...options });
@@ -239,7 +241,11 @@ async function sweepOneOverHop(
   req: Extract<ConnectorScriptCallRequest, { role: 'sweep-connection' }>,
   fetch: FetchLike,
   options: PlanimaReadOptions,
-): Promise<{ result: { scopes: { scopeId: string; land: PlanimaPlanPage[]; state: { key: string; value: unknown }[] }[]; more: boolean }; window: number[] }> {
+): Promise<{
+  result: { scopes: { scopeId: string; land: PlanimaPlanPage[]; state: { key: string; value: unknown }[] }[]; more: boolean };
+  window: number[];
+  before: Record<string, unknown>;
+}> {
   const b = req.bindings[0]!;
   const parsed = planimaBindingOptions.safeParse(b.options);
   if (!parsed.success) {
@@ -262,7 +268,7 @@ async function sweepOneOverHop(
   }
   const state = Object.entries(read.state).map(([key, value]) => ({ key, value }));
   const scopes = read.sync.changed || state.length > 0 ? [{ scopeId: b.scopeId, land: read.land, state }] : [];
-  return { result: { scopes, more: read.unfinished !== undefined }, window: rateWindow.slice(-RATE_WINDOW_MAX) };
+  return { result: { scopes, more: read.unfinished !== undefined }, window: rateWindow.slice(-RATE_WINDOW_MAX), before: read.before ?? {} };
 }
 
 /**

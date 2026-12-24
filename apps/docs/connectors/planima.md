@@ -261,9 +261,13 @@ in force is the previous one**, so a half-read plan never reads as "the rest was
 - **An edit while it lands.** The sync that started finishes, over the facilities it started with
   and in the pages it announced. A facility edited since it was fingerprinted lands as it is when
   its turn comes; a facility added waits for the next sync. The cursor records what actually landed,
-  so the next sync lands whatever changed after that, and a plan edited every day still lands. Only
-  a facility removed, or one that grew or shrank across a 500-action page, ends a sync before its
-  `final`: the connector then lands the plan from page 0 under a new `syncId`. Drop the pages of a
+  so the next sync lands whatever changed after that, and a plan edited every day still lands.
+- **One `syncId`, one content.** A page sent again under a `syncId` carries the same rows, and no
+  later sync reuses one, so skipping a page or a sync you already hold is safe. A plan landed over
+  several passes is therefore sent under an id of that landing's own rather than its content hash.
+  A sync ends before its `final` only when it cannot finish under its id: a facility it holds was
+  removed, grew or shrank across a 500-action page, or was edited after a landing of it was refused
+  partway. The connector then lands the plan from page 0 under a new `syncId`. Drop the pages of a
   sync that never finished when a new one starts.
 - **What you see.** Under the connection's activity, a scope whose plan is under way shows how many
   facilities are read and how many have landed.

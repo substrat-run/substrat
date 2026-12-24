@@ -40,7 +40,19 @@ const planimaWalk = z.object({
    * Set once every facility was read: the sync being landed, and the next facility, in id order. While
    * set, the keys of `read` are the facilities that sync lands, and an entry is what landed of it.
    */
-  landing: z.object({ syncId: z.string().min(1), next: z.number().int().nonnegative() }).optional(),
+  landing: z
+    .object({
+      syncId: z.string().min(1),
+      next: z.number().int().nonnegative(),
+      /**
+       * How many facilities, in order, an answer of this landing has carried, landed or not. Those
+       * past `next` may be held by the consumer already, so they are sent again only as their `read`
+       * entry says. Absent for a landing under a content hash, which is held to its fingerprints
+       * whole (and for a row the version before this one wrote).
+       */
+      sent: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 export type PlanimaWalk = z.infer<typeof planimaWalk>;
 
