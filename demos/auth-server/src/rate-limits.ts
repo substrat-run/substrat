@@ -41,6 +41,11 @@ export interface LimitStore {
   consume(key: string, rule: LimitRule): Promise<LimitDecision>;
 }
 
+/** An exact store that can also say, without counting, whether a key is at its limit. */
+export interface ExactStore extends LimitStore {
+  over(key: string, rule: LimitRule): boolean;
+}
+
 /** The switch, read from the runtime's environment. Anything but `on` leaves it off. */
 export const RATE_LIMITS_SWITCH = 'AUTH_RATE_LIMITS';
 export const rateLimitsOn = (value: string | undefined): boolean => value?.trim().toLowerCase() === 'on';
@@ -86,9 +91,8 @@ const CREDENTIAL_PATHS = [
   '/bankid',
   '/github-email',
   '/invitation',
-  '/oauth2/token',
-  '/oauth2/introspect',
-  '/oauth2/revoke',
+  // The three client-authenticating paths are not here: Better Auth does not count them at all
+  // with the switch on, and `limitClientAuth` does (below).
 ];
 
 /** Whether a Better Auth key (`<address>|<path>`) names a path whose limit protects a credential. */
@@ -103,9 +107,13 @@ export function protectsCredential(key: string): boolean {
  * which is where it runs today (K-83 has not moved it). A window starts at the first request and
  * the next request after it starts a new one, as Better Auth's does.
  */
-export function memoryStore(now: () => number = Date.now): LimitStore {
+export function memoryStore(now: () => number = Date.now): ExactStore {
   const counts = new Map<string, { count: number; start: number }>();
   return {
+    over(key, rule) {
+      const entry = counts.get(key);
+      return !!entry && now() - entry.start < rule.window * 1000 && entry.count >= rule.max;
+    },
     async consume(key, rule) {
       const at = now();
       const windowMs = rule.window * 1000;
@@ -164,6 +172,8 @@ export function bindingsOf(env: object): RateLimitBindings {
 export interface AuthRateLimits {
   /** Asked for each of Better Auth's limits. */
   store: LimitStore;
+  /** The exact count `limitClientAuth` keeps for the three client-authenticating paths. */
+  exact: ExactStore;
   /** The one header the runtime vouches for as the caller's address. */
   clientIpHeader: string;
 }
@@ -173,7 +183,12 @@ export function betterAuthRateLimit(limits: AuthRateLimits): Pick<BetterAuthOpti
   ipAddressHeaders: string[];
 } {
   return {
-    rateLimit: { enabled: true, customStorage: limits.store },
+    rateLimit: {
+      enabled: true,
+      customStorage: limits.store,
+      // Not counted per address by Better Auth: `limitClientAuth` counts them instead.
+      customRules: Object.fromEntries(CLIENT_AUTH_PATHS.map((path) => [path, false])),
+    },
     ipAddressHeaders: [limits.clientIpHeader],
   };
 }
@@ -216,5 +231,109 @@ export function reservationStore(ctx: ReservationAdapters, value: string, now: (
       }
       return { allowed: false, retryAfter: null };
     },
+  };
+}
+
+/**
+ * The token endpoint, introspection and revocation: the paths a client authenticates on.
+ *
+ * Their callers are mostly servers, and a hosted app's server is a Worker. Cloudflare sets
+ * `CF-Connecting-IP` on a Worker's subrequest to another Cloudflare zone to one fixed address,
+ * the same for every Worker (`SHARED_WORKER_ADDRESS`), and on a same-zone subrequest to the
+ * `x-real-ip` the Worker may set itself. Counted per address, every hosted app would share one
+ * count per issuer, and one noisy app would answer 429 to everybody's sign-in.
+ *
+ * So `limitClientAuth` counts them by who they turn out to be, after the issuer has answered:
+ *
+ *  - A request that presented a client credential (a secret or an assertion) and was not
+ *    refused as `invalid_client` authenticated its client: it is counted under that client's id.
+ *    Only such a request adds to the count, so a caller naming another app's id cannot raise it;
+ *    a request naming a client at its limit is answered 429 before it is handled.
+ *  - Anything else (a refused credential, a public client) is counted under the caller's address,
+ *    and an address at its limit is answered 429 before it is handled. The shared Worker address
+ *    is never counted, since it is everyone's: those requests are left as they are today.
+ *
+ * Both counts are exact, kept in the object that runs Better Auth, and use Better Auth's default
+ * rule (100 in 10 seconds).
+ */
+export const CLIENT_AUTH_PATHS = ['/oauth2/token', '/oauth2/introspect', '/oauth2/revoke'] as const;
+/** What Cloudflare documents as `CF-Connecting-IP` on every Worker's cross-zone subrequest. */
+export const SHARED_WORKER_ADDRESS = '2a06:98c0:3600::103';
+export const CLIENT_AUTH_RULE: LimitRule = { window: 10, max: 100 };
+
+/** The client a request names and whether it presented a credential, read from a copy. */
+async function claimedClient(request: Request): Promise<{ clientId: string | null; credential: boolean }> {
+  let clientId: string | null = null;
+  let credential = false;
+  const authorization = request.headers.get('authorization') ?? '';
+  if (/^basic /i.test(authorization)) {
+    try {
+      const decoded = atob(authorization.slice(6).trim());
+      const colon = decoded.indexOf(':');
+      if (colon > 0) {
+        clientId = decodeURIComponent(decoded.slice(0, colon));
+        credential = decoded.length > colon + 1;
+      }
+    } catch { /* not a credential */ }
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    const type = request.headers.get('content-type') ?? '';
+    if (type.includes('application/x-www-form-urlencoded')) body = Object.fromEntries(new URLSearchParams(await request.clone().text()));
+    else if (type.includes('application/json')) body = (await request.clone().json()) as Record<string, unknown>;
+  } catch { /* an unreadable body names no client */ }
+  if (!clientId && typeof body.client_id === 'string' && body.client_id) clientId = body.client_id;
+  if (typeof body.client_secret === 'string' && body.client_secret) credential = true;
+  if (typeof body.client_assertion === 'string' && body.client_assertion) {
+    credential = true;
+    if (!clientId) {
+      try {
+        const payload = JSON.parse(atob(body.client_assertion.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { sub?: unknown };
+        if (typeof payload.sub === 'string') clientId = payload.sub;
+      } catch { /* names no client */ }
+    }
+  }
+  return { clientId, credential };
+}
+
+/** Whether the issuer refused the client's credential (RFC 6749 §5.2). */
+async function refusedClient(response: Response): Promise<boolean> {
+  if (response.status === 401) return true;
+  if (response.status < 400) return false;
+  try {
+    return ((await response.clone().json()) as { error?: unknown }).error === 'invalid_client';
+  } catch {
+    return false;
+  }
+}
+
+// The cast is the undici-vs-DOM Response collision of the node tsconfig, not a shape difference.
+const tooMany = (retryAfter: number): Response =>
+  new Response(JSON.stringify({ error: 'slow_down', error_description: 'Too many requests. Please try again later.' }), {
+    status: 429,
+    headers: { 'content-type': 'application/json', 'retry-after': String(retryAfter), 'x-retry-after': String(retryAfter) },
+  }) as unknown as Response;
+
+/** `handler` with the three client-authenticating paths counted as described above. */
+export function limitClientAuth(
+  handler: (request: Request) => Promise<Response>,
+  limits: AuthRateLimits,
+  basePath: string,
+): (request: Request) => Promise<Response> {
+  const rule = CLIENT_AUTH_RULE;
+  return async (request) => {
+    const path = new URL(request.url).pathname;
+    const which = CLIENT_AUTH_PATHS.find((p) => path === `${basePath}${p}`);
+    if (!which || request.method !== 'POST') return handler(request);
+    const { clientId, credential } = await claimedClient(request);
+    const address = request.headers.get(limits.clientIpHeader)?.split(',')[0]?.trim() || null;
+    const addressKey = address && address !== SHARED_WORKER_ADDRESS ? `address|${address}|${which}` : null;
+    const clientKey = clientId && credential ? `client|${clientId}|${which}` : null;
+    if (clientKey && limits.exact.over(clientKey, rule)) return tooMany(rule.window);
+    if (addressKey && limits.exact.over(addressKey, rule)) return tooMany(rule.window);
+    const response = await handler(request);
+    if (clientKey && !(await refusedClient(response))) await limits.exact.consume(clientKey, rule);
+    else if (addressKey) await limits.exact.consume(addressKey, rule);
+    return response;
   };
 }

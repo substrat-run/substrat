@@ -42,7 +42,7 @@ import {
   type SignInLogger,
 } from './sign-in-log.js';
 import { log } from './log.js';
-import { betterAuthRateLimit, type AuthRateLimits } from './rate-limits.js';
+import { betterAuthRateLimit, limitClientAuth, type AuthRateLimits } from './rate-limits.js';
 
 /**
  * The Better Auth instance that IS this standalone OIDC provider. Runtime-agnostic: the
@@ -1386,6 +1386,11 @@ function betterAuthFor(deps: AuthDeps) {
     baseURL: deps.baseURL,
     trustedOrigins: deps.trustedOrigins,
   });
+  // With the switch on, the three paths a client authenticates on are counted by the client
+  // that authenticated, never by a shared Worker address (`limitClientAuth`).
+  // The base path is Better Auth's default; nothing here sets another. The casts are the
+  // undici-vs-DOM Request collision the tsconfig split describes, not a shape difference.
+  if (deps.rateLimits) auth.handler = limitClientAuth(auth.handler as never, deps.rateLimits, '/api/auth') as typeof auth.handler;
   return auth;
 }
 

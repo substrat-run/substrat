@@ -26,7 +26,7 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
-import { bindingsOf, memoryStore, rateLimitsOn, routedStore, type LimitStore, type RateLimitBinding } from './rate-limits.js';
+import { bindingsOf, memoryStore, rateLimitsOn, routedStore, type ExactStore, type RateLimitBinding } from './rate-limits.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -225,7 +225,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** This issuer's Better Auth signing secret — generated in this DO, never a worker binding. */
   private authSecret!: string;
   /** The exact count for this issuer's credential limits (`rate-limits.ts`), kept for the object's life. */
-  readonly #exactLimits: LimitStore = memoryStore();
+  readonly #exactLimits: ExactStore = memoryStore();
   constructor(ctx: DurableObjectState, env: AuthServerDoEnv) {
     super(ctx, env);
     // Before anything below can log: the DO may run in an isolate the worker's middleware
@@ -319,6 +319,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         ? {
             rateLimits: {
               store: routedStore({ exact: this.#exactLimits, bindings: bindingsOf(this.env), issuer: this.ctx.id.toString() }),
+              exact: this.#exactLimits,
               // The address Cloudflare's edge sets and a caller cannot choose, as BankID reads it.
               clientIpHeader: 'cf-connecting-ip',
             },

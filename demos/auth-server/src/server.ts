@@ -174,7 +174,7 @@ const bankidFor = (cfg: BankIdConfig | undefined) =>
  *  process — no binding exists off Cloudflare — keyed on the socket's address (`CLIENT_IP_HEADER`). */
 const exactLimits = memoryStore();
 const rateLimits = rateLimitsOn(process.env[RATE_LIMITS_SWITCH])
-  ? { store: routedStore({ exact: exactLimits, issuer: ORIGIN }), clientIpHeader: CLIENT_IP_HEADER }
+  ? { store: routedStore({ exact: exactLimits, issuer: ORIGIN }), exact: exactLimits, clientIpHeader: CLIENT_IP_HEADER }
   : undefined;
 
 const authFor = (overrides?: { allowSignup?: boolean }): Auth => {
