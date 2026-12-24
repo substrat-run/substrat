@@ -68,6 +68,8 @@ export async function bindSurfaceHostname(opts: {
   domain?: string;
   /** Disambiguates when the tenant runs several installs of the vertical. */
   scope?: string;
+  /** Make this the surface's canonical address, demoting the one it has (#4590). Default: an alias. */
+  canonical?: boolean;
 }): Promise<HostnameRow> {
   const client = plane(opts.controlPlaneUrl, opts.header);
   const rows = await listVerticalHostnames(opts.controlPlaneUrl, opts.header, opts.tenantId, opts.slug);
@@ -82,7 +84,7 @@ export async function bindSurfaceHostname(opts: {
   const own = rows.filter((h) => h.scopeId === scopeId);
   // First binding for a (scope, surface) is canonical; later ones are aliases —
   // adding never silently demotes the URL a surface already serves on.
-  const canonical = !own.some((h) => h.surface === opts.surface);
+  const canonical = opts.canonical === true || !own.some((h) => h.surface === opts.surface);
 
   const bind = (hostname: string) =>
     viaPlane(
@@ -99,7 +101,12 @@ export async function bindSurfaceHostname(opts: {
   }
 
   // Platform mint: the install's default label + the surface, on the same base domain.
+  // A custom domain (it carries a custom-hostname id) is not the platform's base: deriving from one
+  // mints a name on the customer's zone, which no wildcard cert covers. Platform rows come first,
+  // so making a custom domain canonical (`--canonical`) leaves later mints on the platform base.
+  const platform = own.filter((h) => !h.customHostnameId);
   const source =
+    platform.find((h) => h.canonical && h.surface === 'app') ?? platform.find((h) => h.canonical) ?? platform[0] ??
     own.find((h) => h.canonical && h.surface === 'app') ?? own.find((h) => h.canonical) ?? own[0];
   // The parse IS the guard: `includes('.')` passes for `.example.com` and for a bare `.`,
   // both of which `parseHostname` rejects — and the CLI's job here is to say so, not to
