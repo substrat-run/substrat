@@ -194,24 +194,40 @@ export interface OldSpellingInput {
   readonly dependencies?: AppDependencies | undefined;
   readonly calls?: readonly string[] | undefined;
   readonly people?: PeopleDeclaration | undefined;
-  readonly registry?: { readonly imports?: readonly { readonly from: string; readonly type: string }[] | undefined } | undefined;
+  readonly registry?:
+    | {
+        readonly imports?: readonly { readonly from: string; readonly type: string }[] | undefined;
+        readonly delegations?: readonly { readonly actor?: string | undefined; readonly contract?: string | undefined }[] | undefined;
+      }
+    | undefined;
 }
 
 /** One spelling a version still writes. `detail` names what it carries, so a reader can find it. */
 export interface OldSpelling {
-  readonly spelling: 'calls' | 'people' | 'imports';
+  readonly spelling: 'calls' | 'people' | 'imports' | 'delegations';
   readonly detail: string;
 }
+
+/**
+ * What {@link oldSpellingsOf} does not read, and why, so an empty answer is never taken for all of D-89.
+ * A stored manifest cannot say these: a module's `peers` are not in it, and `provides`/`requires` carry the
+ * platform contracts `substrat.offers`/`substrat.uses` fold into, so the new and the old spelling look alike.
+ */
+export const OLD_SPELLINGS_NOT_COVERED: readonly string[] = [
+  "`peers`: a module's, read by the scope host from the modules it registers; a deploy manifest does not carry them",
+  'the `oidc-issuer` capability in `provides`/`requires`: `substrat.offers`/`substrat.uses` fold into it, so the stored manifest cannot tell the spellings apart (a push warns on it)',
+];
 
 /** How many imports a detail names before it counts the rest. */
 const OLD_SPELLING_NAMED = 5;
 
 /**
- * Which of `substrat.calls`, `substrat.people` and an import that names its sender (`consumes[].from`) a
- * stored manifest still writes: a call no dependency entry names, a people declaration none carries, and
- * each import. It reads what a push records, never package.json, so a version pushed before the dependency
- * existed, or by a client that folds nothing, answers the same way. The old spellings keep working: this
- * names them and refuses nothing (D-89, Q5).
+ * Which of `substrat.calls`, `substrat.people`, an import that names its sender (`consumes[].from`) and a
+ * delegation that names an app (`delegations[].actor`) a stored manifest still writes: a call no dependency
+ * entry names, a people declaration none carries, each import and each such delegation. It reads what a push
+ * records, never package.json, so a version pushed before the dependency existed, or by a client that folds
+ * nothing, answers the same way. {@link OLD_SPELLINGS_NOT_COVERED} says what it cannot read. The old
+ * spellings keep working: this names them and refuses nothing (D-89, Q5).
  */
 export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
   const entries = manifest.dependencies ?? [];
@@ -225,13 +241,41 @@ export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
     const named = imports.slice(0, OLD_SPELLING_NAMED).map((i) => `'${i.type}' from '${i.from}'`).join(', ');
     found.push({ spelling: 'imports', detail: imports.length > OLD_SPELLING_NAMED ? `${named} and ${imports.length - OLD_SPELLING_NAMED} more` : named });
   }
+  const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor ? [d.actor] : [])))];
+  if (actors.length > 0) found.push({ spelling: 'delegations', detail: actors.map((a) => `'${a}'`).join(', ') });
   return found;
 }
 
 /**
- * The `substrat.dependencies` that stands for a manifest's `calls` and `people`: the entries it wrote,
- * and one for each call or people master they leave out. Pasting it and dropping the two fields pushes
- * the same thing, which {@link foldDependencies} folds back.
+ * A people master `calls` does not name. A dependency entry on it would also make this app call it, which
+ * `substrat.people` alone does not, so no `dependencies` stands for the pair without adding a call. The CLI
+ * refuses the pair at push (`substrat.people` takes its people from a master `substrat.calls` does not name:
+ * asking it is a peer call); a manifest stored before that refusal can still hold one.
+ */
+export function peopleOutsideCalls(manifest: Pick<OldSpellingInput, 'dependencies' | 'calls' | 'people'>): string | undefined {
+  const master = manifest.people?.master;
+  if (!master) return undefined;
+  const named = (manifest.calls ?? []).includes(master) || (manifest.dependencies ?? []).some((d) => d.app === master);
+  return named ? undefined : master;
+}
+
+/**
+ * The words for a people master `calls` does not name, shared by the control plane's warning and the CLI's, so the two say
+ * one thing: no dependency means the same, since an entry on the master would also call it.
+ */
+export function peopleOutsideCallsText(master: string): string {
+  return (
+    `\`substrat.people\` takes this app's people from '${master}', which \`substrat.calls\` does not name. A dependency on it would also call it, ` +
+    `which \`substrat.people\` alone does not, so none is suggested: the CLI refuses this pair at push. Name '${master}' in \`substrat.calls\` first, ` +
+    `then write the dependency.`
+  );
+}
+
+/**
+ * The `substrat.dependencies` that stands for a manifest's `calls` and `people`, meaning exactly what they
+ * do: the entries it wrote, and one for each call, taking the people where the master is one. A people
+ * master no call names ({@link peopleOutsideCalls}) gets no entry, since an entry would add a call. Pasting
+ * it and dropping the two fields pushes the same thing, which {@link foldDependencies} folds back.
  */
 export function replacementDependenciesOf(manifest: Pick<OldSpellingInput, 'dependencies' | 'calls' | 'people'>): AppDependencies {
   const entries = (manifest.dependencies ?? []).map((d) => ({ ...d }));
@@ -239,11 +283,9 @@ export function replacementDependenciesOf(manifest: Pick<OldSpellingInput, 'depe
     if (!entries.some((d) => d.app === app)) entries.push({ app });
   }
   const people = manifest.people;
-  if (people) {
-    const entry = entries.find((d) => d.app === people.master);
-    const written = people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {};
-    if (entry && !entry.people) entry.people = written;
-    else if (!entry) entries.push({ app: people.master, people: written });
+  if (people && peopleOutsideCalls(manifest) === undefined) {
+    const entry = entries.find((d) => d.app === people.master)!;
+    if (!entry.people) entry.people = people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {};
   }
   return entries;
 }

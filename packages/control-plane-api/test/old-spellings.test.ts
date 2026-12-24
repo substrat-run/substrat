@@ -14,6 +14,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { heldManifest } from './held-manifest.js';
 import { createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { peopleOutsideCallsText } from '@substrat-run/contracts';
 import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from '../src/old-spellings.js';
 
 describe('the wording', () => {
@@ -32,6 +33,17 @@ describe('the wording', () => {
     expect(refusal).toContain("'todo.item-added' from 'todo'");
     expect(refusal).toContain('events.uses');
     expect(oldSpellingRefusal({})).toBeNull();
+  });
+
+  it('suggests no dependency for a people master no call names, and says why, as the CLI does', () => {
+    const warning = oldSpellingWarning({ calls: ['crm'], people: { master: 'todo' } })!;
+    expect(warning).toContain('"dependencies": [{"app":"crm"}], and drop `substrat.calls`');
+    expect(warning).not.toContain('"app":"todo"');
+    expect(warning).toContain(peopleOutsideCallsText('todo'));
+  });
+
+  it('warns of a delegation that names an app', () => {
+    expect(oldSpellingWarning({ registry: { delegations: [{ actor: 'todo' }] } })).toContain("'todo' by name");
   });
 });
 
@@ -139,11 +151,38 @@ describe('the read', () => {
 
   it('lists each running version once, with its installs and the spellings it still writes, and counts what it cannot read apart', async () => {
     const read = await readOldSpellings(admin, actor);
+    expect(read.complete).toBe(true);
+    expect(read.covers).toContain('delegations');
+    expect(read.notCovered.join(' ')).toContain('oidc-issuer');
     expect(read.installs).toBe(4);
     expect(read.withOldSpelling).toBe(2);
     expect(read.unreadable).toBe(1);
     expect(read.running).toEqual([
       expect.objectContaining({ vertical: 'desk', versionId: 'old', installs: 2, spellings: [expect.objectContaining({ spelling: 'calls' }), expect.objectContaining({ spelling: 'people' })] }),
     ]);
+  });
+});
+
+describe('the read is bounded', () => {
+  it('stops at the install bound and says it is partial, rather than listing a short answer as the whole', async () => {
+    const actor = platformActorId.parse(ulid());
+    const many = Array.from({ length: 450 }, (_, i) => ({ id: `s${String(i).padStart(4, '0')}`, verticalVersionId: 'v', servingRef: null }));
+    let calls = 0;
+    const admin = {
+      listVerticals: async () => Array.from({ length: 100 }, (_, i) => ({ slug: `app-${i}` })),
+      listScopes: async (_a: unknown, f: { cursor?: string; limit: number }) => {
+        calls += 1;
+        const from = f.cursor ? many.findIndex((s) => s.id === f.cursor) + 1 : 0;
+        return many.slice(from, from + f.limit);
+      },
+      verticalServing: async () => null,
+      versionManifest: async () => null,
+      getVersion: async () => null,
+    } as never;
+    const read = await readOldSpellings(admin, actor);
+    expect(read.complete).toBe(false);
+    expect(read.truncated).toEqual([expect.stringMatching(/installs/)]);
+    expect(read.installs).toBeLessThan(100 * 450);
+    expect(calls).toBeLessThan(100 * 3);
   });
 });

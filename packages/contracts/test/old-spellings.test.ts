@@ -4,7 +4,7 @@
  * dependency existed answers the same way as one pushed by hand.
  */
 import { describe, expect, it } from 'vitest';
-import { oldSpellingsOf, replacementDependenciesOf } from '../src/index.js';
+import { OLD_SPELLINGS_NOT_COVERED, oldSpellingsOf, peopleOutsideCalls, replacementDependenciesOf } from '../src/index.js';
 
 describe('oldSpellingsOf', () => {
   it('says nothing of a version that writes the dependency, or depends on nothing', () => {
@@ -44,5 +44,25 @@ describe('replacementDependenciesOf', () => {
     expect(replacementDependenciesOf({ calls: ['todo'], people: { master: 'todo' } })).toEqual([{ app: 'todo', people: {} }]);
     const written = [{ app: 'todo' }];
     expect(replacementDependenciesOf({ calls: ['todo'], dependencies: written })).toEqual(written);
+  });
+});
+
+describe('what the reading means and does not', () => {
+  it('names a delegation that names an app, and not one that names a contract', () => {
+    expect(oldSpellingsOf({ registry: { delegations: [{ actor: 'todo' }, { actor: 'todo' }, { contract: '@todo/lists@1' }] } })).toEqual([
+      { spelling: 'delegations', detail: "'todo'" },
+    ]);
+    expect(oldSpellingsOf({ registry: { delegations: [{ contract: '@todo/lists@1' }] } })).toEqual([]);
+  });
+
+  it('suggests no dependency for a people master no call names, which would add a call', () => {
+    const m = { calls: ['crm'], people: { master: 'todo', ttlSeconds: 30 } };
+    expect(peopleOutsideCalls(m)).toBe('todo');
+    expect(replacementDependenciesOf(m)).toEqual([{ app: 'crm' }]);
+    expect(peopleOutsideCalls({ calls: ['todo'], people: { master: 'todo' } })).toBeUndefined();
+  });
+
+  it('says what it cannot read', () => {
+    expect(OLD_SPELLINGS_NOT_COVERED.join(' ')).toMatch(/peers[\s\S]*oidc-issuer/);
   });
 });

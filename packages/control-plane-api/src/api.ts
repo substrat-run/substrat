@@ -15162,7 +15162,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-89 (Q5): which running versions still write a spelling the one dependency replaces, across every app,
   // so the owner can see when `refuseOldSpellings` can go on. Staff-only, like the progress count below: it
   // names other tenants' apps' versions, so it is absent from BUILDER_ROUTES and the tenant pins. Read-only.
-  app.get('/old-spellings', async (c) => c.json(await readOldSpellings(c.var.admin, c.get('actor'))));
+  app.get('/old-spellings', async (c) => c.json(await readOldSpellings(c.var.admin, c.get('actor'), c.req.query('vertical') || undefined)));
 
   app.get('/verticals/:slug/reconcile-progress', async (c) => {
     const slug = verticalSlug.parse(c.req.param('slug'));
