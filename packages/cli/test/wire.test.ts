@@ -5,7 +5,7 @@ import { ControlPlaneUsageError } from '@substrat-run/control-plane-client';
 import { HELD_SOURCE_UNRESOLVED, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST } from '@substrat-run/contracts';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
+import { bindSurfaceHostname, listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
 import { printInstalls } from '../src/installs.js';
 import { requestPublish, setListing } from '../src/listing.js';
 import { exchangeLoginCode } from '../src/login.js';
@@ -258,6 +258,36 @@ describe('versions and installs', () => {
       [`${CP}/hostnames?tenantId=${T}&limit=200`, { ...HEADER, ...JSON_TYPE }],
     ]);
     expect(out.join('\n')).toContain('crm.example');
+  });
+});
+
+describe('installs --active and hostnames bind --canonical (#4590)', () => {
+  const scope = (id: string, status: string) =>
+    ({ id, name: id, status, vertical: 'crm', forkedFrom: null, createdAt: '2026-01-01T00:00:00Z' });
+
+  it('--active leaves out an install that is not serving', async () => {
+    plane(page([scope('01AAA', 'active'), scope('01BBB', 'archived'), scope('01CCC', 'provisioning')]), page([]));
+    await printInstalls(CP, HEADER, T, 'crm', true, true);
+    expect(JSON.parse(out.join('')).map((r: { scopeId: string }) => r.scopeId)).toEqual(['01AAA']);
+  });
+
+  it('without it every install is listed', async () => {
+    plane(page([scope('01AAA', 'active'), scope('01BBB', 'archived')]), page([]));
+    await printInstalls(CP, HEADER, T, 'crm', true);
+    expect(JSON.parse(out.join('')).map((r: { scopeId: string }) => r.scopeId)).toEqual(['01BBB', '01AAA']);
+  });
+
+  it('a bind is an alias unless --canonical, and the first of a surface is canonical either way', async () => {
+    const own = { hostname: 'crm.example', scopeId: S, verticalSlug: 'crm', surface: 'app', status: 'active', canonical: true };
+    const bound = (canonical: boolean) =>
+      json({ hostname: 'shop.example', scopeId: S, surface: 'app', status: 'verifying', canonical });
+    plane(page([own]), bound(false), page([own]), bound(true), page([]), bound(true));
+    const base = { controlPlaneUrl: CP, header: HEADER, tenantId: T, slug: 'crm', surface: 'app', domain: 'shop.example' };
+    await bindSurfaceHostname(base);
+    await bindSurfaceHostname({ ...base, canonical: true });
+    await bindSurfaceHostname({ ...base, scope: S });
+    const posted = seen.filter((r) => r.method === 'POST').map((r) => JSON.parse(String(r.body)).canonical);
+    expect(posted).toEqual([false, true, true]);
   });
 });
 

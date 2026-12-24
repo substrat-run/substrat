@@ -22,11 +22,13 @@ export async function printInstalls(
   tenantId: string,
   slug: string,
   json = false,
+  /** Only the installs serving now: not provisioning, archived or reaped (#4590). */
+  activeOnly = false,
 ): Promise<void> {
   const client = planeFor(controlPlaneUrl, header);
   const scopes = await walkAll((page) => client.listScopes(tenantId, page), {controlPlaneUrl, header});
   const installs = scopes
-    .filter((s) => !s.forkedFrom && (s.vertical === slug || (s.vertical ?? '').endsWith(`/${slug}`)))
+    .filter((s) => !s.forkedFrom && (!activeOnly || s.status === 'active') && (s.vertical === slug || (s.vertical ?? '').endsWith(`/${slug}`)))
     .sort((a, b) => (a.id < b.id ? 1 : -1)); // ULIDs — newest first
   if (installs.length === 0) {
     if (json) return console.log('[]');
