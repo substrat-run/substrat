@@ -166,7 +166,7 @@ describe('redeemSourceUpload', () => {
     const proof = { id: 'p1', session_id: sessionId, step, minted_by: bob, expires_at: '2026-12-24T12:01:00.000Z', redeemed_at: null };
     const deps: SourceUploadRedeemDeps = {
       sql: {
-        query: <T>(q: string, p?: unknown[]) => {
+        query: <T>(q: string, p?: readonly unknown[]) => {
           if (q.includes('FROM _substrat_source_upload_proofs')) return [proof] as T[];
           if (q.includes('FROM _substrat_source_uploads')) return [session] as T[];
           if (q.startsWith('UPDATE _substrat_source_upload_proofs')) return (spent.push(p), [{ id: proof.id }]) as T[];

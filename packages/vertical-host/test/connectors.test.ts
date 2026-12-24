@@ -638,7 +638,7 @@ describe('presign (#4315)', () => {
 describe('upload (#4315)', () => {
   const MiB = 1024 * 1024;
   const limits = { singlePutMaxBytes: 5 * 1024 * MiB, partMinBytes: 5 * MiB, partMaxBytes: 5 * 1024 * MiB, maxParts: 10_000, maxObjectBytes: 5 * 1024 * 1024 * MiB, uniformParts: true };
-  const presign = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never };
+  const presign = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never, sample: async () => null };
   const steps = (over: Record<string, unknown> = {}) => ({
     limits,
     conditionalCreate: true,
