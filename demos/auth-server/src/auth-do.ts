@@ -82,6 +82,7 @@ import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { isResourcesEntry, parseResourcesEntry, syncPlatformResources } from './resources.js';
+import { isOutsideClientsEntry, outsideApiGateOf, parseOutsideClientsEntry } from './outside-clients.js';
 import {
   drainDrops,
   isPlacesEntry,
@@ -378,6 +379,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // Read per request like everything else here, so narrowing a client in the dashboard
       // decides the very next authorize request rather than the next deploy.
       signInPolicyFor: (clientId) => readSignInPolicy(this.ctx.storage.sql, clientId),
+      // Read per decision too, so taking an outside app off the list refuses its next refresh.
+      outsideApi: outsideApiGateOf(this.ctx.storage.sql),
       straightThroughFor: (clientId) => clientStraightThrough(this.ctx.storage.sql, clientId, () => this.offeredProviders()),
       // The sign-in log writes into THIS issuer's own SQLite, which is what makes it readable
       // where a hosted install can actually be read: the admin console, the dashboard's Data
@@ -1070,6 +1073,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const redirects = entries
       .filter((e) => isClientRedirectsEntry(e.key))
       .map((e) => parseClientRedirectsEntry(e.key, e.value));
+    // `substrat:outside-clients:<app>` (#4395, `outside-clients.ts`): which outside apps the app's
+    // tenant lets reach its API. Unlike the entries above it IS kept as its `cfg:` row, which the
+    // token decisions read; it is only validated here, so a malformed one refuses the delivery.
+    for (const e of entries) if (isOutsideClientsEntry(e.key)) parseOutsideClientsEntry(e.key, e.value);
     const config = entries.filter(
       (e) =>
         !isResourcesEntry(e.key) &&
