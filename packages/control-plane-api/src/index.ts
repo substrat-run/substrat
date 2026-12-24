@@ -703,6 +703,8 @@ export {
   runModelReconciliationPass,
   MODEL_RECONCILE_OPERATION,
   MODEL_BACKSTOP_OPERATION,
+  PLATFORM_MODEL_VERTICALS,
+  isPlatformModelCaller,
   modelBackstopAt,
   modelBackstopRequestId,
   type ModelBackstop,

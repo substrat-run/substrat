@@ -343,6 +343,29 @@ export const MODEL_BACKSTOP_OPERATION = 'substrat.gateway-backstop';
 export const modelBackstopRequestId = (day: string, tenant: string, scope: string, modelId: string): string =>
   `gateway-backstop:${day}:${tenant}:${scope}:${modelId}`;
 
+/**
+ * The platform's own model callers, by the vertical their calls carry (the gateway's `vertical` key)
+ * or the directory files their scope under. Their calls are never billed from the gateway: the
+ * dashboard's AI explanations and Ask run with a team's tenant and the team's dashboard scope, and are
+ * settled in the dashboard's own records, kept off the ledger on purpose; the builder, the review
+ * runner and the dev model door reach the ledger through `POST /model-usage`; the console assistant is
+ * staff's. Named here rather than inferred, so a platform surface is excluded by a list a reviewer reads,
+ * and `apps/dashboard`'s own test holds the dashboard's two names to it.
+ */
+export const PLATFORM_MODEL_VERTICALS: ReadonlySet<string> = new Set([
+  // the dashboard: its directory slug, and the manifest id its model host attributes with
+  'dashboard',
+  '@substrat-run/dashboard',
+  '@substrat-run/builder',
+  '@substrat-run/review-runner',
+  'substrat-console',
+  'substrat-dev',
+]);
+
+/** Whether a vertical label names one of {@link PLATFORM_MODEL_VERTICALS}. */
+export const isPlatformModelCaller = (vertical: string | null | undefined): boolean =>
+  typeof vertical === 'string' && PLATFORM_MODEL_VERTICALS.has(vertical);
+
 /** A backstop line's `at`: the day's last millisecond, so it falls on the day it counts and is found by that instant alone. */
 export const modelBackstopAt = (day: string): string => new Date(Date.parse(dayBounds(day).until) - 1).toISOString();
 
@@ -369,9 +392,11 @@ export interface ModelBackstop {
  * each `gateway-only` key-day — calls the gateway placed on a scope this directory holds, with no
  * ledger line for that (tenant, scope, model id) on the day — is recorded as ONE line: the gateway's
  * input and output tokens, priced from OUR rate card (D-59: never the gateway's cost), under the
- * scope's own vertical. A key-day with any ledger line is left alone, so a vertical that reports is
- * never counted from the gateway too; and the drain drops a line that arrives for a key-day already
- * counted this way (`modelUsageHandler`'s `backstop`), so a late report is not counted twice either.
+ * scope's own vertical. Only a scope-day with no ledger line for ANY model is counted, read again just
+ * before the write, so a vertical that reports is never counted from the gateway too, whatever it calls
+ * the model; the platform's own callers ({@link PLATFORM_MODEL_VERTICALS}) are never counted; and the
+ * drain drops a line that arrives for a scope-day already counted this way (`modelUsageHandler`'s
+ * `backstop`), so a late report is not counted twice either.
  *
  * Returns the scopes it recorded a line for.
  */
@@ -381,48 +406,73 @@ async function recordBackstop(
   cost: ModelCostDay,
 ): Promise<Set<string>> {
   const recorded = new Set<string>();
+  // Per (tenant, scope), never per model id: one model can reach the ledger and the gateway under two
+  // spellings, which would split one key-day into a `ledger-only` and a `gateway-only` row and bill
+  // what the app already reported. A scope with a ledger line for ANY model that day is left alone.
+  const scopes = new Map<string, { tenantId: string; scopeId: string; rows: ModelReconciliationRow[]; reported: boolean }>();
   for (const row of day.rows) {
-    if (row.status !== 'gateway-only') continue;
-    const tenant = tenantId.safeParse(row.tenantId);
-    const scope = scopeIdSchema.safeParse(row.scopeId);
+    const key = `${row.tenantId}\u0000${row.scopeId}`;
+    const s = scopes.get(key) ?? { tenantId: row.tenantId, scopeId: row.scopeId, rows: [], reported: false };
+    if (row.ledger.calls > 0) s.reported = true;
+    if (row.status === 'gateway-only') s.rows.push(row);
+    scopes.set(key, s);
+  }
+  const { since, until } = dayBounds(day.day);
+  for (const s of scopes.values()) {
+    if (s.reported || s.rows.length === 0) continue;
+    const tenant = tenantId.safeParse(s.tenantId);
+    const scope = scopeIdSchema.safeParse(s.scopeId);
     if (!tenant.success || !scope.success) continue;
+    const groups = cost.gateway.filter((g) => g.tenant === s.tenantId && g.scope === s.scopeId);
+    // The platform's own surfaces are never billed from the gateway: their calls carry a team's tenant
+    // and are settled in their own records (the dashboard's explanations and Ask), or reach the ledger
+    // through their own door. Judged on every label the gateway carried AND the directory's own word.
+    if (groups.some((g) => isPlatformModelCaller(g.vertical))) continue;
     // Gateway metadata is the caller's text: only a (tenant, scope) pair this directory holds is billed,
     // and the line is filed under the scope's own vertical, as the drain files one.
     const record = await deps.admin.getScopeRecord(deps.actor, tenant.data, scope.data);
-    const vertical = record?.vertical ?? row.vertical;
-    if (!record || !vertical) continue;
-    const groups = cost.gateway.filter((g) => g.tenant === row.tenantId && g.scope === row.scopeId && g.modelId === row.modelId);
-    const byProvider = new Map<string, { inputTokens: number; outputTokens: number }>();
-    for (const g of groups) {
-      const sum = byProvider.get(g.provider) ?? { inputTokens: 0, outputTokens: 0 };
-      sum.inputTokens += g.inputTokens;
-      sum.outputTokens += g.outputTokens;
-      byProvider.set(g.provider, sum);
-    }
-    for (const [provider, tokens] of byProvider) {
-      const priced = deps.backstop.priceOf({ provider, modelId: row.modelId, ...tokens });
-      if (!priced) continue;
-      const line = modelUsageLine.parse({
-        attribution: { tenant: tenant.data, scope: scope.data, vertical, version: 'gateway', operation: MODEL_BACKSTOP_OPERATION },
-        model: priced.model,
-        provider: priced.provider,
-        modelId: row.modelId,
-        reported: true,
-        inputTokens: tokens.inputTokens,
-        outputTokens: tokens.outputTokens,
-        cachedInputTokens: 0,
-        cacheWriteTokens: 0,
-        listUsd: priced.listUsd,
-        at: modelBackstopAt(day.day),
-        elapsedMs: 0,
-      });
-      const { recorded: wrote } = await deps.admin.recordModelUsage({
-        requestId: modelBackstopRequestId(day.day, tenant.data, scope.data, row.modelId),
-        line,
-      });
-      if (wrote) {
-        recorded.add(`${row.tenantId}\u0000${row.scopeId}\u0000${row.modelId}`);
-        await deps.backstop.afterUsage?.(tenant.data);
+    if (!record || isPlatformModelCaller(record.vertical)) continue;
+    const vertical = record.vertical ?? s.rows[0]!.vertical;
+    if (!vertical) continue;
+    // Read again just before writing: a line that drained after the day was read is the app's report,
+    // and then nothing is counted from the gateway. What a pass already wrote for the scope-day is ours.
+    const lines = await deps.admin.listModelUsage(deps.actor, { tenantId: tenant.data, scopeId: scope.data, since, until, limit: 200 });
+    const ours = modelBackstopRequestId(day.day, tenant.data, scope.data, '');
+    if (lines.some((e) => !e.requestId.startsWith(ours))) continue;
+    for (const row of s.rows) {
+      const byProvider = new Map<string, { inputTokens: number; outputTokens: number }>();
+      for (const g of groups) {
+        if (g.modelId !== row.modelId) continue;
+        const sum = byProvider.get(g.provider) ?? { inputTokens: 0, outputTokens: 0 };
+        sum.inputTokens += g.inputTokens;
+        sum.outputTokens += g.outputTokens;
+        byProvider.set(g.provider, sum);
+      }
+      for (const [provider, tokens] of byProvider) {
+        const priced = deps.backstop.priceOf({ provider, modelId: row.modelId, ...tokens });
+        if (!priced) continue;
+        const line = modelUsageLine.parse({
+          attribution: { tenant: tenant.data, scope: scope.data, vertical, version: 'gateway', operation: MODEL_BACKSTOP_OPERATION },
+          model: priced.model,
+          provider: priced.provider,
+          modelId: row.modelId,
+          reported: true,
+          inputTokens: tokens.inputTokens,
+          outputTokens: tokens.outputTokens,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+          listUsd: priced.listUsd,
+          at: modelBackstopAt(day.day),
+          elapsedMs: 0,
+        });
+        const { recorded: wrote } = await deps.admin.recordModelUsage({
+          requestId: modelBackstopRequestId(day.day, tenant.data, scope.data, row.modelId),
+          line,
+        });
+        if (wrote) {
+          recorded.add(`${row.tenantId}\u0000${row.scopeId}\u0000${row.modelId}`);
+          await deps.backstop.afterUsage?.(tenant.data);
+        }
       }
     }
   }

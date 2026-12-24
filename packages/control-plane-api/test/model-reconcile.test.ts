@@ -205,6 +205,11 @@ describe('the gateway backstop (#3322)', () => {
   const quiet = scopeId.parse(ulid());
   const talks = scopeId.parse(ulid());
   const unknownScope = scopeId.parse(ulid());
+  // The team's dashboard scope: its AI explanations and Ask run with the team's tenant and this scope,
+  // and are settled in the dashboard's own records, never the ledger.
+  const dashboardScope = scopeId.parse(ulid());
+  // An app line for this scope drains after the pass read the day and before it writes.
+  const lateScope = scopeId.parse(ulid());
   const day = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
   const now = () => new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000 + 3 * 3_600_000);
   const reader: ModelCostReader = {
@@ -213,7 +218,10 @@ describe('the gateway backstop (#3322)', () => {
         ? {
             gateway: [
               gw({ tenant: t, scope: quiet, calls: 3, inputTokens: 3000, outputTokens: 600, costUsd: '0.2' }),
-              gw({ tenant: t, scope: talks, calls: 2, costUsd: '0.5' }),
+              // the model the app reported, under another spelling at the gateway: one call, not two
+              gw({ tenant: t, scope: talks, modelId: '@cf/zai-org/glm-5.2-fast', calls: 2, costUsd: '0.5' }),
+              gw({ tenant: t, scope: dashboardScope, vertical: '@substrat-run/dashboard', calls: 6, costUsd: '0.3' }),
+              gw({ tenant: t, scope: lateScope, calls: 1, costUsd: '0.1' }),
               // metadata naming a scope this directory does not hold: never billed
               gw({ tenant: t, scope: unknownScope, calls: 4, costUsd: '1' }),
               // a provider the backstop does not price: flagged, never billed
@@ -236,6 +244,8 @@ describe('the gateway backstop (#3322)', () => {
     await host.admin.createTenant(actor, { id: t, slug: 'acme-backstop', name: 'Acme' });
     await host.provisionScope(actor, { tenantId: t, scopeId: quiet, vertical: 'desk' });
     await host.provisionScope(actor, { tenantId: t, scopeId: talks, vertical: 'desk' });
+    await host.provisionScope(actor, { tenantId: t, scopeId: dashboardScope, vertical: 'dashboard' });
+    await host.provisionScope(actor, { tenantId: t, scopeId: lateScope, vertical: 'desk' });
     await host.admin.recordModelUsage({
       requestId: ulid(),
       line: { ...line(talks, { at: `${day}T12:00:00.000Z` }), attribution: { tenant: t, scope: talks, vertical: 'desk', version: '1', operation: 'desk/answer' } },
@@ -248,8 +258,25 @@ describe('the gateway backstop (#3322)', () => {
 
   it('records one line per gateway-only key-day, under the scope’s own vertical, and never one the ledger already has', async () => {
     const charged: string[] = [];
+    // The app's own line for lateScope drains while the pass is between its read and its write.
+    let drained = false;
+    const admin = new Proxy(host.admin, {
+      get(target, prop, receiver) {
+        if (prop !== 'getScopeRecord') return Reflect.get(target, prop, receiver);
+        return async (...args: Parameters<typeof host.admin.getScopeRecord>) => {
+          if (args[2] === lateScope && !drained) {
+            drained = true;
+            await host.admin.recordModelUsage({
+              requestId: ulid(),
+              line: { ...line(lateScope, { at: `${day}T22:00:00.000Z` }), attribution: { tenant: t, scope: lateScope, vertical: 'desk', version: '1', operation: 'desk/answer' } },
+            });
+          }
+          return target.getScopeRecord(...args);
+        };
+      },
+    });
     await runModelReconciliationPass({
-      admin: host.admin,
+      admin,
       actor,
       reader,
       gatewayProviders: ['cloudflare'],
@@ -271,8 +298,13 @@ describe('the gateway backstop (#3322)', () => {
         at: `${day}T23:59:59.999Z`,
       }),
     ]);
-    // The scope that reported keeps only its own line; a scope the directory does not hold gets none.
+    // The scope that reported keeps only its own line, even for a model the gateway named otherwise; a
+    // scope the directory does not hold gets none; the platform's own dashboard is never billed; and a
+    // line that drained mid-pass is the only one its scope gets.
+    expect(drained).toBe(true);
     expect(await host.admin.listModelUsage(actor, { tenantId: t, scopeId: talks })).toHaveLength(1);
+    expect(await host.admin.listModelUsage(actor, { tenantId: t, scopeId: dashboardScope })).toHaveLength(0);
+    expect((await host.admin.listModelUsage(actor, { tenantId: t, scopeId: lateScope })).map((e) => e.attribution.operation)).toEqual(['desk/answer']);
     expect(await host.admin.listModelUsage(actor, { tenantId: t, scopeId: unknownScope })).toHaveLength(0);
     expect(charged).toEqual([t]);
     // The finding is still filed, and says the line was recorded.

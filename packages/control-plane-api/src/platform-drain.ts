@@ -2710,7 +2710,7 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
 }
 
 /**
- * #3322: whether the gateway backstop already counted the key-day this line's call falls on. A call
+ * #3322: whether the gateway backstop already counted the scope-day this line's call falls on. A call
  * that started before midnight and finished after it may sit on either day in the gateway's count, so
  * both are asked. Each backstop line sits at its day's last millisecond (`modelBackstopAt`), so the
  * read is of that one instant, never of a day's lines.
@@ -2728,8 +2728,9 @@ async function backstopCounted(host: ScopeHost, actor: PlatformActorId, line: Mo
       until,
       limit: 50,
     });
-    const key = modelBackstopRequestId(day, line.attribution.tenant, line.attribution.scope, line.modelId);
-    if (entries.some((e) => e.requestId === key)) return true;
+    // Any model, not the line's own: one model may reach the ledger and the gateway under two spellings.
+    const scopeDay = modelBackstopRequestId(day, line.attribution.tenant, line.attribution.scope, '');
+    if (entries.some((e) => e.requestId.startsWith(scopeDay))) return true;
   }
   return false;
 }
@@ -2739,7 +2740,7 @@ export function modelUsageHandler(deps: {
   /** D-88's serving ceiling (#3186): run for the line's tenant once the line is recorded. Must not throw. */
   afterUsage?: (tenantId: TenantId) => Promise<void>;
   /**
-   * #3322: the gateway backstop is on (`MODEL_USAGE_BACKSTOP=on`), so a key-day the reconciliation
+   * #3322: the gateway backstop is on (`MODEL_USAGE_BACKSTOP=on`), so a scope-day the reconciliation
    * pass already counted from AI Gateway is not counted again by a line that drains after it. The
    * actor is whom the ledger read runs as. Absent: every line is recorded, as before.
    */
