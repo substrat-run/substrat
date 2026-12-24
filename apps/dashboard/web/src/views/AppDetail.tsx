@@ -193,7 +193,7 @@ export function AppDetail({
   environment?: string | null;
   /** Show another environment: production is `prod`, and its address names none. */
   onEnvironment?: (name: string) => void;
-  onDeleted: () => void;
+  onDeleted: (opts?: { exportOffered: boolean }) => void;
   /** The team's active Auth Server apps — offered as issuers on the Settings Identity card. */
   authServers?: AppRow[];
   /** #2192: the team's app scope ids — where a related request in another app may be opened. */
@@ -2719,6 +2719,18 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
  * the Previews tab). Import is a team owner's or admin's (#2573): a restore replaces
  * the app's permission state with the file's too.
  */
+/** Fetch the app export and hand it to the browser as a `.dump.json`; the dump says whether it is masked. */
+async function downloadAppExport(teamId: string, app: AppRow) {
+  const dump = await teamApi(teamId).exportInstalledApp({ scopeId: app.app_scope_id });
+  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${dump.tenantId}__${dump.scopeId}.dump.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  return dump;
+}
+
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -2734,13 +2746,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Export is not available in the preview.');
         return;
       }
-      const dump = await teamApi(teamId).exportInstalledApp({ scopeId: app.app_scope_id });
-      const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${dump.tenantId}__${dump.scopeId}.dump.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
+      const dump = await downloadAppExport(teamId, app);
       const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
       setNote(
         dump.masked
@@ -3902,7 +3908,7 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: () => void; authServers: AppRow[]; canManageApp: boolean }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => void; authServers: AppRow[]; canManageApp: boolean }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Tabs tabs={SETTINGS_SECTIONS} value={section} onChange={onSection} />
@@ -4239,11 +4245,46 @@ export function AppMembers({ teamId, app }: { teamId: string; app: AppRow }) {
   );
 }
 
-function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: () => void; authServers: AppRow[] }) {
+/** D-84: whether the team's app list shows this app as a plugin of another (the fleet read's host link). A read that fails is not a plugin: the server asks again at the delete. */
+function useIsPlugin(teamId: string, app: AppRow): boolean {
+  const [plugin, setPlugin] = useState(false);
+  useEffect(() => {
+    if (DEV_MOCK) return;
+    let live = true;
+    api.fleetHealth(teamId).then((r) => live && setPlugin(r.rows.some((x) => x.scopeId === app.app_scope_id && x.hostScopeId !== null)), () => undefined);
+    return () => { live = false; };
+  }, [teamId, app.app_scope_id]);
+  return plugin;
+}
+
+function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: (opts?: { exportOffered: boolean }) => void; authServers: AppRow[] }) {
   const meta = verticalMeta(app.vertical_slug);
   const [name, setName] = useState(app.name);
   const [confirm, setConfirm] = useState('');
   const [open, setOpen] = useState(false);
+  // D-84 (plugin-listing.md §7): a plugin's data goes with its scope, so the dialog offers the export first and
+  // the delete carries that it was offered. The export taken, or the admin's own choice to go without it, is the offer.
+  const plugin = useIsPlugin(teamId, app);
+  const [exported, setExported] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [withoutExport, setWithoutExport] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const exportFirst = async () => {
+    setExporting(true);
+    setExportErr(null);
+    try {
+      if (DEV_MOCK) setExported('Export is not available in the preview.');
+      else {
+        const dump = await downloadAppExport(teamId, app);
+        setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized' : ', full fidelity'}.`);
+      }
+    } catch (e) {
+      setExportErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+  const exportOffered = !plugin || exported !== null || withoutExport;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 720 }}>
       <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -4269,9 +4310,9 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         title={`Delete ${app.name}?`}
         danger
         confirmLabel="Delete app"
-        onCancel={() => { setOpen(false); setConfirm(''); }}
-        confirmDisabled={confirm !== app.name}
-        onConfirm={onDeleted}
+        onCancel={() => { setOpen(false); setConfirm(''); setExported(null); setWithoutExport(false); setExportErr(null); }}
+        confirmDisabled={confirm !== app.name || !exportOffered}
+        onConfirm={() => onDeleted(plugin ? { exportOffered: true } : undefined)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
@@ -4283,6 +4324,17 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
               What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
             </div>
           </div>
+          {plugin && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              <div>{app.name} is a plugin. Its data is deleted with it, so export it first if you want to keep it.</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <Button variant="secondary" size="sm" onClick={exportFirst} disabled={exporting}>{exporting ? 'Exporting…' : exported ? 'Export again' : 'Export data'}</Button>
+                {exported && <span>{exported}</span>}
+              </div>
+              {exportErr && <div style={{ color: 'var(--status-danger-fg)' }}>{exportErr}</div>}
+              {!exported && <Checkbox label="Delete without exporting its data" checked={withoutExport} onChange={setWithoutExport} style={{ fontSize: 12, color: 'var(--text-secondary)' }} />}
+            </div>
+          )}
           <Input label="Type the app name to confirm" placeholder={app.name} mono value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </div>
       </Dialog>

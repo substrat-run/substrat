@@ -630,14 +630,14 @@ export function App() {
   const [dataKept, setDataKept] = useState<{ app: AppRow; why: string } | null>(null);
   const deletingRef = useRef(false);
   const deleteApp = useCallback(
-    async (app: AppRow) => {
+    async (app: AppRow, opts?: { exportOffered: boolean }) => {
       // Guard the double-click: ignore a second delete while one is already in flight.
       if (deletingRef.current) return;
       deletingRef.current = true;
       try {
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
-          const { dataKept: why } = await teamClient().removeApp({ id: app.id });
+          const { dataKept: why } = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
           await reloadApps();
           if (why !== undefined) {
             go('/apps');
@@ -1222,7 +1222,7 @@ export function App() {
           onTab={(t) => go(appPagePath(openApp.app_scope_id, t, route.env))}
           environment={route.env ?? null}
           onEnvironment={(env) => go(appPagePath(openApp.app_scope_id, env === 'prod' && route.tab === 'data/logs' ? 'data' : (route.tab ?? 'overview'), env))}
-          onDeleted={() => void deleteApp(openApp)}
+          onDeleted={(opts) => void deleteApp(openApp, opts)}
           authServers={authServers}
           teamApps={apps.map((a) => a.app_scope_id)}
           canRestore={isTeamAdmin}

@@ -85,6 +85,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
   let planeCalls: string[];
   /** How many more reads of one scope the plane answers 503. */
   let failStatusReads = 0;
+  /** D-84: what the plane's `plugin-hosts` read answers; empty unless a test makes an app a plugin. */
+  let pluginHosts: { scopeId: string; hostScopeId: string }[] = [];
   let env: Record<string, unknown>;
 
   const subs = { owner: 'sub-owner', member: 'sub-member', viewer: 'sub-viewer' } as const;
@@ -108,6 +110,7 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
     for (const m of MODULES) host.registerModule(m);
     planeCalls = [];
     failStatusReads = 0;
+    pluginHosts = [];
 
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
     await host.admin.createTenant(staff, { id: stranger, slug: 'stranger', name: 'Stranger' });
@@ -154,6 +157,7 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
             failStatusReads -= 1;
             return Response.json({ title: 'unavailable', status: 503 }, { status: 503 });
           }
+          if (method === 'GET' && /^\/tenants\/[^/]+\/plugin-hosts$/.test(path)) return Response.json({ plugins: pluginHosts });
           // The vertical's own round-trip (a hosted instance) is the one thing no suite can run.
           if (method === 'POST' && /^\/verticals\/[^/]+\/instances$/.test(u.pathname.replace(/^\/api/, ''))) {
             return Response.json({ ok: true });
@@ -360,6 +364,43 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       const second = await send('DELETE', path);
       expect(await second.json()).toMatchObject({ dataKept: expect.stringContaining('No backup could be made') });
       expect((await host.admin.getScopeRecord(staff, tenant, id))!.status).toBe('archived');
+    });
+
+    // D-84, plugin-listing.md §7 (#3616): a plugin's data goes with its scope, so the retire carries the
+    // admin's confirmation that the export was offered first, and the server refuses it without.
+    describe('uninstalling a plugin asks that its export was offered', () => {
+      const removeOf = async (id: string) => `/api/teams/${tenant}/apps/${(await byScope(tenant, id))!.id}`;
+      const plugin = () => {
+        pluginHosts = [{ scopeId: mine.active, hostScopeId: mine.stuck }];
+      };
+
+      it.each([['no confirmation', ''], ['a confirmation that says no', '?exportOffered=false']])(
+        'is refused with %s, and nothing is taken down',
+        async (_case, query) => {
+          plugin();
+          const path = await removeOf(mine.active);
+          const before = await appsOf(tenant);
+          const res = await send('DELETE', path + query);
+          expect(res.status).toBe(412);
+          expect(await res.json()).toMatchObject({ code: 'precondition_failed', reason: 'plugin_export_not_offered' });
+          expect(await appsOf(tenant)).toEqual(before);
+          expect(planeCalls.filter((c) => !c.startsWith('GET ') && c !== 'POST /tenant-tokens')).toEqual([]);
+        },
+      );
+
+      it('goes through once the export was offered', async () => {
+        plugin();
+        const res = await send('DELETE', `${await removeOf(mine.active)}?exportOffered=true`);
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect(await byScope(tenant, mine.active)).toBeUndefined();
+      });
+
+      it('leaves an ordinary app as it was: no confirmation asked', async () => {
+        pluginHosts = [{ scopeId: mine.failed, hostScopeId: mine.stuck }];
+        const res = await send('DELETE', await removeOf(mine.active));
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect(await byScope(tenant, mine.active)).toBeUndefined();
+      });
     });
 
     it('an unknown app is a 404 on all three', async () => {

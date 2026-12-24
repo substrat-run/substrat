@@ -38,7 +38,7 @@ import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, SESSION_COOKIE, type EmailIdentityEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { mountBackchannelLogout, signedInUser, type SessionEnv } from './session.js';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, PLUGIN_EXPORT_NOT_OFFERED, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
@@ -5190,16 +5190,22 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<string | null> {
+async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
   // One already deleted is deleted again, not a 404: its data may have been kept, and a 404 would
   // read as done. The second delete tries the wipe again and answers as the first did.
-  const appRow =
-    apps.find((a) => a.id === id) ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
+  const live = apps.find((a) => a.id === id);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // D-84 (plugin-listing.md §7): a plugin's data is deleted with its scope, so its retire carries the admin's
+  // confirmation that the export was offered. Judged before anything is taken down, on a plugin still in the
+  // list (one already deleted is deleted again as below); an ordinary app is never asked, nor its plane read.
+  if (live && !exportOffered && (await cp.pluginHosts()).has(live.app_scope_id)) {
+    throw substratError('precondition_failed', `${live.name} is a plugin: its data is deleted with it, so offer the export of its data first and confirm that it was offered`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
+  }
+  const appRow = live ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
   // Where its MCP endpoint is registered, so the delete can un-register it (#1619).
   // Resolved before the delete, while the app's stored identity is still readable.
   const mcpIssuerScopeId = await mcpIssuerOf(
@@ -7395,8 +7401,8 @@ const routeHandlers = {
   'dashboard/write-process-note': async (ctx, input) => processNoteIn(ctx, input, true),
   // Each write that can change a delegation grant re-delivers the team's (#3161).
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
-  'dashboard/remove-app': async (ctx, { id }) => {
-    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id));
+  'dashboard/remove-app': async (ctx, { id, exportOffered }) => {
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true'));
     return { removed: true as const, ...(dataKept === null ? {} : { dataKept }) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
