@@ -25,6 +25,7 @@ export type { MailInAddressBook, MailInConnection, MailInMint, MailInRecipients,
 
 export {
   BINDING_KEY,
+  FORWARDING_KEY,
   LOCAL_PART,
   MAIL_IN_BASE,
   MESSAGE_PREFIX,
@@ -58,8 +59,8 @@ export {
   sweepMailIn,
 } from './inbound.js';
 export type { AcceptOutcome, DeliveryOutcome, InboundMessage, MailInInboundDeps, MailInLimits, MailInSweepResult } from './inbound.js';
-export { CLOUDFLARE_AUTHSERV_ID, authVerdict, headerFields } from './headers.js';
-export type { AuthVerdict } from './headers.js';
+export { CLOUDFLARE_AUTHSERV_ID, GMAIL_FORWARDING_SENDER, authVerdict, forwardingConfirmationOf, headerFields } from './headers.js';
+export type { AuthVerdict, ForwardingConfirmation } from './headers.js';
 export { memoryMailInStore, r2MailInStore } from './store.js';
 export type { MailInStore, R2LikeBucket } from './store.js';
 

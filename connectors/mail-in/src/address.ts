@@ -41,6 +41,8 @@ export const STATE_PREFIX = 'mail-in:';
 export const BINDING_KEY = `${STATE_PREFIX}address`;
 export const STATS_KEY = `${STATE_PREFIX}stats`;
 export const MESSAGE_PREFIX = `${STATE_PREFIX}msg:`;
+/** The last forwarding confirmation Gmail sent the address, held for its owner (#3563). */
+export const FORWARDING_KEY = `${STATE_PREFIX}forwarding`;
 /** The address's abuse-limit counters: this hour's messages and this day's bytes. */
 export const QUOTA_KEY = `${STATE_PREFIX}quota`;
 
@@ -287,7 +289,7 @@ async function settle(book: MailInAddressBook, scopeId: ScopeId): Promise<LiveAd
 
 async function view(book: MailInAddressBook, connection: Connection, binding: MailInBinding): Promise<MailInAddress> {
   const { state } = book.address(connection.id);
-  const [stats, entries] = await Promise.all([readStats(state), messageEntries(state)]);
+  const [stats, entries, forwarding] = await Promise.all([readStats(state), messageEntries(state), state.get(FORWARDING_KEY)]);
   return mailInAddress.parse({
     address: binding.address,
     connectionId: connection.id,
@@ -300,6 +302,7 @@ async function view(book: MailInAddressBook, connection: Connection, binding: Ma
     createdAt: binding.createdAt,
     createdBy: binding.createdBy,
     stats: { ...stats, pending: entries.filter((e) => e.entry.status === 'pending').length },
+    forwardingConfirmation: forwarding && typeof forwarding === 'object' ? forwarding : null,
   });
 }
 
