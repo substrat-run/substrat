@@ -10,6 +10,7 @@ import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest } from './source-item.js';
+import { sourceUploadDeclaration } from './source-upload.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
@@ -123,11 +124,17 @@ export const verticalConnectorDeclaration = z
     // the platform knows how to judge the link. Optional and present only when the code supplies the
     // hook, so a manifest without it reads as it did before the field existed.
     presign: sourcePresignDeclaration.optional(),
+    // #4315 (§5.1, §5.2): the code answers the upload calls, within these provider limits. Signed by
+    // the `presign` scheme and judged by its rules, so it is refused without `presign`.
+    upload: sourceUploadDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.upload && !d.presign) {
+      ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
+    }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
         if (f.secret && !f.injectAs) {
