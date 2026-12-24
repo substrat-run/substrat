@@ -227,8 +227,9 @@ describe("a driver's alarm behind the supervised store entry (D-70)", () => {
   });
 
   it('does not reach the driver of a fenced object (D-71)', async () => {
-    await call(FENCED_ALARM, 'arm');
+    // The alarm is made due only after the fence, so no slow call can let it run first: any run is past the fence.
     expect((await call(FENCED_ALARM, 'substrat.fence', { aud: 'platform' })).status).toBe(200);
+    expect((await call(FENCED_ALARM, 'substrat.selfcheck', { aud: 'platform' })).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect((await call(FENCED_ALARM, 'substrat.erase', { aud: 'platform' })).result).toEqual({ alarms: 0 });
   });
