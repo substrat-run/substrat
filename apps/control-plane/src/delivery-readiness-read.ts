@@ -41,6 +41,7 @@ import {
   ARCHIVE_SCOPE_KIND,
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
+  CONNECTION_REVOKE_KIND,
   CONNECT_LINK_REVOKE_KIND,
   CONNECT_LINK_SEND_KIND,
   CONNECT_PROVIDER_KIND,
@@ -93,7 +94,7 @@ export const READINESS_KIND_ROWS = 50;
  * provisioning family: a provisioned sibling or child, an archived scope, a managed tenant created or
  * its plan reconciled (`provision-sibling`, `provision-child`, `archive-scope`, `provision-tenant`,
  * `set-entitlements`), a team's card on file (`set-payment-standing`), and the relay writes a vertical asks for by writing (`connection-bind`,
- * `connection-unbind`, `connect-link-revoke`, `mail-in-address`), and a mailed connect link
+ * `connection-unbind`, `connection-revoke`, `connect-link-revoke`, `mail-in-address`), and a mailed connect link
  * (`connect-link-send`, #3374 (b)). Every connector delivery records
  * it too (#3834), matched by prefix.
  */
@@ -111,6 +112,7 @@ export const PATH_RECORDING_KINDS = [
   SET_PAYMENT_STANDING_KIND,
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
+  CONNECTION_REVOKE_KIND,
   CONNECT_LINK_REVOKE_KIND,
   MAIL_IN_ADDRESS_KIND,
   CONNECT_LINK_SEND_KIND,

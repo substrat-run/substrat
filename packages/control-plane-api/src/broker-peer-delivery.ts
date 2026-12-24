@@ -1,0 +1,71 @@
+/**
+ * D-90 (target architecture §5): the platform's delivery of ONE queued peer call, for the broker's peer
+ * receiver (`peerIntentReceiver` in the kernel, `PeerIntentReceiverDeps.deliver`).
+ *
+ * The drain runs a scope's pending intents and, for each, the shared step `runIntentStep`: the gates every
+ * intent passes, then the `peer-invoke` handler, which re-checks the caller's authority at delivery (a live
+ * install of an active tenant, the target declared in `substrat.calls` of the version that queued it, the
+ * target resolved, the target's door admitting the caller) and calls the target keyed by the intent's id.
+ * This runs the same step for one intent the broker hands it, with the same handler and the same options,
+ * and answers what the drain would settle. Nothing here settles: the receiver settles in the scope with the
+ * same compare-and-set the drain's settle uses, so whichever path lands first writes the one outcome.
+ *
+ * What stays the drain's, so the answer hands the delivery back (`owned: false`) or follows it there:
+ *
+ * - a scope the directory does not have, or does not put on the broker (`contextOf` answers null);
+ * - a scope or tenant that is held (#1713): `deferred`, as the drain leaves a held scope's intents;
+ * - a team paused at its allowance (D-88): `deferred`, nothing spent;
+ * - a call the target answered by starting a process (K-77): settled pending with what to follow, and
+ *   followed by the drain (`follow`), which already polls a run to its end.
+ *
+ * Off by default: nothing tells a hosted scope to hand its peer calls to the broker yet (step 2), and the
+ * pure host's broker takes this only when a host wires it.
+ */
+import type { ConnectionReach, PlatformRequest, ScopeId, TenantId } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND } from '@substrat-run/contracts';
+import { isPrimaryScope, lifecycleRefusal, type BrokerMessage, type PeerIntentAnswer } from '@substrat-run/kernel';
+import {
+  peerInvokeHandler,
+  runIntentStep,
+  type PeerInvokeDeps,
+  type PlatformDrainContext,
+  type PlatformDrainOptions,
+} from './platform-drain.js';
+
+export interface BrokerPeerDeliveryDeps extends PeerInvokeDeps {
+  /**
+   * The scope's drain context, read from the directory as the drain reads it (its record, its tenant, the
+   * version it runs, its connection reach). Null: the platform does not deliver this scope's peer calls on
+   * the broker (unknown scope, or put back on the drain), and the receiver hands the delivery to the drain.
+   */
+  contextOf(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformDrainContext | null>;
+  /** The drain's own options for the scope: the pause, the ops-failure sink, the ceiling. */
+  options?: (ctx: PlatformDrainContext) => PlatformDrainOptions | undefined;
+}
+
+/** The platform's half of the broker's peer receiver: one queued peer call, delivered or handed back. */
+export function brokerPeerDelivery(
+  deps: BrokerPeerDeliveryDeps,
+): (message: BrokerMessage, request: PlatformRequest) => Promise<PeerIntentAnswer> {
+  const handler = peerInvokeHandler(deps);
+  return async (message, request) => {
+    if (request.kind !== PEER_INVOKE_KIND) return { owned: false };
+    const ctx = await deps.contextOf(message.tenantId as TenantId, message.scopeId as ScopeId);
+    if (ctx === null) return { owned: false };
+    const held = lifecycleRefusal(ctx.lifecycle);
+    if (held !== null) return { deferred: true, reason: held };
+    const primary = isPrimaryScope(ctx.scope);
+    const reach: ConnectionReach = primary ? 'all' : ctx.reach === 'own' ? 'own' : 'none';
+    const step = await runIntentStep(
+      { ...ctx, connections: reach },
+      request,
+      // One intent, not a listing: there is nothing before it this pass to wait on.
+      { primary, reach, unsettledBefore: [] },
+      { [PEER_INVOKE_KIND]: handler },
+      deps.options?.(ctx),
+    );
+    if (step.step === 'paused') return { deferred: true, reason: `the team's background work is paused until ${step.pausedUntil}` };
+    if (step.step === 'deferred') return { deferred: true, reason: 'the call waits this attempt' };
+    return { settle: step.settle, ...(step.acceptedProcess ? { follow: true as const } : {}) };
+  };
+}

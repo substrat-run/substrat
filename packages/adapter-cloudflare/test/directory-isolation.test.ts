@@ -52,6 +52,8 @@ const SHARED_SCOPES = [
   // K-74: scopes that hand off to a delivery broker, and with none bound (delivery-broker.test.ts) — the worker's own directory.
   'BROKER_SCOPE',
   'CAUSED_BY_SCOPE',
+  // D-83: ScopeDO again, the next version a named environment is carried to (environment-peer-cap.test.ts) — the worker's own directory.
+  'CARRIED_SCOPE',
   'HOLDING_BROKER_SCOPE',
   'JOURNAL_FENCE_DROP_SCOPE',
   'JOURNAL_WRITE_SCOPE',

@@ -48,7 +48,7 @@ import {
   type EntitlementGrantResult,
   type EntitlementRow,
 } from './directory-tenant-entitlements.js';
-import { dumpIdentityRows, linkIdentityIn, resolveIdentityIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
+import { dumpIdentityRows, linkIdentityIn, resolveIdentityIn, scopeIdentityLinkIn, unlinkIdentityIn, type IdentityRow } from './directory-tenant-identities.js';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 import type { ConnectLinkKeyRow } from '@substrat-run/kernel';
 import {
@@ -345,6 +345,7 @@ export type TupleOp =
   // The fifth family: identity links, judged a no-op or a conflict in the object.
   | { kind: 'linkIdentity'; provider: string; externalId: string; principal: string; scopeId: string | null; createdAt: string; audit: TupleAdminEntry | null }
   | { kind: 'unlinkIdentity'; principal: string; audit: TupleAdminEntry | null }
+  | { kind: 'scopeIdentityLink'; provider: string; externalId: string; principal: string; scopeId: string; audit: TupleAdminEntry | null }
   // The sixth family: connect links, minted, revoked, spent and restored in the object with the
   // kernel's statements. Each admin row is completed here from what the move changed.
   | { kind: 'mintConnectLink'; row: ConnectLinkMint; audit: TupleAdminEntry }
@@ -404,6 +405,7 @@ export type TupleOpResult =
   | { revoked: EntitlementRow | null }
   | { linked: boolean }
   | { unlinked: boolean }
+  | { scoped: boolean }
   | { connectLink: ConnectLink | null }
   | { connectLinkMove: { link: ConnectLink; changed: boolean } | null }
   | { consumed: ConnectLinkConsume }
@@ -464,7 +466,7 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
         store.admin({
           ...op.audit,
           before: grant.before ? entitlementAuditOf(op.key, grant.before) : null,
-          after: entitlementAuditOf(op.key, grant.after),
+          after: { ...entitlementAuditOf(op.key, grant.after), ...(op.input.note !== undefined ? { note: op.input.note } : {}) },
         });
       }
       return { grant };
@@ -490,6 +492,11 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       const unlinked = unlinkIdentityIn(store, tenantId, op.principal);
       if (unlinked && op.audit) store.admin(op.audit);
       return { unlinked };
+    }
+    case 'scopeIdentityLink': {
+      const scoped = scopeIdentityLinkIn(store, tenantId, op.provider, op.externalId, op.principal, op.scopeId);
+      if (scoped && op.audit) store.admin(op.audit);
+      return { scoped };
     }
     case 'mintConnectLink':
       sameTenant(tenantId, op.row.tenantId);

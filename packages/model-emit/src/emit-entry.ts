@@ -318,8 +318,20 @@ function lit(s: string): string {
   return `'${JSON.stringify(s).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
 }
 
+/**
+ * K-82, #1343 2b: host options only the platform's own apps may pass, because each makes the host
+ * answer a question from the app's code that the platform otherwise answers: `declaredEntitlements`
+ * would let an app call itself entitled to a module the tenant has not paid for. A generated entry
+ * never emits them, whatever the app declares, and `renderEntry` refuses a config that carries one.
+ * The generated platform host, when it is built, holds the same line by reading this list.
+ */
+export const PLATFORM_ONLY_HOST_OPTIONS: readonly string[] = ['declaredEntitlements'];
+
 /** Render the entry module for `config`. Throws `EntryEmitError` on a config it cannot spell. */
 export function renderEntry(config: EntryConfig): string {
+  for (const option of PLATFORM_ONLY_HOST_OPTIONS) {
+    if (option in config) fail(`${option}: a platform-only host option, never taken from an app's declarations (K-82)`);
+  }
   if (config.sources.length === 0) fail('sources: name at least one file the entry is emitted from');
   if (!config.ownerRole) fail('ownerRole: name the role the owner seat takes');
   specifier('provision', config.provision);

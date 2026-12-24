@@ -205,6 +205,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
+  'ENVIRONMENT_PEER_CAP_META_KEY',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -284,6 +285,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
   'MAX_SEARCH_LIMIT',
+  'MAX_SEARCH_WHERE_LENGTH',
   'MEMBERSHIP_COPIES_DDL',
   'MEMBERSHIP_COPIES_TABLE',
   'MEMBERSHIP_COPY_POSITION_SQL',
@@ -352,6 +354,9 @@ export const INDEX_VALUE_EXPORTS = [
   // D-80: one definition of who pays for a tenant, the root of its provisioning chain, in TS and in SQL.
   'PAYER_ANCESTORS_MAX',
   'PEER_BINDINGS_DDL',
+  // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
+  'PEER_DELIVERY_POLICY',
+  'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
   'PENDING_COPY_KEEP_ALIVE_SQL',
@@ -738,6 +743,7 @@ export const INDEX_VALUE_EXPORTS = [
   'canonicalInstant',
   // #3161: a delegated call's ceiling, which both adapters thread into every decision a call makes.
   'capCoverage',
+  'capPeerDeclarations',
   'capabilitiesForLoad',
   'capabilityAttachmentWriteRefused',
   'capabilityByIdQuery',
@@ -861,6 +867,10 @@ export const INDEX_VALUE_EXPORTS = [
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
   'declaredApp',
+  // #1343 2b: a host's entitlements declared in code; both adapters' gates read them with these.
+  'declaredEntitlementHeld',
+  'declaredEntitlementSource',
+  'declaredEntitlementsRefusal',
   'declaredJobsOf',
   'declaredLandingFor',
   'declaredModuleRegistration',
@@ -1308,6 +1318,8 @@ export const INDEX_VALUE_EXPORTS = [
   'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
+  'peerIntentReceiver',
+  'peerSeatCapOf',
   'peerSeats',
   'peerSubjectRef',
   'peerVerticalSpellings',
@@ -1567,6 +1579,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3374 (d)(1): the relay writes, asked for by writing.
   'requestConnectLinkRevoke',
   'requestConnectionBind',
+  'requestConnectionRevoke',
   'requestConnectionUnbind',
   'requestDayOfRow',
   'requestEmail',
@@ -1673,6 +1686,7 @@ export const INDEX_VALUE_EXPORTS = [
   'searchMatchExpression',
   'searchQuery',
   'searchStateWhere',
+  'searchWhereOf',
   'seatScopeTuple',
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',

@@ -36,10 +36,19 @@ export const ENGINE_ENTITLEMENT_KEYS: readonly string[] = [
 export const PAYMENT_METHOD_ENTITLEMENT = 'payment-method';
 
 /**
- * Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, the hosted
- * review runner's, and a team's card on file.
+ * Staff's mark that the platform does not bill a team (D-88 amendment, proposed; `payer-standing.ts`).
+ * Platform-granted: no app declares it, no install grants it, a tenant credential neither grants nor
+ * revokes it, and the billing app's `set-payment-standing` writes only `payment-method`. Its grant's
+ * `plan` carries the reason, `grantedBy` who set it and `expiresAt` its end; staff set and end it at one
+ * route, `PUT|DELETE /tenants/:tenantId/billing/not-billable`, and the generic entitlement routes refuse it.
  */
-export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review', PAYMENT_METHOD_ENTITLEMENT];
+export const NOT_BILLABLE_ENTITLEMENT = 'not-billable';
+
+/**
+ * Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, the hosted
+ * review runner's, a team's card on file, and staff's mark that a team is not billed.
+ */
+export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review', PAYMENT_METHOD_ENTITLEMENT, NOT_BILLABLE_ENTITLEMENT];
 
 /** The key-legal tail of a possibly workspace-prefixed registry slug (`<tenant>/name` → `name`). */
 export const bareSlug = (slug: string): string => slug.split('/').pop() || slug;

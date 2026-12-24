@@ -24,14 +24,16 @@ export interface WorkSnapshot {
 	readonly files: Readonly<Record<string, string>>;
 	/** Listed in the tree but too large or binary to hold, so present, not deleted. */
 	readonly skipped: readonly string[];
+	/** The commit the tree was read on; absent in a snapshot stored before it was recorded. */
+	readonly head?: string;
 }
 
 /** The work in a stored snapshot, or null when it holds none or cannot be read. */
 export function workIn(stored: string | undefined): WorkSnapshot | null {
 	if (!stored) return null;
 	try {
-		const snap = JSON.parse(stored) as { work?: boolean; files?: Record<string, string>; skipped?: string[] };
-		return snap.work && snap.files ? { files: snap.files, skipped: snap.skipped ?? [] } : null;
+		const snap = JSON.parse(stored) as { work?: boolean; files?: Record<string, string>; skipped?: string[]; head?: string };
+		return snap.work && snap.files ? { files: snap.files, skipped: snap.skipped ?? [], ...(snap.head ? { head: snap.head } : {}) } : null;
 	} catch {
 		return null;
 	}

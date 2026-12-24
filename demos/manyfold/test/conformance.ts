@@ -3,13 +3,13 @@
  * page read it (#866).
  *
  * The `declared` kind since #865's tail: this vertical now HAS a declared
- * operation surface (`src/operations.ts`), so the claim is read off it by
+ * operation surface (`spec/model.ts`), so the claim is read off it by
  * `planEntityCheckCoverage` rather than grepped out of `module.ts`. Exact where
  * the tripwire was lexical — and the grant half of the argument keeps its own
  * assertion next door, because that is the part a declaration cannot state.
  */
 import { declareNodeOnly } from '@substrat-run/contract-tests/conformance';
-import { manyfoldOperations } from '../src/operations.js';
+import { manyfoldOperations } from '../spec/model.js';
 
 export const conformance = declareNodeOnly({
   subject: 'manyfold',

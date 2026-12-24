@@ -433,8 +433,8 @@ export function PlatformUsage({ teamId, names }: { teamId: string; names: Vertic
       <div style={{ padding: 20 }}>
         {body}
         <p style={{ margin: '16px 0 0', fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.5 }}>
+          {/* What is charged is said beside the allowance and the card, which know whether staff marked the team not billed. */}
           What your apps used of the platform, priced at the platform's rate: database rows written and read, storage, requests, compute and Durable Object requests.
-          Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged.
           {reading && reading.state !== 'not-read' ? ` ${reading.readDays} of ${reading.totalDays} days read${reading.lastReadAt ? `, last on ${reading.lastReadAt.slice(0, 10)}` : ''}.` : ''}
           {reading?.truncated ? ' Some request or storage figures were capped, so totals are a lower bound.' : ''}
         </p>

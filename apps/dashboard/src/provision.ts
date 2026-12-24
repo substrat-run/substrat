@@ -91,6 +91,22 @@ export const DECLARED_ROLES = {
 };
 
 /**
+ * K-82, #1343 phase 2b: the dashboard's `dashboard` and `invites` entitlements as a constant of its
+ * host, while `DASHBOARD_SCOPE_ENTITLEMENTS` is `'on'` (read at every gate, by the coordinator and by
+ * the scope object). On, the §4.3 gate answers from these keys alone: the dashboard's two modules
+ * are entitled in every team's dashboard scope whatever `_substrat_entitlements` holds, and no other
+ * key is, so a stray stored grant widens nothing. They are the keys of `MODULES`, read off their
+ * manifests, so a module added to the dashboard is entitled with it. They are never tenant-wide rows
+ * of the shared directory (constraint 2): there `invites` would entitle `engine-invites` in every app
+ * of the team. Off, or absent: the stored grants, which team bootstrap keeps writing, so off needs no
+ * copy.
+ */
+export const DECLARED_ENTITLEMENTS = {
+  keys: [...new Set(MODULES.map((m) => m.manifest.entitlementKey).filter((k): k is string => typeof k === 'string'))],
+  when: (env: { DASHBOARD_SCOPE_ENTITLEMENTS?: string }): boolean => env.DASHBOARD_SCOPE_ENTITLEMENTS === 'on',
+};
+
+/**
  * The single typed source for this vertical's permission surface — what the permission
  * checkpoint and `substrat push` read (discovered via `package.json` `substrat.permissions`).
  * No entity-narrowed grants: dashboard authority is role-based (team roles at the tenant node).

@@ -81,6 +81,9 @@ import {
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
   foldDependencies,
+  peopleOutsideCalls,
+  peopleOutsideCallsText,
+  replacementDependenciesOf,
   foldProtocolContracts,
   PLATFORM_PROTOCOL_CONTRACTS,
   type AppDependencies,
@@ -1394,7 +1397,7 @@ export function assertUiIsServed(
       '',
       '    "substrat": {',
       '      "runtimeNeeds": {',
-      '        "build": "npm --prefix app install && npm --prefix app run build",',
+      '        "build": "vite build app",',
       '        "assets": {',
       '          "directory": "app/dist",',
       '          "notFoundHandling": "single-page-application",',
@@ -1407,10 +1410,69 @@ export function assertUiIsServed(
       '  single-page-application handling, a prefix missing from it answers index.html,',
       '  so the app reports parse errors where it should report denials.',
       '',
+      '  `app/` is part of this app\'s one package: its dependencies sit in the root',
+      '  package.json, so the root `pnpm install` installs them, and never in a project',
+      '  with its own lockfile (#4656).',
+      '',
       '  If the app is deliberately not part of this deploy — a mock, a fixture, or built',
       '  elsewhere — push with --allow-unserved-ui to say so.',
       ...(needs ? [] : ['', '  (This app authors wrangler.jsonc; the assets block goes there instead.)']),
     ].join('\n'),
+  );
+}
+
+/**
+ * Whether a nested lockfile REFUSES the push (#4656). It warns for now: the scaffold and the docs
+ * once told builders to run `npm --prefix app install`, which writes exactly such a lockfile, so
+ * the first release carrying the check must not turn that advice into a refusal. Flip this to
+ * `true` in the release after, and the warning below becomes the refusal with the same text.
+ */
+const NESTED_LOCKFILE_REFUSED = false;
+
+/** The lockfiles that make the directory holding one a package manager project of its own. */
+const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']);
+
+/**
+ * A vertical is one pnpm package with one lockfile (#4656). A lockfile BELOW the vertical's root
+ * makes its directory a separate project: the root `pnpm install` leaves it empty, so the next
+ * machine fails on a missing dependency, its install follows none of the root's pnpm policy, and
+ * a build that installs it by hand (`npm --prefix app install`) passes on the platform, so nothing
+ * else says it is wrong. The root's own lockfile is the push's to judge (#2959), not this one's.
+ *
+ * Skipped: `node_modules` (dependencies ship their own) and every dot directory (`.git`, a tool's
+ * cache). Symlinks are not followed, so a linked package elsewhere is not read as part of the tree.
+ */
+export function assertNoNestedLockfile(dir: string, warn: (message: string) => void = console.warn): void {
+  const found: string[] = [];
+  const walk = (at: string, nested: boolean): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        walk(join(at, entry.name), true);
+      } else if (nested && entry.isFile() && LOCKFILES.has(entry.name)) {
+        found.push(relative(dir, join(at, entry.name)).split('\\').join('/'));
+      }
+    }
+  };
+  walk(dir, false);
+  if (found.length === 0) return;
+  found.sort();
+  const lines = found.map((file) => {
+    const owner = dirname(file);
+    return `  ${file} makes ${owner}/ a separate project that the app's root \`pnpm install\` does not install.`;
+  });
+  const message = [
+    `an app is one pnpm package with one lockfile, and this one has ${found.length === 1 ? 'a second' : 'more'}:`,
+    '',
+    ...lines,
+    '',
+    "  Move its dependencies into the root package.json and build it from the root (for an app/,",
+    '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
+    '  Then delete its lockfile and run `pnpm install` at the root.',
+  ];
+  if (NESTED_LOCKFILE_REFUSED) throw new Error(message.join('\n'));
+  warn(
+    ['warning: ' + message[0], ...message.slice(1), '', '  This only warns in this release; a later version of the CLI refuses the push.'].join('\n'),
   );
 }
 
@@ -2393,21 +2455,22 @@ export function oldDependencySpellings(
     (name): name is string => name !== null,
   );
   if (old.length === 0) return null;
-  const entries = (calls ?? []).map((app) => {
-    const uses = dependencies?.find((d) => d.app === app)?.uses;
-    return {
-      app,
-      ...(people && app === people.master ? { people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} } : {}),
-      ...(uses ? { uses } : {}),
-    };
-  });
+  // The same entries the control plane's warning names (`replacementDependenciesOf`), so the two agree: a
+  // people master no call names has none, since an entry on it would add a call the app does not make today.
+  const manifest = { calls: calls as readonly string[] | undefined, people, dependencies };
+  const entries = replacementDependenciesOf(manifest);
+  const outside = peopleOutsideCalls(manifest);
   const spelled = old.map((name) => `\`${name}\``).join(' and ');
+  const fields = old.filter((name) => !(name === 'substrat.people' && outside !== undefined)).map((name) => `\`${name}\``).join(' and ');
   return (
     `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
-    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.\n` +
-    (entries.length > 0
-      ? `  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${spelled}.`
-      : `  Drop ${spelled}: an app that depends on no other app declares no dependencies.`)
+    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.` +
+    (entries.length > 0 && fields
+      ? `\n  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${fields}.`
+      : entries.length === 0 && outside === undefined
+        ? `\n  Drop ${spelled}: an app that depends on no other app declares no dependencies.`
+        : '') +
+    (outside !== undefined ? `\n  ${peopleOutsideCallsText(outside)}` : '')
   );
 }
 

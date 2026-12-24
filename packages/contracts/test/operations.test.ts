@@ -1006,12 +1006,21 @@ describe('an MCP hint against the method', () => {
     ['DELETE', { destructive: false }, /run it without asking/],
     // From untyped code: a string is no caution to a client reading a boolean.
     ['POST', { destructive: 'true' }, /mcp\.destructive` as "true"; it is true or false/],
+    ['POST', { readOnly: true, destructive: true }, /contradict each other/],
+    ['DELETE', { readOnly: true }, /which removes/],
+    ['GET', { readOnly: true }, /already read-only/],
+    ['GET', { readOnly: false }, /declares `mcp\.readOnly`/],
+    ['POST', { readOnly: 'yes' }, /mcp\.readOnly` as "yes"; it is true or false/],
   ] as const)('refuses %s declaring %o', (method, mcp, message) => {
     expect(declared(method, mcp)).toThrow(message);
   });
 
   it('admits a write saying what its method cannot', () => {
     expect(declared('POST', { destructive: true, idempotent: true })).not.toThrow();
+  });
+
+  it('admits a POST read saying it only reads (#4710)', () => {
+    expect(declared('POST', { readOnly: true })).not.toThrow();
   });
 });
 

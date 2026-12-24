@@ -20,7 +20,7 @@ import {
   type PermissionRegistry,
 } from '@substrat-run/contracts';
 import { wranglerBuildArgs, wranglerConfigFor, readRuntimeNeeds, resolveWranglerConfig, deriveRegistry, permissionDigest, checkPermissionSurface, flattenDeclaredSchedules,
-  flattenDeclaredFreshness, flattenDeclaredEvents, formatPermissionSurface, readVerticalMeta, resolveDeclaredEnvSpec, previewVersion, collectAssets, readAssetsNeed, assertUiIsServed, generatedConfigPath, declaredStoresOf, publicReadField } from '../src/push.js';
+  flattenDeclaredFreshness, flattenDeclaredEvents, formatPermissionSurface, readVerticalMeta, resolveDeclaredEnvSpec, previewVersion, collectAssets, readAssetsNeed, assertUiIsServed, assertNoNestedLockfile, generatedConfigPath, declaredStoresOf, publicReadField } from '../src/push.js';
 
 describe('previewVersion — a FREE prerelease label, never a registry coordinate (#509 (e))', () => {
   const orig = globalThis.fetch;
@@ -511,6 +511,17 @@ describe('assertUiIsServed — a UI nothing would serve (#881)', () => {
     // The second silent failure, stated where the first one is fixed.
     expect(() => assertUiIsServed(dir, needs(), undefined)).toThrow(/runWorkerFirst/);
     expect(() => assertUiIsServed(dir, needs(), undefined)).toThrow(/--allow-unserved-ui/);
+  });
+
+  it('recommends building app/ inside the app\'s one package, never as an npm project (#4656)', () => {
+    let message = '';
+    try {
+      assertUiIsServed(withUi(), needs(), undefined);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain('"build": "vite build app"');
+    expect(message).not.toContain('npm --prefix');
   });
 
   it('a declared build is NOT enough — built output nobody uploads is still a 404', () => {
@@ -1466,5 +1477,50 @@ describe('substrat preview create — push overrides reach the same push (#1209)
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('submitting source');
     expect(r.stdout).not.toContain('building Worker');
+  });
+});
+
+/**
+ * A vertical is one pnpm package with one lockfile (#4656). A lockfile below the root makes its
+ * directory a separate project the vertical's `pnpm install` never installs, so the next machine
+ * fails on a missing dependency while the platform's own build, which installs it by hand, passes.
+ */
+describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
+  const vertical = (): string => {
+    const dir = scratch({ name: 'x' });
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    mkdirSync(join(dir, 'app'), { recursive: true });
+    writeFileSync(join(dir, 'app', 'index.html'), '<!doctype html>');
+    return dir;
+  };
+
+  it.each(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'npm-shrinkwrap.json', 'bun.lock'])(
+    'warns about app/%s, naming the file, the way out and that a later version refuses, without throwing',
+    (lockfile) => {
+      const dir = vertical();
+      writeFileSync(join(dir, 'app', lockfile), '{}');
+      const warnings: string[] = [];
+      expect(() => assertNoNestedLockfile(dir, (m) => warnings.push(m))).not.toThrow();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`app/${lockfile}`);
+      expect(warnings[0]).toContain('vite build app');
+      expect(warnings[0]).toContain('pnpm-workspace.yaml');
+      expect(warnings[0]).toContain('a later version of the CLI refuses the push');
+    },
+  );
+
+  it('passes the root lockfile, app/ as a listed member without one, and lockfiles under node_modules or a dot directory', () => {
+    const dir = vertical();
+    writeFileSync(join(dir, 'pnpm-workspace.yaml'), "packages:\n  - '.'\n  - app\n");
+    writeFileSync(join(dir, 'app', 'package.json'), '{"name":"x-app","private":true}');
+    mkdirSync(join(dir, 'node_modules', 'dep'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'dep', 'package-lock.json'), '{}');
+    mkdirSync(join(dir, 'app', 'node_modules', 'vite'), { recursive: true });
+    writeFileSync(join(dir, 'app', 'node_modules', 'vite', 'yarn.lock'), '');
+    mkdirSync(join(dir, '.wrangler', 'tmp'), { recursive: true });
+    writeFileSync(join(dir, '.wrangler', 'tmp', 'package-lock.json'), '{}');
+    const warnings: string[] = [];
+    assertNoNestedLockfile(dir, (m) => warnings.push(m));
+    expect(warnings).toEqual([]);
   });
 });

@@ -468,6 +468,25 @@
                   "properties": {
                     "hasCard": {
                       "type": "boolean"
+                    },
+                    "notBilled": {
+                      "type": "object",
+                      "properties": {
+                        "until": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "until"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -3099,6 +3118,9 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "addressReserved": {
+                      "type": "boolean"
                     },
                     "peopleFrom": {
                       "type": "string",
@@ -29988,6 +30010,25 @@
                       },
                       "required": [
                         "pausedUntil"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "notBilled": {
+                      "type": "object",
+                      "properties": {
+                        "until": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "until"
                       ],
                       "additionalProperties": false
                     }

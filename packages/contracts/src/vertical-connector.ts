@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { connectorCallNonce } from './connector-send-nonce.js';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
 import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
@@ -462,13 +463,14 @@ export type ConnectorSendMessage = z.infer<typeof connectorSendMessage>;
  * vertical's call (dotted provider, nothing else) and a first-party connector script's (plain slug,
  * and the deployment's configuration). One factory, so a role added to one is added to both.
  */
-function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, S extends z.ZodRawShape, D extends z.ZodRawShape, N extends z.ZodRawShape>(
-  provider: P,
-  probeExtra: C,
-  sweepExtra: S,
-  dispatchExtra: D,
-  connectionExtra: N,
-) {
+function connectorCallRequestOf<
+  P extends z.ZodType<string, string>,
+  C extends z.ZodRawShape,
+  S extends z.ZodRawShape,
+  D extends z.ZodRawShape,
+  N extends z.ZodRawShape,
+  M extends z.ZodRawShape,
+>(provider: P, probeExtra: C, sweepExtra: S, dispatchExtra: D, connectionExtra: N, sendExtra: M) {
   const connection = connectorCallConnectionOf(provider, connectionExtra);
   return z
     .discriminatedUnion('role', [
@@ -559,6 +561,7 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
           message: connectorSendMessage,
           state: connectorCallState,
           ...sweepExtra,
+          ...sendExtra,
         })
         .strict(),
       z
@@ -591,7 +594,7 @@ function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
-export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra);
+export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {});
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
 
 /** The sealed cells one first-party dispatch may carry opened (`connectorCallOpened`). */
@@ -665,11 +668,11 @@ export const CONNECTOR_SCRIPT_BINDING_MAX_FIELDS = 16;
  * somewhere its binding does not admit is refused before it is sent, and a redirect is judged hop by
  * hop, exactly as the control plane's own guard enforces in process.
  *
- * Carried on a probe only where this environment enforces the provider's binding
- * (every provider its `CREDENTIAL_BINDING_OBSERVE` does not name) AND the deployed script has declared that it reads one
- * ({@link connectorScriptDescription}). A script built before the field existed refuses a call carrying
- * it (the contract is strict) before anything is sent, so a rollback between the declaration and the
- * call leaves the credential nowhere but the script. A call that carries none is served as before.
+ * Every provider's binding is enforced (D-81), and a probe is sent to a script only where the deployed
+ * script has declared that it reads one ({@link connectorScriptDescription}), carrying it. A script built
+ * before the field existed refuses a call carrying it (the contract is strict) before anything is sent,
+ * so a rollback between the declaration and the call leaves the credential nowhere but the script. A
+ * call that carries none is held by the script to its connector's own declaration (Bolagsverket's is).
  */
 export const connectorScriptCredentialBinding = z
   .record(z.string().min(1).max(64), credentialBinding)
@@ -724,6 +727,11 @@ const firstPartyCallRequest = connectorCallRequestOf(
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
   {},
+  // §5.2 (owner decision 2026-12-08): a send placed on a script carries the nonce the platform claimed
+  // for it, which the script's door consumes before anything is sent (`connector-send-nonce.ts`). A send
+  // served in process crosses no wire and carries none.
+  // D-81, B16: and the credential's binding, for the script to enforce, as a probe placed there carries it.
+  { nonce: connectorCallNonce.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
 );
 
 /**
@@ -752,6 +760,15 @@ export const connectorScriptCallRequest = z
   .discriminatedUnion('role', [...firstPartyCallRequest.options, connectorCheckoutCall])
   .superRefine(connectionIsForProvider);
 export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallRequest>;
+
+/**
+ * The exact body a first-party script call is sent as: the call parsed, then serialized. The router
+ * sends this and nothing else, and a send's nonce is bound to its digest (§5.2), so both sides take it
+ * from here rather than each serializing what it holds.
+ */
+export function connectorScriptCallBody(request: unknown): string {
+  return JSON.stringify(connectorScriptCallRequest.parse(request));
+}
 
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
 

@@ -21,13 +21,29 @@ export interface Session {
 }
 
 /**
+ * Someone the issuer signed in who holds no seat here: who they are by their own name and
+ * address, and nothing of the place they are not a member of.
+ */
+export interface Visitor {
+  display: string;
+  email?: string;
+  picture?: string;
+}
+
+/**
  * `loading` until the first read answers, so nothing draws "Sign in" for someone who is
  * signed in and merely not read yet. A later refresh keeps the last answer on screen
  * instead of going back to `loading`.
+ *
+ * `no-access` is a person signed in at the issuer with no seat here (#4640): a session read
+ * answering `{ status: 'no-access', display, email? }`, which a vertical opts in to. Sending them
+ * to sign in again would loop through the issuer's own session, so a page offers another account
+ * or signing out instead. A read that does not opt in answers 401 for them, which is `signed-out`.
  */
 export type SessionState =
   | { phase: 'loading' }
   | { phase: 'signed-in'; session: Session }
+  | { phase: 'no-access'; visitor: Visitor }
   | { phase: 'signed-out' };
 
 type Fetch = (url: string, init: RequestInit) => Promise<Pick<Response, 'ok' | 'json'>>;
@@ -48,6 +64,28 @@ export function parseSession(body: unknown): Session | null {
   if (picture) session.picture = picture;
   if (team) session.team = team;
   return session;
+}
+
+/**
+ * A read's body as a state: `signed-in` when it names a principal, `no-access` when it says so
+ * and names the person, `signed-out` for anything else (`needs-setup` included, as before).
+ */
+export function parseSessionState(body: unknown): Exclude<SessionState, { phase: 'loading' }> {
+  const session = parseSession(body);
+  if (session) return { phase: 'signed-in', session };
+  if (typeof body === 'object' && body !== null && (body as Record<string, unknown>).status === 'no-access') {
+    const b = body as Record<string, unknown>;
+    const email = text(b.email);
+    const display = text(b.display) ?? email;
+    if (display) {
+      const visitor: Visitor = { display };
+      const picture = text(b.picture);
+      if (email) visitor.email = email;
+      if (picture) visitor.picture = picture;
+      return { phase: 'no-access', visitor };
+    }
+  }
+  return { phase: 'signed-out' };
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -126,8 +164,7 @@ export class SessionStore {
     let next: SessionState;
     try {
       const res = await this.fetchImpl(this.url, { credentials: 'same-origin', headers: { accept: 'application/json' } });
-      const session = res.ok ? parseSession(await res.json()) : null;
-      next = session ? { phase: 'signed-in', session } : { phase: 'signed-out' };
+      next = res.ok ? parseSessionState(await res.json()) : { phase: 'signed-out' };
     } catch {
       if (this.#state.phase !== 'loading') return;
       next = { phase: 'signed-out' };
@@ -139,9 +176,7 @@ export class SessionStore {
 }
 
 function sameState(a: SessionState, b: SessionState): boolean {
-  if (a.phase !== b.phase) return false;
-  if (a.phase !== 'signed-in' || b.phase !== 'signed-in') return true;
-  return JSON.stringify(a.session) === JSON.stringify(b.session);
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 const stores = new Map<string, SessionStore>();
@@ -172,12 +207,19 @@ export interface AuthUrls {
   logout: string;
 }
 
-/** Where "Sign in" goes: back to this page once the issuer is done. */
-export const signInHref = (urls: AuthUrls, returnTo: string) => withParams(urls.login, { returnTo });
+/**
+ * What a sign-in asks of the issuer: `login` to sign in again past its own session (after signing
+ * out), `select_account` to pick another account. The login route forwards these and no others.
+ */
+export type SignInPrompt = 'login' | 'select_account';
 
-/** Where "Switch user" goes: `prompt=select_account` gets past the issuer's SSO session. */
-export const switchUserHref = (urls: AuthUrls, returnTo: string) =>
-  withParams(urls.login, { prompt: 'select_account', returnTo });
+/** Where "Sign in" goes: back to this page once the issuer is done. */
+export const signInHref = (urls: AuthUrls, returnTo: string, prompt?: SignInPrompt) =>
+  withParams(urls.login, prompt ? { prompt, returnTo } : { returnTo });
+
+/** Where "Switch user" goes: `prompt=select_account` (the default) gets past the issuer's SSO session. */
+export const switchUserHref = (urls: AuthUrls, returnTo: string, prompt: SignInPrompt = 'select_account') =>
+  withParams(urls.login, { prompt, returnTo });
 
 function withParams(base: string, params: Record<string, string>): string {
   const [path, query = ''] = base.split('?', 2) as [string, string?];

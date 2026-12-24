@@ -173,6 +173,15 @@ it: an app that starts sign-in by itself when nobody is signed in should show a 
 while it is set. See [the sign-in after a
 sign-out](/reference/oidc-rp#the-sign-in-after-a-sign-out).
 
+A sign-in that does not complete comes back to the page it started from, with
+`auth_error=<code>` added (and `error=auth` beside it, as before): `access_denied`,
+`login_required`, `consent_required`, `interaction_required`, `account_selection_required` or
+`temporarily_unavailable` when the issuer said so, `invalid_state` when the sign-in's own state was
+missing, expired or not this one, and `failed` for anything else. The page is the one the sign-in
+recorded in its signed state, read only when the callback's state matches, so a crafted callback
+lands on `/`. The issuer's `error_description` is never passed on: it is text another party wrote.
+`<sub-auth-gate>` puts the code in words.
+
 Local sign-out happens **first, always**. An issuer that is down, advertises no end-session
 endpoint, or refuses the redirect URI can only leave its own session standing — never keep
 somebody signed in here.
@@ -271,6 +280,13 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   else "You". A seat reserved for an address adds `ownerAddressReserved: true` to the
   `needs-setup` answer: no first-sign-in window is open, but a sign-in whose issuer verified that
   address claims the seat, so the app should offer one. The address is never in the answer.
+  With `unbound: {}` the 401 becomes two answers, so a page that sends a signed-out visitor to
+  the issuer does not send back a person the issuer already signed in: `{ status: 'signed-out' }`
+  when there is no session, and `{ status: 'no-access', principal: null, display, email }` when
+  the person is signed in and holds no seat here. `unbound.extra` adds the app's own fields to
+  the second, such as a site picker or a sign-up state. A person with no seat reads them, so they
+  must say nothing about the tenant. `needs-setup` still comes first. The client's matching
+  setting is `session: { "unbound": true }` (see the CLI's `substrat client`).
 - `resolveSignedIn(directory, scopeId, subject)` — the principal a signed-in subject is in a
   scope, for a worker that resolves its own callers: `resolvePrincipal`, then the claim of a seat
   reserved for the address the subject's issuer verified.

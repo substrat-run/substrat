@@ -100,8 +100,18 @@ export interface ClientConfig {
    * which every app signing in through it has): the client gets \`me()\` and the \`Session\` and
    * \`NeedsSetup\` it answers. It is the call every app made by hand before (RFC live-client §11),
    * and the model cannot say it, since the route is the host's and not an operation.
+   *
+   * \`{ unbound: true }\` is for a route mounted with \`mountSession\`'s \`unbound\` (#4640, #4651):
+   * \`me()\` also answers \`SignedOut\` and \`NoAccess\` (signed in, no seat here) in place of \`null\`.
    */
-  readonly session?: true;
+  readonly session?: true | { readonly unbound: true };
+  /**
+   * The export(s) holding the app's declared auth routes (\`defineAuthRoutes\` in
+   * \`@substrat-run/contracts\`, #4651): routes that are not operations, such as a sign-up for a
+   * caller who has no principal yet, or the owner claim. Each gets a typed method beside the
+   * operations'. None is batched with the reads, since \`/reads\` runs operations only.
+   */
+  readonly authRoutes?: string | readonly string[];
 }
 
 
@@ -564,6 +574,23 @@ export interface NeedsSetup {
   ownerAddressReserved?: true;
 }`;
 
+/** The two answers \`mountSession\`'s \`unbound\` adds, in place of a 401. */
+const UNBOUND_TYPES = `/** Nobody is signed in. */
+export interface SignedOut {
+  status: 'signed-out';
+}
+
+/** The issuer signed this person in, and they hold no seat here. */
+export interface NoAccess {
+  status: 'no-access';
+  principal: null;
+  /** The name to show: the person's name, else their address. */
+  display: string;
+  email?: string;
+}`;
+
+const isUnbound = (config: ClientConfig): boolean => typeof config.session === 'object';
+
 /** The reads as data. Input and answer are read off the client's own method, so the two cannot disagree. */
 function readsBlock(client: string, reads: readonly string[]): string {
   return `/** What a read answers: the rows of a page, and anything else as its method answers it. */
@@ -588,6 +615,7 @@ export function renderClient(
   entities: Record<string, unknown>,
   operations: Record<string, unknown>,
   extras: Record<string, unknown>,
+  authRoutes: Record<string, unknown> = {},
 ): string {
   const named = new Map<unknown, string>();
   const claimedBy = new Map<string, string>();
@@ -686,19 +714,27 @@ export function renderClient(
   let anyHeaders = false;
   let anyWaits = false;
 
-  for (const [operation, op] of declared) {
-    const method = methodName(operation, ownPrefix);
+  // Each call the client makes: the operations first, then the declared auth routes, which are
+  // emitted the same way under their own name and never batched with the reads.
+  const calls = [
+    ...declared.map(([operation, op]) => ({ operation, label: operation, method: methodName(operation, ownPrefix), op, route: false })),
+    ...Object.entries(authRoutes)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, op]) => ({ operation: `auth/${name}`, label: `auth route ${name}`, method: camel(name), op: op as HttpOp & { http: NonNullable<HttpOp['http']> }, route: true })),
+  ];
+
+  for (const { operation, label, method, op, route } of calls) {
     const clash = seen.get(method);
     if (clash) {
       fail(
-        `${vertical}: '${clash}' and '${operation}' both name the client method \`${method}\`.\n` +
+        `${vertical}: '${clash}' and '${label}' both name the client method \`${method}\`.\n` +
           `  Two methods with one name is a call site that silently reaches the wrong\n` +
           `  endpoint. A composed module's prefix is kept precisely to avoid this, so a\n` +
           `  collision here means two operations of the SAME module share a name.\n` +
           `  Remedy: rename one of them.`,
       );
     }
-    seen.set(method, operation);
+    seen.set(method, label);
 
     const where = `${vertical}.${operation}`;
     const params = pathParams(op.http.path);
@@ -741,7 +777,7 @@ export function renderClient(
       '  /**',
       `   * ${op.summary ?? operation}`,
       '   *',
-      `   * \`${op.http.method} ${op.http.path}\` — \`${operation}\``,
+      route ? `   * \`${op.http.method} ${op.http.path}\` — ${label.replace(/(\S+)$/, '`$1`')}` : `   * \`${op.http.method} ${op.http.path}\` — \`${operation}\``,
       ...(op.paged ? ['   *', '   * Paged: walk it with `follow(page.next)` until `next` is `null`.'] : []),
       ...(op.paged?.over?.sortable?.length
         ? [`   * Sorted by \`${op.paged.over.sortable[0]}\` unless \`sort\` names another declared column.`]
@@ -767,7 +803,7 @@ export function renderClient(
 
     methods.push(`${doc}\n  ${method}(${signature}): Promise<${returnType}>;`);
 
-    if (op.http.method === 'GET') {
+    if (op.http.method === 'GET' && !route) {
       // A read the client does more with than hand over its body is never batched: the entity tag of a
       // concurrency-checked one arms the next write, and a batched answer has no headers.
       const alone = op.concurrency !== undefined || headers.length > 0;
@@ -1017,7 +1053,7 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
       ? `
     me: async () => {
       const res = await raw(\`\${baseUrl}/me\`, 'GET', undefined);
-      return res.status === 401 ? null : await parse(res);
+      return res.status === 401 ? ${isUnbound(config) ? "{ status: 'signed-out' }" : 'null'} : await parse(res);
     },`
       : ''
   }${anyGuarded ? '\n    versions,' : ''}${
@@ -1065,16 +1101,26 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
 `
     : '';
 
-  const sessionSignature = config.session
-    ? `
+  const sessionSignature = !config.session
+    ? ''
+    : isUnbound(config)
+      ? `
+  /**
+   * Who is signed in, \`GET /me\` (the session route \`@substrat-run/vertical-auth\` mounts, with \`unbound\`).
+   * \`SignedOut\` when nobody is (a 401 reads the same), \`NoAccess\` when the person is signed in and
+   * holds no seat here, and \`NeedsSetup\` when nobody holds the app's owner seat yet. \`Extra\` is the
+   * app's own fields for a signed-in person, \`Unbound\` those its route adds to \`NoAccess\`.
+   */
+  me<Extra extends object = Record<never, never>, Unbound extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | SignedOut | (NoAccess & Unbound)>;
+`
+      : `
   /**
    * Who is signed in, \`GET /me\` (the session route \`@substrat-run/vertical-auth\` mounts).
    * \`null\` when nobody is (401), and \`NeedsSetup\` when nobody holds the app's owner seat yet.
    * \`Extra\` is the app's own fields, which its route adds and the model does not declare.
    */
   me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;
-`
-    : '';
+`;
 
   const followSignature = anyPaged
     ? `
@@ -1098,7 +1144,7 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
   }
 
   if (config.session) {
-    for (const name of ['Session', 'NeedsSetup']) {
+    for (const name of ['Session', 'NeedsSetup', ...(isUnbound(config) ? ['SignedOut', 'NoAccess'] : [])]) {
       const holder = claimedBy.get(name);
       if (holder) {
         fail(
@@ -1120,6 +1166,7 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
     ),
     entityBlocks.join('\n\n'),
     ...(config.session ? [SESSION_TYPES] : []),
+    ...(isUnbound(config) ? [UNBOUND_TYPES] : []),
     `/** Every operation this app binds to HTTP, one method each. */\nexport interface ${config.name}Client {\n${methods.join('\n\n')}\n${versionsSignature}${followSignature}${askReadsSignature}${sessionSignature}}`,
     ...(anyReads
       ? [readsBlock(`${config.name}Client`, reads)]

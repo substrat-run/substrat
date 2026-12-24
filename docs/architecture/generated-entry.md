@@ -491,7 +491,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | A tenant's scopes selected in-app (`x-site`, `x-scope`), sign-in kept on the routed scope, each scope recorded in the tenant's site registry at provision | manyfold | yes, with `door`'s `sites` (#3524) |
 | A scope stub carrying `kickFlags`, so a committed intent or export is drained in seconds | every entry | yes |
 | The declared operations' routes, `mountOperations`, with published module route bags beside the app's own | every entry | yes (`operations` takes a list) |
-| A generic `/api/invoke` (and `/api/op/*`) written by hand | nobody since #3524 | no: the declared routes cover what todo serves; the template's `/api/invoke`, manyfold's `/api/op/*` and meridian's `/api/invoke` and `/api/op/*` are routes of their own (`routes`), and a generic door is a follow-up if more screens need one |
+| A generic `/api/invoke` (and `/api/op/*`) written by hand | nobody since #3524 | no: the declared routes cover what todo serves; the template's `/api/invoke` and meridian's `/api/invoke` and `/api/op/*` are routes of their own (`routes`); manyfold had one too, until its operations were bound to HTTP and its pages moved to the generated client (#4571), and a generic door is a follow-up if more screens need one |
 | `/openapi.json` from `API_DOCUMENT`, `/api/docs` and `/api/mcp` | todo's server, meridian, manyfold, ticket0 | yes, with `document` |
 | A docs page of the app's own (`DOCS_HTML`) | meridian | with `routes`: meridian serves its own at `/api/docs`, registered before `mountOperations`'; manyfold serves the platform's reference since it moved |
 | `mountPlatformSurface`: the whole `/internal/*` contract, the owner seat, the door's hooks | every entry | yes |
@@ -500,7 +500,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | manyfold, meridian, the template (until #3524) | yes |
 | The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold, todo | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
-| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
+| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the app declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
@@ -509,6 +509,17 @@ the first version of the renderer emits it. The rest are follow-ups.
 | The person contract: a dependent's `people`, a master's `refreshTokens` and `peerAs` | notes and todo, locally; none hosted | yes, with `people` (master and ttl from `substrat.people`, roles from `rolesFromMaster`, delegations from the modules) and `refreshTokens`, whose routes call with `door.peerAs`. Notes declares `people` and Todo `refreshTokens`, both run with `substrat serve --peer` (#3378) |
 | Open sign-up: any verified sign-in becomes a shopper with a customer record of their own | the shop's node server, until #3670 | yes, with `signUp` (#3378): the role and the record operation, the record's bootstrap shapes given only where nobody holds them, and the setting each install closes it with (the shop's `SIGN_UP`) |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not an app on this shape |
+
+## What the generated entry never does
+
+- It never hands the host a platform-only option (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit, today
+  `declaredEntitlements`, K-82, #1343 2b). Such an option makes the host answer from the app's own code
+  a question the platform otherwise answers: a host declaring an entitlement holds it on every tenant it
+  serves, so an app passing one would call itself entitled to a module its tenant has not paid for.
+  `renderEntry` refuses a config that carries one, whatever the app declares, and the generated
+  platform host, when it is built, reads the same list. Only the platform's own apps pass it, from
+  their own hand-written entries (the dashboard). A hand-written entry of a pushed app can still
+  write it, which `substrat push` does not refuse yet (below).
 
 ## What the generated entry does not do yet
 

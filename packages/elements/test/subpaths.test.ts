@@ -8,12 +8,13 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['assistant', 'avatar', 'entity-table', 'kanban', 'user-menu'];
+const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'entity-table', 'kanban', 'user-menu'];
 
 /** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one. */
 const CARRIES: Record<string, string[]> = {
   './assistant': ['assistant'],
   './assistant-model': [],
+  './auth-gate': ['auth-gate'],
   './avatar': ['avatar'],
   './user-menu': ['avatar', 'user-menu'],
   './entity-table': ['entity-table'],

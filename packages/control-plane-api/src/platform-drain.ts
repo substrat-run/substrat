@@ -16,6 +16,7 @@ import {
   type ConnectorHandler,
   type OpsFailureFilter,
   type OpsFailureInput,
+  type PlatformRequestSettle,
   type ProvisionScopeInput,
   type ScopeHost,
 } from '@substrat-run/kernel';
@@ -76,6 +77,7 @@ import {
   neutralUpstreamMarkers,
   withoutUpstreamReference,
   grantableEntitlements,
+  NOT_BILLABLE_ENTITLEMENT,
   bareSlug,
   PLACES_CONFIG_PREFIX,
   SHARED_ISSUER_CONFIG_KEY,
@@ -636,6 +638,176 @@ function withheldAttribution(failure: PlatformRequestFailure | undefined): Platf
 }
 
 /**
+ * D-90 (§5): what the platform does with ONE intent, and what it would journal: the gates every
+ * intent passes (an undecodable row, an inert copy, a missing handler, a paused team), the handler,
+ * then the attempt ceiling and the withheld-error references. The drain runs it for each pending row
+ * and settles the answer; the broker's own delivery of a queued peer call (`brokerPeerDelivery`)
+ * runs the same step for its one intent and settles the answer in the scope itself. One step, so the
+ * two paths journal the same outcome for the same answer.
+ */
+export type IntentStep =
+  /** D-88: the team's background work is paused; nothing ran and nothing is settled. */
+  | { step: 'paused'; pausedUntil: string }
+  /** The handler did not try this pass; nothing is settled. */
+  | { step: 'deferred'; kind: string; more?: true }
+  /** What to settle, its outcome event included. */
+  | { step: 'settle'; kind: string; settle: PlatformRequestSettle; acceptedProcess?: true };
+
+/** Where the step runs, as the drain decided it for the scope. */
+export interface IntentStepWhere {
+  /** The scope is an install (`isPrimaryScope`). */
+  primary: boolean;
+  reach: ConnectionReach;
+  /** #3186: the scope's intents before this one, not settled this pass. */
+  unsettledBefore: readonly PlatformRequest[];
+  /** #3695: the issuer mail the broker owns, after this id. */
+  issuerMailAfter?: string | undefined;
+}
+
+export async function runIntentStep(
+  ctx: PlatformDrainContext,
+  request: PlatformRequestEntry,
+  where: IntentStepWhere,
+  handlers: Record<string, PlatformRequestHandler>,
+  opts?: PlatformDrainOptions,
+): Promise<IntentStep> {
+  // A row whose identity did not decode has no kind to dispatch on; its id parses (above).
+  const { id, kind, attempts } = isUndecodablePlatformRequest(request)
+    ? { id: platformRequestId.parse(request.id), kind: 'undecodable', attempts: 0 }
+    : request;
+  const handler = handlers[kind] ?? opts?.handlerFor?.(kind);
+  let outcome: PlatformRequestOutcome;
+  let inert = false;
+  let pausedUntil: string | null = null;
+  if (isUndecodablePlatformRequest(request)) {
+    // #1637: its identity did not decode, so it carries no content at all — refused as below.
+    outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
+  } else if (request.decodeError !== undefined) {
+    // #1588: the read is tolerant so one malformed row cannot hide the queue; the WORK stays
+    // strict. A row that did not decode carries an empty stand-in wherever it failed — a
+    // `null` payload, a `null` two-phase result a retry would re-mint without — and nothing
+    // here may act on that with platform authority. Refused before any handler is looked at,
+    // and terminal: nothing rewrites the stored columns, so the next pass would read the same.
+    outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
+  } else if (
+    !where.primary &&
+    !RECORD_KINDS.has(kind) &&
+    !(where.reach === 'own' && opts?.ownConnectionKind?.(kind) === true) &&
+    opts?.environmentKind?.(kind) !== true
+  ) {
+    // #2005: an intent a non-primary scope raised for itself is settled, never executed —
+    // `failed`, not left pending: nothing will ever run it. Before any handler is looked up,
+    // so no kind's handler is the place that has to remember.
+    inert = true;
+    outcome = {
+      status: 'failed',
+      error: INERT_SCOPE_REASON,
+      failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+    };
+  } else if (!handler) {
+    outcome = { status: 'failed', error: `no handler for platform-request kind '${kind}'` };
+  } else if (opts?.backgroundPause && allowancePauseHolds(kind) && (pausedUntil = await opts.backgroundPause.pausedUntil()) !== null) {
+    return { step: 'paused', pausedUntil };
+  } else {
+    try {
+      // A broker kick shares the issuer's runner with ordinary drain. Older or unacknowledged
+      // rows can be sent in that pass too, but are never credited to the broker.
+      const ordinaryIssuerMail = opts?.issuerMailBroker && ctx.deliveryPath === 'broker-kick' && !issuerMailOwned(request, where.issuerMailAfter);
+      outcome = await handler(
+        { ...ctx, ...(ordinaryIssuerMail ? { deliveryPath: 'drain' as const } : {}), unsettledBefore: where.unsettledBefore },
+        request,
+      );
+    } catch (e) {
+      // A thrown handler is a transient failure — keep the intent drainable for the next pass.
+      // Attributed anyway: a pending row is what an operator watching a stuck delivery reads,
+      // and the ceiling below carries whatever the last pass decided into the give-up.
+      outcome = {
+        status: 'pending',
+        error: e instanceof Error ? e.message : String(e),
+        failure: attributeFailure(e),
+      };
+    }
+  }
+  if (outcome.status === 'deferred') return { step: 'deferred', kind, ...(outcome.more ? { more: true } : {}) };
+  // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is
+  // attempts + 1. At the ceiling a still-pending outcome settles `failed` carrying its
+  // last error — the truth the proposer's read actually surfaces — and the give-up
+  // lands an ops-failure row (#559) so a six-day retry loop is an operator's headline,
+  // not a spine-table archaeology find.
+  const maxAttempts = opts?.maxAttempts ?? MAX_PLATFORM_REQUEST_ATTEMPTS;
+  // #2556: a withheld error is journaled as its sentence under the platform's reference, the
+  // reference staff's row is filed under (terminal and give-up: the pair below; a pass that
+  // leaves the intent pending: `withheldTransientReference`).
+  const withheld = outcome.withheld;
+  let journaled = outcome.error ?? null;
+  if (outcome.status === 'pending' && !outcome.acceptedProcess && attempts + 1 >= maxAttempts) {
+    const gaveUp = `gave up after ${attempts + 1} drain attempts`;
+    outcome = {
+      status: 'failed',
+      result: outcome.result,
+      error: `${gaveUp} — last error: ${outcome.error ?? 'unknown'}`,
+      // The give-up inherits the last pass's attribution rather than inventing one: what
+      // refused a hundred times is what refused on the last attempt.
+      failure: outcome.failure,
+      ...(withheld === undefined ? {} : { withheld }),
+      ...(outcome.gaveUpEvent ? { event: outcome.gaveUpEvent } : {}),
+    };
+    const reference = ulid();
+    journaled = withheld === undefined ? outcome.error! : `${gaveUp} — last error: ${withheld} (reference ${reference})`;
+    opts?.recordFailure?.(
+      intentFailure(
+        ctx,
+        kind,
+        'attempt-ceiling',
+        outcome,
+        platformIntentFailureMessage(id, outcome.error ?? 'unknown'),
+        (r) => platformIntentFailureMessage(id, `${gaveUp} (reference ${r})`),
+        reference,
+      ),
+    );
+  } else if (outcome.status === 'failed' && !inert && outcome.expected !== true) {
+    const reference = ulid();
+    if (withheld !== undefined) journaled = `${withheld} (reference ${reference})`;
+    // An inert settle (#2005) is expected, not an operator's headline; the settle below
+    // still journals its reason and attribution.
+    //
+    // #618: a TERMINAL settle is the ceiling's own argument arriving early — the intent is
+    // over, nobody is coming back to it, and until now its only trace was a `last_error`
+    // column in the vertical's own DO. An unknown kind, a refused payload, a provider's 4xx:
+    // each is an operator's headline for the same reason a give-up is.
+    opts?.recordFailure?.(
+      intentFailure(
+        ctx,
+        kind,
+        'terminal',
+        outcome,
+        platformIntentFailureMessage(id, `failed: ${outcome.error ?? 'unknown'}`),
+        (r) => platformIntentFailureMessage(id, `failed (reference ${r})`),
+        reference,
+      ),
+    );
+  } else if (outcome.status === 'pending' && withheld !== undefined) {
+    const previousError = isUndecodablePlatformRequest(request) ? null : request.lastError;
+    journaled = `${withheld} (reference ${await withheldTransientReference(ctx, kind, id, previousError, withheld, outcome, opts)})`;
+  }
+  // No special case for a refused row: every row that reaches here has an id the settle
+  // route accepts (#1637 left the rest out above), so its settle is refused for the same
+  // reasons any settle is — transiently — and propagates the same way, surfacing the outage.
+  // Never `deferred` here (it returned above); said again because the ceiling's reassignments widen
+  // what the compiler can see.
+  const status = outcome.status === 'deferred' ? 'pending' : outcome.status;
+  const acceptedProcess = outcome.status === 'pending' && outcome.acceptedProcess === true;
+  const settle: PlatformRequestSettle = {
+    status,
+    result: outcome.result,
+    lastError: journaled,
+    failure: withheld === undefined ? (outcome.failure ?? null) : withheldAttribution(outcome.failure),
+    ...(outcome.event ? { event: outcome.event } : {}),
+  };
+  return { step: 'settle', kind, settle, ...(acceptedProcess ? { acceptedProcess: true as const } : {}) };
+}
+
+/**
  * Drain one scope's pending platform intents: list them from the vertical, dispatch each to the
  * handler for its `kind`, and settle the outcome back in the vertical. An unknown kind settles
  * `failed` (never silently dropped); a thrown handler settles `pending` (retried on the next drain);
@@ -682,156 +854,33 @@ export async function drainScopePlatformRequests(
   };
   // The work for one intent: dispatch it, and settle what its handler decided.
   const drainOne = async (request: PlatformRequestEntry, report: PlatformDrainReport): Promise<void> => {
-    // A row whose identity did not decode has no kind to dispatch on; its id parses (above).
-    const { id, kind, attempts } = isUndecodablePlatformRequest(request)
-      ? { id: platformRequestId.parse(request.id), kind: 'undecodable', attempts: 0 }
-      : request;
+    const id = isUndecodablePlatformRequest(request) ? platformRequestId.parse(request.id) : request.id;
     opts?.attempted?.push(id);
-    const handler = handlers[kind] ?? opts?.handlerFor?.(kind);
-    let outcome: PlatformRequestOutcome;
-    let inert = false;
-    let pausedUntil: string | null = null;
-    if (isUndecodablePlatformRequest(request)) {
-      // #1637: its identity did not decode, so it carries no content at all — refused as below.
-      outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
-    } else if (request.decodeError !== undefined) {
-      // #1588: the read is tolerant so one malformed row cannot hide the queue; the WORK stays
-      // strict. A row that did not decode carries an empty stand-in wherever it failed — a
-      // `null` payload, a `null` two-phase result a retry would re-mint without — and nothing
-      // here may act on that with platform authority. Refused before any handler is looked at,
-      // and terminal: nothing rewrites the stored columns, so the next pass would read the same.
-      outcome = { status: 'failed', error: undecodedRefusal(request.decodeError), failure: UNDECODED_REFUSAL };
-    } else if (
-      !primary &&
-      !RECORD_KINDS.has(kind) &&
-      !(reach === 'own' && opts?.ownConnectionKind?.(kind) === true) &&
-      opts?.environmentKind?.(kind) !== true
-    ) {
-      // #2005: an intent a non-primary scope raised for itself is settled, never executed —
-      // `failed`, not left pending: nothing will ever run it. Before any handler is looked up,
-      // so no kind's handler is the place that has to remember.
-      inert = true;
-      outcome = {
-        status: 'failed',
-        error: INERT_SCOPE_REASON,
-        failure: { origin: 'platform', code: 'precondition_failed', permission: null },
-      };
-    } else if (!handler) {
-      outcome = { status: 'failed', error: `no handler for platform-request kind '${kind}'` };
-    } else if (opts?.backgroundPause && allowancePauseHolds(kind) && (pausedUntil = await opts.backgroundPause.pausedUntil()) !== null) {
+    const step = await runIntentStep(handlerCtx, request, { primary, reach, unsettledBefore: unsettledBefore(id), issuerMailAfter }, handlers, opts);
+    if (step.step === 'paused') {
       // D-88: the team's background work is paused at its allowance. Left as it is, unclaimed and
       // unsettled, so no attempt is spent and nothing is sent; the first drain after the pause runs it.
       report.pending++;
       report.paused = (report.paused ?? 0) + 1;
-      report.pausedUntil = pausedUntil;
+      report.pausedUntil = step.pausedUntil;
       return;
-    } else {
-      try {
-        // A broker kick shares the issuer's runner with ordinary drain. Older or unacknowledged
-        // rows can be sent in that pass too, but are never credited to the broker.
-        const ordinaryIssuerMail = opts?.issuerMailBroker && handlerCtx.deliveryPath === 'broker-kick' && !issuerMailOwned(request, issuerMailAfter);
-        outcome = await handler(
-          { ...handlerCtx, ...(ordinaryIssuerMail ? { deliveryPath: 'drain' as const } : {}), unsettledBefore: unsettledBefore(id) },
-          request,
-        );
-      } catch (e) {
-        // A thrown handler is a transient failure — keep the intent drainable for the next pass.
-        // Attributed anyway: a pending row is what an operator watching a stuck delivery reads,
-        // and the ceiling below carries whatever the last pass decided into the give-up.
-        outcome = {
-          status: 'pending',
-          error: e instanceof Error ? e.message : String(e),
-          failure: attributeFailure(e),
-        };
-      }
     }
-    if (outcome.status === 'deferred') {
+    if (step.step === 'deferred') {
       report.pending++;
-      if (outcome.more) {
+      if (step.more) {
         report.more = true;
-        if (kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
+        if (step.kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
       }
       return;
     }
-    // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is
-    // attempts + 1. At the ceiling a still-pending outcome settles `failed` carrying its
-    // last error — the truth the proposer's read actually surfaces — and the give-up
-    // lands an ops-failure row (#559) so a six-day retry loop is an operator's headline,
-    // not a spine-table archaeology find.
-    const maxAttempts = opts?.maxAttempts ?? MAX_PLATFORM_REQUEST_ATTEMPTS;
-    // #2556: a withheld error is journaled as its sentence under the platform's reference, the
-    // reference staff's row is filed under (terminal and give-up: the pair below; a pass that
-    // leaves the intent pending: `withheldTransientReference`).
-    const withheld = outcome.withheld;
-    let journaled = outcome.error ?? null;
-    if (outcome.status === 'pending' && !outcome.acceptedProcess && attempts + 1 >= maxAttempts) {
-      const gaveUp = `gave up after ${attempts + 1} drain attempts`;
-      outcome = {
-        status: 'failed',
-        result: outcome.result,
-        error: `${gaveUp} — last error: ${outcome.error ?? 'unknown'}`,
-        // The give-up inherits the last pass's attribution rather than inventing one: what
-        // refused a hundred times is what refused on the last attempt.
-        failure: outcome.failure,
-        ...(withheld === undefined ? {} : { withheld }),
-        ...(outcome.gaveUpEvent ? { event: outcome.gaveUpEvent } : {}),
-      };
-      const reference = ulid();
-      journaled = withheld === undefined ? outcome.error! : `${gaveUp} — last error: ${withheld} (reference ${reference})`;
-      opts?.recordFailure?.(
-        intentFailure(
-          ctx,
-          kind,
-          'attempt-ceiling',
-          outcome,
-          platformIntentFailureMessage(id, outcome.error ?? 'unknown'),
-          (r) => platformIntentFailureMessage(id, `${gaveUp} (reference ${r})`),
-          reference,
-        ),
-      );
-    } else if (outcome.status === 'failed' && !inert && outcome.expected !== true) {
-      const reference = ulid();
-      if (withheld !== undefined) journaled = `${withheld} (reference ${reference})`;
-      // An inert settle (#2005) is expected, not an operator's headline; the settle below
-      // still journals its reason and attribution.
-      //
-      // #618: a TERMINAL settle is the ceiling's own argument arriving early — the intent is
-      // over, nobody is coming back to it, and until now its only trace was a `last_error`
-      // column in the vertical's own DO. An unknown kind, a refused payload, a provider's 4xx:
-      // each is an operator's headline for the same reason a give-up is.
-      opts?.recordFailure?.(
-        intentFailure(
-          ctx,
-          kind,
-          'terminal',
-          outcome,
-          platformIntentFailureMessage(id, `failed: ${outcome.error ?? 'unknown'}`),
-          (r) => platformIntentFailureMessage(id, `failed (reference ${r})`),
-          reference,
-        ),
-      );
-    } else if (outcome.status === 'pending' && withheld !== undefined) {
-      const previousError = isUndecodablePlatformRequest(request) ? null : request.lastError;
-      journaled = `${withheld} (reference ${await withheldTransientReference(ctx, kind, id, previousError, withheld, outcome, opts)})`;
-    }
-    // No special case for a refused row: every row that reaches here has an id the settle
-    // route accepts (#1637 left the rest out above), so its settle is refused for the same
-    // reasons any settle is — transiently — and propagates the same way, surfacing the outage.
-    // Never `deferred` here (it `continue`d above); said again because the ceiling's
-    // reassignments widen what the compiler can see.
-    const status = outcome.status === 'deferred' ? 'pending' : outcome.status;
-    const settle: Parameters<typeof client.settlePlatformRequest>[3] = {
-      status,
-      result: outcome.result,
-      lastError: journaled,
-      failure: withheld === undefined ? (outcome.failure ?? null) : withheldAttribution(outcome.failure),
-    };
-    const { event } = outcome;
-    await client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, event ? { ...settle, event } : settle).catch((e: unknown) => {
+    const { settle, kind } = step;
+    const status = settle.status;
+    const { event, ...plain } = settle;
+    await client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, event ? settle : plain).catch((e: unknown) => {
       // A deployment built before this event type refuses the whole settle (400). Settled without it, the
       // outcome is still on the row; left as it is, the work would run again on every pass.
       if (!event || (e as { status?: unknown } | null)?.status !== 400) throw e;
-      return client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, settle);
+      return client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, plain);
     });
     if (status !== 'pending') {
       settledHere.add(id);
@@ -1979,8 +2028,9 @@ async function admitManager(
       };
     }
   }
-  // A revoke widens nothing, so a key declared before the rule can still be taken back.
-  return { declared, revocable: registered.entitlements ?? [] };
+  // A revoke widens nothing, so a key declared before the rule can still be taken back, except staff's
+  // mark that a team is not billable, which only staff end (D-88 amendment, proposed).
+  return { declared, revocable: (registered.entitlements ?? []).filter((key) => key !== NOT_BILLABLE_ENTITLEMENT) };
 }
 
 /**

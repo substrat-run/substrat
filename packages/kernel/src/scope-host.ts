@@ -845,7 +845,7 @@ export interface OperationContext {
    */
   pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total' | 'position'>): Promise<Page<T>>;
   /** `ctx.search` over the trash, the declared trash key checked per hit (#119). */
-  searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view'>): Promise<SearchHit[]>;
+  searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view' | 'where'>): Promise<SearchHit[]>;
   /**
    * Narrow a permission the CALLER ALREADY HOLDS onto one entity — how an app
    * expresses user-initiated sharing.
@@ -5385,8 +5385,10 @@ export interface HostAdmin {
    * credential that once had access is evidence of why an access was allowed.
    * Terminal — a replacement is a new connection, which is why the uniqueness
    * constraint ignores revoked rows. `of` names the connection's tenant (`ConnectionOfTenant`, K-68).
+   * `opts.revokedBy` (#4828) is the tenant principal whose permission-checked act asked for the revoke,
+   * recorded on the audit row beside `actor`, the platform actor that effected it.
    */
-  revokeConnection(actor: PlatformActorId, id: ConnectionId, of?: ConnectionOfTenant): Promise<void>;
+  revokeConnection(actor: PlatformActorId, id: ConnectionId, of?: ConnectionOfTenant, opts?: { revokedBy?: string }): Promise<void>;
 
   /**
    * A vertical's MAILED connect link (connections.md §3.5.4) — the row that makes a consent

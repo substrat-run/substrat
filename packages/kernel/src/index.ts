@@ -208,10 +208,12 @@ export {
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, never by calling up.
 export { requestConnect, requestConnectCredential, requestConnectLink } from './connect-intent.js';
-// K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing.
+// K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing;
+// and (#4828) a scope's revoke of its own connection.
 export {
   requestConnectLinkRevoke,
   requestConnectionBind,
+  requestConnectionRevoke,
   requestConnectionUnbind,
   requestMailInAddressChange,
 } from './relay-intents.js';
@@ -567,12 +569,16 @@ export {
   searchLimit,
   searchMatchExpression,
   searchQuery,
+  searchWhereOf,
+  MAX_SEARCH_WHERE_LENGTH,
 } from './search-index.js';
 export type {
   SearchHit,
   SearchIndexPlan,
   SearchOptions,
   SearchTokenizer,
+  SearchWhere,
+  SearchWhereParam,
   SearchableDeclaration,
 } from './search-index.js';
 export {
@@ -982,6 +988,9 @@ export type {
   IntentState,
   LiveIntentReceiverDeps,
 } from './broker-modes.js';
+// D-90 (§5): a queued peer call delivered by the broker itself, behind the handoff's `peer`.
+export { PEER_DELIVERY_POLICY, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
+export type { PeerIntentAnswer, PeerIntentReceiverDeps } from './broker-peer.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
   eventLakeStateOf,
@@ -1067,6 +1076,12 @@ export {
   declaredRolesRefusal,
   type DeclaredRoleSource,
 } from './scope-membership.js';
+export {
+  declaredEntitlementSource,
+  declaredEntitlementsRefusal,
+  declaredEntitlementHeld,
+  type DeclaredEntitlementSource,
+} from './declared-entitlements.js';
 export type {
   ScopeAdminRow,
   ScopeMembershipChange,
@@ -1328,6 +1343,9 @@ export {
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   peerGrantsStatus,
+  capPeerDeclarations,
+  ENVIRONMENT_PEER_CAP_META_KEY,
+  peerSeatCapOf,
   peerSeats,
   boundToPeerDeclarations,
   peerSubjectRef,
@@ -1399,7 +1417,7 @@ export type { HomeClaimFacts } from './home-scope.js';
 export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingCallerMay, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,

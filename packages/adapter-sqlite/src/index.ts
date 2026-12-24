@@ -1298,7 +1298,15 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
-import { declaredRoleSource, declaredRolesRefusal, releaseScopeHostnames, type DeclaredRoleSource } from '@substrat-run/kernel';
+import {
+  declaredEntitlementHeld,
+  declaredEntitlementSource,
+  declaredRoleSource,
+  declaredRolesRefusal,
+  releaseScopeHostnames,
+  type DeclaredEntitlementSource,
+  type DeclaredRoleSource,
+} from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
@@ -1748,6 +1756,15 @@ export interface SqliteScopeHostOptions {
    * `defineRole` applies, against `permissions.modules`. Default: stored definitions, as before.
    */
   declaredRoles?: { roles: readonly RoleDefinition[]; when?: () => boolean };
+  /**
+   * K-82, #1343 phase 2b: this host's entitlements as its code declares them. While `when()` answers
+   * true (read at every gate; omitted, always), the §4.3 gate answers from `keys` alone: a key they
+   * name is held, and any other key is NOT, whatever `_substrat_entitlements` holds, which is not read.
+   * A switch that throws refuses the call. Off: the stored grants, as before, and nothing was written
+   * while on, so off needs no copy. `keys` is judged at construction. Default: stored grants.
+   * For the platform's own apps only (the dashboard): an app that passes it calls itself entitled to whatever it names, so it is not a supported option for a pushed app, and a generated entry never emits it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
+   */
+  declaredEntitlements?: { keys: readonly string[]; when?: () => boolean };
   /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
@@ -3044,6 +3061,8 @@ export class SqliteScopeHost implements ScopeHost {
    *  (tenant, vertical, binding), physically separate from the scope DBs. */
   private readonly tenantStoreDbs = new Map<string, Database.Database>();
   private readonly operations = new Map<string, OperationHandler<never, unknown>>();
+  /** D-90: the operations declared to only read, for `servesQuery`. */
+  private readonly queries = new Set<string>();
   private readonly modules = new Map<string, RegisteredModule>();
   /** #2430: what a registered module declares `holder: 'system'` — the role doors' refusal reads it. */
   private readonly reservedKeys = new Set<string>();
@@ -3055,6 +3074,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly declaredRoles: readonly RoleDefinition[] | undefined;
   /** #1343 2b: what a check, and a role door's bound, inside a scope reads a role from while its switch is on. */
   private declaredRoleSource: DeclaredRoleSource | undefined;
+  /** #1343 2b: what the entitlement gate answers from while its switch is on (`declaredEntitlements`). */
+  private readonly declaredEntitlements: DeclaredEntitlementSource | undefined;
   /** #2993: which modules a scope of each declared type runs; `declared: false` runs every module. */
   private readonly scopeTypePlan: ScopeTypePlan;
   /** #2993: a provisioned scope's type, read once from its directory row. A type never changes. */
@@ -3212,7 +3233,7 @@ export class SqliteScopeHost implements ScopeHost {
    * A5: each live scope (absent: off); `lake` (A6, #3472) when the lake is its broker's, `relay`
    * (K-74) when its events go to the app's relay as well.
    */
-  private readonly deliveryModes = new Map<string, { lake?: boolean; relay?: boolean }>();
+  private readonly deliveryModes = new Map<string, { lake?: boolean; relay?: boolean; peer?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -3253,6 +3274,9 @@ export class SqliteScopeHost implements ScopeHost {
     this.migrationsDigest = options.migrationsDigest;
     this.permissions = options.permissions;
     this.declaredRoles = options.declaredRoles?.roles;
+    this.declaredEntitlements = options.declaredEntitlements
+      ? declaredEntitlementSource(options.declaredEntitlements.keys, options.declaredEntitlements.when ?? (() => true))
+      : undefined;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
     for (const m of options.permissions?.modules ?? []) {
@@ -4615,6 +4639,7 @@ export class SqliteScopeHost implements ScopeHost {
     };
     const checkHeld = checkHeldOperationsOf(registration.operations);
     const sharedChecks = sharedReadChecksOf(registration.operations);
+    for (const name of registration.operations?.queries ?? []) this.queries.add(name);
     for (const [name, handler] of Object.entries(registration.operations?.handlers ?? {})) {
       this.defineOperation(name, handler);
       if (checkHeld.has(name) && this.operations.has(name)) this.operationCheckHeld.add(name);
@@ -7380,6 +7405,15 @@ export class SqliteScopeHost implements ScopeHost {
       throw substratError('conflict', `no module of this deployment offers ${operation} for ${contract}`);
     }
     return (await this.openSystemScope(offerer as ModuleId, tenantId, scopeId, false)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-90: whether `operation` is one this host declares a query (`operationQueriesOf`), or undefined
+   * for a name no registered module binds, which the scope's own door then refuses. The local broker
+   * reads it to hold a call made as another app to reads, as the hosted door does.
+   */
+  servesQuery(operation: string): boolean | undefined {
+    return this.operations.has(operation) ? this.queries.has(operation) : undefined;
   }
 
   /**
@@ -10622,6 +10656,8 @@ export class SqliteScopeHost implements ScopeHost {
           ...(mode.lake ? { lake: true } : {}),
           // K-74: the relay is owed each event too, where the broker has one.
           ...(mode.relay ? { relay: true } : {}),
+          // D-90: the broker delivers the scope's queued peer calls itself.
+          ...(mode.peer ? { peer: true } : {}),
         }
       : {};
     // K-74: events owed no receiver are not handed off; the mark moves past them (`pastUnowedEvents`).
@@ -10725,11 +10761,14 @@ export class SqliteScopeHost implements ScopeHost {
     lake?: boolean,
     /** K-74: the scope's events go to its app's relay as well (`DELIVERY_BROKER_RELAY`); kept only beside live. */
     relay?: boolean,
+    /** D-90 (§5): the broker delivers the scope's queued peer calls itself; kept only beside live. */
+    peer?: boolean,
   ): Promise<void> {
     const key = `${tenantId}/${scopeId}`;
     const rt = await this.openActiveScope(tenantId, scopeId);
     const owned = mode === 'live' && lake === true;
     const relayed = mode === 'live' && relay === true;
+    const peered = mode === 'live' && peer === true;
     await rt.actor.enqueue(async () => {
       const prior = this.deliveryModes.get(key);
       if (mode === 'off') {
@@ -10739,6 +10778,7 @@ export class SqliteScopeHost implements ScopeHost {
       if (prior) {
         prior.lake = owned;
         prior.relay = relayed;
+        prior.peer = peered;
         return;
       }
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
@@ -10752,7 +10792,7 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { lake: owned, relay: relayed });
+      this.deliveryModes.set(key, { lake: owned, relay: relayed, peer: peered });
       await this.handOffCommitted(rt);
     });
   }
@@ -11294,6 +11334,17 @@ export class SqliteScopeHost implements ScopeHost {
     return out;
   }
 
+  /**
+   * #4828: a revoked connection's state takes no more writes. The revoke deleted it, and a sweep that
+   * read the connection before the revoke would otherwise land state for a connection nobody can use
+   * (a fence on a lease row the revoke deleted reads as free). Refused rather than dropped, so the
+   * sweep ends saying why. A connection the directory has no row for is left as before.
+   */
+  private refuseRevokedConnectorState(id: string): void {
+    const row = this.directory.prepare('SELECT revoked_at FROM _substrat_connections WHERE id = ?').get(id) as { revoked_at: string | null } | undefined;
+    if (row?.revoked_at) throw new Error(`connection ${id} is revoked: its connector state takes no more writes`);
+  }
+
   /** Load a connection or fail loudly — update/revoke must not silently no-op. */
   private connectionRow(id: string): ConnectionRow {
     const row = this.directory
@@ -11475,6 +11526,9 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   private tenantHoldsEntitlement(tenantId: TenantId, key: string): boolean {
+    // #1343 2b: while the host's declared entitlements are on, they are the whole answer.
+    const declared = declaredEntitlementHeld(this.declaredEntitlements, key);
+    if (declared !== undefined) return declared;
     // An expired grant fails closed, exactly as if revoked (#33) — evaluated
     // lazily at check time like tuple expiry (never swept; the row survives for
     // renewal). ISO instants compare lexically.
@@ -11491,6 +11545,8 @@ export class SqliteScopeHost implements ScopeHost {
 
   /** Every key the tenant is granted, expiry flagged — the denial's server-side line (#691, #3105). */
   private heldEntitlements(tenantId: TenantId): { key: string; expired: boolean }[] {
+    // #1343 2b: what the gate just answered from, so the operator's line names what was judged.
+    if (this.declaredEntitlements?.active()) return this.declaredEntitlements.keys.map((key) => ({ key, expired: false }));
     const now = this.clock();
     return (
       this.directory
@@ -16356,7 +16412,8 @@ export class SqliteScopeHost implements ScopeHost {
             existing &&
             existing.expires_at === next.expiresAt &&
             existing.quota === next.quota &&
-            existing.plan === next.plan
+            existing.plan === next.plan &&
+            input.note === undefined
           ) {
             return false;
           }
@@ -16384,7 +16441,8 @@ export class SqliteScopeHost implements ScopeHost {
           existing
             ? { entitlementKey, expiresAt: existing.expires_at, quota: existing.quota, plan: existing.plan }
             : null,
-          { entitlementKey, ...next },
+          // #3186: a note is the row's alone, never the grant's.
+          { entitlementKey, ...next, ...(input.note !== undefined ? { note: input.note } : {}) },
         ));
       },
       revokeEntitlement: async (actor: PlatformActorId, tenantId: TenantId, entitlementKey: string) => {
@@ -16851,7 +16909,7 @@ export class SqliteScopeHost implements ScopeHost {
         });
       },
 
-      revokeConnection: async (actor: PlatformActorId, id: ConnectionId) => {
+      revokeConnection: async (actor: PlatformActorId, id: ConnectionId, _of?: unknown, opts?: { revokedBy?: string }) => {
         const row = this.connectionRow(id);
         if (row.revoked_at) return; // idempotent, and a no-op is not audited
         const now = new Date().toISOString();
@@ -16884,7 +16942,7 @@ export class SqliteScopeHost implements ScopeHost {
           'revokeConnection',
           { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
           { status: row.status },
-          { id, provider: row.provider, status: 'revoked', revokedAt: now },
+          { id, provider: row.provider, status: 'revoked', revokedAt: now, ...(opts?.revokedBy ? { revokedBy: opts.revokedBy } : {}) },
         ));
       },
 
@@ -17041,6 +17099,7 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       putConnectorState: async (id: ConnectionId, key: string, value: unknown) => {
+        this.refuseRevokedConnectorState(id);
         this.directory
           .prepare(
             `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
@@ -17052,6 +17111,7 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       swapConnectorState: async (id: ConnectionId, key: string, expected: unknown, value: unknown) => {
+        this.refuseRevokedConnectorState(id);
         const at = new Date().toISOString();
         const next = JSON.stringify(value ?? null);
         const result =
@@ -17089,6 +17149,7 @@ export class SqliteScopeHost implements ScopeHost {
         // One directory transaction: the fence read and every write commit together, and a write
         // that throws rolls back the ones before it.
         return this.directory.transaction(() => {
+          this.refuseRevokedConnectorState(id);
           const held = read.get(id, fence.key) as { value: string } | undefined;
           const holds = fence.expected === undefined ? held === undefined : held?.value === JSON.stringify(fence.expected);
           if (!holds) return false;
@@ -19096,6 +19157,7 @@ export class SqliteScopeHost implements ScopeHost {
           searchLimit(options?.limit),
           // #119: active rows unless the archive is asked for.
           searchStateWhere(statePlans, entityType, options?.view),
+          options?.where,
         );
         return seen(rt.db.prepare(q.sql).all(...q.params) as { id: string; rank: number }[]).map(
           (row) => ({ entityType, id: row.id, rank: row.rank }),

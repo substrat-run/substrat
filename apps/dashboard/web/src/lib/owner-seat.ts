@@ -121,3 +121,52 @@ export async function readOwnerSeat<T>(
   pending.then(clear, clear);
   return pending;
 }
+
+/** The facts of a seat Visit decides on — a slice of the dashboard's owner-seat answer. */
+export interface VisitSeat {
+  state: string;
+  firstSignIn: { open: boolean } | null;
+  addressReserved?: boolean;
+  peopleFrom?: string;
+}
+
+/**
+ * Whether a person opening the app needs a claim link to get in (#3723): the seat is the app's own,
+ * nobody has claimed it, a plain first sign-in no longer does, and it is not reserved for an address.
+ * That is an app from before #3730, which never reserves the seat for the installer, opened after its
+ * first-sign-in window: a valid sign-in there has no principal and the app answers 401. A reserved
+ * seat is left to the installer's own sign-in, which claims it, so another teammate's Visit never
+ * takes it in their place.
+ */
+export function needsClaimLink(seat: VisitSeat | null): boolean {
+  return (
+    seat !== null &&
+    seat.state === 'unclaimed' &&
+    seat.firstSignIn?.open !== true &&
+    seat.addressReserved !== true &&
+    seat.peopleFrom === undefined
+  );
+}
+
+/**
+ * Where Visit opens `appUrl` (#3723): through a claim link minted now when the seat needs one
+ * (`needsClaimLink`), else the app itself. A person who may not mint one (`canClaim`, a hint; the
+ * mint is refused server-side to anyone else) is never asked about. The seat is read at the click,
+ * not from the page, because a link is only worth minting for a seat that is still empty. Any failure
+ * opens the app: Visit never stops working because a claim could not be made.
+ *
+ * The link is single-use and short-lived, and only the person who pressed Visit sees it: it goes
+ * straight to the tab they opened, and is neither shown on the page nor logged.
+ */
+export async function visitTarget(
+  appUrl: string,
+  deps: { canClaim: boolean; readSeat: () => Promise<VisitSeat | null>; mint: () => Promise<{ claimUrl: string }> },
+): Promise<string> {
+  if (!deps.canClaim) return appUrl;
+  try {
+    if (!needsClaimLink(await deps.readSeat())) return appUrl;
+    return (await deps.mint()).claimUrl;
+  } catch {
+    return appUrl;
+  }
+}

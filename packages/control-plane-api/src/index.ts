@@ -41,6 +41,7 @@ export {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  relayConnectionRevoke,
   removeConnectionBinding,
   SYNC_OPERATION_PREFIX,
   type ConnectionBindingRelayOptions,
@@ -202,6 +203,9 @@ export {
   provisionChildHandler,
   archiveScopeHandler,
   peerInvokeHandler,
+  runIntentStep,
+  type IntentStep,
+  type IntentStepWhere,
   ENVIRONMENT_PEER_UNPAIRED,
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
@@ -226,6 +230,7 @@ export {
   type ProvisionChildInput,
   type ProvisionSiblingResult,
 } from './platform-drain.js';
+export { brokerPeerDelivery, type BrokerPeerDeliveryDeps } from './broker-peer-delivery.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
 export { wireCountsCache, WIRE_COUNTS_TTL_MS, type WireCountsCache } from './wire-down-channel.js';
@@ -242,6 +247,8 @@ export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type 
 export { studioInstallFor, type StudioInstallAnswer, type StudioInstallDeps } from './studio-install.js';
 export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
+export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
+export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
@@ -257,6 +264,7 @@ export {
   type InstallReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
+export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
   RECONCILE_WARMUP_BATCH,
@@ -886,6 +894,8 @@ export {
   withCarriedState,
   type CarriedStateSelection,
 } from './carried-connector-state.js';
+// connector-scripts.md §5.2: a send's nonce over a hop, claimed, consumed and closed in the connection's own state.
+export { claimConnectorNonce, closeConnectorNonce, consumeConnectorNonce, purgeConnectorNonces } from './connector-send-nonce.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

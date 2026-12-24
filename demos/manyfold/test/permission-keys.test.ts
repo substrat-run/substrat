@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { type PermissionKeysOf } from '@substrat-run/contracts';
-import { MANYFOLD_PERMISSIONS } from '../src/operations.js';
+import { MANYFOLD_PERMISSIONS } from '../spec/model.js';
 import { permissions } from '../src/provision.js';
 
 describe("Manyfold's declared permission keys", () => {

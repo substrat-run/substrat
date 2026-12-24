@@ -85,26 +85,16 @@ export function App() {
   const match = /^#\/list\/(.+)$/.exec(hash);
   const tableList = /^#\/table\/list\/(.+)$/.exec(hash);
 
-  if (state.phase === 'loading') return <main><p>Loading…</p></main>;
-  if (state.phase === 'signed-out') {
-    return (
-      <>
-        <header>
-          <h1>Todo</h1>
-          <wa-tag size="s" appearance="outlined">
-            on Substrat
-          </wa-tag>
-        </header>
-        <main>
-          <p>Sign in to see your lists.</p>
-          <AccountMenu />
-        </main>
-      </>
-    );
-  }
-
-  const who = state.session.principal;
-  return <SignedIn who={who} hash={hash} full={full} match={match} tableList={tableList} />;
+  // Everything but "signed in" is the gate's (#4641): a signed-out visitor goes straight to sign
+  // in, and the screens a redirect cannot serve (just signed out, signed in without a seat here, a
+  // sign-in that failed) are drawn in the app's theme. The screens below mount only once someone is.
+  return (
+    <sub-auth-gate heading="Todo" tagline="Shared lists, for you and the people you invite.">
+      {state.phase === 'signed-in' ? (
+        <SignedIn who={state.session.principal} hash={hash} full={full} match={match} tableList={tableList} />
+      ) : null}
+    </sub-auth-gate>
+  );
 }
 
 /** Signed in: the header, and the screen the route picks. */

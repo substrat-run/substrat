@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-manyfold",
-  "version": "0.7.192",
+  "version": "0.7.193",
   "private": true,
   "license": "Apache-2.0",
   "description": "CMS demo vertical (Manyfold) — multi-scope headless CMS, see spec/concept.md",
@@ -8,10 +8,18 @@
     "slug": "manyfold",
     "name": "Manyfold",
     "permissions": "src/provision.ts",
+    "client": {
+      "model": "spec/model.ts",
+      "entities": "manyfoldEntities",
+      "operations": "manyfoldOperations",
+      "out": "app/src/api.generated.ts",
+      "name": "Manyfold",
+      "session": true
+    },
     "conformance": "test/conformance.ts",
     "entry": {
       "out": "src/worker.generated.ts",
-      "model": "src/operations.ts",
+      "model": "spec/model.ts",
       "operations": "manyfoldOperations",
       "ownerRole": "admin",
       "world": "src/world.ts",
