@@ -1001,7 +1001,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/mail-in` — `dashboard/get-app-mail-in`
    */
-  getAppMailIn(input: { scopeId: string }): Promise<{ address: { address: string; connectionId: string; tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; allowlist: string[]; createdAt: string; createdBy: string; stats: { received: number; delivered: number; rejected: number; deadLettered: number; pending: number; lastReceivedAt: string | null; lastRejectedAt: string | null; lastRejectReason: string | null } } | null; landing: { operation: string; permission: string } | null; receiving: boolean }>;
+  getAppMailIn(input: { scopeId: string }): Promise<{ address: { address: string; connectionId: string; tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; allowlist: string[]; createdAt: string; createdBy: string; stats: { received: number; delivered: number; rejected: number; deadLettered: number; pending: number; lastReceivedAt: string | null; lastRejectedAt: string | null; lastRejectReason: string | null }; forwardingConfirmation?: { code: string; requestedBy: string | null; receivedAt: string } | null } | null; landing: { operation: string; permission: string } | null; receiving: boolean }>;
 
   /**
    * The entity model of the version this app scope runs, and of an available update
@@ -1766,7 +1766,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/mail-in` — `dashboard/set-app-mail-in`
    */
-  setAppMailIn(input: { scopeId: string; action: "request" | "rotate" | "revoke"; allowlist?: string[] }): Promise<{ address: { address: string; connectionId: string; tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; allowlist: string[]; createdAt: string; createdBy: string; stats: { received: number; delivered: number; rejected: number; deadLettered: number; pending: number; lastReceivedAt: string | null; lastRejectedAt: string | null; lastRejectReason: string | null } } | null }>;
+  setAppMailIn(input: { scopeId: string; action: "request" | "rotate" | "revoke"; allowlist?: string[] }): Promise<{ address: { address: string; connectionId: string; tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; allowlist: string[]; createdAt: string; createdBy: string; stats: { received: number; delivered: number; rejected: number; deadLettered: number; pending: number; lastReceivedAt: string | null; lastRejectedAt: string | null; lastRejectReason: string | null }; forwardingConfirmation?: { code: string; requestedBy: string | null; receivedAt: string } | null } | null }>;
 
   /**
    * Choose or clear the instance this app calls for one peer vertical

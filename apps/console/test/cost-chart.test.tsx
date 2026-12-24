@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { StaffPlatformCosts, TenantId } from '@substrat-run/contracts';
-import { costChartModel, notBilledOf, tenantDaysOf, TOP_N } from '../src/lib/cost-series';
+import { costChartModel, notBilledOf, r2CoverageOf, tenantDaysOf, TOP_N } from '../src/lib/cost-series';
 import { Chart } from '../src/views/CostChart';
 
 /** The cost chart's cuts (#3316): each one adds up to the same days, top-N folds the rest, and "billed" leaves the unbilled out. */
@@ -34,6 +34,40 @@ describe('costChartModel (#3316)', () => {
     expect(costChartModel(reading, 'class', 'cost', name).series.map((s) => s.label)).toEqual(['DO rows written', 'Requests', 'Script fee']);
     expect(day1(costChartModel(reading, 'tenant', 'billed', name))).toBe('6');
     expect(costChartModel(reading, 'class', 'billed', name).series.map((s) => s.label)).toEqual(['DO rows written', 'Requests']);
+  });
+
+  it("labels R2 by operation class and storage, and files the platform's buckets under Platform, a tenant's under it (#3316)", () => {
+    const r2 = {
+      ...reading,
+      series: {
+        ...reading.series!,
+        unbilled: [
+          { day: '2026-12-01', dimension: 'r2_storage_bytes', tenantId: null, costUsd: '0.5' },
+          { day: '2026-12-01', dimension: 'r2_class_a_ops', tenantId: 'b', costUsd: '0.2' },
+          { day: '2026-12-01', dimension: 'r2_class_b_ops', tenantId: null, costUsd: '0.1' },
+        ],
+      },
+    } as unknown as StaffPlatformCosts;
+    expect(costChartModel(r2, 'class', 'cost', name).series.map((s) => [s.label, s.total])).toEqual([
+      ['DO rows written', '3'], ['Requests', '1.5'], ['R2 storage', '0.5'], ['R2 class A operations', '0.2'], ['R2 class B operations', '0.1'],
+    ]);
+    // Platform 0.3 of residual and 0.6 of R2; b's 1 and its R2 0.2.
+    expect(costChartModel(r2, 'tenant', 'cost', name).series.map((s) => [s.label, s.total])).toEqual([
+      ['name-a', '3'], ['name-b', '1.2'], ['Platform', '0.9'], ['Unattributed', '0.2'],
+    ]);
+  });
+
+  it('sums R2 over the days it was read and names the days it was not, never as $0 (#3316)', () => {
+    const days = [
+      { day: '2026-12-01', read: true, costUsd: '0.5' },
+      { day: '2026-12-02', read: false, costUsd: null },
+      { day: '2026-12-03', read: true, costUsd: '0.25' },
+    ];
+    expect(r2CoverageOf({ ...reading, r2: { days } } as unknown as StaffPlatformCosts)).toEqual({ costUsd: '0.75', readDays: 2, totalDays: 3, notRead: ['2026-12-02'] });
+    const none = { ...reading, r2: { days: days.map((d) => ({ ...d, read: false, costUsd: null })) } } as unknown as StaffPlatformCosts;
+    expect(r2CoverageOf(none)).toEqual({ costUsd: null, readDays: 0, totalDays: 3, notRead: days.map((d) => d.day) });
+    // A plane from before R2 says nothing of it.
+    expect(r2CoverageOf(reading)).toBeNull();
   });
 
   it("sets cost, billed and not billed side by side: cost less not billed is what the price was made from", () => {

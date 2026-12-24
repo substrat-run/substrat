@@ -163,6 +163,7 @@ import {
   retryOwedDependentErasures,
   AccessSummarySlot,
   type KeptAccessSummary,
+  type ScopeAttachments,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -440,7 +441,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { consumeConnectorScriptNonce } from './connector-scripts.js';
+import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
@@ -1181,6 +1182,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * no environment.
    */
   ROUTES_FACETS?: string;
+  /**
+   * RFC §6.4 (scope-facets.md §9): `on` uploads a release whose main module is the platform's own host
+   * (`substrat.entry.platformHost`): its bundle holds the host, the app's data and its facets, and no
+   * script of the app's own. The plane lists `platform-host`. Unset, or anything else, refuses such a
+   * push. Its own switch, set in no environment.
+   */
+  PLATFORM_HOST?: string;
   /**
    * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
    * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
@@ -3125,9 +3133,11 @@ export function cloudflareCostsFor(
     : null;
   // Without a credential a day holds no analytics: the catalog's count is all of it.
   if (!cloudflare) return { catalogOnly: true, read: count! };
-  if (!count) return { read: cloudflare };
+  // #3316: R2 alone, for a read day whose R2 is not read yet.
+  if (!count) return { read: cloudflare, readR2: cloudflare.r2 };
   return {
     count,
+    readR2: cloudflare.r2,
     read: async (day) => {
       const usage = await cloudflare(day);
       return { ...usage, catalogScripts: (await count(day)).catalogScripts! };
@@ -3162,13 +3172,18 @@ export function scopeObjectsFor(
 export function cloudflareCostsLogOf(
   objects: ScopeObjectsSweepReport | null | undefined,
   costs: CostRollupSweepReport | null | undefined,
-): { scopeObjects?: ScopeObjectsSweepReport; costs?: { read: number; recorded: number; failing?: FailingRun } } | null {
+): {
+  scopeObjects?: ScopeObjectsSweepReport;
+  costs?: { read: number; recorded: number; failing?: FailingRun; r2?: NonNullable<CostRollupSweepReport['r2']> };
+} | null {
   const objectsActive = objects != null && objects.asked > 0;
-  const costsActive = costs != null && (costs.read > 0 || costs.failed > 0 || costs.streak !== null);
+  // #3316: an R2 re-read that read a day or failed is named on every pass it lasts, so a refused R2 query shows.
+  const r2 = costs?.r2 && (costs.r2.read > 0 || costs.r2.failed > 0) ? costs.r2 : undefined;
+  const costsActive = costs != null && (costs.read > 0 || costs.failed > 0 || costs.streak !== null || r2 !== undefined);
   if (!objectsActive && !costsActive) return null;
   return {
     ...(objectsActive ? { scopeObjects: objects } : {}),
-    ...(costsActive ? { costs: { read: costs.read, recorded: costs.recorded, ...(costs.streak ? { failing: costs.streak } : {}) } } : {}),
+    ...(costsActive ? { costs: { read: costs.read, recorded: costs.recorded, ...(costs.streak ? { failing: costs.streak } : {}), ...(r2 ? { r2 } : {}) } } : {}),
   };
 }
 
@@ -5845,6 +5860,37 @@ export class ConnectorSendNonceCalls extends WorkerEntrypoint<Env> {
       },
       caller,
       ask,
+    );
+  }
+}
+
+/** Who reads a connection for a connector script's landing door (§5.1): the platform, never a person. */
+const CONNECTOR_LANDING_ACTOR = platformActorId.parse('01JZ00000000000000000000CD');
+
+/**
+ * connector-scripts.md §5.1 (owner decision 2026-12-08): lands what a connector script's reconcile lands
+ * through the door it was handed, as the connection, in the door's one scope. Only the router binds it
+ * (`CONNECTOR_LANDINGS`), and only after verifying the door's token, signed with its own key, against the
+ * dispatch's policy; `verified` is that and nothing the script said. Bound by no environment yet: until the
+ * router binds it every landing is `unavailable`, and no reconcile is placed on a script anywhere.
+ */
+export class ConnectorLandingCalls extends WorkerEntrypoint<Env> {
+  async land(verified: unknown, landing: unknown, bytes?: Uint8Array): Promise<unknown> {
+    const host = hostFor(this.env);
+    const of = (t: string) => ({ tenantId: tenantId.parse(t) });
+    return landConnectorScriptLanding(
+      {
+        connection: async (t, provider, id) =>
+          (await host.admin.listConnections(CONNECTOR_LANDING_ACTOR, { tenantId: tenantId.parse(t), provider })).find((c) => c.id === id),
+        state: (id, t) => connectionStateOfHost(host.admin, connectionIdSchema.parse(id), of(t)),
+        invoke: async (id, t, scope, operation, input) =>
+          (await host.getConnectorScope(connectionIdSchema.parse(id), scopeId.parse(scope), of(t))).invoke(operation, input),
+        upload: async (id, t, scope, file) =>
+          (await host.getConnectorAttachments(connectionIdSchema.parse(id), scopeId.parse(scope), undefined, of(t))).upload(file as Parameters<ScopeAttachments['upload']>[0]),
+      },
+      verified,
+      landing,
+      bytes,
     );
   }
 }
@@ -8782,6 +8828,7 @@ export default {
         askStudioBuilder: askStudioBuilder(env),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
+        ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
         ...scopeFacetMoveUploadOptions(env),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),

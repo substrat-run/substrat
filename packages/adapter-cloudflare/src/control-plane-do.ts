@@ -46,6 +46,8 @@ import {
   pruneCostDayRows,
   recordCostDayRows,
   recordCostContainerRows,
+  recordCostR2Rows,
+  costR2DueRows,
   attributeScopeObjectCost,
   recordScopeObjectRow,
   scopeObjectsDueRows,
@@ -54,6 +56,8 @@ import {
   type CostDayTotalsFilter,
   type CostDayReadInput,
   type CostContainersInput,
+  type CostR2Input,
+  type CostR2Result,
   type CostContainersResult,
   type CostRollupDayFilter,
   type ScopeObjectReadInput,
@@ -9032,6 +9036,14 @@ export class ControlPlaneDO extends DurableObject {
     return this.ctx.storage.transactionSync(() => recordCostContainerRows(doRedactionSql(this.sql), input));
   }
 
+  listCostR2Due(window: { since: string; until: string }): string[] {
+    return costR2DueRows(doRedactionSql(this.sql), window);
+  }
+
+  recordCostR2(input: CostR2Input): CostR2Result {
+    return this.ctx.storage.transactionSync(() => recordCostR2Rows(doRedactionSql(this.sql), input));
+  }
+
   listCostDays(filter?: CostDayFilter): CostDay[] {
     return listCostDayRows(doRedactionSql(this.sql), filter);
   }
@@ -9327,17 +9339,19 @@ export class ControlPlaneDO extends DurableObject {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean },
+    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean; linkScope?: boolean },
   ): {
     topology: string | null;
     memberships: {
       tenant: Tenant;
       principal: string;
       scope: { id: string; vertical: string | null; status: string } | null;
+      /** Only when `access.linkScope` asks (#1343 phase 6): the scope the link names, row or not. */
+      linkScopeId?: string | null;
     }[];
   } {
     // One read, shared with the read model's login entry (K-68), so KV and this answer cannot differ.
-    const { topology, memberships } = readIdentityMemberships(this.sql, provider, externalId);
+    const { topology, memberships } = readIdentityMemberships(this.sql, provider, externalId, { linkScope: access.linkScope === true });
     if (topology !== 'central') return { topology, memberships: [] };
     this.recordAccess({
       id: access.id,

@@ -33,6 +33,7 @@ const JUDGES: readonly { file: string; place: string }[] = [
   { file: 'packages/control-plane-api/src/api.ts', place: "staff's mark, as the mark routes answer it (`notBillableOf`)" },
   { file: 'packages/control-plane-api/src/api.ts', place: "ending staff's mark, which ends only a live one" },
   { file: 'packages/control-plane-api/src/serving-ceiling.ts', place: 'the serving ceiling and the pause at the allowance' },
+  { file: 'packages/control-plane-api/src/serving-ceiling.ts', place: 'a card or a mark releasing the hold and the pause at once, only while it is held' },
   { file: 'apps/dashboard/src/team-limit.ts', place: 'the team limit: a second team needs a card, and a mark is not one' },
   { file: 'apps/console/src/lib/not-billed.ts', place: "the console's Not billed labels, filter and cost" },
 ];

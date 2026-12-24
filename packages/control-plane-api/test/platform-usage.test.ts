@@ -200,7 +200,7 @@ describe('/meters/platform-costs (#3316)', () => {
   });
 });
 
-describe("the script fee, on Cloudflare's count", () => {
+describe("the script fee and R2, on Cloudflare's figures", () => {
   const day = '2026-12-22';
   type Totals = Parameters<typeof foldStaffPlatformCosts>[0]['costs']['totals'];
   const row = (dimension: Totals[number]['dimension'], quantity: number, tenant: string | null = null): Totals[number] =>
@@ -246,9 +246,33 @@ describe("the script fee, on Cloudflare's count", () => {
     expect(out.unbilled!.tenants.filter((t) => t.costUsd.startsWith('-'))).toEqual([]);
   });
 
-  it("is in no price: a tenant's reading and the staff prices are byte-identical with and without script rows", () => {
+  it('costs R2 per bucket owner as cost no tenant is charged: a file bucket its tenant, the rest the platform (#3316)', () => {
+    // 31 GB for a day of December is 1 GB-month at $0.015; 2 M class A at $4.50 and 10 M class B at $0.36 per million.
+    const out = foldStaffPlatformCosts(inputs([row('r2_read', 1), row('r2_storage_bytes', 31_000_000_000, A), row('r2_class_a_ops', 2_000_000), row('r2_class_b_ops', 10_000_000, A)]));
+    expect(out.unbilled?.byDimension).toEqual([
+      { dimension: 'r2_class_a_ops', costUsd: '9' },
+      { dimension: 'r2_class_b_ops', costUsd: '3.6' },
+      { dimension: 'r2_storage_bytes', costUsd: '0.015' },
+    ]);
+    expect(out.unbilled?.tenants).toEqual([{ tenantId: null, costUsd: '9' }, { tenantId: A, costUsd: '3.615' }]);
+    expect(out.series?.unbilled).toContainEqual({ day, dimension: 'r2_storage_bytes', tenantId: A, costUsd: '0.015' });
+  });
+
+  it('prices R2 only on a day its read is marked, and says the other read days were not read rather than $0 (#3316)', () => {
+    const earlier = '2026-12-21';
+    const ledger = (d: string) => ({ day: d, attemptedAt: '2026-12-23T03:00:00.000Z', readAt: '2026-12-23T03:00:00.000Z', rows: 1, error: null, failingSince: null, failingCount: null });
+    const out = foldStaffPlatformCosts({
+      ...inputs([row('r2_read', 1), row('r2_storage_bytes', 31_000_000_000, A), row('do_rows_written', 1, A)]),
+      since: earlier,
+      reads: [ledger(earlier), ledger(day)],
+    });
+    expect(out.r2).toEqual({ days: [{ day: earlier, read: false, costUsd: null }, { day, read: true, costUsd: '0.015' }] });
+    expect(out.unbilled?.costUsd).toBe('0.015');
+  });
+
+  it("is in no price: a tenant's reading and the staff prices are byte-identical with and without script and R2 rows", () => {
     const usage = [row('do_rows_written', 2_000_000, A), row('worker_cpu_us', 7_000_000_001, B)];
-    const scripts = [row('wfp_catalog_script_days', 7_651, A), row('dispatch_scripts', 1_285), row('wfp_script_days', 1_285, A)];
+    const scripts = [row('wfp_catalog_script_days', 7_651, A), row('dispatch_scripts', 1_285), row('wfp_script_days', 1_285, A), row('r2_storage_bytes', 9e9, A), row('r2_class_a_ops', 5, B)];
     const [without, withRows] = [inputs(usage), inputs([...usage, ...scripts])];
     for (const t of [A, B]) expect(JSON.stringify(foldTenantPlatformUsage(withRows, t))).toBe(JSON.stringify(foldTenantPlatformUsage(without, t)));
     const [x, y] = [foldStaffPlatformCosts(withRows), foldStaffPlatformCosts(without)];

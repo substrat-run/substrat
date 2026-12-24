@@ -1189,7 +1189,7 @@ export const billingAllowanceOut = z.object({
   servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
   // D-88's pause of a cardless team's background work at its allowance: present while the plane runs it.
   backgroundPause: z.object({ pausedUntil: z.string().nullable() }).optional(),
-  // D-88 amendment (proposed, #3186): staff marked this team, or the team that pays for it, not billed.
+  // D-88 amendment (2026-12-24, #3186): staff marked this team, or the team that pays for it, not billed.
   // `until` is when the mark ends, null for no end. The reason staff wrote is never in it.
   notBilled: z.object({ until: z.string().nullable() }).optional(),
 });

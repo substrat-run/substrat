@@ -37,7 +37,8 @@ tracking: ["#3186"]
 > gate on changes and the monthly charge stand. What is built is in
 > [target-architecture.md](../target-architecture.md), and only there.
 >
-> **PROPOSED amendment, 2026-12-24 — not decided. The owner decides it on #3186.** Staff may mark a team
+> **Amended 2026-12-24, by owner decision.** The owner approved this on #5126, with each of the five choices
+> below as it recommends them. Staff may mark a team
 > **not billable**. A marked team is never refused a change, never paused or capped, never asked for a card
 > and never charged, not even with a card on file. Its usage is metered as before and shown to staff.
 > The mark follows the payer: it covers every tenant the marked team pays for (D-80). It carries a required
@@ -57,11 +58,11 @@ tracking: ["#3186"]
 > never overwritten. There is no migration. A mark is not a card: a person whose only team is marked still
 > needs a card to make a second team.
 >
-> **Open questions, each with a recommendation:**
+> **The five choices, each decided as recommended:**
 >
 > 1. *A marked managed tenant under a paying manager.* Recommended: refuse the mark (409) until it is decided,
 >    because the manager is the payer and the mark would mean nothing. Later, if wanted, the managed tenant's
->    usage could be left out of its manager's month.
+>    usage could be left out of its manager's month. *Decided: refused.*
 > 2. *Where the reason lives.* Recommended as built: in the admin log alone, read by staff. It is never in a
 >    scope, the dashboard or a tenant's admin-log read. A row older than the directory's log window reads
 >    with no reason; a column of its own would keep it forever, and needs a migration.
@@ -71,6 +72,7 @@ tracking: ["#3186"]
 >    since the guard asks whether the person can pay, and a mark says the platform does not charge them.
 > 5. *Existing exemptions.* The staff exemption of 2026-12-10, a `payment-method` grant with an end, could
 >    move to the mark. Recommended: move them by hand once this is decided. This change moves none.
+>    *Decided: staff move them by hand; no change moves them.*
 
 
 **Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page

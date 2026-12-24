@@ -54,7 +54,7 @@ export function Allowance({ teamId }: { teamId: string }) {
   const through = reading.platform.through;
   // D-88's serving ceiling: a team with no card stops serving at it, until a card or the month's turn.
   const ceiling = reading.servingCeiling;
-  // D-88 amendment (proposed): staff marked this team, or the team paying for it, not billed. Nothing is
+  // D-88 amendment (2026-12-24): staff marked this team, or the team paying for it, not billed. Nothing is
   // charged and nothing is paused for it; usage is still counted and shown.
   const notBilled = reading.notBilled;
   const nearCeiling = notBilled === undefined && ceiling !== undefined && ceiling.heldUntil === null && Number(reading.usedUsd) >= 0.8 * Number(ceiling.ceilingUsd);

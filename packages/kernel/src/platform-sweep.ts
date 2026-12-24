@@ -1,4 +1,4 @@
-import { drainedEvent, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
+import { R2_ANALYTICS_DAYS, drainedEvent, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
@@ -1299,10 +1299,25 @@ export interface CostRollupSweepOptions {
    * nothing the pass recorded; the next day is still read.
    */
   onRecorded?: (day: string) => Promise<void>;
+  /**
+   * #3316: R2 alone for a day. After the days due are read, each read day inside
+   * `R2_ANALYTICS_DAYS` that holds no R2 reading (`listCostR2Due`: read before R2 was, or whose R2
+   * read failed) has R2 read and added, up to `batch` days, oldest first. A failure ends that part of
+   * the pass and leaves the day due, so the next pass asks again; the day's other rows are untouched.
+   */
+  readR2?: (day: string) => Promise<NonNullable<CloudflareUsageDay['r2']>>;
 }
 
-/** What the cost rollup did in one pass (#3316): the request rollup's report, without saturation. */
-export type CostRollupSweepReport = Omit<RequestRollupSweepReport, 'saturated' | 'saturatedDays'>;
+/** What the R2 re-read did in one pass (#3316); `failure` names the day and the error that ended it. */
+export interface CostR2SweepReport {
+  due: number;
+  read: number;
+  failed: number;
+  failure: string | null;
+}
+
+/** What the cost rollup did in one pass (#3316): the request rollup's report, without saturation, and the R2 re-read's. */
+export type CostRollupSweepReport = Omit<RequestRollupSweepReport, 'saturated' | 'saturatedDays'> & { r2?: CostR2SweepReport };
 
 /**
  * How the meter-snapshot phase takes a day (#2501). It reads only the directory, in one
@@ -4282,6 +4297,9 @@ async function sweepCostRollup(
       if (out.streak === null && previous.error !== null && previous.since !== null) {
         out.streak = { error: previous.error, since: previous.since, failures: previous.failures };
       }
+      if (rollup.readR2 && typeof admin.listCostR2Due === 'function' && typeof admin.recordCostR2 === 'function') {
+        out.r2 = await sweepCostR2(admin, actor, rollup, rollup.readR2, nowMs, batch);
+      }
     }
     if (typeof admin.pruneCostDays === 'function') {
       out.pruned = await admin.pruneCostDays(actor, rollup.pruneBatch ?? COST_ROLLUP_PRUNE_BATCH, months);
@@ -4293,6 +4311,34 @@ async function sweepCostRollup(
 }
 
 const DAY_MS = 86_400_000;
+
+/** #3316: R2 alone for the read days inside R2's window that hold none, oldest first, up to `batch`. */
+async function sweepCostR2(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  rollup: CostRollupSweepOptions,
+  readR2: NonNullable<CostRollupSweepOptions['readR2']>,
+  nowMs: number,
+  batch: number,
+): Promise<CostR2SweepReport> {
+  const out: CostR2SweepReport = { due: 0, read: 0, failed: 0, failure: null };
+  const since = new Date(nowMs - R2_ANALYTICS_DAYS * DAY_MS).toISOString().slice(0, 10);
+  const until = new Date(nowMs - DAY_MS).toISOString().slice(0, 10);
+  const due = await admin.listCostR2Due!(actor, { since, until });
+  out.due = due.length;
+  for (const day of due.slice(0, batch)) {
+    try {
+      const r2 = await withinDeadline(readR2(day), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the R2 read');
+      const result = await admin.recordCostR2!(actor, { day, r2 });
+      if ('recorded' in result) out.read += 1;
+    } catch (err) {
+      out.failed += 1;
+      out.failure = `${day}: ${message(err)}`;
+      break;
+    }
+  }
+  return out;
+}
 
 /**
  * One pass of the meter-snapshot phase (#2501): take the snapshot of the UTC day the pass runs in,
