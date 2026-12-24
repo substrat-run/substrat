@@ -636,7 +636,8 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       expect((await host.connectionGrantsInScope(t, a)).filter((g) => g.connectionId === conn)).toEqual([]);
       expect(await host.admin.openConnection(t, SLUG, 'planima', undefined, a)).toBeUndefined();
       // The revoke is audited, and no audit row holds the credential.
-      expect(await revokesAudited(conn)).toEqual([expect.objectContaining({ after: expect.objectContaining({ id: conn, status: 'revoked' }) })]);
+      // The person who asked is named beside the relay actor that effected it.
+      expect(await revokesAudited(conn)).toEqual([expect.objectContaining({ after: expect.objectContaining({ id: conn, status: 'revoked', revokedBy: person }) })]);
       expect(JSON.stringify(await host.admin.auditLog(relayActor, { tenantId: t }))).not.toContain('secret-canary-a');
     });
 
@@ -669,6 +670,21 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
       expect(await refused(relayConnectionRevoke(host, relayActor, { ...revokeBody(a, ofA), revokedBy: '' }, landings()))).toEqual([400, expect.any(String)]);
 
       expect([await statusOf(ofA), await statusOf(tenants), sealed(ofA).length, sealed(tenants).length]).toEqual(['active', 'active', 1, 1]);
+    });
+
+    it('revokes through a binder that cannot unbind: the key goes, the credential goes, and the binding left is recorded', async () => {
+      await runs('on-request');
+      const conn = await own(a);
+      await relayConnectionBind(host, relayActor, bindBody(a, conn), landings());
+      const { unbind: _none, ...cannotUnbind } = binder;
+
+      expect(await relayConnectionRevoke(host, relayActor, revokeBody(a, conn), landings(true, cannotUnbind))).toEqual({ connectionId: conn, scopeId: a, revoked: true });
+
+      expect([await statusOf(conn), sealed(conn).length, await holds(a, conn)]).toEqual(['revoked', 0, false]);
+      const left = (await host.admin.auditLog(relayActor, { tenantId: t })).filter((e) => e.action === 'bindConnectionScope');
+      expect(left.map((e) => e.after)).toContainEqual(
+        expect.objectContaining({ phase: 'failed', removed: true, connectionId: conn, permission: LAND, requestedBy: person, error: expect.stringContaining('not unbound') }),
+      );
     });
 
     it('answers revoked again for a repeat, and audits the revoke once', async () => {

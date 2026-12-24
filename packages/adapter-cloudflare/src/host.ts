@@ -13653,13 +13653,13 @@ export class CloudflareScopeHost implements ScopeHost {
         );
       },
 
-      revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant) => {
+      revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant, opts?: { revokedBy?: string }) => {
         const row = await this.cp.readConnection(id, of?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
         const now = new Date().toISOString();
         const changed = await this.directory('revokeConnectionAndAudit', id, now,
           this.adminEntry(actor, 'revokeConnection', { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
-            { status: row.status }, { id, provider: row.provider, status: 'revoked', revokedAt: now }));
+            { status: row.status }, { id, provider: row.provider, status: 'revoked', revokedAt: now, ...(opts?.revokedBy ? { revokedBy: opts.revokedBy } : {}) }));
         if (!changed) return; // idempotent, and a no-op is not audited
       },
 

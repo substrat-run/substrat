@@ -11294,7 +11294,6 @@ export class SqliteScopeHost implements ScopeHost {
     return out;
   }
 
-  /** Load a connection or fail loudly — update/revoke must not silently no-op. */
   /**
    * #4828: a revoked connection's state takes no more writes. The revoke deleted it, and a sweep that
    * read the connection before the revoke would otherwise land state for a connection nobody can use
@@ -11306,6 +11305,7 @@ export class SqliteScopeHost implements ScopeHost {
     if (row?.revoked_at) throw new Error(`connection ${id} is revoked: its connector state takes no more writes`);
   }
 
+  /** Load a connection or fail loudly — update/revoke must not silently no-op. */
   private connectionRow(id: string): ConnectionRow {
     const row = this.directory
       .prepare('SELECT * FROM _substrat_connections WHERE id = ?')
@@ -16862,7 +16862,7 @@ export class SqliteScopeHost implements ScopeHost {
         });
       },
 
-      revokeConnection: async (actor: PlatformActorId, id: ConnectionId) => {
+      revokeConnection: async (actor: PlatformActorId, id: ConnectionId, _of?: unknown, opts?: { revokedBy?: string }) => {
         const row = this.connectionRow(id);
         if (row.revoked_at) return; // idempotent, and a no-op is not audited
         const now = new Date().toISOString();
@@ -16895,7 +16895,7 @@ export class SqliteScopeHost implements ScopeHost {
           'revokeConnection',
           { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
           { status: row.status },
-          { id, provider: row.provider, status: 'revoked', revokedAt: now },
+          { id, provider: row.provider, status: 'revoked', revokedAt: now, ...(opts?.revokedBy ? { revokedBy: opts.revokedBy } : {}) },
         ));
       },
 

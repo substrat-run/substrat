@@ -498,7 +498,9 @@ left as written. A cleared payload fails `mailInAddressIntent`, so no drain can 
 tenant's, another scope's and an unknown one are refused alike, as `not_found`. It takes the
 binding's landing key back and drops the binding, takes back every other key the connection holds in
 the scope, then revokes it, which deletes the sealed credential and the connector's state; the row
-and its audit entry stay, without the credential. A part-way failure leaves a live connection that a
+and its audit entry stay, without the credential, naming the person who asked (`revokedBy`) beside
+the relay actor. A binder with no unbind does not hold the revoke back: its key is taken back, and
+the binding it could not remove is recorded as a failed binding change. A part-way failure leaves a live connection that a
 repeat finishes, and the scope's own connection already revoked answers revoked again.
 `connection.revoked` is written only once the directory reads the connection revoked. A connector
 sweep still running on it is refused its next state write, so it lands no state afterwards. The
