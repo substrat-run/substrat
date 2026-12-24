@@ -497,6 +497,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-69 (owner 2026-12-21, step 6): the storage samples a tenant's alarm prunes once the lake holds them.
   'STORAGE_SAMPLE_DATASETS',
   // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
+  'STORE_APP_HOLD_TRIES',
+  'STORE_APP_HOLD_TTL_MS',
+  'STORE_APP_HOLD_WAIT_MS',
   'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
@@ -1780,6 +1783,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'stillClean',
   'storageRetentionHorizon',
+  'storeAppHoldKey',
   'storeDriverApprovalsIn',
   'storeDriverRebuildIn',
   'storeDriverReleaseIn',
@@ -1891,6 +1895,7 @@ export const INDEX_VALUE_EXPORTS = [
   'withPersonalUses',
   'withPersonalUsesOfTargets',
   'withRecorded',
+  'withStoreAppHold',
   'withTransitions',
   'withheldKeysFor',
   'withheldNote',

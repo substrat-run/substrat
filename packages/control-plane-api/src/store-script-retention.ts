@@ -9,7 +9,7 @@ import {
   type StoreDriverRegistration,
   type Vertical,
 } from '@substrat-run/contracts';
-import { STORE_SCRIPT_QUIET_DAYS, ulid, type HostAdmin, type StoreScriptQuietRecord } from '@substrat-run/kernel';
+import { STORE_SCRIPT_QUIET_DAYS, storeAppHoldKey, ulid, type HostAdmin, type StoreScriptQuietRecord } from '@substrat-run/kernel';
 import type { ScopeBackupStore } from './backups.js';
 import type { DeleteVerticalScriptFn } from './deploy.js';
 
@@ -67,7 +67,7 @@ export function storeScriptOwner(
   }
 }
 
-/** What the guard reads of one app, under the driver's exclusive hold. */
+/** What the guard reads of one app, under the driver's and the app's exclusive holds. */
 export interface StoreScriptHolds {
   /** The app's record; null when the directory holds none (a deleted app). */
   readonly vertical: Pick<Vertical, 'servingRef' | 'servingVersionId' | 'earlierMajors'> | null;
@@ -75,7 +75,12 @@ export interface StoreScriptHolds {
   readonly scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status'>[];
   /** The owner tenant's environments of the app, as listed: production first (no row of its own), then each named one. */
   readonly environments: readonly Pick<AppEnvironment, 'name' | 'production'>[];
-  /** The backups of those scopes; null when this control plane has no backup store to read them from. */
+  /**
+   * The backups of those scopes; null when this control plane has no backup store to read them from.
+   * Only the backups of scopes the directory still names: a backup is listed by its scope, and a scope
+   * whose row is gone (a preview deleted outright, a tenant removed) is not reached. See
+   * {@link storeScriptHoldsOf} for what that means for a restore of one.
+   */
   readonly backups: readonly Pick<ScopeBackup, 'scopeId' | 'capturedAt' | 'expiresAt'>[] | null;
 }
 
@@ -117,10 +122,12 @@ export function storeScriptHold(holds: StoreScriptHolds, now: number): string | 
  * - **It is an app's store script**, of a driver this control plane registers ({@link storeScriptOwner}),
  *   never a canary.
  * - **Nothing has held it for {@link STORE_SCRIPT_QUIET_DAYS} days.** A pass that finds nothing holding a
- *   script records when (`quiet`), every push and serve of the app clears that record under the
- *   driver's shared hold, and so does a pass that finds a hold. The window is the time a deleted app's
- *   backups are kept (K-84) and a Durable Object's point-in-time recovery reaches back, counted from no
- *   earlier than the last scope's reap, since the directory stores no reap time.
+ *   script records when (`quiet`). Every push and serve of the app clears that record under the
+ *   driver's shared hold; every write that creates or ends a scope of the app (a provision, an import,
+ *   a fork, a restore, a preview's delete, a reap) clears it under the app's shared hold
+ *   (`withStoreAppHold` in the kernel); and so does a pass that finds a hold. So the window counts from
+ *   after the last scope came or went, even one that came and went between two passes. It is the time
+ *   a deleted app's backups are kept (K-84) and a Durable Object's point-in-time recovery reaches back.
  */
 export function storeScriptDeleteRefusal(input: {
   readonly scriptName: string;
@@ -142,7 +149,23 @@ export function storeScriptDeleteRefusal(input: {
   return null;
 }
 
-/** Everything the guard reads of one app: its record, its scopes, its environments and their backups. */
+/**
+ * Everything the guard reads of one app: its record, its scopes, its environments and their backups.
+ *
+ * **It trusts the directory to name every scope of the app.** On Cloudflare, `listScopes({ vertical })`
+ * across tenants is answered by the directory's copy of the scope rows, with the per-tenant install
+ * index read in shadow only (`fromInstallIndex`, K-68): an install the copy lacks would read as no
+ * install. The copy holds every row today; the K-68 step that stops writing it must move this reader
+ * to the index (or the tenants' own objects) first, and `app-install-index.test.ts` pins the copy's
+ * answer for it.
+ *
+ * **Backups are read only for the scopes the directory still names.** A backup of a scope whose row is
+ * gone, or one taken before K-84 gave a deleted scope's backups an end, is not listed here and holds
+ * nothing. Its bytes are not in the store script (a backup is a copy of the scope's pages, kept in the
+ * backup store), so deleting the script loses none of them: a restore of such a backup provisions a
+ * scope first, which takes the app's store hold and restarts the window, and its store pages land once
+ * a push or serve of the app has created the script again (the store ensurer creates a missing one).
+ */
 export async function storeScriptHoldsOf(
   admin: HostAdmin,
   actor: PlatformActorId,
@@ -175,7 +198,7 @@ export interface StoreScriptPass {
   readonly candidates: string[];
   /** Deleted, in `delete` mode. */
   readonly deleted: string[];
-  /** A script whose driver another holder held (a push, serve, rollout or rebuild); judged on a later pass. */
+  /** A script whose driver or app another holder held (a push, serve, rollout or rebuild; a scope of the app coming or going); judged on a later pass. */
   readonly busy: string[];
   /** A script whose judgement or delete failed; nothing of it was deleted unless it is also in `deleted`. */
   readonly failed: { script: string; error: string }[];
@@ -188,8 +211,9 @@ export interface StoreScriptPass {
  * In `report` mode it only reads: no hold, no quiet record, no delete. It says what holds each
  * script, and which would go once a `delete` pass had found it quiet for the window.
  *
- * In `delete` mode, per script: the driver is held exclusively (a push, serve, rollout or rebuild in
- * progress makes it `busy`), and under that hold the app's holds are read, the quiet record cleared if
+ * In `delete` mode, per script: the driver and the app are held exclusively (a push, serve, rollout or
+ * rebuild in progress, or a scope of the app coming or going, makes it `busy`), and under those holds
+ * the app's holds are read, the quiet record cleared if
  * something holds it, written if nothing does and none is there, and the script deleted only when
  * {@link storeScriptDeleteRefusal} lets it go. The delete comes first and its record after, so the
  * record never names a script still there; a record that fails after a delete is left for the next
@@ -223,11 +247,19 @@ export async function pruneStoreScripts(
     const { script, owner } = owned[(start + i) % n]!;
     pass.judged.push(script);
     const holder = ulid();
-    let held = false;
+    // Two exclusive holds, one holder: the driver's, so no push, serve or rollout writes the script
+    // meanwhile, and the app's (`storeAppHoldKey`), so no scope of the app comes or goes between the
+    // judgement and the delete. A provision, import, fork, restore, preview delete or reap takes the
+    // app's hold shared and clears the quiet record, so the window restarts whatever the pass cadence.
+    const keys = [owner.driver, storeAppHoldKey(owner.vertical)];
+    const held: string[] = [];
     try {
       if (opts.mode === 'delete') {
-        held = await admin.holdStoreDriver(actor, { driver: owner.driver, holder, mode: 'exclusive', ttlMs: STORE_SCRIPT_RETENTION_HOLD_MS });
-        if (!held) {
+        for (const driver of keys) {
+          if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: STORE_SCRIPT_RETENTION_HOLD_MS }))) break;
+          held.push(driver);
+        }
+        if (held.length < keys.length) {
           pass.busy.push(script);
           continue;
         }
@@ -252,8 +284,12 @@ export async function pruneStoreScripts(
       }
       pass.candidates.push(script);
       if (opts.mode !== 'delete') continue;
-      // The hold must still be ours: a pass that outlived it judged holds another holder may have changed.
-      if (!(await admin.holdStoreDriver(actor, { driver: owner.driver, holder, mode: 'exclusive', ttlMs: STORE_SCRIPT_RETENTION_HOLD_MS, renew: true }))) {
+      // The holds must still be ours: a pass that outlived one judged what another holder may have changed.
+      let renewed = true;
+      for (const driver of keys) {
+        renewed = renewed && (await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: STORE_SCRIPT_RETENTION_HOLD_MS, renew: true }));
+      }
+      if (!renewed) {
         pass.busy.push(script);
         continue;
       }
@@ -263,7 +299,7 @@ export async function pruneStoreScripts(
     } catch (err) {
       pass.failed.push({ script, error: err instanceof Error ? err.message : String(err) });
     } finally {
-      if (held) await admin.releaseStoreDriverHold(actor, { driver: owner.driver, holder }).catch(() => undefined);
+      for (const driver of held) await admin.releaseStoreDriverHold(actor, { driver, holder }).catch(() => undefined);
     }
   }
   return pass;

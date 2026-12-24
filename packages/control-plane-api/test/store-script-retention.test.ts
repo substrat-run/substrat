@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { manualClock, storeAppHoldKey, ulid, withStoreAppHold } from '@substrat-run/kernel';
 import {
   platformActorId,
   scopeId,
@@ -191,5 +191,66 @@ describe('the retention over the pure host', () => {
     const failing = vi.fn(async () => { throw new Error('upstream 503'); });
     const pass = await pruneStoreScripts(deps(later(), { deleteScript: failing }), { mode: 'delete', rotation: 0 });
     expect([pass.deleted, pass.failed, (await quiet(script)) !== null]).toEqual([[], [{ script, error: 'upstream 503' }], true]);
+  });
+
+  it('starts the window again when a scope of the app comes and goes between two passes', async () => {
+    // Its own host on a clock it moves: the record the scope write restarts is stamped by the host.
+    const clock = manualClock(new Date());
+    const own = new SqliteScopeHost({ dir: mkdtempSync(join(dir, 'between-')), clock: clock.now });
+    try {
+      const at = () => Date.parse(clock.now());
+      const slug = `between-${ulid().toLowerCase()}`;
+      const script = scopeStoreScriptName(slug, 'graph');
+      namespace = [script];
+      const t = tenantId.parse(ulid());
+      await own.admin.createTenant(staff, { id: t, slug: `t-${ulid().toLowerCase()}`, name: 'Tenant' });
+      await pruneStoreScripts(deps(at(), { admin: own.admin }), { mode: 'delete', rotation: 0 });
+      // Day 20: a preview provisioned and deleted outright. The directory no longer names it, so only
+      // the cleared record says it was there.
+      clock.advance(20 * DAY);
+      const preview = scopeId.parse(ulid());
+      await own.provisionScope(staff, { tenantId: t, scopeId: preview, vertical: slug, kind: 'preview' });
+      await own.deleteSnapshot(staff, t, preview);
+      expect(await own.admin.storeScriptQuiet(staff, { scriptName: script })).toBeNull();
+      // Day 31, past the window from the first pass: the window runs from this pass instead.
+      clock.advance(11 * DAY);
+      const next = await pruneStoreScripts(deps(at(), { admin: own.admin }), { mode: 'delete', rotation: 0 });
+      expect([next.deleted, next.quiet]).toEqual([[], [{ script, since: clock.now() }]]);
+      // A reap clears it too: a record noted while the reaped scope was still unseen (a cut-over
+      // tenant's row not yet drained to the directory's copy) does not survive it.
+      const s = scopeId.parse(ulid());
+      await own.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await own.admin.archiveScope(staff, t, s);
+      await own.admin.noteStoreScriptQuiet(staff, { scriptName: script, driver: 'graph', vertical: slug });
+      await own.admin.reapScope(staff, t, s, { force: true });
+      expect(await own.admin.storeScriptQuiet(staff, { scriptName: script })).toBeNull();
+      expect(deleteScript).not.toHaveBeenCalled();
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('keeps a script while a restore or another scope write of its app is in flight', async () => {
+    const slug = `restoring-${ulid().toLowerCase()}`;
+    const script = scopeStoreScriptName(slug, 'graph');
+    namespace = [script];
+    await host.admin.noteStoreScriptQuiet(staff, { scriptName: script, driver: 'graph', vertical: slug });
+    // The pass runs while the write holds the app's hold, as a restore landing mid-pass does.
+    const pass = await withStoreAppHold(host.admin, staff, [slug], () => pruneStoreScripts(deps(later()), { mode: 'delete', rotation: 0 }));
+    expect([pass.busy, pass.deleted]).toEqual([[script], []]);
+    expect(deleteScript).not.toHaveBeenCalled();
+  });
+
+  it('refuses a scope write while the retention holds its app, and writes nothing', async () => {
+    const slug = `judged-${ulid().toLowerCase()}`;
+    const retention = ulid();
+    expect(await host.admin.holdStoreDriver(staff, { driver: storeAppHoldKey(slug), holder: retention, mode: 'exclusive', ttlMs: 60_000 })).toBe(true);
+    const write = vi.fn(async () => undefined);
+    try {
+      await expect(withStoreAppHold(host.admin, staff, [slug], write, { tries: 2, waitMs: 1 })).rejects.toMatchObject({ code: 'conflict' });
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      await host.admin.releaseStoreDriverHold(staff, { driver: storeAppHoldKey(slug), holder: retention });
+    }
   });
 });

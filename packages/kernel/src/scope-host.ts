@@ -4296,9 +4296,11 @@ export interface HostAdmin {
   noteStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
   /**
    * Start the retention's clock again for a script: every push and serve of the app does, under the
-   * driver's shared hold, and a pass that found something holding it. Removing no row is not an error.
+   * driver's shared hold, and a pass that found something holding it. With `vertical`, for every
+   * store script of the app: a scope of it coming or going does, under the app hold
+   * (`withStoreAppHold`). Removing no row is not an error.
    */
-  clearStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string }): Promise<void>;
+  clearStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string } | { vertical: string }): Promise<void>;
   /**
    * The retention deleted the script: its quiet record goes, and the delete is audited
    * (`deleteStoreScript`, before: the record; after: the script, its driver and its app).

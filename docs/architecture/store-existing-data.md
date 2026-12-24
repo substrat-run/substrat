@@ -191,16 +191,28 @@ reads the dispatch namespace's app store scripts, a few a pass, and deletes one 
 | A scope of the app in any status but reaped: an install, a preview, a fork, a child scope, one provisioning or restored into, archived, archiving or suspended | Its store data is in this script's objects. |
 | A named environment of the app | It serves previews whose stores are here. |
 | No backup store to read backups from | Unknown holds. |
-| A backup of a scope of the app with no end, or whose end has not passed | A restore lands its pages here. |
-| Nothing has held it for less than 30 days | K-84's window for a deleted app's backups and a Durable Object's point-in-time recovery, counted from the first pass that found nothing holding it, which is after the last reap. |
-| Another holder holds the driver: a push, a serve, a rollout or a rebuild | Judged again on a later pass. |
+| A backup, of a scope the directory still names, with no end or whose end has not passed | A restore lands its pages here. |
+| Nothing has held it for less than 30 days | K-84's window for a deleted app's backups and a Durable Object's point-in-time recovery, counted from the last pass that found nothing holding it after the last push, serve, or scope of the app coming or going. |
+| Another holder holds the driver (a push, a serve, a rollout or a rebuild) or the app (a scope of it coming or going) | Judged again on a later pass. |
 
 The 30-day record is `store_script_quiet` in the directory, one row per script, written only in
-`delete` mode under the driver's exclusive hold. Every push and serve of the app clears it under the
-driver's shared hold, which that exclusive hold excludes, so a push or serve can never land between
-the judgement and the delete. `report` mode reads only. The delete is audited as `deleteStoreScript`.
+`delete` mode under the driver's and the app's exclusive holds. Every push and serve of the app clears
+it under the driver's shared hold, and every write that creates or ends a scope of the app (a
+provision, an import, a fork, a restore, a preview's delete, a reap) clears it under the app's shared
+hold (`withStoreAppHold` in the kernel, taken by both hosts). The exclusive holds exclude both, so
+none of them lands between the judgement and the delete, and a scope that comes and goes between two
+passes restarts the window as surely as one still there. `report` mode reads only. The delete is
+audited as `deleteStoreScript`.
 
-Not judged, on purpose: the backups of a scope whose directory row is already gone. Their end (K-84)
-has passed by the time the window has, and a backup's bytes live outside the store script in any case;
-a restore needs the app served, and a serve puts its store script in place first.
+Not read: the backups of a scope whose directory row is gone (a preview deleted outright, a tenant
+removed), since backups are listed by scope, and so a backup taken before K-84 gave a deleted scope's
+backups an end holds nothing once its scope's row is gone. Nothing of it is lost: a backup's bytes are
+in the backup store, not the script. Restoring one provisions a scope, which restarts the window, and
+its store pages land once a push or serve of the app has created the script again; the store ensurer
+creates a missing script.
+
+The guard trusts the directory to name every scope of the app. On Cloudflare, `listScopes` across
+tenants is answered by the directory's copy of the scope rows (K-68 step 3f), the install index read in
+shadow only, and the step that stops writing the copy moves this reader first
+(`fromInstallIndex`, `app-install-index.test.ts`).
 

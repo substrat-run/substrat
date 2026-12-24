@@ -1065,7 +1065,11 @@ export function noteStoreScriptQuietIn(
   return storeScriptQuietIn(db, input.scriptName)!;
 }
 
-/** Start the clock again: a push or serve of the app, or a pass that found something holding the script. */
-export function clearStoreScriptQuietIn(db: SwitchSql, scriptName: string): void {
-  db.run('DELETE FROM store_script_quiet WHERE script_name = ?', scriptName);
+/**
+ * Start the clock again: for one script (a push or serve of the app, or a pass that found something
+ * holding it), or for every store script of one app (a scope of it coming or going).
+ */
+export function clearStoreScriptQuietIn(db: SwitchSql, of: { scriptName: string } | { vertical: string }): void {
+  if ('scriptName' in of) db.run('DELETE FROM store_script_quiet WHERE script_name = ?', of.scriptName);
+  else db.run('DELETE FROM store_script_quiet WHERE vertical_slug = ?', of.vertical);
 }

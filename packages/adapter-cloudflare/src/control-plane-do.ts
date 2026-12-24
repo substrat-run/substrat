@@ -5651,14 +5651,14 @@ export class ControlPlaneDO extends DurableObject {
     return this.ctx.storage.transactionSync(() => noteStoreScriptQuietIn(this.kernelSql, { ...input, at: new Date().toISOString() }));
   }
 
-  clearStoreScriptQuiet(input: { scriptName: string }): void {
-    clearStoreScriptQuietIn(this.kernelSql, input.scriptName);
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): void {
+    clearStoreScriptQuietIn(this.kernelSql, input);
   }
 
   /** The retention deleted the script: its record goes, with the delete's admin row in the same unit. */
   recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntryInput): void {
     this.writeAndAudit(() => {
-      clearStoreScriptQuietIn(this.kernelSql, input.scriptName);
+      clearStoreScriptQuietIn(this.kernelSql, { scriptName: input.scriptName });
       return true;
     }, () => ({
       ...audit,
@@ -5941,6 +5941,11 @@ export class ControlPlaneDO extends DurableObject {
    * install (its feed is late) and can hold one the copy has moved, removed or deleted (its row stale),
    * so a union would hide no install but would show ones that are gone, to a promote's gates and to walks that write.
    * An index that cannot be read is logged; the copy answers either way.
+   *
+   * D-99: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
+   * here to decide that no install of an app is left, and deletes the app's store script on that answer.
+   * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
+   * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
    */
   private fromInstallIndex<T>(
     what: string,

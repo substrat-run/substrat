@@ -317,7 +317,9 @@ describe('app install index (K-68 step 3f, part B)', () => {
         const on = await answers();
         // Exactly what the copy answers with the reads off.
         expect(on).toEqual(off);
-        // The missing install is listed, and its type and older version reach the promote's gates.
+        // The missing install is listed, and its type and older version reach the promote's gates. The
+        // store-script retention (D-99) relies on this too: an app with an install the index lacks still
+        // reads as installed, so its store script is never deleted for it.
         expect(on.all).toEqual(copyIds);
         expect(on.types).toEqual(['site']);
         expect(on.counted).toEqual(expect.arrayContaining([expect.objectContaining({ versionId: 'v0', installs: 1, example: missing })]));
