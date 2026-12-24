@@ -78,7 +78,7 @@ describe('renderEntry with the routes facet (25d A)', () => {
     const out = renderEntry({ ...BASE, door: './door.js', supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } });
     expect(out).toContain("import { bridgedDoorOptions, pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch, type RoutesHooksHandle } from '@substrat-run/vertical-host/routes-door';");
     expect(out).toContain("import { DOOR } from './door.js';");
-    expect(out).toContain('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,\n  target: routesScopeTarget,\n');
+    expect(out).toContain('  hooksFor: (tenant, scope) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant, scope) as RoutesHooksHandle,\n  target: routesScopeTarget,\n');
     expect(out).toContain('  ...bridgedDoorOptions(DOOR satisfies EntryDoor, ROUTES_HOOKS),\n');
     expect(out).toMatch(/export type EntryDoor = Omit<WorkerDoorDeps<Env>, [^>]*'storeCalls'>;/);
     expect(out.indexOf('const ROUTES_HOOKS')).toBeLessThan(out.indexOf('const door = workerDoor'));
@@ -102,7 +102,7 @@ describe('renderEntry with the routes facet (25d A)', () => {
     expect(out).toContain('  readWorldDeclaration,\n');
     expect(out).toContain('  routesWorldTarget,\n');
     expect(out).toContain(`const WORLD = readWorldDeclaration(${JSON.stringify(WORLD_DECLARATION, null, 2)});\n`);
-    expect(out).toContain('const WORLD_BUILD = routesWorldBuild({\n  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,\n  target: routesWorldTarget,\n});');
+    expect(out).toContain('const WORLD_BUILD = routesWorldBuild({\n  hooksFor: (tenant, scope) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant, scope) as RoutesHooksHandle,\n  target: routesWorldTarget,\n});');
     expect(out).toContain('  world: { personas: WORLD.personas },\n  ...(WORLD.build ? { worldBuild: WORLD_BUILD } : {}),\n');
     expect(out.indexOf('const WORLD_BUILD')).toBeLessThan(out.indexOf('const door = workerDoor'));
     // An app with existing scopes imports its world module, as before.

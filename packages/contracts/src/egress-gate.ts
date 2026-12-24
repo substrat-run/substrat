@@ -115,3 +115,21 @@ export function judgeEgress(
   }
   return { allowed: true, verdict: declared ? 'allowed' : 'unenforced' };
 }
+
+/**
+ * D-91 (broker RFC §6.4): the caller a platform exit (adapter-cloudflare's `SubstratFacetEgress`, the
+ * routes module's `SubstratRoutesEgress`) names on every call it hands the gate, as JSON
+ * `{"tenant","scope"}`: the tenant and the scope the platform pinned for the isolate the call came from,
+ * written over whatever the call carried. The gate never reads it. The fence reads it only for a release
+ * whose upload marked it as running the platform's host (`isolated`, with a trusted host digest), and even
+ * then takes only which scope from it: whether that scope is the tenant's and the app's, whether it is
+ * active and whether it is the install are the directory's answer. Removed from every call before
+ * anything is sent.
+ */
+export const EGRESS_CALLER_HEADER = 'x-substrat-egress-caller';
+
+/** The caller header's value for a pinned tenant and scope, or null when either is not pinned yet. */
+export function egressCallerHeaderValue(tenant: unknown, scope: unknown): string | null {
+  if (typeof tenant !== 'string' || tenant === '' || typeof scope !== 'string' || scope === '') return null;
+  return JSON.stringify({ tenant, scope });
+}

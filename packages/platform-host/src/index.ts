@@ -216,7 +216,7 @@ export function definePlatformHost(raw: unknown, options: PlatformHostOptions = 
   }
 
   const LOCAL_ROUTES = localRoutesFacet({ app: data.app, live: handles.live, door: handles.door });
-  const hooksFor = (tenant: TenantId) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle;
+  const hooksFor = (tenant: TenantId, scope: ScopeId) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant, scope) as RoutesHooksHandle;
 
   const doorOptions: Partial<EntryDoor> =
     data.door !== undefined ? bridgedDoorOptions(readDoorDeclaration<EntryDoor>(data.door as never), routesDoorHooks({ hooksFor, target: routesScopeTarget })) : {};

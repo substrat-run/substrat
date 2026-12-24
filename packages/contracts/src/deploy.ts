@@ -1427,6 +1427,15 @@ export interface EgressGateBindingProps {
   readonly app: string;
   readonly version: string;
   readonly hosts: readonly string[] | null;
+  /**
+   * D-91 (broker RFC §6.4): the upload's mark that the release runs on the platform's prebuilt host, so
+   * no code the app wrote runs in the script's isolate and the caller its platform exits name is the
+   * platform's. Set by the uploader only for a host build its own table trusts, and only with
+   * {@link hostDigest}; the fence trusts it only while ITS table trusts that digest.
+   */
+  readonly isolated?: true;
+  /** The sha256 of the host build the release was uploaded on, beside {@link isolated}. */
+  readonly hostDigest?: string;
 }
 
 /**

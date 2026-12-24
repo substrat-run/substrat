@@ -928,7 +928,7 @@ export function defineScopeSupervisorDO(
 
     /**
      * The facet's network: none, unless the switch says `gate` and the platform's gate is bound, when
-     * it is this script's own exit to the gate with the pinned tenant in its props. Read at the
+     * it is this script's own exit to the gate with the pinned tenant and this scope in its props. Read at the
      * facet's load; the isolate id names the tenant once it is pinned, so a pin reloads the facet and
      * its exit names it. An exit the script does not export leaves the facet with no network.
      */
@@ -944,7 +944,9 @@ export function defineScopeSupervisorDO(
         console.error(`substrat: scope supervisor: the egress gate is switched on and this script exports no '${FACET_EGRESS_ENTRYPOINT}'; the facet has no network`);
         return null;
       }
-      return exit({ props: { tenant: this.#tenant() } });
+      // D-91: the scope too, the one this object is named for, so the exit can name the caller to the
+      // fence. The fence takes only which scope from it, and asks the directory the rest.
+      return exit({ props: { tenant: this.#tenant(), scope: this.ctx.id.name ?? null } });
     }
 
     // -- the alarm --------------------------------------------------------------------------

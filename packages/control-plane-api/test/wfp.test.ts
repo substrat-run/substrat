@@ -16,7 +16,14 @@ import {
   LAKE_SEALER_ENTRYPOINT,
   OUTBOX_LAKE_BINDING,
   OUTBOX_LAKE_TRACE_ID_BINDING,
+  PLATFORM_HOST_DATA_MODULE,
+  PLATFORM_HOST_DATA_VERSION,
+  PLATFORM_HOST_MODULE,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_SCOPE_FACET_MODULE,
+  type PlatformHostBuild,
 } from '@substrat-run/contracts';
+import { createHash } from 'node:crypto';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { CONTENT_READ_WAIT_MS, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
@@ -55,6 +62,7 @@ async function metadataOf(
     passRecords?: 'on';
     scopePrompts?: { service: string };
     egressGate?: { service: string };
+    platformHostBuilds?: readonly PlatformHostBuild[];
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
@@ -88,6 +96,7 @@ async function metadataOf(
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.scopePrompts ? { scopePrompts: extra.scopePrompts } : {}),
     ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
+    ...(extra.platformHostBuilds ? { platformHostBuilds: extra.platformHostBuilds } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
@@ -299,6 +308,36 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await gateOf({ egressGate: gate }, '{"hosts":[]}')).toEqual([]);
     expect(await gateOf({ egressGate: gate }, '[]', null)).toEqual([]);
     expect(await gateOf({}, '["api.example.com"]')).toEqual([]);
+  });
+
+  it('D-91: marks the gate binding isolated, with the host build’s digest, for a release on a host build this plane trusts alone', async () => {
+    const gate = { service: 'substrat-egress-gate-test' };
+    const text = (name: string, body: string) => ({ name, content: new TextEncoder().encode(body), contentType: 'text/plain' });
+    const HOST = 'export default {}';
+    const digest = createHash('sha256').update(HOST).digest('hex');
+    const onHost: VerticalBundle = {
+      ...bundle,
+      entry: PLATFORM_HOST_MODULE,
+      versionId: '01V',
+      bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live'), { type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text: '["api.example.com"]' }],
+      modules: [
+        { name: PLATFORM_HOST_MODULE, content: new TextEncoder().encode(HOST), contentType: 'application/javascript+module' },
+        text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, app: 'acme/shop' })),
+        text(PLATFORM_SCOPE_FACET_MODULE, 'export {}'),
+        text(PLATFORM_ROUTES_FACET_MODULE, 'export default {}'),
+      ],
+    };
+    const propsOf = async (b: VerticalBundle, builds: readonly PlatformHostBuild[]) => {
+      const meta = await metadataOf({}, { bundle: b, egressGate: gate, platformHostBuilds: builds });
+      return (meta['bindings'] as { name: string; props?: unknown }[]).find((x) => x.name === EGRESS_GATE_BINDING)?.props;
+    };
+    const plain = { app: 'acme/shop', version: '01V', hosts: ['api.example.com'] };
+    const row = { digest, version: '0.1.0' };
+    expect(await propsOf(onHost, [{ ...row, state: 'trusted' }])).toEqual({ ...plain, isolated: true, hostDigest: digest });
+    // A revoked build, one this plane has no row for, and a release whose entry is the app's own: no mark.
+    expect(await propsOf(onHost, [{ ...row, state: 'revoked', revoked: { on: '2026-12-24', reason: 'a hole' } }])).toEqual(plain);
+    expect(await propsOf(onHost, [])).toEqual(plain);
+    expect(await propsOf({ ...onHost, entry: 'worker.js', modules: [...onHost.modules, bundle.modules[0]!] }, [{ ...row, state: 'trusted' }])).toEqual(plain);
   });
 
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {

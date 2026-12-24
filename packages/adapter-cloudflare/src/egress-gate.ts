@@ -50,6 +50,9 @@ export const EGRESS_GATE_PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
  */
 export const EGRESS_CLAIMED_TENANT_HEADER = 'x-substrat-egress-tenant';
 
+/** D-91: the caller a platform exit names for the fence (contracts' `EGRESS_CALLER_HEADER`), re-exported beside the gate. */
+export { EGRESS_CALLER_HEADER, egressCallerHeaderValue } from '@substrat-run/contracts/egress-gate';
+
 /** The caller, as the loader names it in the entrypoint's props. */
 export interface EgressGateProps {
   /**

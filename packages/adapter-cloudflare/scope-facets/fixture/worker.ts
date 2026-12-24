@@ -8,7 +8,7 @@ import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type Rela
 import { ControlPlaneDO } from '../../src/control-plane-do.js';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO } from '../../src/delivery-broker-platform.js';
-import { defineEgressGate, EGRESS_CLAIMED_TENANT_HEADER, type EgressGateLine } from '../../src/egress-gate.js';
+import { defineEgressGate, EGRESS_CALLER_HEADER, EGRESS_CLAIMED_TENANT_HEADER, type EgressGateLine } from '../../src/egress-gate.js';
 import type { EgressRateKey } from '@substrat-run/contracts/egress-gate';
 import { EGRESS_APP, EGRESS_PLATFORM_HOST } from './egress.js';
 import { CloudflareScopeHost } from '../../src/host.js';
@@ -427,7 +427,7 @@ export { FacetEgressEntrypoint as SubstratFacetEgress } from '../../src/facet-eg
 
 /** What the fixture gate logged, handed on and counted: the suite and the gate share this isolate. */
 export const gateLines: EgressGateLine[] = [];
-export const gateForwarded: { url: string; claimed: string | null }[] = [];
+export const gateForwarded: { url: string; claimed: string | null; caller: string | null }[] = [];
 export const gateLimited: EgressRateKey[] = [];
 
 export { EGRESS_APP, EGRESS_DECLARED_HOST, EGRESS_PLATFORM_HOST, EGRESS_VERSION } from './egress.js';
@@ -449,6 +449,8 @@ export const FixtureGate = defineEgressGate({
     gateForwarded.push({
       url: request.url,
       claimed: request.headers.get(EGRESS_CLAIMED_TENANT_HEADER),
+      // D-91: the gate leaves the caller on for the fence behind it.
+      caller: request.headers.get(EGRESS_CALLER_HEADER),
     });
     return new Response('sent', { status: 200 });
   },

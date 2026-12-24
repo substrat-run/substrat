@@ -11,9 +11,10 @@ import { fenceGatedCall, type Env } from './worker.js';
  * worker's `SUBSTRAT_PLATFORM_DOMAINS`, then the declared hosts) and never reads a header, a body or
  * a credential. A call it admits goes to `fenceGatedCall` in this same isolate, so a gate and a fence
  * are always the same deployment and nothing travels between them. The fence refuses it there, as a
- * copy's call (#2005), until a call through the gate can show it comes from the install: behind
- * `GATED_FENCE=on`, a release its upload marked `isolated` (none yet) is judged as a dispatch for the
- * caller a platform exit wrote (`trustedGatedCall`).
+ * copy's call (#2005), unless the call can show where it comes from: behind `GATED_FENCE=on`, a
+ * release its upload marked `isolated` on a platform host build this deployment trusts is judged as a
+ * dispatch for the caller a platform exit wrote, once the directory confirms that caller's scope and
+ * kind (`trustedGatedCall`). A revoked build's calls are refused.
  */
 export class EgressGate extends EgressGateEntrypoint {
   protected override gateOptions(): EgressGateOptions {
