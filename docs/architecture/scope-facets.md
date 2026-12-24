@@ -368,12 +368,26 @@ minutes, and a wake killed at that limit would never reach its pause) and then p
 marker, the source keeps its capture open and the facet its stage, and the alarm is armed at once. The
 next wake continues from the cursor under a fresh claim, whose token the load and the seal carry. A
 pause is not a failure, so it earns no backoff. A wake that comes after the capture has idled out (one
-copy lease) is refused at its next page, discards the stage, and the next try copies from the start. A
-withdrawal ends the capture and discards the stage, which would otherwise refuse another copy's stage
-until it aged out.
+copy lease) is refused at its next page or batch, discards the stage, and copies again from the start in
+the same wake. A withdrawal ends the capture and discards the stage, which would otherwise refuse another
+copy's stage until it aged out.
 
-**Not built.** A load or a change-batch drain too large for the wake that reads the last page; and the cost of the record's read on every
-call, which a cache would have to bound without letting a route outlive a move.
+The last stage pauses the same way, so none of it has to fit in the wake that read the last page: after
+the last page, after each change batch, once the drain has settled (the load next) and once the load has
+committed (the check, the scope's unfinished work and the seal next). Each boundary is recorded in the
+registration before the budget is asked, not only at a pause, so a wake evicted between two steps leaves
+the next one the copy to continue rather than a capture and a stage nobody holds (the stage would refuse
+every other copy for hours). A run evicted after a step and before its record leaves the target one step
+further on than the record: the continuation finds a stage step it had not recorded (`staged: false`),
+a stage or capture gone, or a target that is no longer the load it recorded, and copies again from the
+start in the same wake. It never skips what the target holds, since a change batch asked again is served
+afresh, and skipping it would drop the writes in it. Shown per eviction point in local workerd
+(`move.test.ts`), with writes landing during the copy and between the wakes.
+
+**Not built.** One step larger than a wake: a page and a change batch are bounded by their bytes, but the
+load is one transaction on the target, in the target's own request, and the check counts each table in
+one call, so a scope whose load alone exceeds one request is not moved. And the cost of the record's read
+on every call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 

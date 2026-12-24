@@ -48,6 +48,12 @@ const count = (async (ctx) => {
   return ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM fixture_notes')[0]!.n;
 }) as OperationHandler<never, unknown>;
 
+/** Every touch the notes hold: an update no row count sees, so a copy that lost or doubled one shows here. */
+const sum = (async (ctx) => {
+  assertAllowed(await ctx.check(READ));
+  return ctx.sql.query<{ n: number }>('SELECT COALESCE(SUM(n), 0) AS n FROM fixture_notes')[0]!.n;
+}) as OperationHandler<never, unknown>;
+
 export const facetsModule: ModuleRegistration = {
   manifest: moduleManifest.parse({
     id: '@fixture/facets',
@@ -68,6 +74,7 @@ export const facetsModule: ModuleRegistration = {
     'facets/touch': touch,
     'facets/fail': fail,
     'facets/count': count,
+    'facets/sum': sum,
     'facets/request': request,
   }),
 };
