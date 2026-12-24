@@ -189,6 +189,8 @@ import {
   connectionBindingAudit,
   copyMarkAudit,
   orphanSweepAudit,
+  studioRecordBackfillAudit,
+  studioRemovalKeptAudit,
   deliveryRedriveAudit,
   builderSenderErasureAudit,
   facetMoveAudit,
@@ -1428,6 +1430,7 @@ export interface ControlPlaneStub {
   wireDownChannel(): Promise<WireDownChannelRecord | null>;
   outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
   studioAdmission(tenantId: string, scopeId: string): Promise<StudioAdmissionRecord | null>;
+  studioAdmittedScopes(tenantId: string, limit: number): Promise<string[]>;
   passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): Promise<PassReceiptPriorRecord | null>;
   storeDriverAttestation(driver: string, registrationDigest: string): Promise<StoreDriverAttestationRecord | null>;
   storeDriverGoodRollout(driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
@@ -12127,6 +12130,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
         return record;
       },
+      studioAdmittedScopes: async (actor, tenantId, limit) => {
+        const scopes = (await this.cp.studioAdmittedScopes(tenantId, limit)).map((s) => s as ScopeId);
+        await this.recordAccess(actor, 'studioAdmittedScopes', { tenantId }, { limit }, scopes.length);
+        return scopes;
+      },
       passReceiptPrior: async (actor, tenantId, scopeId, receiptAdminId) => {
         const record = await this.cp.passReceiptPrior(tenantId, scopeId, receiptAdminId);
         await this.recordAccess(actor, 'passReceiptPrior', { tenantId, scopeId }, { receiptAdminId }, record ? 1 : 0);
@@ -14107,6 +14115,14 @@ export class CloudflareScopeHost implements ScopeHost {
       recordOrphanSweep: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = orphanSweepAudit.parse(entry);
         await this.recordAdmin(actor, 'sweepOrphanAttachments', { tenantId, scopeId }, null, after);
+      },
+      /** #4379: one page of the studio's backfill of removed projects, written after the studio's answer. */
+      recordStudioRemovalKept: async (actor, entry) => {
+        const { tenantId, ...after } = studioRemovalKeptAudit.parse(entry);
+        await this.recordAdmin(actor, 'keepStudioRemovedProject', { tenantId }, null, after);
+      },
+      recordStudioRecordBackfill: async (actor, entry) => {
+        await this.recordAdmin(actor, 'backfillStudioRemovedProjects', { tenantId: null }, null, studioRecordBackfillAudit.parse(entry));
       },
       accessLog: async (actor, filter?: AccessLogFilter): Promise<AccessLogEntry[]> => {
         const rows = await this.cp.accessLog({

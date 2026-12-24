@@ -850,6 +850,17 @@ export {
   type BuilderSenderErasureInput,
   type BuilderTurnsService,
 } from './builder-turns.js';
+export {
+  backfillStudioRecords,
+  keepStudioRemovedProject,
+  studioAdmittedScopesFor,
+  STUDIO_ADMITTED_SCOPES_MAX,
+  studioRecordBackfillService,
+  STUDIO_RECORD_BACKFILL_PAGE_MAX,
+  STUDIO_RECORD_BACKFILL_SCOPES_MAX,
+  type StudioRecordBackfillPage,
+  type StudioRecordBackfillService,
+} from './studio-record-backfill.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';

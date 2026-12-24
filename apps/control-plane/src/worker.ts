@@ -1,5 +1,5 @@
 import { projectClone } from './project-clone.js';
-import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
@@ -7978,6 +7978,25 @@ export default {
       }
     });
 
+    // #4379: a tenant's scopes with a studio admission on record, for the studio's purge, which asks
+    // each one's workspace before it deletes a removed project's record. The same credential as the
+    // routes around it; no setting, since the purge runs wherever the studio does.
+    app.post('/internal/builder/studio-admitted-scopes', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      if (!id.success) return refuse('validation_failed', 'tenantId (a ULID) is required');
+      try {
+        return c.json(await studioAdmittedScopesFor({ admin: hostFor(c.env).admin, actor: SERVICE_ACTOR }, id.data));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
     // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
     // scope to `@substrat/studio.builder@1` (`studioBuilderAnswerFor`). The same credential and setting
     // as the sign-in above. The login's issuer must be the one the platform recorded for the scope, and
@@ -9092,6 +9111,7 @@ export default {
         // D-83 with D-89: the directory binds environments for contracts only where K-69 owns the reconciles.
         ...(reconcileOwnedByTenant(env) ? { environmentContractBindings: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        studioRecordBackfill: studioRecordBackfillService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {
           const cfg = githubConfig(env);

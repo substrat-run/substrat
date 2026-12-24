@@ -325,6 +325,14 @@ export const adminAction = z.enum([
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
   'sweepOrphanAttachments',
+  // #4379 — staff ran a page of the studio's one-off backfill of projects removed before removals were
+  // marked: a dry run, or a run that marked them. Studio-wide, so it names no tenant: the page's cursor,
+  // its counts and the ids of the projects listed as removed. Never anything of a project's record.
+  'backfillStudioRemovedProjects',
+  // #4379 — staff dropped a studio project's removal mark before the purge, deleting nothing: the way
+  // back for a project marked by mistake. Under the mark's team; names the project and whether a mark
+  // was there to drop.
+  'keepStudioRemovedProject',
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
@@ -505,6 +513,52 @@ export const orphanSweepAudit = z
   })
   .strict();
 export type OrphanSweepAudit = z.infer<typeof orphanSweepAudit>;
+
+/**
+ * One page of the studio's backfill of removed projects (#4379), as its admin-log row. Ids and counts.
+ * A run (not a dry run) writes two: one before the studio marks anything (`answered: false`, counts
+ * zero), naming every project it sends to be judged, and one from the studio's answer. A run whose
+ * answer was lost leaves the first alone, and it names every project the run may have marked.
+ */
+export const studioRecordBackfillAudit = z
+  .object({
+    dryRun: z.boolean(),
+    /** The page's start (`after`), and where the next one starts; null at either end. */
+    cursor: z.string().min(1).max(64).nullable(),
+    nextCursor: z.string().min(1).max(64).nullable(),
+    judged: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    listed: z.number().int().nonnegative(),
+    unreadable: z.number().int().nonnegative(),
+    already: z.number().int().nonnegative(),
+    /** The projects listed as removed: marked, or in a dry run what a run would mark. */
+    projectIds: z.array(z.string().min(1).max(64)).max(100),
+    /** The projects found marked already, by an earlier run or a removal, between the page read and the run. */
+    alreadyIds: z.array(z.string().min(1).max(64)).max(100),
+    /** Whether the row is the studio's answer, or written before it was asked. */
+    answered: z.boolean(),
+    /** The projects sent to the studio to be judged: every one this page may mark. */
+    askedIds: z.array(z.string().min(1).max(64)).max(100),
+  })
+  .strict();
+export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit>;
+
+/** A studio project's removal mark dropped by staff (#4379), as its admin-log row. */
+export const studioRemovalKeptAudit = z
+  .object({
+    projectId: z.string().min(1).max(64),
+    /** The mark's team; null when there was no mark to drop, and on the row written before asking. */
+    tenantId: tenantId.nullable(),
+    dropped: z.boolean(),
+    /**
+     * Whether the row is the studio's answer, or the attempt written before it was asked (`dropped`
+     * false, no team). A retry after a lost answer finds no mark, so the attempt row is what names the
+     * staff action that dropped it.
+     */
+    answered: z.boolean(),
+  })
+  .strict();
+export type StudioRemovalKeptAudit = z.infer<typeof studioRemovalKeptAudit>;
 
 /**
  * A scope's kind and lineage as the platform's directory records them (#2005) — what every
@@ -1233,7 +1287,7 @@ export const ACCESS_LOG_METHODS = [
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
   'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'studioAdmittedScopes', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
   'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',

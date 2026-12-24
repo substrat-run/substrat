@@ -9,6 +9,7 @@ import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, typ
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import { builderSenderErasureInput, type BuilderTurnsService } from './builder-turns.js';
+import { backfillStudioRecords, keepStudioRemovedProject, STUDIO_RECORD_BACKFILL_PAGE_MAX, type StudioRecordBackfillService } from './studio-record-backfill.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
@@ -1225,6 +1226,8 @@ export interface ControlPlaneApiOptions {
   environmentContractBindings?: boolean;
   /** The builder studio's turn summaries, read for the console. Absent ⇒ its routes 501. */
   builderTurns?: BuilderTurnsService;
+  /** #4379: the builder studio's backfill of projects removed before removals were marked. */
+  studioRecordBackfill?: StudioRecordBackfillService;
   /** #3316: each team's builder Sandbox objects, for the container backfill. Absent ⇒ unlabelled usage stays the platform's. */
   builderSandboxObjects?: BuilderSandboxObjectsService;
   githubRepositoryAccess?: (tenantId: string, owner: string, repo: string, installationId: string, scope: 'read' | 'write') => Promise<{ remote: string; token: string }>;
@@ -22430,6 +22433,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.builderTurns) return refuseStatus(c, 501, 'the builder studio is not configured');
     const turn = await options.builderTurns.get(c.req.param('turnId'));
     return turn ? c.json(turn) : refuse(c, 'not_found', 'no such turn');
+  });
+
+  // -- the studio's backfill of removed projects (#4379) ------------------------------
+  // One page of the projects removed before a removal marked them for the 30-day purge
+  // (`studio-record-backfill.ts`). A dry run unless the body says `"dryRun": false`; a run marks
+  // them as removed now. Staff only, stated here as the turns above are, and on neither
+  // BUILDER_ROUTES nor TENANT_ROUTES. Each page writes an admin-log row.
+  const studioRecordBackfillBody = z.object({
+    dryRun: z.boolean().default(true),
+    cursor: z.string().min(1).max(64).optional(),
+    limit: z.number().int().min(1).max(STUDIO_RECORD_BACKFILL_PAGE_MAX).default(STUDIO_RECORD_BACKFILL_PAGE_MAX),
+  }).strict();
+  app.post('/builder-studio/removed-projects/backfill', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.studioRecordBackfill) return refuseStatus(c, 501, 'the builder studio is not configured');
+    const body = await readJsonBody(c, studioRecordBackfillBody);
+    return c.json(await backfillStudioRecords({ admin: c.var.admin, actor: c.get('actor'), studio: options.studioRecordBackfill }, body));
+  });
+  // The way back: staff drop a project's removal mark before the purge, deleting nothing. Staff only,
+  // as the backfill is; each call writes an admin-log row.
+  app.post('/builder-studio/removed-projects/:projectId/keep', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.studioRecordBackfill) return refuseStatus(c, 501, 'the builder studio is not configured');
+    const projectId = z.string().min(1).max(64).safeParse(c.req.param('projectId'));
+    if (!projectId.success) return refuse(c, 'validation_failed', 'projectId is 1 to 64 characters');
+    return c.json(await keepStudioRemovedProject({ admin: c.var.admin, actor: c.get('actor'), studio: options.studioRecordBackfill }, projectId.data));
   });
 
   // -- erasing one person's messages from the builder studio's record (#4379) ----

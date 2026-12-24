@@ -128,6 +128,7 @@ import {
   readPassReceiptPrior,
   type PassReceiptPriorRecord,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   type StudioAdmissionRecord,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
   WIRE_WALK_PASSES_DDL,
@@ -11100,6 +11101,11 @@ export class ControlPlaneDO extends DurableObject {
   /** A scope's newest studio admission, from its own record (K-70). */
   studioAdmission(tenantId: string, scopeId: string): StudioAdmissionRecord | null {
     return readStudioAdmission(this.kernelSql, tenantId, scopeId);
+  }
+
+  /** #4379: a tenant's scopes with a studio admission on record, by id (K-70). */
+  studioAdmittedScopes(tenantId: string, limit: number): string[] {
+    return readStudioAdmittedScopes(this.kernelSql, tenantId, limit);
   }
 
   /** The row before a provision receipt on its install, from its own record (K-70). */
