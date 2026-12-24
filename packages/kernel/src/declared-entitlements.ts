@@ -16,6 +16,11 @@
  *
  * Off, the gate reads the stored grants exactly as before, so turning it off needs no copy: nothing
  * was written while it was on.
+ *
+ * For the platform's own apps only. A host that declares a key is entitled to it on every tenant it
+ * serves, so an app passing it would entitle itself to a module its tenant has not paid for. It is not
+ * a supported option for a pushed app: a generated entry never emits it, and `renderEntry` refuses a
+ * config carrying it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
  */
 export interface DeclaredEntitlementSource {
   /** Read on every gate, as `declaredRoles`' switch is: turning it off needs no redeploy of the scopes. */

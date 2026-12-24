@@ -34,6 +34,7 @@ export {
 } from './client-source.js';
 export {
   renderEntry,
+  PLATFORM_ONLY_HOST_OPTIONS,
   renderRoutesFacet,
   renderScopeFacet,
   EntryEmitError,

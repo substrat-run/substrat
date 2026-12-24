@@ -3519,6 +3519,7 @@ export interface CloudflareScopeHostOptions {
    * not read. A switch that throws refuses the call. Give the scope class the same set
    * (`defineScopeDO`'s `declaredEntitlements`), so the scope's own gate agrees. Default: the
    * directory's grants, as before; nothing is written while on, so off needs no copy.
+   * For the platform's own apps only (the dashboard): an app that passes it calls itself entitled to whatever it names, so it is not a supported option for a pushed app, and a generated entry never emits it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
    */
   declaredEntitlements?: { keys: readonly string[]; when?: () => boolean };
   /**

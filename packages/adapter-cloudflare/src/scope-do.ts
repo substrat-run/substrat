@@ -2477,6 +2477,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * not read. It gates whatever the scope's permission source, so it never trusts upstream for a key
    * the set does not name. Give the coordinator the same set (`CloudflareScopeHost`'s
    * `declaredEntitlements`). Judged at definition. Absent: the projected grants, exactly as before.
+   * For the platform's own apps only (the dashboard): an app that passes it calls itself entitled to whatever it names, so it is not a supported option for a pushed app, and a generated entry never emits it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
    */
   options: {
     permissions?: DeclaredPermissions;
