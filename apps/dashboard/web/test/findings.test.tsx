@@ -454,6 +454,25 @@ describe('Findings view', () => {
         expect(button('Load more')).toBeTruthy();
       });
 
+      it('a status change made while a look is in flight is not put back by the look', async () => {
+        const list = open(2);
+        const client = fake(list);
+        await mount(client);
+        // The look's reads were issued before the write and answer after it, with the old status.
+        let release!: () => void;
+        const real = client.listFindings;
+        const gate = new Promise<void>((r) => { release = r; });
+        client.listFindings = async (i) => { const page = await real(i); await gate; return page; };
+        await later(300_000);
+        await click(button('Acknowledge'));
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(1); // moved to the acknowledged tab
+        client.listFindings = real;
+        await act(async () => release());
+        await settle();
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(1);
+        expect(host.textContent).not.toContain(list[0]!.title);
+      });
+
       it('says nothing when a refresh fails: the list stays, with no alert', async () => {
         const client = fake(open(2));
         await mount(client);

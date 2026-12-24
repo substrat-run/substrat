@@ -76,3 +76,19 @@ it('a hidden tab asks for nothing, an install in flight included', async () => {
   await later(120_000);
   expect([listApps.mock.calls.length, listMembers.mock.calls.length]).toEqual(before);
 });
+
+it('a fresher direct read is not put back by the live read flipping to refreshing with its held answer', async () => {
+  const row = (status: string, name: string) => ({ id: '1', app_scope_id: 'S1', vertical_slug: 'crm', name, status, hostname: null, created_by: 'a@acme.test', created_at: '2026-10-01T00:00:00Z' });
+  const answers = [() => Promise.resolve({ entries: [row('provisioning', 'Older')], nextCursor: null }), () => Promise.resolve({ entries: [row('active', 'Newer')], nextCursor: null })];
+  // The first read is the live one's, the second the install poll's; the live refresh after them never answers.
+  const listApps = vi.fn((): Promise<unknown> => (answers.shift() ?? (() => new Promise(() => {})))());
+  team.reads = { listApps, listMembers: async () => ({ entries: [], nextCursor: null }) };
+  await open('/acme/apps');
+  expect(container.textContent).toContain('Older');
+  await later(5_000);
+  expect(container.textContent).toContain('Newer');
+  await later(30_000);
+  expect(listApps.mock.calls.length).toBeGreaterThanOrEqual(3); // the live refresh is in flight, holding the old answer
+  expect(container.textContent).toContain('Newer');
+  expect(container.textContent).not.toContain('Older');
+});

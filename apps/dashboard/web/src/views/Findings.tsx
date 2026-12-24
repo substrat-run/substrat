@@ -94,6 +94,8 @@ export function Findings({
   // Every finding or rule with a request in flight: one row's work never frees or spins another's.
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const latest = useRef(0);
+  // Bumped when a change starts and when it ends: a look that began before either read the list as it was.
+  const writes = useRef(0);
   // The tabs "Load more" has walked since the page was read: their cursors are not the first page's.
   const walked = useRef<Set<FindingStatus>>(new Set());
   const [suppressing, setSuppressing] = useState<FindingEntry | null>(null);
@@ -156,8 +158,10 @@ export function Findings({
   const look = useCallback(async () => {
     if (busy.size > 0) return;
     const mine = latest.current;
+    const wrote = writes.current;
     const next = await read();
-    if (next.state !== 'ready' || mine !== latest.current) return;
+    // A change made while the look was in flight wins: the look's answers may predate it.
+    if (next.state !== 'ready' || mine !== latest.current || wrote !== writes.current) return;
     setLoad((l) =>
       l.state !== 'ready'
         ? l
@@ -197,12 +201,14 @@ export function Findings({
   };
 
   const working = async (id: string, work: () => Promise<void>) => {
+    writes.current += 1;
     setBusy((b) => new Set(b).add(id));
     setActionError('');
     setNotice('');
     try {
       await work();
     } finally {
+      writes.current += 1;
       setBusy((b) => {
         const rest = new Set(b);
         rest.delete(id);

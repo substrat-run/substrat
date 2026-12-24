@@ -335,8 +335,14 @@ export function App() {
   const appsAnswered = useRef(false);
   const appsLive = useLive(currentTeamId && !DEV_MOCK ? reads.listApps({}) : undefined);
   const membersLive = useLive(currentTeamId && !DEV_MOCK ? reads.listMembers({}) : undefined);
+  // Only an answer that has not been applied yet: a flip to `refreshing` hands back the held one, which a
+  // write's direct read may already have passed.
+  const appliedApps = useRef<unknown>(undefined);
+  const appliedMembers = useRef<unknown>(undefined);
   useEffect(() => {
     if (appsLive.status === 'ready') {
+      if (appliedApps.current === appsLive.data) return;
+      appliedApps.current = appsLive.data;
       setApps(appsLive.data.entries);
       setAppsCursor(appsLive.data.nextCursor);
       setAppsError(null);
@@ -350,6 +356,8 @@ export function App() {
   }, [appsLive]);
   useEffect(() => {
     if (membersLive.status === 'ready') {
+      if (appliedMembers.current === membersLive.data) return;
+      appliedMembers.current = membersLive.data;
       setMembersReq(requestOk(membersLive.data.entries));
       setMembersCursor(membersLive.data.nextCursor);
     } else if (membersLive.status === 'refused' || membersLive.status === 'failed') {
@@ -412,13 +420,16 @@ export function App() {
   }, [aiOffered, currentTeamId]);
 
   // Refresh = back to the FIRST page (the newest window); "Load more" appends below.
-  const reloadApps = useCallback(async () => {
+  const reloadApps = useCallback(async (afterWrite = true) => {
     if (DEV_MOCK || !currentTeamId) return;
     const page = await teamApi(currentTeamId).listApps({});
     setApps(page.entries);
     setAppsCursor(page.nextCursor);
     setAppsError(null);
     appsAnswered.current = true;
+    // A live read asked before the write that brought us here may still be on its way, holding what the
+    // write changed: the store drops it and asks again. The install poll is not a write.
+    if (afterWrite) refreshLive();
   }, [currentTeamId]);
 
   const appsMoreRef = useRef(false);
@@ -599,7 +610,7 @@ export function App() {
     if (DEV_MOCK || !apps.some((a) => a.status === 'provisioning')) return;
     const t = setInterval(() => {
       // A hidden tab asks for nothing (#4454); coming back to it asks at once, through the live read.
-      if (document.visibilityState === 'visible') void reloadApps().catch(() => {});
+      if (document.visibilityState === 'visible') void reloadApps(false).catch(() => {});
     }, 5000);
     return () => clearInterval(t);
   }, [apps, reloadApps]);
@@ -916,6 +927,7 @@ export function App() {
     // Never rejects (its callers follow a write): a failed read keeps the roster shown, or
     // is the page's error when there was none — never an empty roster (#3244).
     await settleInto(setMembersReq, readMembers(teamApi(currentTeamId), setMembersCursor), () => true);
+    refreshLive(); // see `reloadApps`: a live read asked before the write must not land over this one
   }, [currentTeamId]);
 
   const membersMoreRef = useRef(false);
