@@ -844,6 +844,9 @@ export { SourceBuildInterrupted, sourceBuildService } from './source-builds.js';
 export { builderTurnsService, type BuilderTurnsService } from './builder-turns.js';
 export {
   backfillStudioRecords,
+  keepStudioRemovedProject,
+  studioAdmittedScopesFor,
+  STUDIO_ADMITTED_SCOPES_MAX,
   studioRecordBackfillService,
   STUDIO_RECORD_BACKFILL_PAGE_MAX,
   STUDIO_RECORD_BACKFILL_SCOPES_MAX,

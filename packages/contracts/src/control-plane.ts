@@ -328,6 +328,10 @@ export const adminAction = z.enum([
   // marked: a dry run, or a run that marked them. Studio-wide, so it names no tenant: the page's cursor,
   // its counts and the ids of the projects listed as removed. Never anything of a project's record.
   'backfillStudioRemovedProjects',
+  // #4379 — staff dropped a studio project's removal mark before the purge, deleting nothing: the way
+  // back for a project marked by mistake. Under the mark's team; names the project and whether a mark
+  // was there to drop.
+  'keepStudioRemovedProject',
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
@@ -497,9 +501,22 @@ export const studioRecordBackfillAudit = z
     already: z.number().int().nonnegative(),
     /** The projects listed as removed: marked, or in a dry run what a run would mark. */
     projectIds: z.array(z.string().min(1).max(64)).max(100),
+    /** The projects found marked already, so a run cut short leaves none of its marks unnamed. */
+    alreadyIds: z.array(z.string().min(1).max(64)).max(100),
   })
   .strict();
 export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit>;
+
+/** A studio project's removal mark dropped by staff (#4379), as its admin-log row. */
+export const studioRemovalKeptAudit = z
+  .object({
+    projectId: z.string().min(1).max(64),
+    /** The mark's team; null when there was no mark to drop. */
+    tenantId: tenantId.nullable(),
+    dropped: z.boolean(),
+  })
+  .strict();
+export type StudioRemovalKeptAudit = z.infer<typeof studioRemovalKeptAudit>;
 
 /**
  * A scope's kind and lineage as the platform's directory records them (#2005) — what every

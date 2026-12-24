@@ -96,11 +96,24 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
     });
 
     it("writes a page of the studio's backfill of removed projects to the admin log, naming no tenant", async () => {
-      const page = { dryRun: true, cursor: null, nextCursor: 'P2', judged: 2, removed: 1, listed: 1, unreadable: 0, already: 0, projectIds: ['P1'] };
+      const page = { dryRun: true, cursor: null, nextCursor: 'P2', judged: 2, removed: 1, listed: 1, unreadable: 0, already: 1, projectIds: ['P1'], alreadyIds: ['P0'] };
       await fixture.host.admin.recordStudioRecordBackfill!(staff, page);
       const rows = await fixture.host.admin.auditLog(staff, { action: ['backfillStudioRemovedProjects'] });
       expect(rows).toEqual([expect.objectContaining({ actor: staff, tenantId: null, scopeId: null, after: page })]);
       await expect(fixture.host.admin.recordStudioRecordBackfill!(staff, { ...page, judged: -1 })).rejects.toThrow();
+    });
+
+    it("writes a studio removal mark staff dropped to the admin log, under the mark's team", async () => {
+      await fixture.host.admin.recordStudioRemovalKept!(staff, { projectId: 'P1', tenantId: t, dropped: true });
+      await fixture.host.admin.recordStudioRemovalKept!(staff, { projectId: 'P9', tenantId: null, dropped: false });
+      const rows = await fixture.host.admin.auditLog(staff, { action: ['keepStudioRemovedProject'] });
+      expect(rows.map((r) => ({ tenantId: r.tenantId, after: r.after }))).toEqual(
+        expect.arrayContaining([
+          { tenantId: t, after: { projectId: 'P1', dropped: true } },
+          { tenantId: null, after: { projectId: 'P9', dropped: false } },
+        ]),
+      );
+      expect(rows).toHaveLength(2);
     });
 
     it("writes an install confirmed in the studio to the holding tenant's admin log, and refuses a scope that is not its", async () => {

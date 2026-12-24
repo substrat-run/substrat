@@ -38,6 +38,7 @@ const judgedPage = z.object({
   dryRun: z.boolean(),
   removed: z.array(z.object({ projectId: id, tenantId: id, purgeAfter: z.string().optional() })),
   unreadable: z.array(unreadableProject),
+  already: z.array(z.object({ projectId: id, tenantId: id })),
   counts: z.object({
     judged: z.number().int().nonnegative(),
     removed: z.number().int().nonnegative(),
@@ -56,6 +57,8 @@ export interface StudioRecordBackfillPage {
   removed: { projectId: string; tenantId: string; purgeAfter?: string }[];
   /** Never listed as removed: what could not be read. */
   unreadable: { projectId: string; tenantId: string | null; reason: string }[];
+  /** Marked already, by an earlier run or a removal: named so a run cut short leaves none unnamed. */
+  already: { projectId: string; tenantId: string }[];
   counts: { judged: number; removed: number; listed: number; unreadable: number; already: number };
 }
 
@@ -63,7 +66,11 @@ export interface StudioRecordBackfillPage {
 export interface StudioRecordBackfillService {
   candidates(page: { after?: string; limit: number }): Promise<z.infer<typeof candidatesPage>>;
   judge(body: { dryRun: boolean; projects: { projectId: string; tenantId: string; scopeIds: string[] | null }[] }): Promise<z.infer<typeof judgedPage>>;
+  /** Drop a project's removal mark, deleting nothing. `tenantId` is the mark's team, null when none was dropped. */
+  keep(projectId: string): Promise<z.infer<typeof keptMark>>;
 }
+
+const keptMark = z.object({ dropped: z.boolean(), tenantId: id.nullable() });
 
 export function studioRecordBackfillService(
   service: { fetch(request: Request): Promise<Response> } | undefined,
@@ -94,6 +101,11 @@ export function studioRecordBackfillService(
       const query = new URLSearchParams({ limit: String(limit), ...(after ? { after } : {}) });
       return call(() => new Request(`${url}?${query}`, { headers: { 'x-service-token': token! } }), candidatesPage);
     },
+    keep: (projectId) =>
+      call(
+        () => new Request(`${url}/keep`, { method: 'POST', headers: { 'x-service-token': token!, 'content-type': 'application/json' }, body: JSON.stringify({ projectId }) }),
+        keptMark,
+      ),
     judge: (body) =>
       call(
         () => new Request(url, { method: 'POST', headers: { 'x-service-token': token!, 'content-type': 'application/json' }, body: JSON.stringify(body) }),
@@ -103,7 +115,7 @@ export function studioRecordBackfillService(
 }
 
 export interface StudioRecordBackfillDeps {
-  admin: Pick<HostAdmin, 'studioAdmittedScopes' | 'recordStudioRecordBackfill'>;
+  admin: Pick<HostAdmin, 'studioAdmittedScopes' | 'recordStudioRecordBackfill' | 'recordStudioRemovalKept'>;
   actor: PlatformActorId;
   studio: StudioRecordBackfillService;
 }
@@ -141,13 +153,14 @@ export async function backfillStudioRecords(
 
   const judged = projects.length
     ? await studio.judge({ dryRun: body.dryRun, projects })
-    : { dryRun: body.dryRun, removed: [], unreadable: [], counts: { judged: 0, removed: 0, listed: 0, unreadable: 0, already: 0 } };
+    : { dryRun: body.dryRun, removed: [], unreadable: [], already: [], counts: { judged: 0, removed: 0, listed: 0, unreadable: 0, already: 0 } };
   const answer: StudioRecordBackfillPage = {
     dryRun: body.dryRun,
     cursor: body.cursor ?? null,
     nextCursor: page.nextCursor,
     removed: judged.removed,
     unreadable: [...unreadable, ...judged.unreadable],
+    already: judged.already,
     counts: {
       ...judged.counts,
       judged: judged.counts.judged + unreadable.length,
@@ -160,6 +173,40 @@ export async function backfillStudioRecords(
     nextCursor: answer.nextCursor,
     ...answer.counts,
     projectIds: answer.removed.map((r) => r.projectId),
+    alreadyIds: answer.already.map((r) => r.projectId),
   });
   return answer;
+}
+
+/**
+ * The way back for a project marked by mistake (#4379 review): staff drop its removal mark before the
+ * purge, deleting nothing. Any mark, the backfill's or a removal's. Written to the admin log after the
+ * studio's answer, under the mark's team, whether or not a mark was there to drop.
+ */
+export async function keepStudioRemovedProject(
+  { admin, actor, studio }: StudioRecordBackfillDeps,
+  projectId: string,
+): Promise<{ projectId: string; dropped: boolean; tenantId: string | null }> {
+  if (!admin.recordStudioRemovalKept) throw new ControlPlaneError(501, 'this host cannot record a dropped studio mark on its admin log');
+  const { dropped, tenantId } = await studio.keep(projectId);
+  await admin.recordStudioRemovalKept(actor, { projectId, tenantId: tenantId as TenantId | null, dropped });
+  return { projectId, dropped, tenantId };
+}
+
+/** Scopes per tenant the studio's purge is told at most; a tenant with more is refused, which keeps its projects. */
+export const STUDIO_ADMITTED_SCOPES_MAX = 100;
+
+/**
+ * A tenant's scopes with a studio admission on record, for the studio's purge (#4379 review), which asks
+ * each one's workspace before it deletes. Refused, never cut short: a list missing a scope would let the
+ * purge delete a project that scope still holds.
+ */
+export async function studioAdmittedScopesFor(
+  { admin, actor }: Pick<StudioRecordBackfillDeps, 'admin' | 'actor'>,
+  tenantId: TenantId,
+): Promise<{ scopeIds: string[] }> {
+  if (!admin.studioAdmittedScopes) throw new ControlPlaneError(501, 'this host cannot say which scopes have a studio workspace');
+  const scopeIds = await admin.studioAdmittedScopes(actor, tenantId, STUDIO_ADMITTED_SCOPES_MAX + 1);
+  if (scopeIds.length > STUDIO_ADMITTED_SCOPES_MAX) throw new ControlPlaneError(409, `the tenant has more than ${STUDIO_ADMITTED_SCOPES_MAX} scopes with a studio workspace`);
+  return { scopeIds };
 }

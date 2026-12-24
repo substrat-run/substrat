@@ -11,6 +11,7 @@ import {
   mintPushToken,
   pushActorFor,
   pushTokenBuilderAuth,
+  studioAdmittedScopesFor,
   studioRecordBackfillService,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
@@ -61,6 +62,7 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
         dryRun: body.dryRun,
         removed: [{ projectId: 'P1', tenantId: team, ...(body.dryRun ? {} : { purgeAfter: '2027-01-23T10:00:00.000Z' }) }],
         unreadable: [],
+        already: [{ projectId: 'P4', tenantId: team }],
         counts: { judged: 2, removed: 1, listed: 1, unreadable: 0, already: 0 },
       });
     });
@@ -87,6 +89,7 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
       nextCursor: 'P3',
       removed: [{ projectId: 'P1', tenantId: team }],
       unreadable: [{ projectId: 'P3', tenantId: null, reason: 'the turn rows do not name one team' }],
+      already: [{ projectId: 'P4', tenantId: team }],
       counts: { judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0 },
     });
     expect(judged).toEqual([{
@@ -101,8 +104,8 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
 
     const audit = await rows();
     expect(audit.map((r) => ({ actor: r.actor, tenantId: r.tenantId, after: r.after }))).toEqual([
-      { actor: staff, tenantId: null, after: { dryRun: true, cursor: null, nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'] } },
-      { actor: staff, tenantId: null, after: { dryRun: false, cursor: 'P0', nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'] } },
+      { actor: staff, tenantId: null, after: { dryRun: true, cursor: null, nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'], alreadyIds: ['P4'] } },
+      { actor: staff, tenantId: null, after: { dryRun: false, cursor: 'P0', nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'], alreadyIds: ['P4'] } },
     ]);
   });
 
@@ -114,5 +117,35 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
     expect((await post({ limit: 21 })).status).toBe(400);
     expect(builder).not.toHaveBeenCalled();
     expect(await rows()).toEqual([]);
+  });
+
+  it('the way back: staff drop a mark, deleting nothing, and each call writes a row under the mark\'s team', async () => {
+    builder.mockImplementation(async (request) => {
+      expect(new URL(request.url).pathname).toBe('/internal/record-backfill/keep');
+      const { projectId } = (await request.json()) as { projectId: string };
+      return Response.json(projectId === 'P1' ? { dropped: true, tenantId: team } : { dropped: false, tenantId: null });
+    });
+    const keep = (projectId: string, headers: Record<string, string> = asStaff) =>
+      app.request(`/builder-studio/removed-projects/${projectId}/keep`, { method: 'POST', headers });
+    expect(await (await keep('P1')).json()).toEqual({ projectId: 'P1', dropped: true, tenantId: team });
+    expect(await (await keep('P9')).json()).toEqual({ projectId: 'P9', dropped: false, tenantId: null });
+    const audit = await host.admin.auditLog(staff, { action: ['keepStudioRemovedProject'] });
+    expect(audit.map((r) => ({ actor: r.actor, tenantId: r.tenantId, after: r.after }))).toEqual([
+      { actor: staff, tenantId: team, after: { projectId: 'P1', dropped: true } },
+      { actor: staff, tenantId: null, after: { projectId: 'P9', dropped: false } },
+    ]);
+    const token = await mintPushToken(secret, { actor: await pushActorFor(team), tenantId: team, tenantSlug: 'acme' });
+    builder.mockClear();
+    expect((await keep('P1', { 'x-service-token': token })).status).toBe(403);
+    expect(builder).not.toHaveBeenCalled();
+  });
+
+  it("names a tenant's admitted scopes for the purge, and refuses rather than cuts a list over its bound", async () => {
+    const deps = { admin: host.admin, actor: staff };
+    expect(await studioAdmittedScopesFor(deps, team)).toEqual({ scopeIds: [store] });
+    expect(await studioAdmittedScopesFor(deps, quiet)).toEqual({ scopeIds: [] });
+    const many = { admin: { studioAdmittedScopes: async () => Array.from({ length: 101 }, () => scopeId.parse(ulid())) }, actor: staff };
+    await expect(studioAdmittedScopesFor(many, team)).rejects.toMatchObject({ status: 409 });
+    await expect(studioAdmittedScopesFor({ admin: {}, actor: staff }, team)).rejects.toMatchObject({ status: 501 });
   });
 });

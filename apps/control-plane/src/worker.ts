@@ -1,5 +1,5 @@
 import { projectClone } from './project-clone.js';
-import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
@@ -7857,6 +7857,25 @@ export default {
           id.data,
           scope.data,
         ));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
+    // #4379: a tenant's scopes with a studio admission on record, for the studio's purge, which asks
+    // each one's workspace before it deletes a removed project's record. The same credential as the
+    // routes around it; no setting, since the purge runs wherever the studio does.
+    app.post('/internal/builder/studio-admitted-scopes', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      if (!id.success) return refuse('validation_failed', 'tenantId (a ULID) is required');
+      try {
+        return c.json(await studioAdmittedScopesFor({ admin: hostFor(c.env).admin, actor: SERVICE_ACTOR }, id.data));
       } catch (e) {
         if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
         throw e;

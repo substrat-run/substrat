@@ -279,6 +279,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
+  studioRemovalKeptAudit,
   deliveryRedriveAudit,
   facetMoveAudit,
   brokerDeadLetterAudit,
@@ -17394,6 +17395,10 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAdmin(actor, 'sweepOrphanAttachments', { tenantId, scopeId }, null, after);
       },
       /** #4379: one page of the studio's backfill of removed projects, written after the studio's answer. */
+      recordStudioRemovalKept: async (actor, entry) => {
+        const { tenantId, ...after } = studioRemovalKeptAudit.parse(entry);
+        this.recordAdmin(actor, 'keepStudioRemovedProject', { tenantId }, null, after);
+      },
       recordStudioRecordBackfill: async (actor, entry) => {
         this.recordAdmin(actor, 'backfillStudioRemovedProjects', { tenantId: null }, null, studioRecordBackfillAudit.parse(entry));
       },

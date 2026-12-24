@@ -78,10 +78,6 @@ async function askListed(agent: DurableObjectStub, tenantId: string, projectId: 
 	return listed;
 }
 
-/** Ask the agent by its Durable Object id, as the mark names it. */
-export function agentListing(agents: DurableObjectNamespace): ProjectListing {
-	return async ({ agentId, tenantId, projectId }) => askListed(agents.get(agents.idFromString(agentId)), tenantId, projectId);
-}
 
 export interface PurgePass {
 	/** Projects whose record is deleted whole. */
@@ -162,13 +158,48 @@ export interface BackfillAgents {
 	listed(agentName: string, tenantId: string, projectId: string): Promise<boolean>;
 	/** The agent's Durable Object id, which the mark keeps for the purge to ask. */
 	idOf(agentName: string): string;
+	/** Whether the agent of that Durable Object id lists the project. Throws when it cannot say. */
+	listedById(agentId: string, tenantId: string, projectId: string): Promise<boolean>;
 }
 
 export function backfillAgents(agents: DurableObjectNamespace): BackfillAgents {
 	return {
 		listed: (name, tenantId, projectId) => askListed(agents.get(agents.idFromName(name)), tenantId, projectId),
 		idOf: (name) => agents.idFromName(name).toString(),
+		listedById: (agentId, tenantId, projectId) => askListed(agents.get(agents.idFromString(agentId)), tenantId, projectId),
 	};
+}
+
+/** A team's scopes with a studio admission on record, from the control plane. Throws when it cannot say. */
+export type AdmittedScopes = (tenantId: string) => Promise<string[]>;
+
+/**
+ * What the daily purge asks before it deletes a project (#4379 review): every place the backfill asks.
+ * That is the agent the mark names, the team's own agent, and the agent of every scope of the team with
+ * a studio admission on record, read again now. One that lists the project keeps it. One that cannot
+ * answer, or a control plane that cannot name the scopes, throws, so the pass skips the project, deletes
+ * nothing and asks again the next day.
+ */
+export function everyAgentListing(agents: BackfillAgents, scopesOf: AdmittedScopes): ProjectListing {
+	return async ({ agentId, tenantId, projectId }) => {
+		if (await agents.listedById(agentId, tenantId, projectId)) return true;
+		const scopes = await scopesOf(tenantId);
+		for (const name of [studioAgentName(tenantId), ...scopes.map((s) => studioAgentName(tenantId, s))]) {
+			if (await agents.listed(name, tenantId, projectId)) return true;
+		}
+		return false;
+	};
+}
+
+/**
+ * The way back for a project marked by mistake (#4379 review): staff drop its mark before the purge,
+ * deleting nothing. `studio.project-removal-kept` records it with the reason `staff`. The project is then
+ * a candidate of the backfill again, so a later backfill run may mark it again if no agent lists it.
+ */
+export async function dropRemovalMark(env: StudioEnv, projectId: string): Promise<{ dropped: boolean; tenantId: string | null }> {
+	const owner = await studioScope(env);
+	const { kept, tenantId } = await owner.invoke<{ kept: boolean; tenantId?: string }>('studio/keep-removed-project', { projectId, reason: 'staff' });
+	return { dropped: kept, tenantId: tenantId ?? null };
 }
 
 /** At most this many projects are judged in one call, and asked about per team. */
@@ -209,6 +240,8 @@ export interface RecordBackfill {
 	removed: { projectId: string; tenantId: string; purgeAfter?: string }[];
 	/** Not judged, so never listed as removed; the reason names what could not be read. */
 	unreadable: { projectId: string; tenantId: string; reason: string }[];
+	/** Marked already, by an earlier run or a removal: named so a run cut short leaves none unnamed. */
+	already: { projectId: string; tenantId: string }[];
 	counts: { judged: number; removed: number; listed: number; unreadable: number; already: number };
 }
 
@@ -221,7 +254,7 @@ export async function backfillRemovedProjects(
 	input: { dryRun: boolean; projects: BackfillProject[] },
 ): Promise<RecordBackfill> {
 	const projects = input.projects.slice(0, BACKFILL_PAGE_MAX);
-	const out: RecordBackfill = { dryRun: input.dryRun, removed: [], unreadable: [], counts: { judged: projects.length, removed: 0, listed: 0, unreadable: 0, already: 0 } };
+	const out: RecordBackfill = { dryRun: input.dryRun, removed: [], unreadable: [], already: [], counts: { judged: projects.length, removed: 0, listed: 0, unreadable: 0, already: 0 } };
 	if (projects.length === 0) return out;
 	const owner = await studioScope(env);
 	// Read again now: a project marked since the page was read is `already`, and the team is the turn rows', not the caller's.
@@ -240,6 +273,7 @@ export async function backfillRemovedProjects(
 			continue;
 		}
 		if (rows.marked) {
+			out.already.push({ projectId: p.projectId, tenantId: p.tenantId });
 			out.counts.already += 1;
 			continue;
 		}

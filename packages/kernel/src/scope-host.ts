@@ -64,6 +64,7 @@ import type {
   CopyMarkAudit,
   OrphanSweepAudit,
   StudioRecordBackfillAudit,
+  StudioRemovalKeptAudit,
   DeliveryRedriveAudit,
   FacetMoveAudit,
   BrokerDeadLetterAudit,
@@ -6057,6 +6058,12 @@ export interface HostAdmin {
    * no backfill. Throws when the row cannot be written.
    */
   recordStudioRecordBackfill?(actor: PlatformActorId, entry: StudioRecordBackfillAudit): Promise<void>;
+  /**
+   * #4379: staff dropped a studio project's removal mark, deleting nothing (the way back for a project
+   * marked by mistake), written after the studio's answer, under the mark's team. Optional, as above.
+   * Throws when the row cannot be written.
+   */
+  recordStudioRemovalKept?(actor: PlatformActorId, entry: StudioRemovalKeptAudit): Promise<void>;
   /**
    * #3365: one staff re-drive of a delivery that gave up — a `failed` connector intent or a
    * dead-lettered executor delivery — written after the scope's own move, whether or not a row

@@ -78,7 +78,6 @@ export interface StudioAdmissionRecord {
   readonly at: string;
 }
 
-/** The scope's record, or null when nobody was let into its studio (or it is not that tenant's). */
 /**
  * #4379: the scopes of a tenant with a studio admission on record, by id, at most `limit`. They are the
  * scopes whose studio workspace may still hold projects: a reaped scope's record went with its workspace.
@@ -89,6 +88,7 @@ export function readStudioAdmittedScopes(db: SwitchSql, tenantId: string, limit:
     .map((r) => String(r['scope_id']));
 }
 
+/** The scope's record, or null when nobody was let into its studio (or it is not that tenant's). */
 export function readStudioAdmission(db: SwitchSql, tenantId: string, scopeId: string): StudioAdmissionRecord | null {
   const [r] = db.all('SELECT admin_id, at FROM scope_studio_admissions WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
   return r ? { adminId: String(r['admin_id']), at: String(r['at']) } : null;

@@ -60,6 +60,9 @@ describe('the backfill of projects removed before their removal was marked', () 
 			return (agentName === 'TEAM1' && projectId === 'P2') || (agentName === 'scope:TEAM1:S1' && projectId === 'P3');
 		},
 		idOf: (agentName) => `id-of-${agentName}`,
+		async listedById(agentId, tenantId, projectId) {
+			return this.listed(agentId.replace(/^id-of-/, ''), tenantId, projectId);
+		},
 	};
 
 	it('lists only a project no agent lists, marks it only when told, dated from the run, and adds nothing the second time', async () => {
@@ -104,6 +107,7 @@ describe('the backfill of projects removed before their removal was marked', () 
 				{ projectId: 'P4', tenantId: 'TEAM2', reason: 'the agent answered 500' },
 				{ projectId: 'P5', tenantId: 'TEAM3', reason: "the control plane could not say which scopes of the team have a studio workspace" },
 			],
+			already: [],
 			counts: { judged: 5, removed: 1, listed: 2, unreadable: 2, already: 0 },
 		});
 		expect(asked.some((a) => a.endsWith(' P5'))).toBe(false);
@@ -116,7 +120,7 @@ describe('the backfill of projects removed before their removal was marked', () 
 
 		// A second run adds nothing: P1 is already marked, and keeps the date of the first run.
 		const again = await retention.backfillRemovedProjects(env, failing, { dryRun: false, projects: [projects[0]!] });
-		expect(again).toEqual({ dryRun: false, removed: [], unreadable: [], counts: { judged: 1, removed: 0, listed: 0, unreadable: 0, already: 1 } });
+		expect(again).toEqual({ dryRun: false, removed: [], unreadable: [], already: [{ projectId: 'P1', tenantId: 'TEAM1' }], counts: { judged: 1, removed: 0, listed: 0, unreadable: 0, already: 1 } });
 
 		// The mark names the team's agent, which the purge asks again; 30 days from the run, not before.
 		clock.advance(30 * DAY - 1);
@@ -144,5 +148,45 @@ describe('the backfill of projects removed before their removal was marked', () 
 			{ projectId: 'P7', tenantId: 'TEAM1', reason: 'no turn row names this project' },
 		]);
 		expect(asked).toEqual([]);
+	});
+
+	/** P1 of TEAM1, marked by a backfill run and due 30 days later. */
+	const markedAndDue = async () => {
+		const thread = await finished('P1', 'TEAM1', 'T1');
+		const run = await retention.backfillRemovedProjects(env, agents, { dryRun: false, projects: [{ projectId: 'P1', tenantId: 'TEAM1', scopeIds: [] }] });
+		expect(run.removed).toHaveLength(1);
+		clock.advance(30 * DAY);
+		return thread;
+	};
+
+	it('staff drop a mark made by mistake: nothing is deleted, and the project is a candidate again', async () => {
+		const thread = await markedAndDue();
+		expect(await retention.dropRemovalMark(env, 'P1')).toEqual({ dropped: true, tenantId: 'TEAM1' });
+		expect(await retention.dropRemovalMark(env, 'P1')).toEqual({ dropped: false, tenantId: null });
+		expect(await retention.purgeRemovedRecords(env, async () => false)).toEqual({ purged: [], kept: [], skipped: [], pending: false });
+		expect(await threadGone(thread)).toBe(false);
+		expect((await retention.backfillCandidates(env, {})).projects).toEqual([{ projectId: 'P1', tenantId: 'TEAM1' }]);
+	});
+
+	it('the purge asks the mark\'s agent, the team\'s and every admitted scope\'s again, and deletes only when none lists it and all answer', async () => {
+		const thread = await markedAndDue();
+		// A scope the backfill was not told of, whose workspace holds P1: kept, nothing deleted.
+		const scopeHoldsP1: typeof agents = { ...agents, listed: async (name, t, p) => name === 'scope:TEAM1:S9' || agents.listed(name, t, p) };
+		expect((await retention.purgeRemovedRecords(env, retention.everyAgentListing(scopeHoldsP1, async () => ['S9']))).kept).toEqual(['P1']);
+		expect(await threadGone(thread)).toBe(false);
+		expect((await retention.backfillCandidates(env, {})).projects).toEqual([{ projectId: 'P1', tenantId: 'TEAM1' }]);
+	});
+
+	it('the purge skips, deleting nothing, a project whose scopes or any agent cannot be read, and deletes it once all answer', async () => {
+		const thread = await markedAndDue();
+		const noScopes = retention.everyAgentListing(agents, async () => Promise.reject(new Error('the control plane answered 502')));
+		expect(await retention.purgeRemovedRecords(env, noScopes)).toEqual({ purged: [], kept: [], skipped: [{ projectId: 'P1', reason: 'the control plane answered 502' }], pending: false });
+		const downScope = retention.everyAgentListing(agents, async () => ['S2']);
+		expect((await retention.purgeRemovedRecords(env, downScope)).skipped).toEqual([{ projectId: 'P1', reason: 'the agent answered 500' }]);
+		expect(await threadGone(thread)).toBe(false);
+		asked.length = 0;
+		expect((await retention.purgeRemovedRecords(env, retention.everyAgentListing(agents, async () => ['S1']))).purged).toEqual(['P1']);
+		expect(asked).toEqual(['TEAM1 P1', 'TEAM1 P1', 'scope:TEAM1:S1 P1']);
+		expect(await threadGone(thread)).toBe(true);
 	});
 });

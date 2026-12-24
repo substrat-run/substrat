@@ -308,9 +308,18 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   let people build for, every one answering; one that cannot be read is listed as `unreadable`
   and never marked. A run marks the removed ones as removed now, so their 30 days count from the
   run, and a second run adds nothing. Pass the answer's `nextCursor` as the next `cursor` until it
-  is `null`. The answer names projects and teams by id, with counts, and each page writes a
-  `backfillStudioRemovedProjects` row to the admin log. Staff-only (`403` otherwise); `501` when
-  the studio is not configured or the host cannot write the row.
+  is `null`. The answer names projects and teams by id, with counts, including those found marked
+  `already`, and each page writes a `backfillStudioRemovedProjects` row to the admin log naming the
+  removed and the `already` ids. Staff-only (`403` otherwise); `501` when the studio is not
+  configured or the host cannot write the row.
+  **The way back.** Before its 30 days are over, staff drop a project's removal mark with
+  `POST /builder-studio/removed-projects/:projectId/keep`. That deletes nothing and works for any
+  mark, the backfill's or a removal's. The answer is `{ projectId, dropped, tenantId }`, and each
+  call writes a `keepStudioRemovedProject` row under the mark's team. The project is then a
+  backfill candidate again. Independently, the daily purge asks again before it deletes: the agent
+  the mark names, the team's own, and every scope's with a studio admission on record, read from the
+  control plane at that moment. One that lists the project keeps it, and one that cannot answer
+  leaves it for the next day.
 - **Source builder versions** — `GET /source-builds/toolchain` returns `{ cli, contracts }`, the
   `@substrat-run/cli` and `@substrat-run/contracts` versions the hosted builder builds with. A
   source build applies those versions' decisions (the compatibility date, the platform entry, the

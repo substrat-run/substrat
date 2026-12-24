@@ -190,6 +190,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
+  studioRemovalKeptAudit,
   deliveryRedriveAudit,
   facetMoveAudit,
   brokerDeadLetterAudit,
@@ -14077,6 +14078,10 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAdmin(actor, 'sweepOrphanAttachments', { tenantId, scopeId }, null, after);
       },
       /** #4379: one page of the studio's backfill of removed projects, written after the studio's answer. */
+      recordStudioRemovalKept: async (actor, entry) => {
+        const { tenantId, ...after } = studioRemovalKeptAudit.parse(entry);
+        await this.recordAdmin(actor, 'keepStudioRemovedProject', { tenantId }, null, after);
+      },
       recordStudioRecordBackfill: async (actor, entry) => {
         await this.recordAdmin(actor, 'backfillStudioRemovedProjects', { tenantId: null }, null, studioRecordBackfillAudit.parse(entry));
       },

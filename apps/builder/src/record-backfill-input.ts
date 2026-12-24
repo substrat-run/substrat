@@ -12,6 +12,9 @@ export const recordBackfillPage = z.object({
 	limit: z.coerce.number().int().min(1).max(BACKFILL_PAGE_MAX).optional(),
 }).strict();
 
+/** Staff dropping one project's removal mark (`/internal/record-backfill/keep`). */
+export const recordBackfillKeep = z.object({ projectId: id }).strict();
+
 export const recordBackfillBody = z.object({
 	/** Anything but an explicit `false` is a dry run. */
 	dryRun: z.boolean().default(true),

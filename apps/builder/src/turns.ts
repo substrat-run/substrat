@@ -165,10 +165,11 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 		output: z.object({ projects: z.array(dueRemovedProject) }),
 	},
 	'studio/keep-removed-project': {
-		summary: "Drop a removed project's mark, deleting nothing, because its agent still lists it",
+		summary: "Drop a removed project's mark, deleting nothing: an agent still lists it, or staff took the mark back",
 		permission: 'studio:purge-records',
-		input: z.object({ projectId: builderTurnInput.shape.projectId, reason: z.literal('listed') }),
-		output: z.object({ kept: z.boolean() }),
+		input: z.object({ projectId: builderTurnInput.shape.projectId, reason: z.enum(['listed', 'staff']) }),
+		/** `tenantId` names the mark's team when there was one to drop. */
+		output: z.object({ kept: z.boolean(), tenantId: z.string().optional() }),
 	},
 	'studio/unmarked-turn-projects': {
 		summary: 'List the projects that ran a turn and carry no removal mark, for the backfill of removals made before marks (#4379)',
@@ -199,7 +200,7 @@ const REMOVED = 'project_id, tenant_id, agent_id, thread_ids, removed_at, purge_
  * Drop a removed project's mark, deleting nothing: it is still in use, so its removal never
  * finished (#4379). A later removal marks it again, with a new date.
  */
-function keepProject(ctx: OperationContext, marked: RemovedRow, reason: 'listed' | 'turned'): void {
+function keepProject(ctx: OperationContext, marked: RemovedRow, reason: 'listed' | 'turned' | 'staff'): void {
 	ctx.sql.exec('DELETE FROM studio_removed_projects WHERE project_id = ?', [marked.project_id]);
 	ctx.emit({
 		type: PROJECT_REMOVAL_KEPT,
@@ -509,7 +510,7 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 			const [marked] = ctx.sql.query<RemovedRow>(`SELECT ${REMOVED} FROM studio_removed_projects WHERE project_id = ?`, [input.projectId]);
 			if (!marked) return { kept: false };
 			keepProject(ctx, marked, input.reason);
-			return { kept: true };
+			return { kept: true, tenantId: marked.tenant_id };
 		},
 		'studio/purge-removed-project': async (ctx, input) => {
 			assertAllowed(await ctx.check(TURNS_PERM.purge));
