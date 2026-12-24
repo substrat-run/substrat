@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SessionController } from '../src/internal/session-controller.js';
-import { SessionStore, hueOf, initialsOf, parseSession, switchUserHref, type SessionState } from '../src/session.js';
+import { SessionStore, hueOf, initialsOf, parseSession, parseSessionState, signInHref, switchUserHref, type SessionState } from '../src/session.js';
 
 const answer = (ok: boolean, body: unknown = {}) => async () => ({ ok, json: async () => body });
 
@@ -22,6 +22,22 @@ describe('parseSession', () => {
     expect(parseSession({ principal: 'p1', email: 'a@x.se' })).toEqual({ principal: 'p1', display: 'a@x.se', email: 'a@x.se' });
     expect(parseSession({ principal: 'p1', display: '', picture: 7 })).toEqual({ principal: 'p1', display: 'p1' });
   });
+});
+
+describe('parseSessionState (#4640)', () => {
+  it.each([
+    [{ principal: 'p1', display: 'Ada' }, { phase: 'signed-in', session: { principal: 'p1', display: 'Ada' } }],
+    [{ status: 'no-access', principal: null, email: 'ann@x.se' }, { phase: 'no-access', visitor: { display: 'ann@x.se', email: 'ann@x.se' } }],
+    [{ status: 'no-access', principal: null }, { phase: 'signed-out' }],
+    [{ status: 'signed-out' }, { phase: 'signed-out' }],
+    [{ status: 'needs-setup', firstSignInOpen: false }, { phase: 'signed-out' }],
+  ])('%j → %j', (body, state) => expect(parseSessionState(body)).toEqual(state));
+});
+
+it('signInHref asks the issuer to sign in anew only when told to', () => {
+  const urls = { login: '/api/auth/login', logout: '' };
+  expect(signInHref(urls, '/')).toBe('/api/auth/login?returnTo=%2F');
+  expect(signInHref(urls, '/', 'login')).toBe('/api/auth/login?prompt=login&returnTo=%2F');
 });
 
 it('hueOf follows the principal, not the name', () => {
@@ -60,6 +76,13 @@ describe('SessionStore', () => {
     next = () => Promise.reject(new TypeError('offline'));
     await store.refresh();
     expect(store.state).toEqual({ phase: 'signed-in', session: { principal: 'p1', display: 'Ada' } });
+  });
+
+  it('reads a no-access answer as its own phase', async () => {
+    const store = new SessionStore('/api/me', answer(true, { status: 'no-access', principal: null, display: 'Ann' }));
+    store.subscribe(() => {});
+    await store.refresh();
+    expect(store.state).toEqual({ phase: 'no-access', visitor: { display: 'Ann' } });
   });
 
   it('a first read that fails is signed out, not loading forever', async () => {

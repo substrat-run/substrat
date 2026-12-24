@@ -18,6 +18,9 @@
  *   `signed-out`  — what shows when nobody is signed in (default: a "Sign in" button);
  *                   an empty `<span slot="signed-out">` shows nothing
  *
+ * Someone signed in with no seat here (the session read's `no-access`) gets the menu with their
+ * own name, switch-user and sign-out, and none of your items or teams: those are a member's.
+ *
  * Attributes: `show` (`avatar` | `name` | `email`, default `avatar`), `size`,
  *   `session-url` (`/api/me`; empty reads nothing, for a host that sets `session`), `login-url` (`/api/auth/login`), `logout-url`
  *   (`/api/auth/logout`), `account-url` (adds "Manage account" when set),
@@ -225,7 +228,10 @@ export class SubUserMenu extends SubstratElement {
         ><wa-button lang=${lang} size="s" variant="brand" href=${signInHref(this.#urls, here())}>${words.signIn}</wa-button></slot
       >`;
     }
-    const s = state.session;
+    // Signed in with no seat here (#4640): who they are, and the two ways out — another account,
+    // or signing out. The vertical's own items and teams are a member's, so they are not drawn.
+    const member = state.phase === 'signed-in';
+    const s: Session = member ? state.session : { ...state.visitor, principal: state.visitor.email ?? state.visitor.display };
     return html`<wa-dropdown lang=${lang} placement=${this.placement} @wa-select=${this.#onSelect}>
       <button
         slot="trigger"
@@ -248,8 +254,10 @@ export class SubUserMenu extends SubstratElement {
         </div>
       </slot>
       <wa-divider lang=${lang}></wa-divider>
-      <slot name="teams" data-middle="teams" @slotchange=${this.#onMiddleSlot}></slot>
-      <slot data-middle="items" @slotchange=${this.#onMiddleSlot}></slot>
+      ${member
+        ? html`<slot name="teams" data-middle="teams" @slotchange=${this.#onMiddleSlot}></slot>
+            <slot data-middle="items" @slotchange=${this.#onMiddleSlot}></slot>`
+        : nothing}
       ${this.accountUrl
         ? html`<wa-dropdown-item lang=${lang} data-builtin="account" href=${this.accountUrl}>${words.manageAccount}</wa-dropdown-item>`
         : nothing}

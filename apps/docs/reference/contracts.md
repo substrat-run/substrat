@@ -516,6 +516,15 @@ and its issuance/DNS records, `servingHeldUntil` (until then the router answers 
 temporarily unavailable, D-88), plus `declaredSurface` and `surfaceName` (a scope fronts
 many surfaces — storefront + back office — from one database).
 
+## Auth routes (`auth-routes.ts`)
+
+`defineAuthRoutes({ name: { method, path, summary, input?, output } })` declares routes an app
+serves that are not operations, so its [generated client](/reference/cli#client) can type a call to
+them (#4651): a sign-up for a caller with no principal yet, or the owner claim. The handler stays
+the app's own; this declares only what a client needs. A path is relative to the API base, as an
+operation's `http.path` is, and each `{param}` must be a field of the input; a name is kebab-case.
+What it refuses, it refuses when the module loads. `isAuthRoute(value)` tells a declared route apart.
+
 ## OpenAPI (`openapi.ts`)
 
 `ApiCatalog` / `ApiOperationDoc` and the builder that renders an app's operation
