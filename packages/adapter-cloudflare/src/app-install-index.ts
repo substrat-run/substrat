@@ -19,11 +19,10 @@
  *
  * Two switches, both off unless the deployment sets them:
  * - `DIRECTORY_INSTALL_INDEX=on` (with `APP_INSTALL_INDEX` bound): the tenant objects project.
- * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory reads one app's fleet reads from its index too.
- *   While the copy is kept the index never answers alone: each read answers what the index or the copy
- *   holds (`unionScopePages` and its two siblings), and logs only how many each lacked, so a late or
- *   missing index row cannot hide an install from a promote's gates or a walk over the app's installs.
- *   Turned on only once a comparison (`compareInstallIndex`) has found the index level with the copy.
+ * - `DIRECTORY_INSTALL_INDEX_READS=on`: the directory reads one app's index beside its copy, in shadow.
+ *   While the copy is kept the copy answers every read and the index is compared with it, by counts
+ *   only (`diffScopePages` and its two siblings): a late index row cannot hide an install, and a stale
+ *   one cannot reach a promote's gates or a walk over the app's installs.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { PROVISIONED_VERSIONS_SQL, installsReconciledOf, provisionedVersionsParams, type InstallsReconciled, type ServingPointer } from '@substrat-run/kernel';
@@ -296,84 +295,76 @@ export function scopesBetweenIn(
 // ── the reads, while the copy is kept ───────────────────────────────────────────────────────────
 
 /**
- * One read of an app's installs answered from its index and the directory's copy together: what
- * either holds is in the answer. The index is fed from each tenant object's alarm, up to an interval
- * late and later after a failed send, and a tenant at rest since the switch was turned on has sent
- * nothing until the backfill asks it. So the index alone can lack an install the copy holds, and a
- * promote's gate or a walk reading it would not see that install. While the copy is kept, the index
- * never answers alone. `copyOnly` and `indexOnly` count what one held and the other did not.
+ * While the copy is kept it answers every read of one app's installs, and the index is read beside it
+ * in shadow, compared by counts only. Neither direction of a union holds: the index is fed up to an
+ * interval late (never, for a tenant at rest until the backfill asks it), so alone it can lack an
+ * install; and a row it holds stale (an install moved to another version or script, suspended,
+ * removed, or a fork the copy hard-deleted) would reach a promote's gates and the walks that write,
+ * since the copy's filter cannot drop a row it does not return. The copy is what answered before the
+ * index existed, so it hides nothing and shows nothing stale. `copyOnly` and `indexOnly` count what
+ * one held and the other did not.
  */
-export interface InstallReadUnion<T> {
-  answer: T;
+export interface InstallReadDiff {
   copyOnly: number;
   indexOnly: number;
 }
 
 /**
- * Two pages of one keyset read (`listScopesIn`, by scope id, same filter, cursor and limit), one from
- * the copy and one from the index, as the page the union of the two would give: merged in the page's
- * order, the copy's row where both hold a scope, cut to the limit. A side counts as lacking a row only
- * inside the range its own page covered (all of it after the cursor when the page was not full).
+ * Two pages of one keyset read (`listScopesIn`, same filter, cursor, order and limit), one from each
+ * side, compared by scope id. A side counts as lacking a row only inside the range its own page
+ * covered (everything after the cursor when the page was not full).
  */
-export function unionScopePages<R extends { scope_id: string }>(
+export function diffScopePages<R extends { scope_id: string }>(
   copy: readonly R[],
   index: readonly R[],
   page: { limit?: number; order?: 'asc' | 'desc' },
-): InstallReadUnion<R[]> {
+): InstallReadDiff {
   const desc = page.order === 'desc';
   const before = (a: string, b: string) => (desc ? a > b : a < b);
-  const byId = new Map<string, R>();
-  for (const r of index) byId.set(r.scope_id, r);
-  for (const r of copy) byId.set(r.scope_id, r);
-  const merged = [...byId.values()].sort((a, b) => (a.scope_id === b.scope_id ? 0 : before(a.scope_id, b.scope_id) ? -1 : 1));
-  const answer = page.limit === undefined ? merged : merged.slice(0, page.limit);
-  // The last id a full page reached; past it, that side simply was not read.
   const reach = (rows: readonly R[]) => (page.limit !== undefined && rows.length >= page.limit ? rows[rows.length - 1]!.scope_id : null);
   const within = (id: string, last: string | null) => last === null || id === last || before(id, last);
   const [copyIds, indexIds] = [new Set(copy.map((r) => r.scope_id)), new Set(index.map((r) => r.scope_id))];
   const [copyReach, indexReach] = [reach(copy), reach(index)];
-  let copyOnly = 0;
-  let indexOnly = 0;
-  for (const { scope_id: id } of answer) {
-    if (copyIds.has(id) && !indexIds.has(id) && within(id, indexReach)) copyOnly++;
-    if (indexIds.has(id) && !copyIds.has(id) && within(id, copyReach)) indexOnly++;
-  }
-  return { answer, copyOnly, indexOnly };
-}
-
-/** The scope types held (`scopeTypesHeldIn`) in either, sorted as the statement sorts them. */
-export function unionScopeTypes(copy: readonly string[], index: readonly string[]): InstallReadUnion<string[]> {
-  const [c, i] = [new Set(copy), new Set(index)];
   return {
-    answer: [...new Set([...copy, ...index])].sort(),
-    copyOnly: copy.filter((t) => !i.has(t)).length,
-    indexOnly: index.filter((t) => !c.has(t)).length,
+    copyOnly: [...copyIds].filter((id) => !indexIds.has(id) && within(id, indexReach)).length,
+    indexOnly: [...indexIds].filter((id) => !copyIds.has(id) && within(id, copyReach)).length,
   };
 }
 
-/**
- * `PROVISIONED_VERSIONS_SQL`'s groups in either. A group both hold keeps the larger count and the
- * smaller example. A group only one holds is kept: a promote's #2178 gate judges every group, so one
- * the index lacks must still refuse, and one only the index holds (a copy lagging a cut-over tenant's
- * object) only refuses more.
- */
-export function unionProvisionedVersions(copy: readonly InstallsReconciled[], index: readonly InstallsReconciled[]): InstallReadUnion<InstallsReconciled[]> {
-  const keyOf = (g: InstallsReconciled) => JSON.stringify([g.versionId, g.runningVersionId, g.retirementsFinished, g.boundShapes]);
-  const out = new Map<string, InstallsReconciled>(copy.map((g) => [keyOf(g), g]));
-  const copyKeys = new Set(out.keys());
-  let indexOnly = 0;
-  for (const g of index) {
-    const key = keyOf(g);
-    const held = out.get(key);
-    if (!held) {
-      indexOnly++;
-      out.set(key, g);
-      continue;
-    }
-    out.set(key, { ...held, installs: Math.max(held.installs, g.installs), example: held.example < g.example ? held.example : g.example });
+/** The scope types held (`scopeTypesHeldIn`), compared. */
+export function diffScopeTypes(copy: readonly string[], index: readonly string[]): InstallReadDiff {
+  const [c, i] = [new Set(copy), new Set(index)];
+  return { copyOnly: copy.filter((t) => !i.has(t)).length, indexOnly: index.filter((t) => !c.has(t)).length };
+}
+
+/** `PROVISIONED_VERSIONS_SQL`'s groups, compared by their key and count. */
+export function diffProvisionedVersions(copy: readonly InstallsReconciled[], index: readonly InstallsReconciled[]): InstallReadDiff {
+  const keyOf = (g: InstallsReconciled) => JSON.stringify([g.versionId, g.runningVersionId, g.retirementsFinished, g.boundShapes, g.installs]);
+  const [c, i] = [new Set(copy.map(keyOf)), new Set(index.map(keyOf))];
+  return { copyOnly: [...c].filter((k) => !i.has(k)).length, indexOnly: [...i].filter((k) => !c.has(k)).length };
+}
+
+/** How often one read's difference is logged per isolate: once a window, with how many were not. */
+export const INSTALL_DIFF_LOG_WINDOW_MS = 60_000;
+const diffLogged = new Map<string, { at: number; quiet: number }>();
+
+/** Log a read's difference as counts only, at most once a window per read; null where nothing differed or it was held back. */
+export function logInstallDiff(what: string, diff: InstallReadDiff, nowMs: number): { copyOnly: number; indexOnly: number; notLogged: number } | null {
+  if (diff.copyOnly === 0 && diff.indexOnly === 0) return null;
+  const last = diffLogged.get(what);
+  if (last && nowMs - last.at < INSTALL_DIFF_LOG_WINDOW_MS) {
+    last.quiet++;
+    return null;
   }
-  const indexKeys = new Set(index.map(keyOf));
-  return { answer: [...out.values()], copyOnly: [...copyKeys].filter((k) => !indexKeys.has(k)).length, indexOnly };
+  const line = { ...diff, notLogged: last?.quiet ?? 0 };
+  diffLogged.set(what, { at: nowMs, quiet: 0 });
+  console.warn(`install index: ${what} differs from the directory's copy, which answered`, line);
+  return line;
+}
+
+/** For tests: forget what was logged. */
+export function resetInstallDiffLog(): void {
+  diffLogged.clear();
 }
 
 // ── the comparison ──────────────────────────────────────────────────────────────────────────────
