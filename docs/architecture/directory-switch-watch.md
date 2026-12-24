@@ -204,6 +204,8 @@ await (await fetch('/api/directory-split/verify?limit=1')).json()
 A switch is a secret of the control-plane script, set by the owner from `apps/control-plane` with
 `printf <value> | npx wrangler secret put <SWITCH>` (`wrangler` answers `Success! Uploaded secret <SWITCH>`).
 Off is the value `off`. A running directory object reads it when it is next built, a few minutes later.
+One switch in step 4's order is not the control plane's: `LOGIN_TEAMS_FROM_KV` is read by the dashboard's
+worker (`apps/dashboard/src/worker.ts`) and is set on the dashboard's script, from `apps/dashboard`.
 
 0. **In the test environment, before production.** The switch has been on there for an hour with the code about to
    run in production. Run the watch over the last complete hours:
@@ -232,6 +234,20 @@ Off is the value `off`. A running directory object reads it when it is next buil
    ```
 
    Expected: `success`, then `ok` (the prune that deletes by key, #4958, and the stop above, #4959, are deployed).
+
+   Then read what the switches are, from the staff console tab. They are secrets of the script, so no file in
+   this repository shows production's values; only the running object does:
+
+   ```js
+   await (await fetch('/api/directory-split/backfill?limit=1')).json()   // expected: { mirror: { enabled: false }, backfill: { enabled: false } }
+   await (await fetch('/api/directory-split/verify?limit=1')).json()     // expected: { enabled: false }
+   await (await fetch('/api/directory-split/cutover?limit=1')).json()    // expected: { enabled: false }
+   ```
+
+   The cut-over answers `{ enabled: false }` only when its switch is off **and** no tenant is on or draining.
+   An answer with `on` or `draining` above 0 means a tenant reads from its own object: stop here, since the
+   mirror carries that tenant's fallback and the way back below does not hold. A mirror or backfill already
+   `enabled: true` means a switch is on that this runbook did not turn on: stop and ask the owner.
    Then run the watch once with `--at` now: it prints the baseline hour per namespace. Keep the output.
 2. **The owner turns the switch on**, and notes the time:
    - `DIRECTORY_MIRROR`: `printf all | npx wrangler secret put DIRECTORY_MIRROR`. Within ten minutes the backfill
@@ -268,32 +284,39 @@ The way back from each of the first three, while no tenant is cut over (producti
 | `DIRECTORY_BACKFILL` | `off` (minutes); the stop call if it must end now, which stops the mirror too | what it filled, kept current by the mirror | the run resumes where it stood |
 | `DIRECTORY_VERIFY` | `off` (minutes); the stop call if it must end now | its last report | a new run at `nextRunAt` |
 
+The seven later switches in step 4 are outside this runbook: each gets its own way back, written here, before
+it is first turned on in production. One part of it is known now: for `DIRECTORY_CUTOVER` and
+`DIRECTORY_CUTOVER_AUTHORITY`, the way back is to flip every tenant back and wait until none is draining
+(`GET /api/directory-split/cutover` shows `on: 0` and `draining: 0`) before any switch below them is turned off.
+
 Two things are never the way out: turning the mirror off while a tenant is cut over or draining, and
 turning it off as a quick fix at all after step A9. Turning it off means a full backfill the next time it is
 on, because a run's signature holds the time the mirror was switched on. Where a tenant is cut over, the way
 back is to flip the tenants back first.
 
-### Calling a control plane
+### Who makes each call
 
-Every `substrat` call in the sequence names its control plane with `--cp <url>`, per call, and none of them
-changes the stored login that is used without `--cp` (`substrat login --use` and a bare `substrat login`
-are not part of it). In the test environment the standing mandate applies; a production control plane takes
-only the reads above.
+Every production step above is made by a person: the owner turns a switch on or off, and a staff member signed
+in to the console makes the reads and the stop, each in their own name (the stop is audited as
+`setDirectoryMirrorStopped` with their actor). No step is run by an agent or a script on a schedule. The watch
+is the one command an agent may run for them, since it only reads Cloudflare's analytics, with credentials
+from the environment or the secrets file.
 
 ## 4. What must be true before `DIRECTORY_MIRROR` in production
 
-Read against `main` on 2026-12-24. Production has the mirror, the backfill and the comparison built and all
-three off; the test environment has run them. Nothing below says a production step has been taken.
+Read against `main` on 2026-12-24. The mirror, the backfill and the comparison are built; the test environment
+has run them. That all three are off in production is the owner's account, and step 1's reads are what confirm
+it before the switch. Nothing below says a production step has been taken.
 
 | # | Precondition | How it is read | Met by code today |
 |---|---|---|---|
-| 1 | Production runs the apply that reads no table whole (#4955), the prune that deletes by key (#4958) and the stop call (#4959) | step 1's `gh` and `git merge-base` lines | **Yes.** The last deploy of the control plane, from `e7152ef21` (Version packages, #5029, 2026-12-23), contains all three. The rewind fixes after it (#5061, #5064) concern a cut-over tenant, and production has none |
+| 1 | Production runs the apply that reads no table whole (#4955), the prune that deletes by key (#4958) and the stop call (#4959) | step 1's `gh` and `git merge-base` lines | **Yes, at the date above** (step 1 reads it again). The last deploy of the control plane, from `e7152ef21` (Version packages, #5029, 2026-12-23), contains all three. The rewind fixes after it (#5061, #5064) concern a cut-over tenant, and production has none |
 | 2 | No statement on an apply reads a table whole, on the SQLite Cloudflare runs | step 0, read/call in the test environment | **Partly.** The plan test (§1) and the apply budget (§2) hold it in workerd; the plans there are not always the plans in production (§1), so only step 0's reading closes it |
 | 3 | The directory object's memory: no pass holds more than a page | code: a backfill page stops at 100 rows or about 4 MiB (`BACKFILL_LIMITS`); the comparison's directory half holds 100 rows a page and sends digests; the dual-write's batch is 100 outbox rows; measured: step 0's memory p99.9 | **Partly.** The backfill and the comparison are bounded by bytes; the dual-write's batch is bounded by rows only, so a batch holds 100 times its largest row. `vertical_versions` (a manifest a row, about 18 KB on average in 2026-09, #2868) is the large one; a batch of 100 such rows is about 2 MB. The whole-directory backup that ran out of memory held every row at once (#2868); nothing in the mirror does. The memory reading closes it |
 | 4 | CPU: no call is cut | code: `limits.cpu_ms` is 300 000 in `apps/control-plane/wrangler.jsonc`, for the worker and its Durable Objects, so the limit is 5 minutes, not the default 30 s; a dual-write flush is at most 1 000 rows, a backfill or comparison pass 20 pages of 100; measured: step 0's cpu/call | **Yes** by construction; the reading confirms it |
 | 5 | Cost a day is known before the switch, not found on the bill | step 0's Cost a day, scaled by rows written; then the watch every hour | **Yes, with this change.** Before it the watch fetched rows written and dropped them. Rows written cost a thousand times rows read, and the mirror's cost is writes. The owner's rule still judges rows read only; there is no cost limit that STOPs |
 | 6 | The way back is one call that reaches the running object, and a command to make it | §3, Stopping the mirror at once | **Yes**: `POST /api/directory-split/mirror {"to":"stop"}`, made from a staff console tab. There is no `substrat` command for it |
-| 7 | No tenant is cut over, so turning the mirror off loses no fallback | `DIRECTORY_CUTOVER` is not set for production in `apps/control-plane/wrangler.jsonc`, and the stop call refuses (409) while any tenant is on | **Yes** |
+| 7 | No tenant is cut over, so turning the mirror off loses no fallback | step 1's `GET /api/directory-split/cutover`, expected `{ enabled: false }` (switch off and no tenant on or draining). A switch is a secret, so the repository's config cannot show it. The stop call also refuses (409) while any tenant is on | **By that reading only**: no code holds production's switch off |
 | 8 | What the 2026-12-22 hour left behind is expected | the backfill read's `mirror.queued` right after the switch | **Yes**: the queue and the version were kept when the mirror was turned off; the queue drains at 1 000 rows a call. The objects hold what that hour sent, and the backfill's new run fills them again |
 
 Open for the owner, none of them built:
