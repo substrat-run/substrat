@@ -270,6 +270,48 @@ describe('scrive connector — outbound dispatch', () => {
     expect(state!.scopeId).toBe(s);
   });
 
+  // #4703: a signing order per party. Absent is the request this connector always sent.
+  describe('the signing order (#4703)', () => {
+    const issueOrdered = async (orders: (number | undefined)[]) => {
+      const inst = await stub.invoke<{ id: string }>('protocol/instantiate', {
+        templateKey: 'anstallningsavtal',
+        entityType: EMPLOYEE.entityType,
+        entityId: EMPLOYEE.entityId,
+      });
+      await stub.invoke('protocol/bind-document', {
+        instanceId: inst.id,
+        contentRef: { entityType: 'employment-terms', entityId: '01JTERMS00000000000000ORD' },
+        contentHash: '22'.repeat(32),
+      });
+      await stub.invoke('protocol/request-signatures', {
+        instanceId: inst.id,
+        method: 'scrive',
+        parties: orders.map((signOrder, i) => ({
+          label: `P${i}`,
+          kind: 'external',
+          contact: { email: `p${i}@example.se` },
+          ...(signOrder !== undefined ? { signOrder } : {}),
+        })),
+      });
+      return [...scrive.documents.values()][0]!;
+    };
+
+    it('sends no sign_order when no party names one', async () => {
+      const doc = await issueOrdered([undefined, undefined]);
+      expect(doc.parties.map((p) => p.signOrder)).toEqual([null, null, null]);
+    });
+
+    it('sends the order as given: ties share a step, gaps stay, the sender carries none', async () => {
+      const doc = await issueOrdered([3, 3, 7]);
+      expect(doc.parties.map((p) => p.signOrder)).toEqual([null, 3, 3, 7]);
+    });
+
+    it('puts a party that named none in step 1 when others did', async () => {
+      const doc = await issueOrdered([2, undefined, 5]);
+      expect(doc.parties.map((p) => p.signOrder)).toEqual([null, 2, 1, 5]);
+    });
+  });
+
   // #620. The connector hardcoded `se_bankid` for external parties, which Scrive
   // will not start without a `personal_number` FIELD on the party. The result was a
   // requirement the caller could neither see nor satisfy, and a production tenant
