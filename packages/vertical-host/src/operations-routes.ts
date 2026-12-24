@@ -376,6 +376,12 @@ export interface MountDocsOptions {
    * offers their event contract beside the HTTP one, named for it. Absent, it offers HTTP only.
    */
   readonly modules?: readonly EventContractModule[];
+  /**
+   * The app's typed client (#4395), served as it is at `${basePath}/client.ts` behind the door
+   * `openapi.json` is behind. The file the release holds: the generated entry carries what
+   * `substrat client` emits, so the worker renders nothing and it always matches the version answering.
+   */
+  readonly client?: string;
 }
 
 /** What a derived document is called when the vertical names nothing. */
@@ -638,6 +644,7 @@ export function mountOperations(
         docs.document ??
         surface?.document ??
         openApiDocumentOf(operations as Readonly<Record<string, object>>, docs.info ?? DEFAULT_DOCUMENT_INFO, servedPathOf(app, base), declared.map(([name]) => name)),
+      ...(docs.client !== undefined ? { client: docs.client } : {}),
       ...(docs.modules !== undefined ? { events: (document) => eventContractOf(docs.modules!, document) } : {}),
     });
   }

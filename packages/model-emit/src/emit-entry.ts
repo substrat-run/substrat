@@ -88,6 +88,12 @@ export interface EntryConfig {
    * reference offers the registered modules' event contract beside it, at `/api/asyncapi.json` (#3691).
    */
   readonly document?: string;
+  /**
+   * The app's typed client, as `renderClientFrom` renders it (#4395): the file the release holds,
+   * served as it is at `/api/client.ts` behind the door `/api/openapi.json` is behind. Absent, that
+   * route answers 404, and the entry is byte for byte what it was.
+   */
+  readonly client?: string;
   /** Whether the door serves and removes files at `/api/attachments/:attachmentId`. */
   readonly attachments?: boolean;
   /**
@@ -926,7 +932,12 @@ export function renderEntry(config: EntryConfig): string {
   // The reference at /api/docs offers the modules' event contract beside the HTTP one (#3691): the
   // modules the host registers, as `tools/asyncapi-emit.mts` reads them for the checked-in contract.
   const document = config.document !== undefined ? 'document: API_DOCUMENT, ' : '';
-  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}modules: permissions.modules }, reads: true });`);
+  if (config.client !== undefined) {
+    line('/** The typed client the release holds (`substrat client`), served at /api/client.ts behind the sign-in (#4395). */');
+    line(`const CLIENT_SOURCE = ${JSON.stringify(config.client)};`);
+  }
+  const client = config.client !== undefined ? 'client: CLIENT_SOURCE, ' : '';
+  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}${client}modules: permissions.modules }, reads: true });`);
   line();
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');

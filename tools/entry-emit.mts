@@ -98,6 +98,8 @@ interface Pkg {
     dependencies?: unknown;
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
+    /** #4395: the declared browser client, whose committed file the entry serves. */
+    client?: unknown;
   };
 }
 
@@ -426,6 +428,12 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   const declaredStores = s.runtimeNeeds?.scopeStores;
   const storeCalls = Array.isArray(declaredStores) && declaredStores.length > 0 && decl.routes !== undefined;
 
+  // #4395: the typed client the release holds, as `substrat entry` reads it (`committedClientSource`).
+  const clientConfigs = Array.isArray(s.client) ? s.client : s.client ? [s.client] : [];
+  const clientOut = clientConfigs.length === 1 ? (clientConfigs[0] as { out?: unknown }).out : undefined;
+  const clientPath = typeof clientOut === 'string' ? join(dir, clientOut) : undefined;
+  const client = clientPath !== undefined && existsSync(clientPath) ? readFileSync(clientPath, 'utf8').replace(/\r\n/g, '\n') : undefined;
+
   let content: string;
   try {
     content = renderEntry({
@@ -438,6 +446,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.join !== undefined ? { join: decl.join } : {}),
       ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
       ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
+      ...(client !== undefined ? { client } : {}),
       ...(decl.attachments ? { attachments: true } : {}),
       ...(decl.routes !== undefined ? { routes: specifierFor(out, decl.routes) } : {}),
       ...(decl.door !== undefined ? { door: specifierFor(out, decl.door) } : {}),
