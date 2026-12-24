@@ -1,7 +1,7 @@
 import { reviewLine, storeClassNotes, type EmittedModel, type MigrationDiff } from '@substrat-run/contracts';
 import type { PromoteReviewWire } from './promote-review';
 import type { AppDeployments, ChannelHistoryEntry, DeploymentVersion, ReleaseRow } from './api';
-import { connectorNote, delegationNote, grantShapeHolderNotes, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
+import { connectorNote, delegationNote, issuerScopeNote, grantShapeHolderNotes, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
 
 /**
  * The Deployments tab's derivations (#1767): the running → available comparison as
@@ -60,6 +60,9 @@ export function permissionDiffItems(diff: RegistryDiff, from: RegistryLike, to: 
   }
   for (const c of diff.connectorChanges) {
     items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `connector ${c.provider}`, note: connectorNote(c) });
+  }
+  for (const c of diff.issuerScopeChanges) {
+    items.push({ kind: c.change, name: `issuer scope ${c.scope}`, note: issuerScopeNote(c) });
   }
   return items;
 }

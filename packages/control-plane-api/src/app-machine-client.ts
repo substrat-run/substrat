@@ -204,3 +204,53 @@ async function clearDelivery(deps: AppMachineClientDeps, app: Scope): Promise<vo
     ?.configureInstance({ tenantId: app.tenantId, scopeId: app.id, entries: [{ key: MACHINE_CLIENT_CONFIG_KEY, value: '' }] })
     .catch(() => undefined);
 }
+
+/** One install a promote settled, and what the settle did. */
+export interface PromotedMachineClient {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  outcome: AppMachineClientOutcome;
+}
+
+/**
+ * After a promote, or a rollback (a promote of an earlier version), whose version moved the declared
+ * issuer scopes (#3134, part 4): settle the machine client of every install now running it, in the
+ * same request, so a narrowing is taken from the client at the promote itself rather than on the
+ * next Apps-list pass. A widening was acknowledged at the promote (the scopes are in the registry
+ * the permission digest covers), and is granted here within the issuer's ceiling.
+ *
+ * Nothing at any issuer is reached when the declaration did not move, or for an install that does
+ * not run `toVersionId` (another major's script, a scope pinned elsewhere). What the channel ran
+ * before that cannot be read is not taken to declare the same: the installs are settled. Each install
+ * is its own settle: one that fails is reported and the rest go on. A failure is quoted in this
+ * module's own words only, never an issuer's or an app's text.
+ */
+export async function settleMachineClientsAfterPromote(
+  deps: AppMachineClientDeps,
+  installs: readonly Scope[],
+  move: { slug: string; fromVersionId: string | null; toVersionId: string },
+): Promise<{ settled: PromotedMachineClient[]; failed: Array<{ tenantId: TenantId; scopeId: ScopeId; detail: string }> }> {
+  const settled: PromotedMachineClient[] = [];
+  const failed: Array<{ tenantId: TenantId; scopeId: ScopeId; detail: string }> = [];
+  const to = issuerScopesOfManifestJson(await deps.admin.versionManifest(deps.actor, move.slug, move.toVersionId));
+  const fromJson = move.fromVersionId ? await deps.admin.versionManifest(deps.actor, move.slug, move.fromVersionId) : null;
+  if (fromJson) {
+    const from = issuerScopesOfManifestJson(fromJson);
+    if (from.length === to.length && from.every((s) => to.includes(s))) return { settled, failed };
+  }
+  for (const install of installs) {
+    if (install.status !== 'active' || install.vertical !== move.slug) continue;
+    try {
+      const { versionId } = await runningVersionOf(deps.admin, deps.actor, install);
+      if (versionId !== move.toVersionId) continue;
+      settled.push({ tenantId: install.tenantId, scopeId: install.id, outcome: await settleAppMachineClient(deps, install.tenantId, install.id) });
+    } catch (e) {
+      failed.push({
+        tenantId: install.tenantId,
+        scopeId: install.id,
+        detail: `the machine client of install ${install.id} could not be settled${e instanceof ControlPlaneError ? `: ${e.message}` : ''}; the Apps list settles it again`,
+      });
+    }
+  }
+  return { settled, failed };
+}

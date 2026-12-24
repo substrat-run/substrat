@@ -576,6 +576,21 @@ export function warnEntitlementKeys(dir: string, slug: string, registrations?: P
   }
 }
 
+/**
+ * package.json `substrat.issuerScopes` (#3134), parsed: `[]` when undeclared. The builder's own text,
+ * so a malformed one is refused here in their words. Left to the manifest parse it would read as a
+ * stale CLI.
+ */
+export function declaredIssuerScopesOf(raw: readonly unknown[] | undefined): string[] {
+  const parsed = issuerScopesSchema.safeParse(raw ?? []);
+  if (parsed.success) return parsed.data;
+  const issues = parsed.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
+  throw new Error(
+    `package.json \`substrat.issuerScopes\` names scopes a push cannot carry — each is a scope of the ` +
+      `team auth-server's machine APIs, such as "read:users":\n${issues.join('\n')}`,
+  );
+}
+
 export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): Promise<DeclaredSurface> {
   const pkgPath = join(dir, 'package.json');
   // Named rather than left as an ENOENT trace: `substrat push --check` (#1205) is run from
@@ -587,7 +602,7 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     );
   }
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-    substrat?: { permissions?: string; ownerGrants?: unknown; connectors?: unknown };
+    substrat?: { permissions?: string; ownerGrants?: unknown; connectors?: unknown; issuerScopes?: readonly unknown[] };
   };
   const entry = pkg.substrat?.permissions;
   if (!entry) {
@@ -710,6 +725,10 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     const outboundHosts = Array.isArray(outbound) ? outbound.filter((h): h is string => typeof h === 'string') : [];
     assertConnectorsAdmissible(basename(resolve(dir)), pkg.substrat?.connectors as string, connectors, registry, mod.permissions, outboundHosts);
   }
+  // #3134 part 4: the issuer scopes the app's machine client asks for join the registry too, so a
+  // scope gained moves the digest the promote checkpoint acknowledges. Sorted, and absent when none.
+  const issuerScopesDeclared = declaredIssuerScopesOf(pkg.substrat?.issuerScopes);
+  if (issuerScopesDeclared.length > 0) registry.issuerScopes = [...issuerScopesDeclared].sort();
   return {
     registry,
     modules: mod.permissions.modules.map(({ manifest }) => ({
@@ -2737,14 +2756,7 @@ export async function buildRelease(
   // upload, instead of as a 4xx from the deploy endpoint.
   // The declared issuer scopes (#3134) are the builder's own text, so a malformed one is refused
   // here in their words. Left to the parse below it would read as a stale CLI.
-  const declaredIssuerScopes = issuerScopesSchema.safeParse(opts.issuerScopes ?? []);
-  if (!declaredIssuerScopes.success) {
-    const issues = declaredIssuerScopes.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
-    throw new Error(
-      `package.json \`substrat.issuerScopes\` names scopes a push cannot carry — each is a scope of the ` +
-        `team auth-server's machine APIs, such as "read:users":\n${issues.join('\n')}`,
-    );
-  }
+  const declaredIssuerScopes = { data: declaredIssuerScopesOf(opts.issuerScopes) };
   const declared = checkedDependencies(opts);
   assertDependencyUses(declared.dependencies, opts.dir);
   const declaredPeople = declared.people;

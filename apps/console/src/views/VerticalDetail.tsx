@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, connectorNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -1488,6 +1488,7 @@ export function PermissionDiffView({ review }: { review: PermissionReview }) {
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '−' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
     ...diff.connectorChanges.map((c) => `! ${connectorNote(c)}`),
+    ...diff.issuerScopeChanges.map((c) => `! ${issuerScopeNote(c)}`),
     ...unitemised.map((f) => `~ ${f} (not itemised)`),
   ];
   return (

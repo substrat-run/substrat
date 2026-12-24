@@ -74,13 +74,15 @@ it('push carries substrat.uses of the issuer contract as requires, beside a conn
 it.each([
   [undefined, undefined],
   [[], undefined],
-  [['acme/crm'], ['read:users', 'users:provision']],
+  [['acme/crm'], ['users:provision', 'read:users']],
 ])('push sends an explicit calls declaration for %j, and issuer scopes %j only when declared', (calls, issuerScopes) => {
   const result = pushed({ ...(calls === undefined ? {} : { calls }), ...(issuerScopes ? { issuerScopes } : {}) });
   expect(result.status, result.stderr).toBe(0);
   expect(result.manifests).toHaveLength(1);
   expect(result.manifests[0]).toMatchObject({ calls: calls ?? [] });
   expect(result.manifests[0]!.issuerScopes).toEqual(issuerScopes);
+  // #3134 part 4: and their copy in the registry the permission digest covers, sorted, absent when none.
+  expect((result.manifests[0]!.registry as { issuerScopes?: string[] }).issuerScopes).toEqual(issuerScopes && [...issuerScopes].sort());
   // An app that owns its people declares no `people`, and the manifest carries none (K-63).
   expect(result.manifests[0]).not.toHaveProperty('people');
 });
