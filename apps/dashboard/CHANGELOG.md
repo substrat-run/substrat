@@ -1,5 +1,62 @@
 # @substrat-run/dashboard
 
+## 0.57.14
+
+### Patch Changes
+
+- b12ef4f: An app that declares `substrat.issuerScopes` gets its machine client at its own team auth-server, registered the way its sign-in client is: at install, on an Identity change and from the Apps list for installs that came before. The control plane reads the scopes from the version the app runs and the issuer from the app's recorded sign-in (an auth-server of the app's own team only), and delivers the client id and secret to the app alone, as `substrat:machine`. No answer carries the secret. A repeat keeps the same client and secret, a declaration that is dropped removes the client, and deleting the app or moving its Identity removes it at the issuer it leaves. New tenant routes: `POST` and `DELETE /tenants/:tenantId/scopes/:scopeId/machine-client`.
+- 313a864: The dashboard can let the shared directory decide sign-in, landing and team admission, with a logged fallback to its own directory, behind a switch that is off (#1343 phase 6).
+- 9ba20da: Behind `DASHBOARD_SCOPE_ENTITLEMENTS`, off by default, the dashboard holds its `dashboard` and `invites` entitlements as a constant of its host instead of reading stored grants.
+- ac3657c: The dashboard can copy each team's record into the shared directory behind a switch that is off (#1343 phase 4).
+- fbe3bb9: Mail-in works with a Gmail automatic forward (#3563): Gmail's forwarding confirmation, when proven to come from Google, is admitted past an allowlist and held on the address (`MailInAddress.forwardingConfirmation`: the code and the asking address, never the link) instead of landing in the app, and the dashboard's Inbound email card shows the code. An allowlist entry for a whole address now also admits its `+` subaddresses on the SPF-proven envelope sender, which is how Gmail sends a forward.
+- 1198fde: One-click CI setup links a repository once per vertical (#2949): a second app of the same team joins a repo with a workflow file of its own, and each keeps its preview comments, reaping and push consent.
+- 692ecdb: Staff can mark a team not billable (D-88, amended 2026-12-24). The platform-granted `not-billable` entitlement carries no plan and an optional end; the reason is kept only on the admin-log row, through the new audit-only `note` on `grantEntitlement`, which no grant stores and `GET /admin-log` shows only to staff. Ending a mark is a row of its own, so who ended it is recorded beside who set it. The staff routes `/tenants/:tenantId/billing/not-billable` set and end it, and so does `substrat billing not-billable`. Every place that judges a payer asks `readPayerStanding`; a mark is not a card for the second-team limit. The console shows the mark on the tenant page, the tenant list and Meters, and the dashboard's Billing tab says the team is not billed. The mark counts in no licensing meter (`foldMeterReading`). A card granted or a mark set releases the hold and pause of every tenant the payer pays for, even when the payer's own row already reads clear.
+- a7ba5b2: The owner seat the platform relays keeps `addressReserved`, and the dashboard's Visit opens an app whose seat is unclaimed, unreserved and past its first-sign-in window through a freshly minted claim link, so an owner or admin opening an older app is seated instead of meeting a 401.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [01f927c]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [8437662]
+- Updated dependencies [20d0a32]
+- Updated dependencies [d8a2234]
+- Updated dependencies [e8bc0e6]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [313a864]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [d6fddf3]
+- Updated dependencies [70a4df5]
+- Updated dependencies [1b7cfd5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [ac3657c]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [cb1182e]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [3a715b4]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/control-plane-api@0.287.0
+  - @substrat-run/kernel@0.287.0
+  - @substrat-run/adapter-cloudflare@0.287.0
+  - @substrat-run/vertical-host@0.287.0
+  - @substrat-run/connector-fortnox@0.18.0
+  - @substrat-run/engine-protocol@0.17.0
+  - @substrat-run/vertical-auth@0.54.0
+  - @substrat-run/control-plane-client@0.24.0
+  - @substrat-run/oidc-rp@0.20.0
+
 ## 0.57.13
 
 ### Patch Changes
