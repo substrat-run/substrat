@@ -1,5 +1,48 @@
 # @substrat-run/vertical-host
 
+## 0.287.0
+
+### Minor Changes
+
+- 26fb7ea: D-83: a named environment's scope is seated as an environment's when its name is defined, on every serve and by `substrat scope provision` (no longer refused 409 for having no owner of record), so a clean-room environment's declared peers hold grants and a call from the same-named environment of a peer app is answered. Its peers are seated no further than the app's install holds them: `peerSeats` takes a cap (`peerSeatCapOf`), a peer status row carries the keys it holds (`held`), and the seat is a route of its own, `/internal/environment-seat`, which a host answers only when it can apply the cap (`appliesPeerCap`), so a deployment whose packages predate it is refused with nothing seated. The cap is stored in the scope and bounds what its peers hold, so the next seat takes back a key the install lost and gives back one it regained (`capPeerDeclarations`). A move into a facet and back carries the source's cap with the scope.
+- e2a4ca1: MCP: a POST operation that only reads declares `mcp: { readOnly: true }` and is hinted read-only (#4710); `mcpClientOf(c)` gives `resolveStub` the client's name, version and protocol revision and a session id, which `initialize` now hands out as `Mcp-Session-Id` (#4736).
+- 8b85ddc: `<sub-auth-gate>` in elements: shows the app to someone signed in, sends anyone else straight to sign in, and draws a screen only where a redirect cannot work (just signed out, signed in without a seat, a failed sign-in, the loop guard). `SessionState` gains a `no-access` phase, and `signInHref`/`switchUserHref` take a `prompt`. A failed sign-in now returns to the page it started on with `auth_error=<code>` (`LoginError` in oidc-rp). `workerDoor` takes `unbound: true`, which a door declaration may carry.
+- 3a715b4: `transcribe()` passes a model's per-word timings through as optional `words` on each segment, bounded by `maxTranscriptionWords` (default 50 000); a model without word timings gives none.
+
+### Patch Changes
+
+- d8a2234: D-91: the platform's exits name the scope that calls (`x-substrat-egress-caller`, replacing whatever the app wrote), the uploader marks the egress gate binding `isolated` only for a release whose main module is a trusted platform host build, and the fence re-reads that build's state and asks the directory (`gatedCaller`) for the caller's app and kind before it passes a call or injects a credential: a revoked build is refused, an unknown one is inert. All behind `PLATFORM_HOST` and `GATED_FENCE`, off by default.
+- a352869: D-90: the pure host's local broker (`createLocalVerticalBroker`) can hold a synchronous call one app makes to another as itself to the target's declared queries, as the router's `PEER_CALLS_QUERY_ONLY` and `substrat serve --peer-query-only` do. It is off by default (`holdToQueries`); a call made for a person is never held, and neither is a queued call, which only the platform places (`broker.placeQueued`): an app's own client has no way to say a call is queued, and a `queued` it passes is dropped. Whatever the switch says, `onAppCall` is told of each call made as the app and whether the target declares it a query, so a harness sees which calls the hold would refuse before turning it on. `SqliteScopeHost.servesQuery` says which operations are queries, and every transport refuses with one text, `peerCommandRefusedMessage` (contracts).
+- d99e9f2: `syncConnections` (and `/internal/connections/sync`) takes an optional `connectionId`: only that binding is polled, and only its own last minute refuses the call, so a scope can sync one of two bindings of one provider. A connection that is not of the provider and bound to the scope answers 404 in the same words whatever it is.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [d8a2234]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [cb1182e]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/kernel@0.287.0
+  - @substrat-run/vertical-auth@0.54.0
+
 ## 0.286.0
 
 ### Minor Changes

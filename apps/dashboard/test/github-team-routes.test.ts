@@ -90,6 +90,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   let workflowContent: string | null;
   /** The repo's stored link, as the link DO's `getLink` answers it. */
   let storedLink: Record<string, unknown> | null;
+  /** The repo's other verticals' links (#2949), beside `storedLink`, the first. */
+  let otherLinks: Array<Record<string, unknown>>;
   /** Run once, right after the next `getLink` answers: what another request changed meanwhile. */
   let afterLinkRead: (() => void) | null;
 
@@ -141,6 +143,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     repoFiles = [];
     workflowContent = null;
     storedLink = null;
+    otherLinks = [];
     afterLinkRead = null;
 
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
@@ -214,22 +217,30 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
         idFromName: (name: string) => name,
         // `storedLink` is null by default: a repo never set up before.
         get: () => ({
-          getLink: async () => {
-            const read = storedLink;
+          getLinks: async () => {
+            const read = [...(storedLink ? [storedLink] : []), ...otherLinks];
             afterLinkRead?.();
             afterLinkRead = null;
             return read;
           },
-          // As the DO does: the consent stored at the write is kept, never one the writer carries.
+          // As the DO does: one link per vertical, the consent stored at the write is kept, never one the writer carries.
           setLink: async (link: { tenantId: string; slug: string; repo: string }) => {
             links.push(link);
-            storedLink = linkKeepingConsent(storedLink as typeof link | null, link);
+            if (!storedLink || storedLink.slug === link.slug) storedLink = linkKeepingConsent(storedLink as typeof link | null, link);
+            else {
+              const i = otherLinks.findIndex((l) => l.slug === link.slug);
+              const next = linkKeepingConsent((otherLinks[i] ?? null) as typeof link | null, link);
+              if (i === -1) otherLinks.push(next);
+              else otherLinks[i] = next;
+            }
           },
-          // As the DO does: writes only onto a link of the team it is told.
-          setPushBuilds: async (team: string, consent: PushBuildConsent | null) =>
-            storedLink?.tenantId === team
-              ? (storedLink = { ...storedLink, pushBuilds: storedConsent(storedLink.pushBuilds as PushBuildConsent | null, consent) })
-              : null,
+          // As the DO does: writes only onto the named vertical's link, and only of the team it is told.
+          setPushBuilds: async (team: string, slug: string, consent: PushBuildConsent | null) => {
+            const mine = storedLink?.slug === slug ? storedLink : otherLinks.find((l) => l.slug === slug);
+            if (!mine || mine.tenantId !== team) return null;
+            mine.pushBuilds = storedConsent(mine.pushBuilds as PushBuildConsent | null, consent);
+            return mine;
+          },
         }),
       },
     };
@@ -260,7 +271,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(await res.json()).toMatchObject({ ok: true, vertical: 'team-a/helpdesk', previews: 'on-request' });
     expect(installations).toEqual(['inst-a']);
     expect(minted).toEqual([teamA]);
-    expect(links).toEqual([{ tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk', previews: 'on-request', path: null }]);
+    expect(links).toEqual([{ tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk', previews: 'on-request', path: null, workflowPath: '.github/workflows/substrat-deploy.yml' }]);
   });
 
   it('setup names the repository, branch and directory as the vertical’s project repository (#2953)', async () => {
@@ -460,15 +471,55 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(githubWrites).toEqual([]);
   };
 
-  it.each([
-    ['another app', teamA, 'inventory'],
-    ['another team', teamB, 'helpdesk'],
-  ] as const)('refuses a link belonging to %s before minting a credential', async (_label, linkedTenant, slug) => {
-    storedLink = { tenantId: linkedTenant, slug, repo: 'acme/helpdesk' };
+  it('refuses a link belonging to another team before minting a credential', async () => {
+    storedLink = { tenantId: teamB, slug: 'helpdesk', repo: 'acme/helpdesk' };
     const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'new-branch' });
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ detail: expect.stringContaining('already linked') });
     untouched();
+  });
+
+  it('a second app of the same team joins a repo: its own workflow file and link, the first’s left as it was (#2949)', async () => {
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/mono', previews: 'on-request', path: 'apps/helpdesk' };
+    const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/mono', branch: 'main', path: 'apps/inventory' });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, vertical: 'team-a/inventory', workflowPath: '.github/workflows/substrat-deploy-inventory.yml' });
+    expect(githubWrites.some((w) => w.endsWith('/contents/.github/workflows/substrat-deploy-inventory.yml'))).toBe(true);
+    expect(githubWrites.some((w) => w.endsWith('/contents/.github/workflows/substrat-deploy.yml'))).toBe(false);
+    expect(storedLink).toMatchObject({ slug: 'helpdesk', path: 'apps/helpdesk' });
+    expect(otherLinks).toEqual([expect.objectContaining({ slug: 'inventory', workflowPath: '.github/workflows/substrat-deploy-inventory.yml' })]);
+  });
+
+  it('a repo with one app keeps the shared workflow path on a re-run, with no new setup', async () => {
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
+    workflowContent = deployWorkflowYaml({ branch: 'main', slug: 'helpdesk', cpUrl: 'https://plane.test/api' });
+    const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
+    expect(await res.json()).toMatchObject({ ok: true, workflowPath: '.github/workflows/substrat-deploy.yml', workflowUpdated: true });
+    expect(otherLinks).toEqual([]);
+  });
+
+  it('with two apps linked, a read or a change without a name is a 409 listing them, and one with a name reaches only that app’s link', async () => {
+    await seedRoster();
+    projectStatus = { state: 'github', projectId: 'P1', owner: 'acme', repo: 'mono', branch: 'main', directory: 'apps/inventory' };
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/mono', previews: 'on-request', path: 'apps/helpdesk' };
+    otherLinks = [{ tenantId: teamA, slug: 'inventory', repo: 'acme/mono', previews: 'every-pr', path: 'apps/inventory' }];
+    const unnamed = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/mono`);
+    expect(unnamed.status).toBe(409);
+    expect(await unnamed.json()).toMatchObject({ detail: expect.stringContaining('helpdesk, inventory') });
+    const named = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/mono&slug=inventory`);
+    expect(await named.json()).toMatchObject({ linked: true, slug: 'inventory', previews: 'every-pr' });
+    // Consent is given on the named app's link and on no other.
+    const on = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/mono', slug: 'inventory', on: true, branch: 'main' });
+    expect(on.status, await on.clone().text()).toBe(200);
+    expect(otherLinks[0]).toMatchObject({ pushBuilds: { branch: 'main' } });
+    expect(storedLink).not.toHaveProperty('pushBuilds');
+  });
+
+  it('a repo another team linked is still refused to a second team, whatever the app', async () => {
+    storedLink = { tenantId: teamB, slug: 'helpdesk', repo: 'acme/mono' };
+    const res = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/mono', branch: 'main', path: 'apps/inventory' });
+    expect(res.status).toBe(409);
+    expect(githubWrites).toEqual([]);
   });
 
   it('returns a conflict for a workflow targeting another app and leaves the repo and link alone', async () => {

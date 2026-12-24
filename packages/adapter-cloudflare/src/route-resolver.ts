@@ -566,6 +566,13 @@ export interface PeerReadModelOnRead {
   reason?: PeerDirectoryReason;
   /** When the read ran, ISO 8601, from the resolver's clock. */
   at: string;
+  /**
+   * Milliseconds from before the read-model lookup to its answer, read from the resolver's clock
+   * (`now`, else `Date.now`); the gates' decision is not in it. **A Worker's clock only advances over
+   * I/O**: a KV or directory read is I/O, so it is measured, while a `memory` hit does no I/O and
+   * reads `0`, which is the right answer and not a defect. Absent on a line written before the field.
+   */
+  durationMs?: number;
 }
 
 const logPeerOnRead = (r: PeerReadModelOnRead): void => {
@@ -692,7 +699,9 @@ export function createPeerCallResolver(
     if (personCall === true) {
       const missKey = `person-miss:${peerCallKvKey(key)}`;
       const now = readModel?.now ?? Date.now;
+      const began = now();
       const answer = readModel?.cache.get(missKey, now()) ? undefined : await readPerson?.(key).catch(() => undefined);
+      const durationMs = Math.max(0, now() - began);
       if (!answer || answer.row === 'miss') {
         if (answer?.row === 'miss' && readModel) {
           // Recheck after the KV read so concurrent misses schedule at most one publication.
@@ -709,6 +718,7 @@ export function createPeerCallResolver(
         (readModel?.observe ?? logPeerOnRead)({
           mode: 'on', key, source: answer.fromKv ? 'kv' : 'memory', outcome: decision.outcome,
           at: new Date(now()).toISOString(),
+          durationMs,
         });
       } catch {
         // Telemetry must never fail a call.
@@ -747,7 +757,9 @@ function peerCallRead(
     const observe = opts.observe ?? logPeerOnRead;
     const now = opts.now ?? Date.now;
     return async (key, decide) => {
+      const began = now();
       const answer = await read(key);
+      const durationMs = Math.max(0, now() - began);
       const decision = decide(answer.row);
       try {
         observe({
@@ -757,6 +769,7 @@ function peerCallRead(
           outcome: decision.outcome,
           ...(answer.source === 'directory' ? { reason: peerDirectoryReasonOf(answer, decision) } : {}),
           at: new Date(now()).toISOString(),
+          durationMs,
         });
       } catch {
         // Telemetry must never fail a call.

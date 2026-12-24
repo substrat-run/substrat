@@ -195,6 +195,12 @@ export interface ScriveParty {
    * must not have it.
    */
   personalNumber?: string;
+  /**
+   * Scrive's `sign_order` (#4703): the step this party signs in, lowest first; parties
+   * with the same value are invited together. Left out of the request when undefined, so
+   * a party that names none is sent exactly as it always was.
+   */
+  signOrder?: number;
   /** `se_bankid` for Swedish BankID; `standard` otherwise. */
   authenticationMethodToSign: 'standard' | 'se_bankid';
   /**
@@ -504,6 +510,7 @@ export class ScriveApi {
             parties: patch.parties.map((p) => ({
               is_author: p.isAuthor ?? false,
               is_signatory: p.isSignatory ?? true,
+              ...(p.signOrder !== undefined ? { sign_order: p.signOrder } : {}),
               authentication_method_to_sign: p.authenticationMethodToSign,
               fields: [
                 { type: 'name', order: 1, value: p.name },

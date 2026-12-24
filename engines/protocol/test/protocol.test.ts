@@ -607,6 +607,46 @@ describe('engine-protocol', () => {
       ]);
     });
 
+    // #4703: an optional signing order per party. Absent = today's behaviour exactly:
+    // NULL on the row and no field on the event. Ties, gaps and an order given for
+    // some parties only are all stored as given; resolving them is the connector's.
+    it('carries an optional signing order onto the row and the event, and nothing when absent', async () => {
+      await defineTemplate();
+      const inst = await instantiate();
+      const { requests } = await staff.invoke<{ requests: ProtocolSignatureRequestRow[] }>(
+        'protocol/request-signatures',
+        {
+          instanceId: inst.id,
+          method: 'scrive',
+          parties: [
+            { label: 'A', kind: 'external', signOrder: 3, contact: { email: 'a@example.se' } },
+            { label: 'B', kind: 'external', signOrder: 3, contact: { email: 'b@example.se' } }, // a tie
+            { label: 'C', kind: 'external', signOrder: 7, contact: { email: 'c@example.se' } }, // a gap
+            { label: 'D', kind: 'external', contact: { email: 'd@example.se' } }, // none given
+          ],
+        },
+      );
+      expect(requests.map((r) => r.sign_order)).toEqual([3, 3, 7, null]);
+      const [requested] = h.eventsOfType('protocol.signatures-requested');
+      const parties = (requested!.payload as { parties: Record<string, unknown>[] }).parties;
+      expect(parties.map((p) => p.signOrder)).toEqual([3, 3, 7, undefined]);
+      expect('signOrder' in parties[3]!).toBe(false);
+    });
+
+    it('refuses a signing order that is not a positive integer', async () => {
+      await defineTemplate();
+      const inst = await instantiate();
+      for (const signOrder of [0, -1, 1.5]) {
+        await expect(
+          staff.invoke('protocol/request-signatures', {
+            instanceId: inst.id,
+            method: 'scrive',
+            parties: [{ label: 'A', kind: 'external', signOrder, contact: { email: 'a@example.se' } }],
+          }),
+        ).rejects.toThrow();
+      }
+    });
+
     // #1926: the connector used to title the provider's document
     // `<templateKey> v<templateVersion>` because the event carried nothing better.
     it('names the document on the event: the caller\'s title, else the template\'s', async () => {

@@ -1,5 +1,42 @@
 # @substrat-run/console
 
+## 0.16.14
+
+### Patch Changes
+
+- 70a4df5: R2 joins the platform's Cloudflare costs (#3316): each bucket's peak stored bytes and its class A and B operations per day, a tenant's own file bucket charged to that tenant and every other bucket to the platform, at list price before the free tier, with R2 Standard storage at $0.015 a GB-month until 2027-03-14 and $0.0185 from 2027-03-15. Measured only: no tenant's price, allowance or gate counts it. A day whose R2 read failed, or was read before R2 was, shows R2 as not read, never as $0, and the daily pass reads its R2 again while Cloudflare still answers for it (31 days). The console shows it in the cost chart by dimension and beside the script fee.
+- 692ecdb: Staff can mark a team not billable (D-88, amended 2026-12-24). The platform-granted `not-billable` entitlement carries no plan and an optional end; the reason is kept only on the admin-log row, through the new audit-only `note` on `grantEntitlement`, which no grant stores and `GET /admin-log` shows only to staff. Ending a mark is a row of its own, so who ended it is recorded beside who set it. The staff routes `/tenants/:tenantId/billing/not-billable` set and end it, and so does `substrat billing not-billable`. Every place that judges a payer asks `readPayerStanding`; a mark is not a card for the second-team limit. The console shows the mark on the tenant page, the tenant list and Meters, and the dashboard's Billing tab says the team is not billed. The mark counts in no licensing meter (`foldMeterReading`). A card granted or a mark set releases the hold and pause of every tenant the payer pays for, even when the payer's own row already reads clear.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [01f927c]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [d8a2234]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [1b7cfd5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/control-plane-api@0.287.0
+  - @substrat-run/kernel@0.287.0
+  - @substrat-run/elements@0.12.0
+
 ## 0.16.13
 
 ### Patch Changes

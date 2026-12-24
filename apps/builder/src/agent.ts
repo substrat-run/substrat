@@ -46,6 +46,7 @@ import {
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_COMMAND_TIMEOUT_MS, BUILD_LIFETIME_MS, BUILD_POLL_MS, BUILD_WAIT_MS, BuildLifetimeExpired, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, CommandTimedOut, type Occupant } from './build-queue.js';
 import { paymentPause } from './billing-standing.js';
+import { isNoCapacity, NoBuildCapacity } from './build-capacity.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
@@ -100,7 +101,7 @@ import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
 import { MemoryTurns, stageSnapshot } from './submitted-source.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, restorableOnto, saveRepository, shellQuote } from './repositories.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote, type Settled, unfinishedPreparation } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
@@ -116,6 +117,8 @@ const CHECK_RUN_SEND_TIMEOUT_MS = 20_000;
 
 interface Env extends ProviderSecrets, StudioAccessEnv {
 	Sandbox: DurableObjectNamespace<Sandbox>;
+	/** Source builds' containers, a class of their own with its own cap (#2954, build-capacity.ts). */
+	BuildSandbox: DurableObjectNamespace<Sandbox>;
 	ARTIFACTS: Artifacts;
 	CONTROL_PLANE_SVC: Fetcher;
 	CP_SERVICE_TOKEN?: string;
@@ -213,6 +216,24 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 	};
 }
 
+/** What the person reads in the chat when its work was combined with a change made elsewhere (repositories.ts). */
+/** Unsaved work put back over a version of the chat someone else changed after it was kept. */
+const RESTORED_OVER_NEWER = 'Your unsaved work in this chat was put back from a copy kept before its last container stopped, onto a version of this chat that was changed elsewhere after that copy was made. Where both changed the same file, your copy is shown, so some of those other changes may look undone: check the changes before you save.';
+
+function settledNotice(outcome: Settled): string {
+	const work = 'carried' in outcome && outcome.carried ? ' Your unsaved edits were saved with it.' : '';
+	if (outcome.how === 'merged') {
+		return `Changes made to this chat elsewhere were combined with your work in it, so some files may have changed on their own. Nothing was lost.${work}`;
+	}
+	if (outcome.how === 'set-aside') {
+		return `Your work in this chat could not be combined with a change made to the same chat elsewhere. Nothing was deleted: your work is kept on the branch "${outcome.branch}", and this chat now goes on from the other version.${work}`;
+	}
+	if (outcome.why === 'set-aside') {
+		return 'Changes made to this chat elsewhere could not be combined with your work, and your work could not be put on a branch of its own yet, so nothing was changed. Your work is still here and nothing was lost; this is tried again the next time the chat is opened.';
+	}
+	return 'Changes were made to this chat elsewhere, and your unsaved edits could not be saved to combine them yet. Your edits are still here, and nothing was lost; they are combined the next time the chat opens with everything saved.';
+}
+
 export class BuilderAgent extends DurableObject<Env> {
 	/**
 	 * The running studio operation, named for the refusal a second one gets. Builds do not take
@@ -246,6 +267,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				return 'built';
 			} catch (error) {
 				if (error instanceof BuildWaitExpired) return 'requeue';
+				// Every container for builds is taken: the build waits for one rather than being lost (#2954).
+				if (isNoCapacity(error)) throw new NoBuildCapacity(error);
 				throw error;
 			}
 		},
@@ -260,6 +283,13 @@ export class BuilderAgent extends DurableObject<Env> {
 			headers.set('x-service-token', this.env.CP_SERVICE_TOKEN ?? '');
 			return this.env.CONTROL_PLANE_SVC.fetch(`https://control-plane/api${path}`, { ...init, headers });
 		}, build.tenant),
+		// A build waiting for a container says so on its record, once for each time it waits (#2954).
+		queued: async (build, reason) => {
+			const key = `${RECORD_PREFIX}${build.buildId}`;
+			const record = await this.ctx.storage.get<BuildRecord>(key);
+			if (!record || record.outcome !== 'building' || record.steps.at(-1)?.step === reason) return;
+			await this.ctx.storage.put(key, { ...record, steps: [...record.steps, { step: reason, startedAt: new Date().toISOString(), commands: [] }] });
+		},
 		abandon: async (build, reason) => {
 			try {
 				await this.#abandonAccepted(build, reason);
@@ -572,12 +602,26 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * this is the one place that sees the loss: the next caller finds a repository. Returns how
 	 * many files that work changed.
 	 */
-	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<number> {
+	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry, told?: (text: string) => void): Promise<number> {
 		const root = this.#repoRoot(entry);
 		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
 		// unfinished work in its own snapshot, put back by `restore` when that chat is next opened.
 		// A switch that stopped before its restore finished is repeated whole (#4693).
+		// A stopped preparation of another chat that only that chat can finish (its carried edits,
+		// its combine's push and notice) is finished first, under that chat: never under this one.
+		const owed = await unfinishedPreparation(pair.sb, root);
+		const other = owed && owed !== chat.branch ? entry.chats?.find((c) => c.branch === owed) : undefined;
+		if (other) await this.#restoreProject(pair, entry, other);
 		let restored = 0;
+		const notify = async (text: string) => {
+			// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.
+			const state = await this.#state(chat.id);
+			if (state.history.at(-1)?.text !== text) {
+				state.history.push({ role: 'assistant', text });
+				await this.ctx.storage.put(`state:${chat.id}`, state);
+			}
+			told?.(text);
+		};
 		const { fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant), root, chat.branch, entry.repository.branch, {
 			park: async (branch) => {
 				const left = entry.chats?.find((c) => c.branch === branch);
@@ -586,9 +630,28 @@ export class BuilderAgent extends DurableObject<Env> {
 					throw new Error(`the unsaved work of chat "${left.title}" could not be saved, so it stays open`);
 				}
 			},
-			restore: async () => {
+			publish: async (commit, name) => {
+				const access = await this.#access(entry, 'write', this.#tenant);
+				await repositoryGit(pair.sb, access, ['push', access.remote, `${commit}:refs/heads/${name}`], root);
+			},
+			settled: async (outcome) => { await notify(settledNotice(outcome)); },
+			workHead: async () => workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)))?.head ?? null,
+			carried: async () => { await this.ctx.storage.delete(this.#snapshotKey(chat)); },
+			// The editor and the file pane read this copy without the sandbox. A tree held only here
+			// is stored as work, so a lost container puts it back; a failed save keeps the old copy.
+			replaced: async (only) => { await this.#saveSnapshot(pair.sb, entry, chat, only ? 'work' : 'commit'); },
+			restore: async (readOn) => {
 				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
-				restored = work && await restorableOnto(pair.sb, root, work.head) ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+				const fits = work && (readOn ? work.head === readOn : await restorableOnto(pair.sb, root, work.head));
+				restored = fits ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+				// Read on a commit this checkout does not have (it went with its container), and put
+				// back whole over one committed after it was read: where both changed a file, the copy
+				// wins, so the other writer's change looks undone among the person's edits.
+				if (restored && work?.head && work.generatedAt && !readOn
+					&& (await pair.sb.exec(`git cat-file -e ${shellQuote(`${work.head}^{commit}`)}`, { cwd: root })).exitCode !== 0) {
+					const at = (await pair.sb.exec('git log -1 --format=%cI', { cwd: root })).stdout.trim();
+					if (at && Date.parse(at) > Date.parse(work.generatedAt)) await notify(RESTORED_OVER_NEWER);
+				}
 			},
 		});
 		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });
@@ -656,7 +719,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		let submittedDirectory = request.snapshot?.directory ?? accepted?.submitted?.directory;
 		// The build's whole life fits inside the container's rollout grace period (#3259).
 		const deadline = Date.now() + BUILD_LIFETIME_MS;
-		const raw = getSandbox(this.env.Sandbox, `build:${buildId}`, { labels: containerLabels(this.#tenant, slug) });
+		const raw = getSandbox(this.env.BuildSandbox, `build:${buildId}`, { labels: containerLabels(this.#tenant, slug) });
 		// An accepted build keeps the steps its earlier starts reached (accepted-builds.ts).
 		const prior = accepted ? await this.ctx.storage.get<BuildRecord>(`${RECORD_PREFIX}${buildId}`) : undefined;
 		const log = new BuildLog(buildId, slug, (record) => this.ctx.storage.put(`${RECORD_PREFIX}${buildId}`, record), undefined, prior);
@@ -672,6 +735,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				// with half a build in it: this start begins in a new one, under the same name.
 				await log.begin(`start again after the build stopped (attempt ${accepted.attempt} of ${ACCEPTED_ATTEMPTS})`);
 				await raw.destroy().catch(() => undefined);
+				// A build begun before builds had a class of their own ran as `Sandbox`, under this name.
+				await getSandbox(this.env.Sandbox, `build:${buildId}`).destroy().catch(() => undefined);
 			}
 			if (request.snapshot) {
 				await log.begin('stage submitted source');
@@ -836,16 +901,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				await log.lost(interruptionOf(error));
 				throw error;
 			}
-			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : null;
+			// Every container for builds is taken: a wait the caller retries, as for a busy vertical (#2954).
+			const full = !accepted && isNoCapacity(error);
+			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : full ? { what: 'every container for builds' } : null;
 			const now = Date.now();
-			const detail = errorDetail(log, error instanceof BuildWaitExpired ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
+			const detail = errorDetail(log, error instanceof BuildWaitExpired || full ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
 			// The error as its own argument: nested in an object it serialises to `{}`.
 			// `cause` too: Workers Logs keeps that argument's stack and drops its message.
 			const cause = interruptionOf(error);
 			console.error('source.build.failed', { buildId, step: log.step, cause }, error);
 			await log.finish('failed', detail).catch(() => undefined);
 			// The CLI retries on this sentence's first words, which stay as the queue words them.
-			if (error instanceof BuildWaitExpired) return busyRefusal(occupant, now);
+			if (error instanceof BuildWaitExpired || full) return busyRefusal(occupant, now);
 			// A try, not `.catch`: a storage write can throw before it returns a promise. Escaping
 			// here would answer the caller with neither the sentence nor the build id.
 			try {
@@ -1100,7 +1167,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		const prepare = async () => {
 			await checkpoint();
 			try {
-				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat);
+				// The turn writes its history back at the end, so it keeps the notice in its own copy too.
+				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat, (text) => {
+					if (state.history.at(-1)?.text !== text) state.history.push({ role: 'assistant', text });
+					record?.note('work-set-aside', text);
+					emit({ type: 'error', message: text, fatal: false });
+				});
 			} finally {
 				await checkpoint();
 			}
@@ -1466,7 +1538,15 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const build = await this.#requestedBuild(req);
 					if (build instanceof Response) return build;
-					return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
+					// One count of the team's running builds serves both routes (#2954): past it the caller is
+					// told what the CLI already retries on, not failed.
+					const slot = this.#accepted.claimSlot(buildId);
+					if (!slot) return busyRefusal({ what: `${this.#accepted.tenantLimit} builds of this team` }, Date.now());
+					try {
+						return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
+					} finally {
+						slot();
+					}
 				} finally {
 					staged();
 				}
@@ -1548,11 +1628,15 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (url.pathname === '/internal/sandbox-objects' && req.method === 'GET') {
 			const reg = await this.#registry();
 			const builds = (await this.ctx.storage.get<string[]>(RECORD_INDEX)) ?? [];
-			const objectOf = (name: string) => this.env.Sandbox.idFromName(name).toString();
+			const objectOf = (name: string, namespace = this.env.Sandbox) => namespace.idFromName(name).toString();
 			return json(200, {
 				objects: [
 					...reg.projects.map((p) => ({ objectId: objectOf(`source-project:${p.id}`), app: p.slug })),
-					...builds.map((b) => ({ objectId: objectOf(`build:${b}`), app: null })),
+					// A build ran as `Sandbox` before it had a class of its own (#2954): both objects are named.
+					...builds.flatMap((b) => [
+						{ objectId: objectOf(`build:${b}`, this.env.BuildSandbox), app: null },
+						{ objectId: objectOf(`build:${b}`), app: null },
+					]),
 				],
 			});
 		}

@@ -1,5 +1,43 @@
 # @substrat-run/vertical-egress
 
+## 0.3.14
+
+### Patch Changes
+
+- 544ca3a: connector-scripts.md §5.1: a `reconcile` placed on a connector's script lands through a door the router signs (K-58) for the call's script, tenant, scope, connection and record, kept in the connection's own state and closed when the call answers. Each landing carries its own nonce and lands once (`connectorLandingDoorClient`, `landThroughDoor`). As for a probe or a send (D-81), a reconcile reaches a script only where the script declares it enforces a binding carried in the call, which the reconcile carries. Off everywhere: no registration declares the placement and the door's bindings are set in no environment.
+- e033bb3: connector-scripts.md §5.2: a `send` placed on a connector's script carries a nonce the platform claims in the connection's own state, bound to the digest of the call's canonical body (`connectorScriptCallBody`), and the script's door consumes it once before it sends (`ConnectorSendNonceGate`, through the egress worker's `connector.substrat.internal` line). A replay, an expired nonce, another body, another connection and a consume after the call answered are refused. The router admits a send to a script only with a nonce and frames its attachments. As for a probe (D-81), a send reaches a script only where the script declares it enforces a binding carried in the call, which the send carries (`credentialBinding`). Off everywhere: no send is placed on a script until a registration declares one and `REMOTE_CONNECTORS` names it, and the egress worker's door is bound in no environment.
+- d8a2234: D-91: the platform's exits name the scope that calls (`x-substrat-egress-caller`, replacing whatever the app wrote), the uploader marks the egress gate binding `isolated` only for a release whose main module is a trusted platform host build, and the fence re-reads that build's state and asks the directory (`gatedCaller`) for the caller's app and kind before it passes a call or injects a credential: a revoked build is refused, an unknown one is inert. All behind `PLATFORM_HOST` and `GATED_FENCE`, off by default.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [8437662]
+- Updated dependencies [d8a2234]
+- Updated dependencies [e8bc0e6]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [313a864]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [ac3657c]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/adapter-cloudflare@0.287.0
+
 ## 0.3.13
 
 ### Patch Changes

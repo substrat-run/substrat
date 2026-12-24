@@ -26,6 +26,7 @@
  * the stored one or the public plane, and several workspaces with no --workspace leave the
  * session saved with no new default and a hint printed.
  */
+import { spawnSync } from 'node:child_process';
 import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
@@ -81,6 +82,7 @@ import { formatPromoteReview, readPromoteReview, refusedReview } from './promote
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
 import { cloneProject, requestClone } from './clone.js';
+import { formatRepoAccess, gitCredential, repoAccess, setupGit, undoSetupGit, type GitRunner } from './repo-access.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -93,6 +95,7 @@ import { failureMessage } from './problem.js';
 import { dataLossCheckRequired, formatDataLossCheck } from './data-loss-check.js';
 import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
+import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
@@ -111,6 +114,7 @@ import {
 } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { ClientRendererMissing, declaresClient, emitClients, formatClientResult } from './client.js';
+import { APP_TOKEN_ENV, fetchClient, formatFetchedClient } from './client-from.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
@@ -348,6 +352,16 @@ Usage:
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
   substrat clone <slug> [dir] [--tenant <workspace>] [--json]
+  substrat repo access <slug> [--tenant <workspace>] [--json]
+                                              a ten-minute read credential for the app's own
+                                              repository; the token is printed only with --json
+  substrat repo setup-git <slug> [--tenant <workspace>] | --undo
+                                              make substrat git-credential git's only
+                                              helper for the app's hosted repository host
+                                              (global git config), or remove it again
+  substrat git-credential <get|store|erase>   git's credential helper for a hosted project's
+                                              repository: a fresh read token on each get,
+                                              nothing kept on disk
   substrat dashboard deployments --all-workspaces
                                               latest and served versions grouped by workspace
   substrat dashboard deployments [--versions <all|count>]
@@ -396,6 +410,13 @@ Usage:
                                               --ack-export-break
   substrat scope status <scopeId>             one scope's directory truth: status, bound
                                               version, serving script, role health
+  substrat scope seats <scopeId> [--role <key>]
+                                              who holds which role in an app's scope, with
+                                              the holder its role records (staff)
+  substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held]
+                                              take back ONE named seat, after listing the
+                                              role's seats; never the owner's role or last
+                                              seat; a system-held role's needs --system-held
   substrat scope pull <scopeId> [--full] [--out <dir>]
                                               pull a scope's data to a local SQLite file
                                               (pseudonymized by default; --full is
@@ -586,6 +607,10 @@ Usage:
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
   substrat client [dir] [--check]             emit the typed browser client substrat.client
+  substrat client --from <url> --out <file> [--check]
+                                              write the typed client a running app serves at <url>/client.ts
+                                              (the app's API, e.g. https://desk.example/api), no source needed.
+                                              The sign-in token is read from SUBSTRAT_APP_TOKEN, never an argument.
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in file has drifted
@@ -1267,6 +1292,81 @@ async function cmdClone(): Promise<void> {
   if (result.error) process.exitCode = 1;
 }
 
+const REPO_USAGE = `usage: substrat repo access <slug> [--tenant <workspace>] [--json]
+       substrat repo setup-git <slug> [--tenant <workspace>]
+       substrat repo setup-git --undo`;
+
+/** `git` with each value one argument and no shell, so an empty value reaches git as one (#4607). */
+const runGit: GitRunner = (args) => {
+  const r = spawnSync('git', [...args], { encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  return { status: r.error ? null : r.status, stdout: r.stdout ?? '' };
+};
+
+/**
+ * `substrat repo access <slug>` — a read credential for the app's own repository — and
+ * `substrat repo setup-git` — `substrat git-credential` made git's helper for its host (#4607).
+ */
+async function cmdRepo(): Promise<void> {
+  const sub = positional(0, ['json', 'undo']);
+  if (sub === 'setup-git' && argv.includes('--undo')) {
+    if (positional(1, ['undo'])) throw new Error('substrat repo setup-git --undo takes no app: it undoes every host it set up');
+    const hosts = undoSetupGit(runGit);
+    console.log(hosts.length
+      ? `Removed substrat git-credential from your global git config for ${hosts.map((h) => `https://${h}`).join(', ')}.`
+      : 'Your global git config has no substrat git-credential setup to remove.');
+    return;
+  }
+  if (sub !== 'access' && sub !== 'setup-git') {
+    console.error(REPO_USAGE);
+    process.exit(1);
+  }
+  const valid = !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
+  const result = await repoAccess(valid ? positional(1, ['json']) : undefined,
+    async (slug) => requestClone(await dashboardTeam(dashboardLogin()), slug));
+  if (sub === 'setup-git') {
+    if ('error' in result) {
+      console.error(result.error);
+      process.exitCode = 1;
+    } else if (result.kind === 'github') {
+      console.error(`${result.slug} builds from ${result.remote}: git uses your own GitHub access there, and nothing is set up.`);
+      process.exitCode = 1;
+    } else {
+      const set = setupGit(new URL(result.remote).host, runGit);
+      console.log(['Set in your global git config:', ...set.map((line) => `  ${line}`),
+        `Clone with: git clone ${result.remote}`, 'Undo with: substrat repo setup-git --undo'].join('\n'));
+    }
+    return;
+  }
+  // The token goes only to a tool that asked for JSON; a person reads where the source is.
+  if (argv.includes('--json')) console.log(JSON.stringify(result));
+  else if ('error' in result) console.error(result.error);
+  else console.log(formatRepoAccess(result));
+  if ('error' in result) process.exitCode = 1;
+}
+
+/**
+ * `substrat git-credential <get|store|erase>` — git's credential helper for a project's hosted
+ * repository, set up once per host with `substrat repo setup-git <slug>` (`setupGit`, repo-access.ts):
+ * an empty helper first, so no other helper (a keychain) is asked to store the token, then this one.
+ * Prints nothing but the credential, and nothing at all (exit 0) when it has none to give.
+ */
+async function cmdGitCredential(): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const answer = await gitCredential(argv[1] ?? '', Buffer.concat(chunks).toString('utf8'), {
+    deployments: async () => {
+      const { dashboardUrl, bearerToken } = dashboardLogin();
+      return readDashboard({ dashboardUrl, bearerToken, allWorkspaces: true });
+    },
+    access: async (teamId, slug) => {
+      const { dashboardUrl, bearerToken } = dashboardLogin();
+      return requestClone({ dashboardUrl, bearerToken, teamId }, slug);
+    },
+    warn: (line) => console.error(line),
+  });
+  process.stdout.write(answer);
+}
+
 /** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
 async function cmdDashboard(): Promise<void> {
   const path = argv[1];
@@ -1608,6 +1708,8 @@ async function cmdScope(): Promise<void> {
     'usage: substrat scope pull <scopeId> [--full] [--out <dir>] [--tenant <id-or-slug>]\n' +
     '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--tenant <id-or-slug>]\n' +
     '       substrat scope status <scopeId> [--tenant <id-or-slug>]\n' +
+    '       substrat scope seats <scopeId> [--role <key>] [--json] [--tenant <id-or-slug>]\n' +
+    '       substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held] [--tenant <id-or-slug>]\n' +
     '       substrat scope provision <scopeId> [--tenant <id-or-slug>]\n' +
     '       substrat scope adopt-serving <scopeId> [--ack-export-break] [--tenant <id-or-slug>]\n' +
     '       substrat scope adopt-serving --vertical <slug> [--ack-export-break]\n' +
@@ -1616,7 +1718,8 @@ async function cmdScope(): Promise<void> {
     '       substrat scope rebind <scopeId> --to <vertical> [--ack-migrations] [--review <token>] [--abandon-data] [--ack-export-break] [--tenant <id-or-slug>]';
   const known =
     sub === 'pull' || sub === 'restore' || sub === 'status' || sub === 'provision' ||
-    sub === 'adopt-serving' || sub === 'bind' || sub === 'domain' || sub === 'rebind';
+    sub === 'adopt-serving' || sub === 'bind' || sub === 'domain' || sub === 'rebind' ||
+    sub === 'seats' || sub === 'unseat';
   // adopt-serving --vertical takes no positional scopeId; every other form requires one.
   const wantsScope = !(sub === 'adopt-serving' && flag('vertical'));
   if (!known || (wantsScope && (!scope || scope.startsWith('--')))) {
@@ -1643,6 +1746,31 @@ async function cmdScope(): Promise<void> {
   );
   if (sub === 'status') {
     await scopeStatus({ controlPlaneUrl, header, tenantId, scopeId: scope });
+    return;
+  }
+  // #3721: who holds which role, and the take-back of ONE named seat (staff). No bulk form.
+  if (sub === 'seats') {
+    const seats = await readSeats({ controlPlaneUrl, header, tenantId, scopeId: scope });
+    const role = flag('role');
+    if (jsonOutput) console.log(JSON.stringify(role === undefined ? seats : seats.filter((s) => s.roleKey === role), null, 2));
+    else for (const line of formatSeats(seats, role)) console.log(line);
+    return;
+  }
+  if (sub === 'unseat') {
+    const principal = flag('principal');
+    const roleKey = flag('role');
+    if (!principal || !roleKey) {
+      console.error(usage);
+      process.exit(1);
+    }
+    // --system-held: the explicit word a seat in a role stored holder: 'system' needs (the app refuses it otherwise).
+    const taken = await unseat(
+      { controlPlaneUrl, header, tenantId, scopeId: scope },
+      { principal, roleKey, ...(argv.includes('--system-held') ? { systemHeld: true as const } : {}) },
+    );
+    console.log(`✓ took back ${taken.principal}'s seat in role '${taken.roleKey}' in scope ${scope} (operation ${taken.operationId}).`);
+    console.log(`  still held there: ${taken.remaining.length ? taken.remaining.join(', ') : 'nothing'}`);
+    if (taken.auditWarning) console.log(`  ⚠ ${taken.auditWarning}`);
     return;
   }
   if (sub === 'adopt-serving') {
@@ -2467,6 +2595,16 @@ async function cmdEntry(): Promise<void> {
  */
 async function cmdClient(): Promise<void> {
   try {
+    // #4395: no source here, the running app serves the file its release holds.
+    const from = requiredOptionValue('from');
+    if (from !== undefined) {
+      const out = optionValue('out');
+      if (!out) throw new CannotRun('--from needs --out <file>: where the client is written (e.g. src/desk.generated.ts).');
+      const result = await fetchClient({ from, out, check: argv.includes('--check'), token: process.env[APP_TOKEN_ENV] || undefined });
+      (result.code === 0 ? console.log : console.error)(formatFetchedClient(result));
+      if (result.code !== 0) process.exit(result.code);
+      return;
+    }
     const result = await emitClients(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
     (result.code === 0 ? console.log : console.error)(formatClientResult(result));
     if (result.code !== 0) process.exit(result.code);
@@ -2725,6 +2863,10 @@ async function main(): Promise<void> {
       return cmdChanges();
     case 'clone':
       return cmdClone();
+    case 'repo':
+      return cmdRepo();
+    case 'git-credential':
+      return cmdGitCredential();
     case 'dashboard':
       return cmdDashboard();
     case 'publish':

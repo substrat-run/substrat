@@ -128,6 +128,11 @@ describe('which PR events preview', () => {
     expect(body).toContain(`[**Build preview**](${url.toString()})`);
     expect(body).toContain('`preview` label');
   });
+
+  it('names the app in the comment’s link when the repo deploys more than one, so the page can answer for it (#2949)', () => {
+    const url = new URL(previewRequestUrl('https://app.example', '01JTEAM', 'acme-inc/mono', 7, 'inventory'));
+    expect(Object.fromEntries(url.searchParams)).toEqual({ team: '01JTEAM', repo: 'acme-inc/mono', pr: '7', slug: 'inventory' });
+  });
 });
 
 describe('which PRs are offered Build preview', () => {

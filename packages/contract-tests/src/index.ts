@@ -132,6 +132,7 @@ export { subjectErasureContractSuite, type RawScopeQuery } from './subject-erasu
 export { subjectAccessContractSuite } from './subject-access-suite.js';
 export { erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
 export { scheduleContractSuite } from './schedule-suite.js';
+export { scheduleOverlapContractSuite, type ScheduleOverlapOptions } from './schedule-overlap-suite.js';
 // #2005: forks and previews cause no outbound effects — the in-scope doors.
 export { inertScopeContractSuite } from './inert-scope-suite.js';
 // One directory row that does not read as a scope never stops a fleet-wide pass.

@@ -304,10 +304,23 @@ kept only the message. Since #3452 the row carries the code.
 | `PUT /supplierinvoices/{n}` `{"SupplierInvoice":{"DisablePaymentFile":true}}` on an unbooked invoice | `Endast aktuell attestant får ändra på leverantörsfakturan.` |
 | `PUT /supplierinvoices/{n}/bookkeep` | `Fakturan måste vara slutattesterad.` |
 
-The connector does not branch on either answer yet. It treats a refused hold as any refusal in
+The connector does not branch on either answer's code yet. It treats a refused hold as any refusal in
 Fortnox's words: the refusal is remembered on the invoice's note, fails one pass, and is not asked
 again until a decision on the invoice has a receipt. A refused booking is a `failed` receipt, and the
 row names the step it stopped at.
+
+Two guards hold without the codes, because approval is given in the connection's user's name:
+
+- **It approves an invoice at most once.** `approvalbookkeep` is remembered before it is sent. A
+  booking that answers `2001109` after that, from a flow where one approval is not the last or after
+  an approval whose answer was lost, fails the decision at the approval instead of approving again.
+- **It never approves an invoice whose hold Fortnox refused** in words the connector does not know,
+  which is how the flow answered the hold in production. The decision fails at the approval, and the
+  invoice stays held and unbooked until the company's approvers have approved it in Fortnox.
+
+So in such a company, whichever code its booking answers, the write-back neither approves on the
+approvers' behalf nor approves twice. Whether it should skip the hold there, and say in the receipt
+that Fortnox's approvers decide, waits on the measurement below.
 
 ## What a person has to check
 
@@ -318,6 +331,8 @@ Still open, in the sandbox's web UI:
 2. **Which scope admits `/supplierinvoicepayments`?** The current consent does not hold it.
 3. **The approval flow** ("Attest via attestflöde", above). With it switched on in the sandbox and
    the API user not the current approver, measure the codes of both answers, what `approvalbookkeep`
-   answers, and whether an unbooked invoice in the flow can be selected for payment. Those answers
-   decide whether the write-back skips the hold in such a company and lets Fortnox's approvers
-   decide.
+   answers, and whether an unbooked invoice in the flow can be selected for payment. Then, with a
+   flow of two approvers where the API user is the first, what `bookkeep` answers before any approval
+   (`2001109` or another code), what `approvalbookkeep` answers, and what `bookkeep` answers after
+   it. Those answers decide whether the write-back skips the hold in such a company and lets
+   Fortnox's approvers decide.

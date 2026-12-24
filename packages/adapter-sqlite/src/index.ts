@@ -1116,7 +1116,9 @@ import {
   OUTBOX_ENTITY_INDEX,
   ENTITY_SEQ_SQL,
   entitySeqParams,
+  SCHEDULE_CLAIM_MS,
   SCHEDULE_STATE_DDL,
+  ScheduleClaims,
   SCHEDULE_STATE_REBUILD,
   scheduleStateHasKind,
   VERTICAL_EVENTS_DDL,
@@ -1740,6 +1742,12 @@ interface DeclaredGuard {
 }
 
 export interface SqliteScopeHostOptions {
+  /**
+   * How long a caller's claim on one schedule's run lasts (`ScheduleClaims`): callers that overlap on a
+   * scope run a due schedule once, and a run that hangs holds it no longer than this. Default
+   * `SCHEDULE_CLAIM_MS`; a test passes a short one.
+   */
+  scheduleClaimMs?: number;
   /**
    * K-82: this host's scopes hold their roles as their own, so they effect membership in their own
    * store. At such a scope every door that gives or takes a person's scope role
@@ -3192,6 +3200,9 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly personProfiles: PersonProfileReader | undefined;
   /** #3540: whether purge schedules are due by their rows (`SqliteScopeHostOptions.purgeDue`). */
   private readonly purgeDueByEvent: boolean;
+  /** Who is running which scope's schedule right now (`ScheduleClaims`), and for how long a claim lasts. */
+  private readonly scheduleClaims = new ScheduleClaims();
+  private readonly scheduleClaimMs: number;
   /**
    * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
    * may name, and the operations whose every run clears their date in its own transaction.
@@ -3267,6 +3278,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.clock = options.clock ?? (() => instant.parse(new Date().toISOString()));
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
+    this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
     this.versionId = options.versionId ?? null;
     this.ownRoles = options.ownRoles === true;
     this.readSignals = options.readSignals === true;
@@ -8311,100 +8323,128 @@ export class SqliteScopeHost implements ScopeHost {
         report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
         continue;
       }
-      // Due — invoke through the system door (a fresh stub per schedule keeps the
-      // K-34 authorization accumulator clean, and the door re-checks the scope).
-      // #1525: one id for THIS call, minted before the invoke so it is the same id
-      // whether the operation succeeds or throws — an event or a denial the call
-      // produces either way carries it, and so does the row below.
-      const invocationId = ulid();
-      let status: 'ok' | 'failed' = 'ok';
-      // #1901: the run's line, under the call's own id — the one its `ctx.log` lines carry.
-      const startedAt = Date.now();
-      let emitted: EmittedReport | undefined;
-      let failure: { error: unknown } | undefined;
-      // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
-      let stillDue = false;
+      // Due. Callers that overlap on this scope each read the last run above, and it is recorded only
+      // once the run has happened, so the run takes the scope's claim on the schedule first: a caller
+      // meeting it is told the run is under way. Under the claim the last run is read again, since
+      // the caller that held it before may have run the schedule since this one read it.
+      const claimKey = `${scopeId}\u0000${schedule.operation}`;
+      const claim = this.scheduleClaims.take(claimKey, this.scheduleClaimMs);
+      if (claim === null) {
+        report.skipped += 1;
+        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        continue;
+      }
       try {
-        if (schedule.purge) {
-          // #119: a purge horizon's schedule runs its operation once per due entity, never once.
-          // #2192: under the run's own id, so the purges and their deliveries join this run's line.
-          // #2431: each purge is an invoke, and reports what it enqueued through `counted` like any other.
-          // #2517: what the purge runs before this one in the tick enqueued, so a head the cap refuses
-          // because they filled the queue is deferred to the next tick rather than failed.
-          const pass = await this.runPurgeSweep(
-            moduleId,
-            tenantId,
-            scopeId,
-            schedule.operation,
-            invocationId,
-            purgeCounted,
-            earlierPurgeRequests + purgeRequests,
-          );
-          if (pass.deferred) {
-            // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
-            report.skipped += 1;
-            report.deferred = (report.deferred ?? 0) + 1;
-            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
-            continue;
-          }
-          stillDue = purgeStillDue(pass);
-          const outcome = purgeReportOf(schedule.operation, schedule.purge.entityType, pass);
-          report.errors.push(...outcome.errors);
-          if (outcome.failure) throw outcome.failure;
-        } else {
-          const stub = await this.openSystemScope(moduleId, tenantId, scopeId, false, counted);
-          await stub.invoke(schedule.operation, schedule.input, { invocationId, onEmitted: (r) => (emitted = r) });
-        }
-        report.fired += 1;
-      } catch (err) {
-        // The system door can meet a suspension after the cadence gate. A refused
-        // fire did not run, so leave its row due for the first live pass.
-        if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
-          report.lifecycleHeld = true;
+        const rerun = await rt.actor.turn(
+          () =>
+            (
+              rt.db
+                .prepare(`SELECT last_run_at FROM _substrat_schedule_state WHERE kind = 'schedule' AND schedule_op = ?`)
+                .get(schedule.operation) as { last_run_at: string | null } | undefined
+            )?.last_run_at ?? null,
+        );
+        if (rerun !== lastRunAt) {
           report.skipped += 1;
           report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
           continue;
         }
-        status = 'failed';
-        failure = { error: err };
-        report.failed += 1;
-        if (!schedule.purge) {
-          report.errors.push({
-            operation: schedule.operation,
-            error: err instanceof Error ? err.message : String(err),
-          });
+        // Due — invoke through the system door (a fresh stub per schedule keeps the
+        // K-34 authorization accumulator clean, and the door re-checks the scope).
+        // #1525: one id for THIS call, minted before the invoke so it is the same id
+        // whether the operation succeeds or throws — an event or a denial the call
+        // produces either way carries it, and so does the row below.
+        const invocationId = ulid();
+        let status: 'ok' | 'failed' = 'ok';
+        // #1901: the run's line, under the call's own id — the one its `ctx.log` lines carry.
+        const startedAt = Date.now();
+        let emitted: EmittedReport | undefined;
+        let failure: { error: unknown } | undefined;
+        // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
+        let stillDue = false;
+        try {
+          if (schedule.purge) {
+            // #119: a purge horizon's schedule runs its operation once per due entity, never once.
+            // #2192: under the run's own id, so the purges and their deliveries join this run's line.
+            // #2431: each purge is an invoke, and reports what it enqueued through `counted` like any other.
+            // #2517: what the purge runs before this one in the tick enqueued, so a head the cap refuses
+            // because they filled the queue is deferred to the next tick rather than failed.
+            const pass = await this.runPurgeSweep(
+              moduleId,
+              tenantId,
+              scopeId,
+              schedule.operation,
+              invocationId,
+              purgeCounted,
+              earlierPurgeRequests + purgeRequests,
+            );
+            if (pass.deferred) {
+              // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
+              report.skipped += 1;
+              report.deferred = (report.deferred ?? 0) + 1;
+              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              continue;
+            }
+            stillDue = purgeStillDue(pass);
+            const outcome = purgeReportOf(schedule.operation, schedule.purge.entityType, pass);
+            report.errors.push(...outcome.errors);
+            if (outcome.failure) throw outcome.failure;
+          } else {
+            const stub = await this.openSystemScope(moduleId, tenantId, scopeId, false, counted);
+            await stub.invoke(schedule.operation, schedule.input, { invocationId, onEmitted: (r) => (emitted = r) });
+          }
+          report.fired += 1;
+        } catch (err) {
+          // The system door can meet a suspension after the cadence gate. A refused
+          // fire did not run, so leave its row due for the first live pass.
+          if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
+            report.lifecycleHeld = true;
+            report.skipped += 1;
+            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+            continue;
+          }
+          status = 'failed';
+          failure = { error: err };
+          report.failed += 1;
+          if (!schedule.purge) {
+            report.errors.push({
+              operation: schedule.operation,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
+        lines.write({
+          kind: 'schedule',
+          tenantId,
+          scopeId,
+          invocationId,
+          operation: schedule.operation,
+          startedAt,
+          outcome: status,
+          ...failure,
+          // Against the host's clock, which is what decided the run was due.
+          dueAt: byRows != null ? new Date(byRows).toISOString() : lastRun === null || byRows !== undefined ? null : new Date(dueAt).toISOString(),
+          latenessMs: byRows != null ? now - byRows : lastRun === null || byRows !== undefined ? null : now - dueAt,
+          ...(emitted ? { emitted } : {}),
+          versionId: this.versionId,
+        });
+        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
+        if (stillDue) continue;
+        // On the scope actor (#1678): the cadence row joined whatever transaction an invoke
+        // held open, so its rollback forgot the run and the next pass fired it AGAIN.
+        await rt.actor.turn(() =>
+          rt.db
+            .prepare(
+              `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, invocation_id)
+                 VALUES ('schedule', ?, ?, ?, ?)
+               ON CONFLICT(kind, schedule_op) DO UPDATE SET last_run_at = excluded.last_run_at,
+                                                            last_status = excluded.last_status,
+                                                            invocation_id = excluded.invocation_id`,
+            )
+            .run(schedule.operation, new Date(now).toISOString(), status, invocationId),
+        );
+      } finally {
+        this.scheduleClaims.release(claimKey, claim);
       }
-      lines.write({
-        kind: 'schedule',
-        tenantId,
-        scopeId,
-        invocationId,
-        operation: schedule.operation,
-        startedAt,
-        outcome: status,
-        ...failure,
-        // Against the host's clock, which is what decided the run was due.
-        dueAt: byRows != null ? new Date(byRows).toISOString() : lastRun === null || byRows !== undefined ? null : new Date(dueAt).toISOString(),
-        latenessMs: byRows != null ? now - byRows : lastRun === null || byRows !== undefined ? null : now - dueAt,
-        ...(emitted ? { emitted } : {}),
-        versionId: this.versionId,
-      });
-      report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
-      if (stillDue) continue;
-      // On the scope actor (#1678): the cadence row joined whatever transaction an invoke
-      // held open, so its rollback forgot the run and the next pass fired it AGAIN.
-      await rt.actor.turn(() =>
-        rt.db
-          .prepare(
-            `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, invocation_id)
-               VALUES ('schedule', ?, ?, ?, ?)
-             ON CONFLICT(kind, schedule_op) DO UPDATE SET last_run_at = excluded.last_run_at,
-                                                          last_status = excluded.last_status,
-                                                          invocation_id = excluded.invocation_id`,
-          )
-          .run(schedule.operation, new Date(now).toISOString(), status, invocationId),
-      );
     }
     lines.end();
     if (platformRequests > 0) report.platformRequests = platformRequests;

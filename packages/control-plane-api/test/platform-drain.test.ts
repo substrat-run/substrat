@@ -27,6 +27,7 @@ import {
   SWEEP_RUNS_KIND,
   substratError,
   z,
+  modelUsageLine,
 } from '@substrat-run/contracts';
 import {
   drainScopePlatformRequests,
@@ -39,6 +40,9 @@ import {
   CarriedStateBusy,
   connectorDispatchHandler,
   modelUsageHandler,
+  modelBackstopAt,
+  modelBackstopRequestId,
+  MODEL_BACKSTOP_OPERATION,
   sweepRunsHandler,
   type PlatformRequestHandler,
   type PlatformRequestOutcome,
@@ -2603,6 +2607,47 @@ describe('modelUsageHandler — meter 3, idempotent on the intent id (#1054)', (
       }),
     );
     expect(sixth.status).toBe('failed');
+  });
+
+  // #3322: a key-day the gateway backstop counted is never counted again by a line that drains late.
+  it('settles a late line for a scope-day the gateway backstop already counted without recording it, whatever its model', async () => {
+    const ts = scopeId.parse(ulid());
+    const day = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+    const next = new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
+    const tctx = { tenantId: t, scopeId: ts, vertical: 'demo-vert' };
+    const at = (over: Record<string, unknown>) =>
+      line({ attribution: { tenant: t, scope: ts, vertical: 'demo-vert', version: '0.1.0', operation: 'demo/answer' }, ...over });
+    await host.admin.recordModelUsage({
+      requestId: modelBackstopRequestId(day, t, ts, 'claude-opus-5'),
+      line: modelUsageLine.parse(at({ at: modelBackstopAt(day), attribution: { tenant: t, scope: ts, vertical: 'demo-vert', version: 'gateway', operation: MODEL_BACKSTOP_OPERATION } })),
+    });
+    const handler = modelUsageHandler({ host, backstop: { actor: staff } });
+
+    const late = await handler(tctx, intent('model-usage', { payload: at({ at: `${day}T15:00:00.000Z` }) }));
+    // Started before midnight, finished after: the gateway may have counted it on either day.
+    const straddling = await handler(tctx, intent('model-usage', { payload: at({ at: `${next}T00:00:01.000Z`, elapsedMs: 5_000 }) }));
+    // Another model id is dropped too: one model may reach the ledger and the gateway under two names.
+    const otherModel = await handler(
+      tctx,
+      intent('model-usage', { payload: at({ at: `${day}T15:00:00.000Z`, model: 'anthropic:claude-haiku-5', modelId: 'claude-haiku-5' }) }),
+    );
+    expect([late.result, straddling.result, otherModel.result]).toEqual([
+      { recorded: false, backstopped: true, model: 'anthropic:claude-opus-5', listUsd: '0.75' },
+      { recorded: false, backstopped: true, model: 'anthropic:claude-opus-5', listUsd: '0.75' },
+      { recorded: false, backstopped: true, model: 'anthropic:claude-haiku-5', listUsd: '0.75' },
+    ]);
+    expect((await host.admin.listModelUsage(staff, { tenantId: t, scopeId: ts })).map((e) => e.requestId)).toEqual([
+      modelBackstopRequestId(day, t, ts, 'claude-opus-5'),
+    ]);
+    // Another scope's line that day is its own report, and is recorded.
+    const neighbour = scopeId.parse(ulid());
+    const elsewhere = await handler(
+      { ...tctx, scopeId: neighbour },
+      intent('model-usage', {
+        payload: at({ at: `${day}T15:00:00.000Z`, attribution: { tenant: t, scope: neighbour, vertical: 'demo-vert', version: '0.1.0', operation: 'demo/answer' } }),
+      }),
+    );
+    expect((elsewhere.result as { recorded: boolean }).recorded).toBe(true);
   });
 });
 
