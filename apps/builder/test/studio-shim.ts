@@ -38,9 +38,11 @@ function studio(): Studio {
 	return current;
 }
 
-export function startStudio(): Studio {
+/** `clock`: the scope's `ctx.now()`, for a suite that moves time (the record's retention). */
+export function startStudio(options: { clock?: NonNullable<ConstructorParameters<typeof SqliteScopeHost>[0]>['clock'] } = {}): Studio {
 	const dir = mkdtempSync(join(tmpdir(), 'builder-studio-'));
-	const current: Studio = { dir, host: new SqliteScopeHost({ dir }), registered: new Set(), tenantId: null, ownerRoleKey: '' };
+	const host = new SqliteScopeHost({ dir, ...(options.clock ? { clock: options.clock } : {}) });
+	const current: Studio = { dir, host, registered: new Set(), tenantId: null, ownerRoleKey: '' };
 	slot[SLOT] = current;
 	return current;
 }

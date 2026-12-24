@@ -94,6 +94,7 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
+import { markProjectRemoved } from './record-retention.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
 import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
@@ -400,6 +401,13 @@ export class BuilderAgent extends DurableObject<Env> {
 		return {
 			repositories: this.env.ARTIFACTS,
 			destroySandbox: (entry) => this.#sandboxPair(entry).raw.destroy(),
+			// The record threads its chats point at; a project from before chats keeps its under its own id.
+			markRemoved: async (entry) => {
+				const keys = [...new Set([entry.id, ...(entry.chats?.map((c) => c.id) ?? [])])].map((id) => `record:${id}`);
+				// The first 500: the project's turn rows name every thread it wrote to, which the purge reads too.
+				const threads = [...(await this.ctx.storage.get<string>(keys)).values()].slice(0, 500);
+				await markProjectRemoved(this.env, { projectId: entry.id, tenantId: this.#tenant, agentId: this.ctx.id.toString(), threadIds: threads });
+			},
 			forget: async (entry) => {
 				await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
 				// Read again: a build of another vertical may have written its entry meanwhile.
@@ -1644,6 +1652,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			const slug = url.searchParams.get('slug');
 			if (!slug) return refuse(400, 'slug is required');
 			return json(200, openChanges((await this.#registry()).projects, slug));
+		}
+		// #4379: whether this agent still lists a project its removal marked. The retention purge asks
+		// first, so a removal that stopped before the entry went never purges a project still in use.
+		if (url.pathname === '/internal/project-listed' && req.method === 'GET') {
+			const id = url.searchParams.get('id');
+			return json(200, { listed: (await this.#registry()).projects.some((p) => p.id === id) });
 		}
 		// A vertical's project repository (#2953): read, or named by the dashboard's CI setup.
 		if (url.pathname === '/internal/project-repository' && req.method === 'GET' && url.searchParams.get('list') === '1') {

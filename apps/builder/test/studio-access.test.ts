@@ -2,7 +2,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
 import { saveRepository } from '../src/repositories.js';
 import { turnSandbox, watchTurnAccess, watchTurnStream } from '../src/studio-access.js';
-import app from '../src/worker.js';
+import worker from '../src/worker.js';
+
+/** The worker as a test addresses it: a path, the request's init and the env. */
+const app = {
+	request: (path: string, init: RequestInit, env: unknown) =>
+		worker.fetch(new Request(new URL(path, 'http://localhost'), init), env as never),
+};
 
 vi.mock('cloudflare:workers', () => ({
 	DurableObject: class {}, WorkerEntrypoint: class {}, RpcTarget: class {}, env: {},

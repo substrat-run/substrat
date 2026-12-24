@@ -50,7 +50,7 @@ describe('the conversation record', () => {
 		model: 'anthropic:claude-opus-5',
 	});
 
-	it('keeps a finished turn: the message, who sent it, the prose, what the studio did, and that it finished', async () => {
+	it('keeps a finished turn: the message, the model, the prose, what the studio did, and that it finished', async () => {
 		const record = (await rec.TurnRecord.open(env, turn(null, 'T1', 'Build it')))!;
 		record.event({ type: 'assistant-text', text: 'Writing ' });
 		record.event({ type: 'assistant-text', text: 'the model.' });
@@ -73,7 +73,9 @@ describe('the conversation record', () => {
 			'turn-finish',
 		]);
 		expect(page.events[0]).toMatchObject({ t: 'user-message', text: 'Build it' });
-		expect(page.events[2]).toMatchObject({ data: { actor: 'auth0|anna', model: 'anthropic:claude-opus-5' } });
+		// Who sent it is the message's sender (record-retention.ts), which an erasure of them reaches; never this event.
+		expect(page.events[2]).toMatchObject({ text: 'anthropic:claude-opus-5', data: { model: 'anthropic:claude-opus-5', turnId: 'T1' } });
+		expect(JSON.stringify(page.events)).not.toContain('anna');
 		expect(page.events[8]).toMatchObject({ text: '· commit 68608398 1 files', data: { sha: '68608398abcdef' } });
 		expect(page.events.at(-1)).toMatchObject({ t: 'turn-finish', reason: 'done' });
 	});

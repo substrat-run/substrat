@@ -19,6 +19,7 @@
 		"src/metering.ts",
 		"src/studio.ts",
 		"src/record.ts",
+		"src/record-retention.ts",
 		"src/toolchain-version.ts"
 	]
 }

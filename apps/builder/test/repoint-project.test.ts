@@ -66,6 +66,14 @@ describe('moving a hosted project to GitHub', () => {
 		expect(await ask()).toMatchObject({ body: { outcome: 'unchanged' } });
 	});
 
+	it('tells the retention purge whether it still lists a project its removal marked (#4379)', async () => {
+		const listed = async (id: string) => (await (await builder.fetch(new Request(`https://builder/internal/project-listed?id=${id}`, {
+			headers: { 'x-substrat-tenant': '01J0000000000000000000000T' },
+		}))).json()) as { listed: boolean };
+		expect(await listed('P1')).toEqual({ listed: true });
+		expect(await listed('P9')).toEqual({ listed: false });
+	});
+
 	it.each<[string, () => unknown, Partial<RepositoryAssociationRequest>, number, RegExp]>([
 		['without the owner naming the project', () => undefined, { replaces: undefined }, 200, /hosted repository/],
 		['for a project made after the one they saw', () => undefined, { replaces: 'P0' }, 200, /changed meanwhile/],
@@ -121,7 +129,12 @@ it('deleting a moved project deletes the hosted repository it came from, never t
 	const deleted: string[] = [];
 	await deleteProject(
 		{ id: 'P1', repository: { kind: 'github', ...wanted }, hostedBefore: { name: 'project-p1' } },
-		{ repositories: { delete: async (name) => deleted.push(name) }, destroySandbox: async () => undefined, forget: async () => undefined },
+		{
+			repositories: { delete: async (name) => deleted.push(name) },
+			destroySandbox: async () => undefined,
+			markRemoved: async () => undefined,
+			forget: async () => undefined,
+		},
 	);
 	expect(deleted).toEqual(['project-p1', 'snapshots-p1']);
 });

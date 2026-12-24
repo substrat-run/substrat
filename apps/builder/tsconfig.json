@@ -20,6 +20,7 @@
     "src/metering.ts",
     "src/studio.ts",
     "src/record.ts",
+    "src/record-retention.ts",
     "src/repositories.ts"
   ]
 }

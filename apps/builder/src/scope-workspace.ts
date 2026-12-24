@@ -21,6 +21,11 @@ interface StoredProject {
 export interface ProjectHold<P extends StoredProject> {
 	repositories: { delete(name: string): Promise<unknown> };
 	destroySandbox(entry: P): Promise<unknown>;
+	/**
+	 * Mark the project's conversation record for deletion once its retention is over (#4379,
+	 * record-retention.ts). Throws when it cannot, which keeps the project listed.
+	 */
+	markRemoved(entry: P): Promise<void>;
 	forget(entry: P): Promise<void>;
 }
 
@@ -28,6 +33,11 @@ export interface ProjectHold<P extends StoredProject> {
  * Delete one project's source, sandbox and entry. The repository first: a refused delete leaves the
  * project listed and the removal retryable, never a repository no entry points at any more. A GitHub
  * repository is the team's own and is never deleted.
+ *
+ * Its conversation record is marked last before the entry goes, and a mark that fails leaves the
+ * project listed for a repeat. The record itself is deleted 30 days later (#4379), unless the project
+ * is by then still listed or has run a turn since: a removal that stopped after the mark leaves it in
+ * use, and the purge keeps it (record-retention.ts).
  */
 export async function deleteProject<P extends StoredProject>(entry: P, hold: ProjectHold<P>): Promise<void> {
 	if (entry.repository.kind === 'artifacts') await hold.repositories.delete(entry.repository.name);
@@ -36,6 +46,7 @@ export async function deleteProject<P extends StoredProject>(entry: P, hold: Pro
 	// CLI push; a missing repository deletes as false.
 	await hold.repositories.delete(snapshotRepositoryName(entry.id));
 	await hold.destroySandbox(entry).catch(() => undefined);
+	await hold.markRemoved(entry);
 	await hold.forget(entry);
 }
 

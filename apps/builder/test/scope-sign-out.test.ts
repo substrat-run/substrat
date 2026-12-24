@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FLOW_COOKIE, SIGNED_OUT_COOKIE } from '@substrat-run/oidc-rp';
-import app from '../src/worker.js';
+import worker from '../src/worker.js';
+
+/** The worker as a test addresses it: a path, the request's init and the env. */
+const app = {
+	request: (path: string, init: RequestInit, env: unknown) =>
+		worker.fetch(new Request(new URL(path, 'http://localhost'), init), env as never),
+};
 import { TENANT_FLOW_COOKIE } from '../src/tenant-sign-in.js';
 
 vi.mock('cloudflare:workers', () => ({
