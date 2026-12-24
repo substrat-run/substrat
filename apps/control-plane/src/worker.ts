@@ -341,6 +341,7 @@ import {
   relayConnectionUpsert,
   relayConnectionBind,
   relayConnectionBindings,
+  relayConnectionEntityBind,
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
@@ -3440,7 +3441,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
   };
   return {
-    bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    bind: (input) => (input.entity ? relayConnectionEntityBind : relayConnectionBind)(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     unbind: (input) => relayConnectionUnbind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revoke: (input) => relayConnectionRevoke(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revokeLink: (input) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, input),
@@ -3728,17 +3729,35 @@ function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
         attachmentId: a.attachmentId,
         eventId: a.eventId,
       }),
-    grant: async (a) =>
-      (await clientFor(a.tenantId, a.scopeId)).connectorGrant({
-        connectionId: a.connectionId,
-        scopeId: a.scopeId,
-        permission: a.permission,
-        expiresAt: a.expiresAt,
-        // The deployment holds the scope to it before it writes.
-        tenantId: a.tenantId,
-      }),
+    grant: async (a) => connectorGrantThrough(await clientFor(a.tenantId, a.scopeId), a),
     revoke: async (a) => connectorRevokeThrough(await clientFor(a.tenantId, a.scopeId), a),
   };
+}
+
+/**
+ * `grant`, over the client of the deployment serving the scope (#574). A grant on one entity (#4857)
+ * takes its own route: a deployment built before it answers 404 (or 501), which is refused here as
+ * "redeploy the app", having seated nothing. The scope-wide route is never asked to carry an entity,
+ * since such a deployment would drop it and seat the key on the whole scope.
+ */
+export async function connectorGrantThrough(
+  client: Pick<VerticalClient, 'connectorGrant' | 'connectorEntityGrant'>,
+  a: Parameters<ConnectorDelegation['grant']>[0],
+): Promise<void> {
+  // The deployment holds the scope to the tenant before it writes.
+  const common = { connectionId: a.connectionId, scopeId: a.scopeId, permission: a.permission, expiresAt: a.expiresAt, tenantId: a.tenantId };
+  if (!a.entity) return client.connectorGrant(common);
+  try {
+    await client.connectorEntityGrant({ ...common, entity: a.entity });
+  } catch (e) {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) {
+      throw new ControlPlaneError(
+        409,
+        `app '${a.vertical}' cannot hold a connection's key on one entity until it is redeployed on a newer vertical-host; nothing was granted in the scope`,
+      );
+    }
+    throw e;
+  }
 }
 
 /**
@@ -5469,6 +5488,7 @@ export async function reconcileReachedScope(
         entitlements: payload.entitlements as never,
         identityLinks: payload.identityLinks as never,
         connectionGrants: payload.connectionGrants as never,
+        connectionEntityGrants: payload.connectionEntityGrants as never,
         connectionKeys: payload.connectionKeys as never,
         ...(payload.entityGrants ? { entityGrants: payload.entityGrants } : {}),
         // #2263: a vertical with no owner of record still seats what its version declares.
@@ -8203,7 +8223,7 @@ export default {
         }
       };
     const bindingChange =
-      (run: typeof relayConnectionBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
+      (run: typeof relayConnectionBind | typeof relayConnectionEntityBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
         run(host, CONNECTION_RELAY_ACTOR, body, {
           proven,
           landings: {
@@ -8257,6 +8277,8 @@ export default {
       ),
     );
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
+    // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
+    app.post('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
     app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
     app.post(
       '/internal/connections/bindings',

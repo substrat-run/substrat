@@ -17,6 +17,7 @@ import {
 // none of these modules imports this one, so no cycle.
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
+import { entityRef } from './events.js';
 import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
@@ -1975,10 +1976,32 @@ export const connectionBindRequest = z.object({
   scopeId,
   connectionId,
   options: z.record(z.string().min(1), z.unknown()).optional(),
+  /**
+   * #4857: refused here, never dropped. This route binds the whole scope; a bind on one entity goes to
+   * `/internal/connections/bind-entity` (`connectionEntityBindRequest`). A control plane from before the
+   * entity would strip it and bind on the whole scope, so the narrowed bind has a route such a control
+   * plane answers 404.
+   */
+  entity: z
+    .never({ error: 'a bind on one entity goes to /internal/connections/bind-entity: this route binds the whole scope' })
+    .optional(),
   /** The tenant principal whose permission-checked act authorized the bind. */
   boundBy: z.string().min(1).max(200),
 });
 export type ConnectionBindRequest = z.infer<typeof connectionBindRequest>;
+
+/**
+ * The body a hosted vertical POSTs to `/internal/connections/bind-entity` (#4857): the bind above, with
+ * the landing key granted on ONE entity of the scope (the folder a connector files into, say) instead of
+ * the whole scope. A rebind on another entity, or a scope-wide bind, moves the key. The entity's
+ * existence is not checked: the key is held on the reference as given, and reaches what the scope's
+ * entity graph puts under it, now or later.
+ *
+ * A control plane from before this route answers 404 and grants nothing: read that as "this platform
+ * cannot bind on one entity yet", never as a scope-wide bind.
+ */
+export const connectionEntityBindRequest = connectionBindRequest.omit({ entity: true }).extend({ entity: entityRef });
+export type ConnectionEntityBindRequest = z.infer<typeof connectionEntityBindRequest>;
 
 /** What the bind relay answers: the binding as the connector stored it. Never a secret. */
 export const connectionBindResult = z.object({

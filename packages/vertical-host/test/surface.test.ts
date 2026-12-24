@@ -2736,6 +2736,26 @@ describe('mountPlatformSurface — the connector write-back verbs (#574)', () =>
     expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined, TENANT]);
   });
 
+  it('connector-entity-grant (#4857): hands the host the entity, and refuses a body it does not know', async () => {
+    let got: unknown[] = [];
+    const host = fakeHost({ connectorGrantLocal: async (...args: unknown[]) => { got = args; } });
+    const folder = { entityType: 'folder', entityId: 'inbox' };
+    const send = (body: unknown) =>
+      appWith(host).request(
+        '/internal/connector-entity-grant',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify(body) },
+        ENV,
+      );
+    const grant = { connectionId: CONN, scopeId: SCOPE, permission: 'protocol:record-signature', tenantId: TENANT, entity: folder };
+    const res = await send(grant);
+    expect(res.status).toBe(200);
+    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined, TENANT, folder]);
+    // Strict: a field this route does not know is refused, never read past.
+    got = [];
+    expect((await send({ ...grant, entities: [folder] })).status).toBe(400);
+    expect(got).toEqual([]);
+  });
+
   it('connector-revoke (#2732): delivers the tombstone behind the platform gate, and a host that cannot answers 501', async () => {
     let got: unknown[] = [];
     const host = fakeHost({ connectorRevokeLocal: async (...args: unknown[]) => { got = args; return true; } });

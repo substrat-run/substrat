@@ -654,6 +654,7 @@ import {
 } from './directory-tenant-sign-in.js';
 import { connectionTenantIn, CUTOVER_RETRY_MS, cutBackTenantsSql, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, REWIND_SETTLE_WAIT_MS, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
+  CONNECTION_ENTITY_GRANTS,
   CONNECTION_GRANTS,
   CONNECTIONS,
   getConnectorStateIn,
@@ -869,6 +870,8 @@ export type ConnectionGrantInput = {
   tenantId: string;
   permission: string;
   scopeId: string | null;
+  /** #4857: the one entity of `scopeId` the key is held on, as `<entityType>:<entityId>`; absent, the whole target. */
+  entity?: string | null;
   expiresAt: string | null;
   grantedBy: string;
   grantedAt: string;
@@ -885,6 +888,8 @@ export interface ConnectionGrantDoRow {
   granted_by: string;
   granted_at: string;
   revoked_at: string | null;
+  /** #4857: null (or absent on a row read before the column) is the whole target. */
+  entity?: string | null;
 }
 
 /** The raw directory row; the coordinator maps it through the `scope` contract. */
@@ -1858,6 +1863,23 @@ const DIRECTORY_DDL = `
   -- (tenant-wide) target collides with itself and a re-grant upserts in place.
   CREATE UNIQUE INDEX IF NOT EXISTS _substrat_connection_grants_key
     ON _substrat_connection_grants (connection_id, permission, COALESCE(scope_id, ''));
+  -- #4857: a connection's key held on ONE entity of a scope (entity is <entityType>:<entityId>).
+  -- A table of its own rather than a column on the one above: code from before the entity existed
+  -- reads that table alone and would deliver a narrowed row as a scope-wide grant. A (connection,
+  -- permission, scope) is live in at most one of the two; each write tombstones the other's row.
+  CREATE TABLE IF NOT EXISTS _substrat_connection_entity_grants (
+    connection_id TEXT NOT NULL,
+    tenant_id     TEXT NOT NULL,
+    vertical      TEXT NOT NULL,
+    permission    TEXT NOT NULL,
+    scope_id      TEXT NOT NULL,
+    entity        TEXT NOT NULL,
+    expires_at    TEXT,
+    granted_by    TEXT NOT NULL,
+    granted_at    TEXT NOT NULL,
+    revoked_at    TEXT,
+    PRIMARY KEY (connection_id, permission, scope_id)
+  );
   CREATE TABLE IF NOT EXISTS _substrat_connector_state (
     connection_id TEXT NOT NULL,
     state_key     TEXT NOT NULL,
@@ -10097,6 +10119,7 @@ export class ControlPlaneDO extends DurableObject {
     vertical: string;
     permission: string;
     scopeId: string | null;
+    entity?: string | null;
     expiresAt: string | null;
     grantedBy: string;
     grantedAt: string;
@@ -10116,7 +10139,18 @@ export class ControlPlaneDO extends DurableObject {
     row: ConnectionGrantInput,
     audit: AdminEntryInput,
   ): { vertical: string } | Promise<{ vertical: string }> {
-    if (this.grantsCutOver(row.tenantId)) return this.grantConnectionGrantFirst(row, audit);
+    if (this.grantsCutOver(row.tenantId)) {
+      // #4857: a key on one entity is recorded in its own table, which moves with the grants. A tenant whose
+      // flip froze the list before that table existed holds no copy of it in its object: refused there,
+      // before anything is written, rather than recorded in a store a flip off would not drain back.
+      if (row.entity && !this.directoryCutover?.cutOverFor(row.tenantId, CONNECTION_ENTITY_GRANTS)) {
+        throw substratError(
+          'precondition_failed',
+          `tenant ${row.tenantId} cannot record a connection's key on one entity until its directory is flipped off and on again`,
+        );
+      }
+      return this.grantConnectionGrantFirst(row, audit);
+    }
     if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
       return this.grantConnectionFirst(row, audit);
     }

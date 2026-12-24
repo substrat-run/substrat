@@ -37,6 +37,7 @@ export {
 // #3189: a scope opens a checkout through the payment connection bound to it.
 export {
   relayConnectionBind,
+  relayConnectionEntityBind,
   relayConnectionBindings,
   relayConnectionSync,
   relayConnectionCheckout,

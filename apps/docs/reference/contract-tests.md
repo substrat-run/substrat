@@ -235,7 +235,14 @@ adapter gets it wrong:
   roles, a grant is a separate act;
 - it cannot reach a scope outside its own tenant or app, and stops working the moment
   it is revoked;
-- credentials seal at rest and never come back out.
+- credentials seal at rest and never come back out;
+- a connection's key can be held on one entity of a scope (#4857): it reaches that entity
+  and what lies beneath it and nothing else in the scope, a re-grant on another target moves
+  it, a revoke takes it from whichever target holds it, and a key reserved to a system
+  principal is refused there too (`permissionContractSuite`, `reservedRoleContractSuite`);
+- such a grant is recorded apart from the scope-wide ones, so the directory's
+  `_substrat_connection_grants` never holds a live row for it — the table code from before
+  the entity reads alone (`directoryAdminAuditTransactionSuite`).
 
 **Permissions** (the second suite)
 - deny by default, reporting the checked permission and node;

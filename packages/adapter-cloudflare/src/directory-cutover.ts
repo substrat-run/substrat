@@ -245,6 +245,9 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_connection_keys',
   '_substrat_connector_state',
   '_substrat_connection_grants',
+  // #4857: with the grants, as their family: a flip that froze the list before it existed leaves its tenant
+  // refusing a key on one entity (`grantConnectionGrantFirst`) until a flip off and on brings it in.
+  '_substrat_connection_entity_grants',
   'scopes',
   'hostnames',
   'lifecycle_revisions',

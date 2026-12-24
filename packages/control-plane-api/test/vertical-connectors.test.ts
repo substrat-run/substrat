@@ -23,6 +23,7 @@ import {
   type ScopeId,
   type VerticalConnectorDeclaration,
   type ConnectionReach,
+  entityRef,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -478,6 +479,12 @@ describe('vertical-defined connectors — the platform side', () => {
   it('binds only a connection holding the key, storing the options its connector normalised', async () => {
     const binder = verticalConnectorBinder(deps());
     const target = { tenantId: t, scopeId: b, vertical: SLUG, operation: 'docs/land', permission: LAND, folder: 'Inbox' };
+    await expect(binder.bind(host, row, target)).rejects.toThrow(/does not hold 'docs:land' on scope/);
+    // #4857: the key on one entity of the scope is not the key on the scope.
+    await host.admin.grantToConnection(staff, {
+      connectionId: row.id, permission: LAND, node: { tenantId: t, scopeId: b },
+      entity: entityRef.parse({ entityType: 'folder', entityId: 'inbox' }), grantedBy: staff,
+    });
     await expect(binder.bind(host, row, target)).rejects.toThrow(/does not hold 'docs:land' on scope/);
     await expect(binder.bind(host, row, { ...target, scopeId: a })).rejects.toThrow(/takes no binding options/);
     expect(calls).toEqual([]);
