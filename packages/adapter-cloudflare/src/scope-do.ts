@@ -13349,6 +13349,13 @@ function scopeClass(
     private loadRows(replayable: LoadTable[]): void {
       const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
       for (const t of replayable) {
+        // #2314: the target's own condemned attachments were refused before the drops (`loadOpen`);
+        // the dump's attachment rows are judged again against the condemned list as loaded so far,
+        // the dump's own (it sorts first), which a consistent source never holds beside the row.
+        if (t.name.toLowerCase() === '_substrat_attachments') {
+          const at = t.columns.indexOf('id');
+          refuseCondemnedInDump(doSpineSql(this.sql), [{ name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) }]);
+        }
         const insert = dumpRowsInsert(t, columnsOf);
         for (const row of t.rows()) this.sql.exec(insert, ...row);
       }
@@ -13909,6 +13916,8 @@ function scopeClass(
             while (left > 0 && table < defs.length) {
               const d = defs[table]!;
               const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
+              // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
+              refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
               const insert = dumpRowsInsert(d.table, columnsOf);
               for (const row of rows) this.sql.exec(insert, ...row.slice(1));
               left -= rows.length;
