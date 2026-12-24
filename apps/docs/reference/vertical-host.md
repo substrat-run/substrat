@@ -1004,6 +1004,59 @@ const run = await models.run({
 run.steps;       // [{ text, toolCalls: [{ callId, tool, input }], toolResults: [{ callId, tool, output }] }, …]
 ```
 
+**Decisions.** `decide` asks a decision model named, typed questions about a state, and gets a
+probability for each allowed answer. It is governed like `run`: the guard first, one line per
+call, priced on our side (input tokens only, output is free).
+
+```ts
+const decision = await models.decide({
+  spec: 'cloudflare:@cf/cloudflare/clef-2',
+  attribution,
+  state: { subject, body },                       // text, or JSON
+  questions: {                                    // 1 to 64
+    spam: { type: 'yesNo', instructions: 'Is this unsolicited bulk mail?' },
+    team: { type: 'choice', instructions: 'Who should handle it?', options: { billing: 'Payments and refunds', support: 'Everything else' } },
+    urgency: { type: 'score', instructions: 'How urgent is it?', levels: ['can wait', 'this week', 'today'] },
+  },
+});
+decision.answers.spam.probability;                // 0 to 1
+decision.answers.team.option;                     // 'billing' | 'support', typed from the options
+decision.answers.urgency.probabilities;           // one per level, lowest first; .value is the weighted level
+decision.line;                                    // send it, as for run
+```
+
+- **When to use which.** A rule, when the answer follows from the data: a field is empty, a date
+  has passed. `decide`, when it takes judgement but the answer is one of a few you can name: is
+  this spam, which category, how urgent. `run`, when the answer is text.
+- **You set the thresholds.** `decide` returns probabilities, never a verdict. Where 0.8 becomes
+  "spam" depends on your own labelled examples: measure it on them before relying on it. A
+  probability near 0.5 means the model is unsure, and `confidence` comes from the shape of the
+  distribution, not from a second check.
+- **It refuses rather than guesses.** A spec that is not a decision model is refused before the
+  guard, and so is `run` or `transcribe` on one. A reply with an option you did not offer, a
+  missing answer or a probability out of range throws `DecisionReplyError` after the line is
+  recorded, with `error.line` on it: send that line too.
+- **A long text state may be cut.** The provider shortens a text state that does not fit the
+  model's context window and does not say so. `decision.mayBeTruncated` is true when the input
+  filled the window.
+- **Only on the Workers AI binding**, like `transcribe`: a host without `aiBinding` refuses. Clef
+  (`clef-2`, `clef`, `clef-flash`, `clef-omni`) is the decision-model family the platform knows; the
+  state is text or JSON, not images or audio.
+- **Testing without a model.** `scriptedDecisionBinding(script)` stands in for `env.AI` and answers
+  from a script, through the real host, so the guard runs and a line is recorded:
+
+```ts
+import { createModelHost, scriptedDecisionBinding } from '@substrat-run/vertical-host/model';
+const models = createModelHost({
+  env: {},
+  aiBinding: scriptedDecisionBinding(({ state }) => ({
+    spam: { probability: String(state).includes('WIN') ? 0.97 : 0.02 },
+    team: { option: 'support' },                  // probabilities 1 and 0 unless given
+    urgency: { probabilities: [0.1, 0.6, 0.3] },
+  })),
+});
+```
+
 `status(spec)` answers a settings screen — is this row configured on the platform, and
 what is it missing — without running anything.
 
