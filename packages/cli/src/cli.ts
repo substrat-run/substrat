@@ -112,6 +112,7 @@ import {
 } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
 import { ClientRendererMissing, declaresClient, emitClients, formatClientResult } from './client.js';
+import { APP_TOKEN_ENV, fetchClient, formatFetchedClient } from './client-from.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
@@ -594,6 +595,10 @@ Usage:
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
   substrat client [dir] [--check]             emit the typed browser client substrat.client
+  substrat client --from <url> --out <file> [--check]
+                                              write the typed client a running app serves at <url>/client.ts
+                                              (the app's API, e.g. https://desk.example/api), no source needed.
+                                              The sign-in token is read from SUBSTRAT_APP_TOKEN, never an argument.
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in file has drifted
@@ -2503,6 +2508,16 @@ async function cmdEntry(): Promise<void> {
  */
 async function cmdClient(): Promise<void> {
   try {
+    // #4395: no source here, the running app serves the file its release holds.
+    const from = requiredOptionValue('from');
+    if (from !== undefined) {
+      const out = optionValue('out');
+      if (!out) throw new CannotRun('--from needs --out <file>: where the client is written (e.g. src/desk.generated.ts).');
+      const result = await fetchClient({ from, out, check: argv.includes('--check'), token: process.env[APP_TOKEN_ENV] || undefined });
+      (result.code === 0 ? console.log : console.error)(formatFetchedClient(result));
+      if (result.code !== 0) process.exit(result.code);
+      return;
+    }
     const result = await emitClients(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
     (result.code === 0 ? console.log : console.error)(formatClientResult(result));
     if (result.code !== 0) process.exit(result.code);

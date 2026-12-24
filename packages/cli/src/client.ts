@@ -77,6 +77,19 @@ function declaredClient(dir: string): { app: string; declared: unknown } {
   return { app: pkg.name ?? '.', declared: pkg.substrat?.client };
 }
 
+/**
+ * The client the app's release holds, for the entry to serve at `/api/client.ts` (#4395): the file
+ * `substrat.client.out` names, as committed. Not rendered here: D-95 holds that file equal to the
+ * render, and the entry carries the very bytes the release is judged on. Undefined when the app
+ * declares no client, declares several (each belongs to a base URL of its own, and one mount serves
+ * one), or the file is not there yet.
+ */
+export function committedClientSource(dir: string, declared: unknown, read: RevisionReader = workingTree(dir)): string | undefined {
+  const configs = Array.isArray(declared) ? declared : declared ? [declared] : [];
+  const out = configs.length === 1 ? (configs[0] as { out?: unknown }).out : undefined;
+  return typeof out === 'string' ? read(out)?.replace(/\r\n/g, '\n') : undefined;
+}
+
 /** Whether the app at `dirArg` declares a generated client. */
 export const declaresClient = (dirArg: string): boolean => Boolean(declaredClient(resolve(dirArg)).declared);
 

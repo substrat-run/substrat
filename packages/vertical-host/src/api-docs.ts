@@ -106,11 +106,22 @@ export interface ApiDocsMount {
    * `undefined` (the app sends and receives nothing) answers 404. Absent, no route is mounted.
    */
   readonly events?: (document: Record<string, unknown>) => Record<string, unknown> | undefined;
+  /**
+   * The app's typed client (#4395): the file the release holds, served as it is at `${base}/client.ts`
+   * behind the same door as the document, with its SHA-256 as `ETag`. The worker renders nothing.
+   * Absent, the route answers 404 and says what to declare.
+   */
+  readonly client?: string;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const registered = (app: Hono<any, any, any>, path: string): boolean =>
   app.routes.some((route) => route.method === 'GET' && route.path === servedPathOf(app, path));
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 /** Repeated mounts share one reference; a route the app registered first takes precedence. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -139,6 +150,24 @@ export function mountApiDocs(app: Hono<any, any, any>, mount: ApiDocsMount): voi
     app.get(documentPath, async (c) => {
       await admit(c);
       return c.json(documentOf());
+    });
+  }
+  const clientPath = `${mount.base}/client.ts`;
+  if (!registered(app, clientPath)) {
+    const source = mount.client;
+    let etag: Promise<string> | undefined;
+    app.get(clientPath, async (c) => {
+      await admit(c);
+      if (source === undefined) {
+        throw new HTTPException(404, {
+          message: 'this app serves no client: declare `substrat.client` in its package.json and run `substrat client`, then push',
+        });
+      }
+      etag ??= sha256Hex(source).then((hex) => `"${hex}"`);
+      const tag = await etag;
+      const headers = { ETag: tag, 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' };
+      if ((c.req.header('if-none-match') ?? '').split(',').some((t) => t.trim() === tag)) return c.body(null, 304, headers);
+      return c.body(source, 200, { ...headers, 'Content-Type': 'application/typescript; charset=utf-8' });
     });
   }
   const events = mount.events;
