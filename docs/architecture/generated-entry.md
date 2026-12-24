@@ -510,6 +510,17 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Open sign-up: any verified sign-in becomes a shopper with a customer record of their own | the shop's node server, until #3670 | yes, with `signUp` (#3378): the role and the record operation, the record's bootstrap shapes given only where nobody holds them, and the setting each install closes it with (the shop's `SIGN_UP`) |
 | A different kind of worker altogether: the issuer's own Durable Object | auth-server | out of scope: not an app on this shape |
 
+## What the generated entry never does
+
+- It never hands the host a platform-only option (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit, today
+  `declaredEntitlements`, K-82, #1343 2b). Such an option makes the host answer from the app's own code
+  a question the platform otherwise answers: a host declaring an entitlement holds it on every tenant it
+  serves, so an app passing one would call itself entitled to a module its tenant has not paid for.
+  `renderEntry` refuses a config that carries one, whatever the app declares, and the generated
+  platform host, when it is built, reads the same list. Only the platform's own apps pass it, from
+  their own hand-written entries (the dashboard). A hand-written entry of a pushed app can still
+  write it, which `substrat push` does not refuse yet (below).
+
 ## What the generated entry does not do yet
 
 - A local run is one scope per app, behind no router assertion and no platform entry, sending

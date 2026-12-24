@@ -1067,6 +1067,12 @@ export {
   declaredRolesRefusal,
   type DeclaredRoleSource,
 } from './scope-membership.js';
+export {
+  declaredEntitlementSource,
+  declaredEntitlementsRefusal,
+  declaredEntitlementHeld,
+  type DeclaredEntitlementSource,
+} from './declared-entitlements.js';
 export type {
   ScopeAdminRow,
   ScopeMembershipChange,

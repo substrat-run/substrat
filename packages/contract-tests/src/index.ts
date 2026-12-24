@@ -145,6 +145,7 @@ export { causedByMod } from './caused-by-module.js';
 export { membershipExecutorContractSuite } from './membership-executor-suite.js';
 export { scopeMembershipContractSuite } from './scope-membership-suite.js';
 export { declaredRolesContractSuite, DECLARED_ROLES_FIXTURE, type DeclaredRolesFixture } from './declared-roles-suite.js';
+export { declaredEntitlementsContractSuite, DECLARED_ENTITLEMENTS_FIXTURE, type DeclaredEntitlementsFixture } from './declared-entitlements-suite.js';
 // #2430: a key reserved to a system principal at the role doors, and the declared module list.
 export { reservedRoleContractSuite } from './reserved-role-suite.js';
 export { roleStateContractSuite } from './role-state-suite.js';
