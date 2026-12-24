@@ -39,12 +39,16 @@ export interface Visitor {
  * answering `{ status: 'no-access', display, email? }`, which a vertical opts in to. Sending them
  * to sign in again would loop through the issuer's own session, so a page offers another account
  * or signing out instead. A read that does not opt in answers 401 for them, which is `signed-out`.
+ *
+ * `seatClosed` rides on `signed-out` (#3723): the app's owner seat is unclaimed, no first sign-in
+ * window is open and none is reserved for an address, so signing in binds nobody. The read says that
+ * to anyone already; a page uses it to say how the seat is claimed instead of offering a sign-in.
  */
 export type SessionState =
   | { phase: 'loading' }
   | { phase: 'signed-in'; session: Session }
   | { phase: 'no-access'; visitor: Visitor }
-  | { phase: 'signed-out' };
+  | { phase: 'signed-out'; seatClosed?: true };
 
 type Fetch = (url: string, init: RequestInit) => Promise<Pick<Response, 'ok' | 'json'>>;
 
@@ -68,7 +72,9 @@ export function parseSession(body: unknown): Session | null {
 
 /**
  * A read's body as a state: `signed-in` when it names a principal, `no-access` when it says so
- * and names the person, `signed-out` for anything else (`needs-setup` included, as before).
+ * and names the person, `signed-out` for anything else. `needs-setup` is `signed-out` too, marked
+ * `seatClosed` when only a claim from the dashboard can seat the owner (`firstSignInOpen: false`, no
+ * `ownerAddressReserved`).
  */
 export function parseSessionState(body: unknown): Exclude<SessionState, { phase: 'loading' }> {
   const session = parseSession(body);
@@ -83,6 +89,12 @@ export function parseSessionState(body: unknown): Exclude<SessionState, { phase:
       if (email) visitor.email = email;
       if (picture) visitor.picture = picture;
       return { phase: 'no-access', visitor };
+    }
+  }
+  if (typeof body === 'object' && body !== null) {
+    const b = body as Record<string, unknown>;
+    if (b.status === 'needs-setup' && b.firstSignInOpen === false && b.ownerAddressReserved !== true) {
+      return { phase: 'signed-out', seatClosed: true };
     }
   }
   return { phase: 'signed-out' };
