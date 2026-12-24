@@ -300,6 +300,8 @@ export const adminAction = z.enum([
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',
+  // #4823 (D-99) — a scope added to a tenant connection's share list, or taken off it.
+  'shareConnectionScope',
   // #2297/#2300 — a store driver's release: its bytes stored (by sha256, before or after the pin
   // lands), rolled out across the verticals that declare the driver, or rolled back to the
   // immediately previous good release. Each row names the driver, the sha256 and the rollout.
@@ -1112,6 +1114,23 @@ export const connectionBindingAudit = z.object({
   requestedBy: z.string().min(1).max(200).optional(),
 }).strict();
 export type ConnectionBindingAudit = z.infer<typeof connectionBindingAudit>;
+
+/**
+ * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it. Written once
+ * the list moved. A removal also says whether it took the scope's binding off (`unbound`).
+ */
+export const connectionShareAudit = z.object({
+  tenantId,
+  scopeId,
+  connectionId,
+  provider: z.string().min(1),
+  /** `true`: the scope may now bind the connection. `false`: it may not, and its use has ended. */
+  shared: z.boolean(),
+  unbound: z.boolean().optional(),
+  /** The tenant principal who asked: the connection's holder for a share, anyone permitted for a removal. */
+  requestedBy: z.string().min(1).max(200).optional(),
+}).strict();
+export type ConnectionShareAudit = z.infer<typeof connectionShareAudit>;
 
 /**
  * How an identity pool relates to tenants (K-23) — the fact that decides whether the
@@ -2244,11 +2263,30 @@ export const ownConnectionSummary = z
   .strict();
 export type OwnConnectionSummary = z.infer<typeof ownConnectionSummary>;
 
+/**
+ * One of the tenant's live connections its holder shared with the scope reading it (#4823, D-99).
+ * An allow-list: its label and status, never the secret, nor which other scopes it is shared with.
+ */
+export const sharedConnectionSummary = z
+  .object({
+    connectionId,
+    provider: connectionProvider,
+    label: z.string().min(1),
+    /** `expired` or `error` says the credential needs attention, from whoever connected it. */
+    status: connectionStatus,
+    /** Whether it is bound to the scope now. */
+    bound: z.boolean(),
+  })
+  .strict();
+export type SharedConnectionSummary = z.infer<typeof sharedConnectionSummary>;
+
 export const connectionBindingsResult = z
   .object({
     bindings: z.array(connectionBindingStatus),
     /** The scope's own live connections (`connections: true` only). */
     connections: z.array(ownConnectionSummary).optional(),
+    /** The tenant's live connections shared with this scope (`connections: true` only, #4823). */
+    shared: z.array(sharedConnectionSummary).optional(),
   })
   .strict();
 export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
