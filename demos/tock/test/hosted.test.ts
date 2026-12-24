@@ -1,0 +1,331 @@
+/**
+ * Tock on the platform's own host, as the uploader ships it (RFC §6.4, scope-facets.md §9).
+ *
+ * Tock declares `scopes: "supervised"`, `routesFacet` and `platformHost`, so a push of it runs none of its
+ * code in the script. This suite does not build a copy another way. It takes the release the CLI's
+ * `buildRelease` makes, the one `substrat push` and the platform build upload, reads it back as the push
+ * route does, and asks control-plane-api's decisions what the push route asks: the sweeper, the scope
+ * facet, the routes facet and the host. Then `withPlatformEntry` wraps it as the uploader does, and it runs
+ * in workerd through Miniflare, with the bindings an upload gives a script and the switches the uploader
+ * would act on.
+ *
+ * Sign-in is the real round trip, against the real dev issuer (`createDevIssuer`), which is where the
+ * script's own requests go: the routes facet has no network, so nothing it does can reach the issuer.
+ *
+ * The host is this checkout's build of `@substrat-run/platform-host`, so its digest is in no row of
+ * `PLATFORM_HOST_BUILDS`. That changes nothing here: the mark it would get is the egress gate's to read,
+ * and this suite makes no call out.
+ *
+ * Built output (the CLI, control-plane-api, platform-host and every package Tock imports): build first.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Miniflare } from 'miniflare';
+import { principalId, scopeId, tenantId, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_FACET_MODULE } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { createDevIssuer } from '@substrat-run/dev-issuer';
+import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
+import {
+  platformBrokerDecision,
+  platformHostDecision,
+  platformRoutesFacetDecision,
+  platformScopeFacetDecision,
+  platformSweeperDecision,
+  TEXT_MODULE,
+  withPlatformEntry,
+  // By path, as tools/workerd-as-uploaded.mjs reads them: the package's index exports only some of the
+  // push route's decisions. The devDependency is the edge that reruns this suite when they change.
+} from '../../../packages/control-plane-api/dist/platform-entry.js';
+import { PERSONAS } from '../src/personas.js';
+
+const DIR = new URL('..', import.meta.url).pathname;
+const ROUTER_SECRET = 'test-router-secret';
+const PLATFORM_SECRET = 'test-platform-secret';
+const ISSUER = 'https://issuer.test';
+const APP = 'https://tock.test';
+/**
+ * The installs whose files this suite keeps. The platform binds an attachment bucket per installed tenant,
+ * `ATTACHMENTS__<tenant>`, from the blob store the push declares (`withAttachmentBlobStore`), so a tenant
+ * that uploads is named before the script starts, as an install is before the script is bound to it.
+ */
+const FILED = [tenantId.parse(ulid()), tenantId.parse(ulid())] as const;
+
+interface Module {
+  name: string;
+  content: Uint8Array;
+  contentType: string;
+}
+interface Manifest {
+  entry: string;
+  compatibilityDate: string;
+  compatibilityFlags?: string[];
+  doClasses: string[];
+  bindings: { type: string; name: string; class_name?: string }[];
+  schedules?: unknown;
+  blobStores?: { binding: string }[];
+  sweeperClasses?: string[];
+}
+
+/** The release `substrat push` uploads, read back as the push route reads its form. */
+async function pushedRelease(): Promise<{ manifest: Manifest; modules: Module[] }> {
+  const { form } = await buildRelease({
+    ...readVerticalMeta(DIR),
+    dir: DIR,
+    slug: 'tock',
+    version: '0.0.0-hosted',
+    controlPlaneUrl: 'https://build.invalid',
+    authHeader: {},
+    tenant: undefined,
+    // Tock's screens are not part of what this suite holds, and its package serves none.
+    allowUnservedUi: true,
+  });
+  const manifest = JSON.parse(String(form.get('manifest'))) as Manifest;
+  const modules: Module[] = [];
+  for (const [name, part] of form.entries()) {
+    if (typeof part === 'string' || name.startsWith('asset:')) continue;
+    modules.push({ name, content: new Uint8Array(await part.arrayBuffer()), contentType: part.type });
+  }
+  return { manifest, modules };
+}
+
+/** The push route's decisions over that release, each of which must supply what Tock declares. */
+async function decided(manifest: Manifest, modules: Module[]) {
+  const bundle = { entry: manifest.entry, modules };
+  const sweeper = platformSweeperDecision(manifest as never, bundle as never);
+  const broker = platformBrokerDecision(manifest as never, bundle as never);
+  const facet = platformScopeFacetDecision(manifest as never, bundle as never);
+  const routes = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags ?? [] } as never, facet as never);
+  const host = await platformHostDecision(bundle as never);
+  for (const [what, d] of Object.entries({ sweeper, facet, routes, host })) {
+    if ('refuse' in d) throw new Error(`the push route would refuse Tock's release (${what}): ${d.refuse}`);
+  }
+  return { sweeper, broker, facet, routes, host } as {
+    sweeper: { supply: boolean };
+    broker: { supply: boolean };
+    facet: { supply: boolean };
+    routes: { supply: boolean };
+    host: { supply: boolean; digest?: string; state?: string };
+  };
+}
+
+/** Workerd running the release as uploaded, its outbound requests answered by `outbound`. */
+async function uploaded(
+  manifest: Manifest,
+  modules: Module[],
+  outbound: (request: Request) => Response | Promise<Response>,
+): Promise<Miniflare> {
+  const d = await decided(manifest, modules);
+  const bundle = withPlatformEntry({
+    entry: manifest.entry,
+    modules,
+    doClasses: manifest.doClasses,
+    bindings: manifest.bindings as never,
+    compatibilityDate: manifest.compatibilityDate,
+    compatibilityFlags: manifest.compatibilityFlags ?? [],
+    supplySweeper: d.sweeper.supply,
+    supplyBroker: d.broker.supply,
+    supplyScopeFacet: d.facet.supply,
+    supplyRoutesFacet: d.routes.supply,
+  });
+  const bindings = (bundle.bindings ?? []) as unknown as { type: string; name: string; class_name?: string; text?: string }[];
+  return new Miniflare({
+    modules: bundle.modules.map((m) => ({
+      type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+      path: m.name,
+      contents: new TextDecoder().decode(m.content),
+    })),
+    modulesRoot: '/',
+    compatibilityDate: bundle.compatibilityDate ?? manifest.compatibilityDate,
+    compatibilityFlags: bundle.compatibilityFlags,
+    durableObjects: Object.fromEntries(
+      bindings
+        .filter((b) => b.type === 'durable_object_namespace')
+        .map((b) => [b.name, { className: (b as { class_name: string }).class_name, useSQLite: true }]),
+    ),
+    workerLoaders: Object.fromEntries(bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+    bindings: {
+      ...Object.fromEntries(
+        bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, (b as { text: string }).text]),
+      ),
+      // What every upload binds beside the bundle's own (the control plane's `scopeWorkBindings` and secrets).
+      ROUTER_SECRET,
+      PLATFORM_SECRET,
+      SUBSTRAT_VERSION_ID: '01JTESTHOSTEDV1000000000000',
+      SUBSTRAT_VERTICAL: 'tock',
+    },
+    // What the platform binds for each installed tenant, from the release's declared blob store.
+    r2Buckets: FILED.map((t) => `ATTACHMENTS__${t}`),
+    outboundService: outbound,
+  });
+}
+
+const issuer = createDevIssuer({ personas: PERSONAS, issuer: ISSUER, allowedRedirectPrefixes: [`${APP}/`] });
+/** The script's requests out: the issuer, and nothing else. */
+const toIssuer = async (request: Request): Promise<Response> =>
+  new URL(request.url).origin === ISSUER ? issuer.fetch(request) : new Response('no network but the issuer', { status: 502 });
+
+const routed = (t: string, s: string) => ({
+  'x-substrat-router': ROUTER_SECRET,
+  'x-substrat-tenant': t,
+  'x-substrat-scope': s,
+  'x-substrat-vertical': 'tock',
+  'x-substrat-surface': 'app',
+});
+
+let release: { manifest: Manifest; modules: Module[] };
+let mf: Miniflare;
+beforeAll(async () => {
+  release = await pushedRelease();
+  mf = await uploaded(release.manifest, release.modules, toIssuer);
+}, 120_000);
+afterAll(() => mf?.dispose());
+
+/** A call on the script's platform surface, as the control plane makes it. */
+const platform = (path: string, body: unknown, on: Miniflare = mf) =>
+  on.dispatchFetch(`${APP}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM_SECRET },
+    body: JSON.stringify(body),
+  });
+
+/** A fresh scope, provisioned as the platform does: through the script's own platform surface. */
+async function provisioned(t = tenantId.parse(ulid()), on: Miniflare = mf) {
+  const at = { t, s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+  // The owner seat reserved for Ines's address, as the dashboard's install does: her first sign-in claims it.
+  const res = await platform('/internal/provision', { tenantId: at.t, scopeId: at.s, owner: at.owner, ownerEmail: 'ines@fjord.test' }, on);
+  expect(res.status, await res.clone().text()).toBe(201);
+  // The install's sign-in, delivered as the platform delivers it (`substrat:auth`): the dev issuer.
+  const configured = await platform('/internal/configure', {
+    tenantId: at.t,
+    scopeId: at.s,
+    entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: ISSUER, clientId: 'tock', clientSecret: 'unchecked' }) }],
+  }, on);
+  expect(configured.status, await configured.clone().text()).toBe(200);
+  return at;
+}
+
+/** A person signed in through the real round trip: the script to the issuer and back. Returns the session cookie. */
+async function signedIn(at: { t: string; s: string }, sub: string): Promise<string> {
+  const cookies = (r: Response) => r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  const login = await mf.dispatchFetch(`${APP}/api/auth/login`, { headers: routed(at.t, at.s), redirect: 'manual' });
+  expect(login.status, await login.clone().text()).toBe(302);
+  const authorize = new URL(login.headers.get('location')!);
+  expect(authorize.origin).toBe(ISSUER);
+  // The person picks a name at the issuer, which sends them back with a code.
+  authorize.searchParams.set('sub', sub);
+  const picked = await issuer.fetch(new Request(authorize));
+  expect(picked.status).toBe(302);
+  const callback = await mf.dispatchFetch(picked.headers.get('location')!, {
+    headers: { ...routed(at.t, at.s), cookie: cookies(login) },
+    redirect: 'manual',
+  });
+  expect(callback.status, await callback.clone().text()).toBe(302);
+  return cookies(callback);
+}
+
+describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () => {
+  it("is a release the push route takes: the host as its entry, its scopes and routes in their facets", async () => {
+    const d = await decided(release.manifest, release.modules);
+    expect(release.manifest.entry).toBe(PLATFORM_HOST_MODULE);
+    expect(release.modules.map((m) => m.name)).toContain(PLATFORM_ROUTES_FACET_MODULE);
+    expect(d).toMatchObject({ facet: { supply: true }, routes: { supply: true }, host: { supply: true, state: 'unknown' } });
+    // The store each install's files are kept in, which the platform binds per tenant.
+    expect(release.manifest.blobStores).toContainEqual(expect.objectContaining({ binding: 'ATTACHMENTS' }));
+  });
+
+  it("answers one of Tock's own routes from its routes facet, refusing nobody signed in", async () => {
+    const at = await provisioned();
+    const res = await mf.dispatchFetch(`${APP}/api/sources/nothing/upload`, { method: 'POST', headers: routed(at.t, at.s), body: 'a,b\n1,2\n' });
+    expect(res.status, await res.clone().text()).toBe(401);
+  });
+
+  it('signs a person in through the real round trip at the issuer, from the script, and seats them as the owner', async () => {
+    const at = await provisioned();
+    const cookie = await signedIn(at, 'dev|ines');
+    const me = await mf.dispatchFetch(`${APP}/api/me`, { headers: { ...routed(at.t, at.s), cookie } });
+    expect(me.status, await me.clone().text()).toBe(200);
+    expect(await me.json()).toMatchObject({ principal: at.owner, display: 'Ines Delgado', email: 'ines@fjord.test' });
+  });
+
+  it("streams an upload's body through the host and the routes facet to Tock's route, which opens a run over it", async () => {
+    const at = await provisioned(FILED[0]);
+    const cookie = await signedIn(at, 'dev|ines');
+    const declared = await mf.dispatchFetch(`${APP}/api/sources`, {
+      method: 'POST',
+      headers: { ...routed(at.t, at.s), cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 'feed', title: 'Feed', expectedCadence: 'daily' }),
+    });
+    expect(declared.status, await declared.clone().text()).toBe(200);
+    // Chunked: no content-length, the file arriving in pieces, as a large upload does.
+    const lines = ['at,subject,n', ...Array.from({ length: 200 }, (_, i) => `2026-03-${String((i % 28) + 1).padStart(2, '0')}T00:00:00Z,s${i},${i}`)];
+    const chunks = lines.map((l) => new TextEncoder().encode(`${l}\n`));
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        const next = chunks.shift();
+        if (next) c.enqueue(next);
+        else c.close();
+      },
+    });
+    const res = await mf.dispatchFetch(`${APP}/api/sources/feed/upload?timeField=at&subjectField=subject`, {
+      method: 'POST',
+      headers: { ...routed(at.t, at.s), cookie },
+      body,
+      duplex: 'half',
+    } as never);
+    expect(res.status, await res.clone().text()).toBe(201);
+    const uploadedRun = (await res.json()) as { run: { id: string }; records: number; malformed: number };
+    // Every byte arrived, in order: the route's own hash of what it read is the hash of what was sent.
+    const sent = new TextEncoder().encode(`${lines.join('\n')}\n`);
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', sent)), (b) => b.toString(16).padStart(2, '0')).join('');
+    expect(uploadedRun).toMatchObject({ records: 200, malformed: 0, run: { byte_size: sent.byteLength, content_hash: `sha256:${hash}` } });
+    // The run is in the scope: read back through a generated route, by another request.
+    const run = await mf.dispatchFetch(`${APP}/api/runs/${uploadedRun.run.id}`, { headers: { ...routed(at.t, at.s), cookie } });
+    expect(run.status, await run.clone().text()).toBe(200);
+  });
+
+  it("does not carry a session from one install to another: the platform's tenant decides, not the cookie", async () => {
+    const a = await provisioned();
+    const b = await provisioned();
+    const cookie = await signedIn(a, 'dev|ines');
+    const there = await mf.dispatchFetch(`${APP}/api/me`, { headers: { ...routed(b.t, b.s), cookie } });
+    // The cookie is refused there (`session-invalid`): `/api/me` answers as it does to nobody signed in.
+    expect(there.status, await there.clone().text()).toBe(200);
+    const anonymous = await (await mf.dispatchFetch(`${APP}/api/me`, { headers: routed(b.t, b.s) })).json();
+    expect(await there.json()).toEqual(anonymous);
+    expect(anonymous).not.toHaveProperty('principal');
+    const upload = await mf.dispatchFetch(`${APP}/api/sources/feed/upload?timeField=at`, { method: 'POST', headers: { ...routed(b.t, b.s), cookie }, body: 'at\n2026-03-01T00:00:00Z\n' });
+    expect(upload.status).toBe(401);
+    // Nor does a request the router did not assert reach the routes at all.
+    const unrouted = await mf.dispatchFetch(`${APP}/api/me`, { headers: { ...routed(a.t, a.s), 'x-substrat-router': 'forged', cookie } });
+    expect(unrouted.status).not.toBe(200);
+  });
+});
+
+describe('a routes facet that fails to load', () => {
+  let broken: Miniflare;
+  beforeAll(async () => {
+    // The release as pushed, its routes facet's module replaced by one that throws as it is evaluated: what
+    // an app's routes do when they cannot start. Everything else, the host included, is the release's own.
+    const modules = release.modules.map((m) =>
+      m.name === PLATFORM_ROUTES_FACET_MODULE
+        ? { ...m, content: new TextEncoder().encode("throw new Error('the routes could not start');\nexport default {};\n") }
+        : m,
+    );
+    broken = await uploaded(release.manifest, modules, toIssuer);
+  }, 60_000);
+  afterAll(() => broken?.dispose());
+
+  it("answers the app's routes with the platform's problem document, none of the app's error text, and keeps the door", async () => {
+    const at = await provisioned(undefined, broken);
+    for (const [method, path] of [['POST', '/api/sources/feed/upload'], ['GET', '/api/sources'], ['GET', '/openapi.json']] as const) {
+      const res = await broken.dispatchFetch(`${APP}${path}`, { method, headers: routed(at.t, at.s), ...(method === 'POST' ? { body: 'at\n' } : {}) });
+      const text = await res.text();
+      expect([path, res.status, res.headers.get('content-type')]).toEqual([path, 500, 'application/problem+json']);
+      expect(text).not.toContain('could not start');
+    }
+    // The platform's own door is not the app's routes: sign-in still starts, and /api/me still answers.
+    const login = await broken.dispatchFetch(`${APP}/api/auth/login`, { headers: routed(at.t, at.s), redirect: 'manual' });
+    expect(login.status, await login.clone().text()).toBe(302);
+    const me = await broken.dispatchFetch(`${APP}/api/me`, { headers: routed(at.t, at.s) });
+    expect(me.status, await me.clone().text()).toBe(200);
+  });
+});
