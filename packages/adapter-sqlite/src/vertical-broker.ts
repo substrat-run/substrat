@@ -146,6 +146,18 @@ export interface LocalVerticalBroker {
    * Choices are in memory and disappear when this broker is recreated or the process restarts.
    */
   setBinding(from: LocalVerticalCallerRef, target: string, targetScopeId: ScopeId | null): Promise<void>;
+  /**
+   * D-90: the platform placing ONE call from `from`'s queue, as the drain does on the hosted path with
+   * its signed envelope. Such a call may write, so the hold never refuses it, and the read counts it
+   * queued. The platform's alone: an app's own client cannot say a call is queued.
+   */
+  placeQueued<O = unknown>(
+    from: LocalVerticalCallerRef,
+    target: string,
+    operation: string,
+    input?: unknown,
+    options?: Omit<LocalVerticalInvokeOptions, 'onBehalf' | 'queued'>,
+  ): Promise<O>;
 }
 
 /**
@@ -201,6 +213,126 @@ export function createLocalVerticalBroker(
       tenantId, scopeId, action: ['archiveScope', 'reapScope', 'deleteSnapshot'], order: 'desc', limit: 1,
     }))[0]?.id ?? null;
 
+  // `placed`: the platform placing a call from the caller's queue (D-90), never the app's own client,
+  // which has no way to say it: a `queued` it passes is dropped, so its call is held and read as made.
+  const clientOf = (from: LocalVerticalCallerRef, placed: boolean): LocalVerticalClient => {
+    const caller = {
+      vertical: verticalSlug.parse(from.vertical),
+      tenantId: tenantIdOf.parse(from.tenantId),
+      scopeId: scopeIdOf.parse(from.scopeId),
+    };
+    return {
+      async invoke<O>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O> {
+        // `queued` is the platform's word alone (`placeQueued`); one in the options is dropped.
+        const { onBehalf, scopeId: named, queued: _claimed, ...invokeOptions } = options ?? {};
+        if (placed && onBehalf !== undefined) {
+          throw substratError('validation_failed', 'a queued call is made as the app, never for a person (D-90)');
+        }
+        // 1. The caller, re-read from ITS host's directory on every call (`assertLiveCaller`).
+        //    This is the router's per-call gate; nothing downstream re-checks it.
+        await assertLiveCaller(hostOf(caller.vertical), caller);
+        // 2. The target, by slug, in the CALLER's tenant only — the kernel's one rule.
+        const target_ = verticalSlug.parse(target);
+        const targetHost = hostOf(target_);
+        const scopes = targetHost
+          ? await targetHost.admin.listScopes(LOCAL_BROKER_ACTOR, { tenantId: caller.tenantId, vertical: target_ })
+          : [];
+        const binding = bindings.get(bindingKey(caller, target_));
+        // The immutable audit ID catches even an archive and unarchive between calls.
+        // Suspension changes no archive revision, so it refuses only while suspended.
+        if (binding && !binding.invalidated) {
+          const chosen = scopes.find((scope) => scope.id === binding.targetScopeId);
+          if (!chosen || chosen.status === 'archived' || !targetHost ||
+            await archiveRevision(targetHost, caller.tenantId, binding.targetScopeId) !== binding.archiveRevision) {
+            binding.invalidated = true;
+          }
+        }
+        // Exact names (`slug: null`): local verticals register under their bare slug and each
+        // has its own host keyed by it, so no tenant-pinned spelling exists to reach (#2252).
+        const at_ = [scopes, { id: caller.tenantId, slug: null }, target_] as const;
+        const bound = [binding?.targetScopeId ?? null, binding?.invalidated ?? false] as const;
+        const resolution = named === undefined
+          ? resolvePeerInstanceFrom(...at_, ...bound)
+          : resolveNamedPeerScopeFrom(...at_, named, ...bound);
+        if (named !== undefined && resolution.outcome !== 'resolved') {
+          throw substratError('not_found', namedScopeRefusedMessage(target_));
+        }
+        if (resolution.outcome === 'not-installed') {
+          throw substratError('not_found', `app '${target_}' is not installed in this tenant`);
+        }
+        if (resolution.outcome === 'bound-unavailable') {
+          throw substratError('conflict', `the bound instance of '${target_}' is unavailable; rebind or clear this app's peer binding`);
+        }
+        if (resolution.outcome === 'ambiguous') {
+          throw substratError(
+            'conflict',
+            `this tenant runs ${resolution.count} instances of '${target_}' — a call cannot pick one; ` +
+              'bind the instance first',
+          );
+        }
+        const at = { tenantId: resolution.instance.tenantId, scopeId: resolution.instance.scopeId };
+        const hooks = hooksOf(target_);
+        // 3a. The platform layer's own answer (#3161), before any module or `peers` lookup: to a
+        //     caller that got this far, as the router answers any peer it dispatches. A client
+        //     id is no secret; every token the target's sign-in hands out names it.
+        if (operation === PEER_CLIENT_OPERATION) {
+          return { clientId: hooks?.clientId ?? null } satisfies PeerClientAnswer as O;
+        }
+        // 3b. A call made for a person: the target's own door says who, and the call runs as
+        //     them under the token's scope, while the caller passes the target's peer admission.
+        if (onBehalf !== undefined) {
+          // Parsed for the transport's bound; the refusal echoes nothing of what was sent.
+          if (!peerOnBehalf.safeParse(onBehalf).success) {
+            throw substratError('validation_failed', 'onBehalf: expected { token } with a token of 1–8192 characters');
+          }
+          // The hosted door's words and codes (`vertical-host`'s `/internal/vertical-invoke`).
+          if (!hooks?.delegated) throw substratError('forbidden', 'this app does not take calls for a person');
+          const answer = await hooks.delegated({ token: onBehalf.token, caller: { ...caller }, target: at });
+          if (!answer.admitted) {
+            // The reason is for the operator, on this line; the caller learns only that it was refused.
+            console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...at, caller: caller.vertical, reason: answer.reason }));
+            throw answer.reason === 'unavailable'
+              ? substratError('unavailable', 'this call for a person cannot be answered now; retry')
+              : answer.reason === 'master-conflict'
+                ? substratError(
+                    'conflict',
+                    'this call for a person cannot be answered: the tenant runs more than one instance of the app this one takes ' +
+                      "its people from, and this app is not bound to one that is live; a tenant admin binds the instance on this app's page",
+                  )
+                : substratError('forbidden', 'this call for a person was refused');
+          }
+          // `via`: the target's peer admission for the caller, inside the scope on every invoke.
+          const stub = await targetHost!.getScope(answer.principal, at.tenantId, at.scopeId, {
+            delegation: {
+              actor: answer.actor,
+              scope: answer.scope,
+              via: { vertical: caller.vertical, scope: caller.scopeId },
+              ...(answer.readOnly ? { readOnly: true as const } : {}),
+              ...(answer.roles !== undefined && answer.roles.length > 0 ? { roles: answer.roles } : {}),
+              ...(answer.bound !== undefined && answer.bound.length > 0 ? { bound: answer.bound } : {}),
+            },
+          });
+          return stub.invoke<O, unknown>(operation, input, invokeOptions);
+        }
+        // 3c. D-90: a call made as the app reads, when the broker holds it so; a queued call may write.
+        //     Reported either way, then held before the door, as the hosted door holds it.
+        const queued = placed;
+        const query = targetHost!.servesQuery(operation);
+        brokerOptions.onAppCall?.({ caller: caller.vertical, target: target_, operation, query, queued });
+        if (brokerOptions.holdToQueries === true && !queued && query === false) {
+          throw substratError('forbidden', peerCommandRefusedMessage(operation));
+        }
+        // 3d. The target's peer door, as the caller — admission and every check happen there.
+        const stub = await targetHost!.getVerticalScope(
+          { vertical: caller.vertical, scope: caller.scopeId },
+          at.tenantId,
+          at.scopeId,
+        );
+        return stub.invoke<O, unknown>(operation, input, placed ? { ...invokeOptions, queued: true } : invokeOptions);
+      },
+    };
+  };
+
   return {
     async setBinding(from, target, targetScopeId) {
       const caller = {
@@ -229,117 +361,10 @@ export function createLocalVerticalBroker(
       });
     },
     clientFor(from) {
-      const caller = {
-        vertical: verticalSlug.parse(from.vertical),
-        tenantId: tenantIdOf.parse(from.tenantId),
-        scopeId: scopeIdOf.parse(from.scopeId),
-      };
-      return {
-        async invoke<O>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O> {
-          const { onBehalf, scopeId: named, ...invokeOptions } = options ?? {};
-          // 1. The caller, re-read from ITS host's directory on every call (`assertLiveCaller`).
-          //    This is the router's per-call gate; nothing downstream re-checks it.
-          await assertLiveCaller(hostOf(caller.vertical), caller);
-          // 2. The target, by slug, in the CALLER's tenant only — the kernel's one rule.
-          const target_ = verticalSlug.parse(target);
-          const targetHost = hostOf(target_);
-          const scopes = targetHost
-            ? await targetHost.admin.listScopes(LOCAL_BROKER_ACTOR, { tenantId: caller.tenantId, vertical: target_ })
-            : [];
-          const binding = bindings.get(bindingKey(caller, target_));
-          // The immutable audit ID catches even an archive and unarchive between calls.
-          // Suspension changes no archive revision, so it refuses only while suspended.
-          if (binding && !binding.invalidated) {
-            const chosen = scopes.find((scope) => scope.id === binding.targetScopeId);
-            if (!chosen || chosen.status === 'archived' || !targetHost ||
-              await archiveRevision(targetHost, caller.tenantId, binding.targetScopeId) !== binding.archiveRevision) {
-              binding.invalidated = true;
-            }
-          }
-          // Exact names (`slug: null`): local verticals register under their bare slug and each
-          // has its own host keyed by it, so no tenant-pinned spelling exists to reach (#2252).
-          const at_ = [scopes, { id: caller.tenantId, slug: null }, target_] as const;
-          const bound = [binding?.targetScopeId ?? null, binding?.invalidated ?? false] as const;
-          const resolution = named === undefined
-            ? resolvePeerInstanceFrom(...at_, ...bound)
-            : resolveNamedPeerScopeFrom(...at_, named, ...bound);
-          if (named !== undefined && resolution.outcome !== 'resolved') {
-            throw substratError('not_found', namedScopeRefusedMessage(target_));
-          }
-          if (resolution.outcome === 'not-installed') {
-            throw substratError('not_found', `app '${target_}' is not installed in this tenant`);
-          }
-          if (resolution.outcome === 'bound-unavailable') {
-            throw substratError('conflict', `the bound instance of '${target_}' is unavailable; rebind or clear this app's peer binding`);
-          }
-          if (resolution.outcome === 'ambiguous') {
-            throw substratError(
-              'conflict',
-              `this tenant runs ${resolution.count} instances of '${target_}' — a call cannot pick one; ` +
-                'bind the instance first',
-            );
-          }
-          const at = { tenantId: resolution.instance.tenantId, scopeId: resolution.instance.scopeId };
-          const hooks = hooksOf(target_);
-          // 3a. The platform layer's own answer (#3161), before any module or `peers` lookup: to a
-          //     caller that got this far, as the router answers any peer it dispatches. A client
-          //     id is no secret; every token the target's sign-in hands out names it.
-          if (operation === PEER_CLIENT_OPERATION) {
-            return { clientId: hooks?.clientId ?? null } satisfies PeerClientAnswer as O;
-          }
-          // 3b. A call made for a person: the target's own door says who, and the call runs as
-          //     them under the token's scope, while the caller passes the target's peer admission.
-          if (onBehalf !== undefined) {
-            // Parsed for the transport's bound; the refusal echoes nothing of what was sent.
-            if (!peerOnBehalf.safeParse(onBehalf).success) {
-              throw substratError('validation_failed', 'onBehalf: expected { token } with a token of 1–8192 characters');
-            }
-            // The hosted door's words and codes (`vertical-host`'s `/internal/vertical-invoke`).
-            if (!hooks?.delegated) throw substratError('forbidden', 'this app does not take calls for a person');
-            const answer = await hooks.delegated({ token: onBehalf.token, caller: { ...caller }, target: at });
-            if (!answer.admitted) {
-              // The reason is for the operator, on this line; the caller learns only that it was refused.
-              console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...at, caller: caller.vertical, reason: answer.reason }));
-              throw answer.reason === 'unavailable'
-                ? substratError('unavailable', 'this call for a person cannot be answered now; retry')
-                : answer.reason === 'master-conflict'
-                  ? substratError(
-                      'conflict',
-                      'this call for a person cannot be answered: the tenant runs more than one instance of the app this one takes ' +
-                        "its people from, and this app is not bound to one that is live; a tenant admin binds the instance on this app's page",
-                    )
-                  : substratError('forbidden', 'this call for a person was refused');
-            }
-            // `via`: the target's peer admission for the caller, inside the scope on every invoke.
-            const stub = await targetHost!.getScope(answer.principal, at.tenantId, at.scopeId, {
-              delegation: {
-                actor: answer.actor,
-                scope: answer.scope,
-                via: { vertical: caller.vertical, scope: caller.scopeId },
-                ...(answer.readOnly ? { readOnly: true as const } : {}),
-                ...(answer.roles !== undefined && answer.roles.length > 0 ? { roles: answer.roles } : {}),
-                ...(answer.bound !== undefined && answer.bound.length > 0 ? { bound: answer.bound } : {}),
-              },
-            });
-            return stub.invoke<O, unknown>(operation, input, invokeOptions);
-          }
-          // 3c. D-90: a call made as the app reads, when the broker holds it so; a queued call may write.
-          //     Reported either way, then held before the door, as the hosted door holds it.
-          const queued = invokeOptions.queued === true;
-          const query = targetHost!.servesQuery(operation);
-          brokerOptions.onAppCall?.({ caller: caller.vertical, target: target_, operation, query, queued });
-          if (brokerOptions.holdToQueries === true && !queued && query === false) {
-            throw substratError('forbidden', peerCommandRefusedMessage(operation));
-          }
-          // 3d. The target's peer door, as the caller — admission and every check happen there.
-          const stub = await targetHost!.getVerticalScope(
-            { vertical: caller.vertical, scope: caller.scopeId },
-            at.tenantId,
-            at.scopeId,
-          );
-          return stub.invoke<O, unknown>(operation, input, invokeOptions);
-        },
-      };
+      return clientOf(from, false);
+    },
+    placeQueued(from, target, operation, input, options) {
+      return clientOf(from, true).invoke(target, operation, input, options);
     },
   };
 }

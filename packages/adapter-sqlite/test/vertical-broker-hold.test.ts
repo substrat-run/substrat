@@ -100,8 +100,10 @@ describe('the local broker holds a call made as the app to reads, behind a switc
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
 
-  const clientOf = (options?: Parameters<typeof createLocalVerticalBroker>[2]) =>
-    createLocalVerticalBroker({ [TARGET]: target, [CALLER]: callers }, {}, options).clientFor({ vertical: CALLER, tenantId: t, scopeId: asks });
+  const brokerOf = (options?: Parameters<typeof createLocalVerticalBroker>[2]) =>
+    createLocalVerticalBroker({ [TARGET]: target, [CALLER]: callers }, {}, options);
+  const from = () => ({ vertical: CALLER, tenantId: t, scopeId: asks });
+  const clientOf = (options?: Parameters<typeof createLocalVerticalBroker>[2]) => brokerOf(options).clientFor(from());
   const rows = async () => (await clientOf().invoke<{ id: string }[]>(TARGET, 'asked/search')).map((r) => r.id);
 
   it('says which operations the deployment declares a query, and undefined for one it does not bind', () => {
@@ -121,9 +123,10 @@ describe('the local broker holds a call made as the app to reads, behind a switc
     expect(await rows()).toContain(id);
   });
 
-  it('on: a command is refused before anything runs, a query answers, and a queued call is never held', async () => {
+  it('on: a command is refused before anything runs, a query answers, and only the platform places a queued call', async () => {
     const seen: LocalAppCall[] = [];
-    const client = clientOf({ holdToQueries: true, onAppCall: (call) => seen.push(call) });
+    const broker = brokerOf({ holdToQueries: true, onAppCall: (call) => seen.push(call) });
+    const client = broker.clientFor(from());
     const refused = ulid();
     const e = await refusal(client.invoke(TARGET, 'asked/change', { id: refused }));
     expect(errorCodeOf(e)).toBe('forbidden');
@@ -131,12 +134,19 @@ describe('the local broker holds a call made as the app to reads, behind a switc
     expect(await rows()).not.toContain(refused);
     await expect(client.invoke(TARGET, 'asked/search')).resolves.toBeInstanceOf(Array);
 
+    // The app's own client cannot say its call is queued: the claim is dropped, so it is held and read as made.
+    const claimed = ulid();
+    expect(errorCodeOf(await refusal(client.invoke(TARGET, 'asked/change', { id: claimed }, { queued: true })))).toBe('forbidden');
+    expect(await rows()).not.toContain(claimed);
+
+    // The platform placing the call from the caller's queue may write.
     const queued = ulid();
-    await expect(client.invoke(TARGET, 'asked/change', { id: queued }, { queued: true })).resolves.toEqual({ changed: true });
+    await expect(broker.placeQueued(from(), TARGET, 'asked/change', { id: queued })).resolves.toEqual({ changed: true });
     expect(await rows()).toContain(queued);
     expect(seen.map((c) => [c.operation, c.query, c.queued])).toEqual([
       ['asked/change', false, false],
       ['asked/search', true, false],
+      ['asked/change', false, false],
       ['asked/change', false, true],
     ]);
   });
