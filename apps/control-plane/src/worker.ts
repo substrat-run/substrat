@@ -420,6 +420,7 @@ import {
   type PlatformDrainOptions,
   relaySourceItemPresign,
   verticalConnectorPresigner,
+  sourceReadHeadersAdmit,
 } from '@substrat-run/control-plane-api';
 import {
   ControlPlaneError,
@@ -517,7 +518,7 @@ import {
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
-import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
+import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
   checkOverdueConnectionSweeps,
@@ -8403,9 +8404,9 @@ export default {
             redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
             settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
             presigner: verticalConnectorPresigner(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
-            // §4.9's header check is not built yet: no connection has passed it, so a browser read is
-            // refused `source_presign_unsupported` even with the switch on. Its own later step.
-            headersVerified: async () => false,
+            // §4.9: a browser link only for a connection whose server passed the header check on its
+            // current address, within seven days; a check that is due runs here, held to D-98.
+            headersVerified: (connection, prepared) => sourceReadHeadersAdmit({ ...sourceHeaderCheckFor(c.env), host }, connection, prepared),
             isActive: isActiveContentType,
             now: () => Date.now(),
             // The connector-fault counter (§4.6): the connection and why, never the link.

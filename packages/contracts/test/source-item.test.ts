@@ -5,6 +5,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  sourceHeaderCheckDue,
+  sourceHeaderCheckKey,
+  sourceReadLinkHost,
+  sourceHeaderCheckHonoured,
+  sourceHeaderCheckRespond,
+  sourceHeadersVerified,
+  sourcePresignSampleAnswer,
   sourceReadRespondFor,
   SOURCE_LINK_MAX_TTL_SECONDS,
   SOURCE_READ_REASON,
@@ -377,3 +384,61 @@ describe('sourceReadRespondFor (#4315, §4.9)', () => {
     expect(sourceReadRespondFor('a/b/report å.pdf', false, never).contentDisposition).toBe(`attachment; filename="report _.pdf"; filename*=UTF-8''report%20%C3%A5.pdf`);
   });
 });
+
+/** §4.9: the stored header check admits a browser link only for a pass, on the current host, within its age. */
+describe('the header check', () => {
+  const NOW = Date.parse('2026-12-24T12:00:00.000Z');
+  const at = (ms: number) => new Date(NOW - ms).toISOString();
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  const respond = sourceHeaderCheckRespond('abc123');
+
+  it('is recorded per host a link names: the bucket is part of it in virtual-hosted style', () => {
+    expect(sourceReadLinkHost('Files.Example.com', 'path', 'a')).toBe('files.example.com');
+    expect(sourceReadLinkHost('files.example.com', 'virtual-hosted', 'a')).toBe('a.files.example.com');
+    expect(sourceHeaderCheckKey(sourceReadLinkHost('files.example.com', 'virtual-hosted', 'a'))).not.toBe(
+      sourceHeaderCheckKey(sourceReadLinkHost('files.example.com', 'virtual-hosted', 'b')),
+    );
+    expect(sourceHeaderCheckKey('a.files.example.com')).toBe('vc:source-headers:a.files.example.com');
+  });
+
+  it('binds a type and a file name no stored object carries', () => {
+    expect(respond).toEqual({ contentType: 'application/x-abc123', contentDisposition: 'attachment; filename="abc123.bin"' });
+  });
+
+  it.each([
+    ['exactly as bound', { contentType: respond.contentType, contentDisposition: respond.contentDisposition }, true],
+    ['the type with a parameter and in other case', { contentType: 'Application/X-ABC123; charset=binary', contentDisposition: respond.contentDisposition }, true],
+    ['the stored type instead', { contentType: 'text/html', contentDisposition: respond.contentDisposition }, false],
+    ['no disposition', { contentType: respond.contentType, contentDisposition: null }, false],
+    ['another file name', { contentType: respond.contentType, contentDisposition: 'attachment; filename="report.pdf"' }, false],
+    ['inline', { contentType: respond.contentType, contentDisposition: 'inline' }, false],
+    ['nothing', { contentType: null, contentDisposition: null }, false],
+  ])('judges an answer with %s', (_, answered, honoured) => {
+    expect(sourceHeaderCheckHonoured(answered, respond)).toBe(honoured);
+  });
+
+  it.each([
+    ['a pass on this host', { host: 'files.example.com', checkedAt: at(HOUR), outcome: 'verified' }, true, false],
+    ['a pass on the address before', { host: 'old.example.com', checkedAt: at(HOUR), outcome: 'verified' }, false, true],
+    ['a pass seven days old', { host: 'files.example.com', checkedAt: at(7 * DAY), outcome: 'verified' }, false, true],
+    ['a pass dated in the future', { host: 'files.example.com', checkedAt: new Date(NOW + HOUR).toISOString(), outcome: 'verified' }, false, true],
+    ['a server that ignored the values, just now', { host: 'files.example.com', checkedAt: at(HOUR / 2), outcome: 'ignored' }, false, false],
+    ['a server that ignored the values, an hour ago', { host: 'files.example.com', checkedAt: at(HOUR), outcome: 'ignored' }, false, true],
+    ['a redirect, just now', { host: 'files.example.com', checkedAt: at(60_000), outcome: 'redirected' }, false, false],
+    ['an empty folder, on another host', { host: 'old.example.com', checkedAt: at(60_000), outcome: 'no-file' }, false, true],
+    ['nothing stored', null, false, true],
+    ['a record that does not read as one', { host: 'files.example.com', outcome: 'verified' }, false, true],
+  ])('reads %s', (_, stored, verified, due) => {
+    expect(sourceHeadersVerified(stored, 'files.example.com', NOW)).toBe(verified);
+    expect(sourceHeaderCheckDue(stored, 'files.example.com', NOW)).toBe(due);
+  });
+
+  it("holds the sample role's answer to one item or none", () => {
+    expect(sourcePresignSampleAnswer.safeParse({ itemId: 'a/b.pdf' }).success).toBe(true);
+    expect(sourcePresignSampleAnswer.safeParse({ itemId: null }).success).toBe(true);
+    expect(sourcePresignSampleAnswer.safeParse({ itemId: '' }).success).toBe(false);
+    expect(sourcePresignSampleAnswer.safeParse({ itemId: 'a', url: 'https://x' }).success).toBe(false);
+  });
+});
+

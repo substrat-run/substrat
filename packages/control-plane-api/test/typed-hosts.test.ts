@@ -16,6 +16,7 @@ import {
   verticalConnectorBindingKey,
   verticalConnectorDeclaration,
   verticalConnectorStateKey,
+  sourceHeaderCheckKey,
   type Connection,
   type ConnectorCallRequest,
   type PlatformRequest,
@@ -116,6 +117,7 @@ describe("the address of a customer's own server", () => {
         sweep: { landed: 0, more: false },
         'sweep-connection': { scopes: [], more: false },
         presign: { ok: false, refused: 'gone' },
+        'presign-sample': { itemId: null },
       }[request.role as string];
       return { status: 200, body: { ok: true, result: result ?? null, state: [], uses: [] } };
     },
@@ -213,6 +215,101 @@ describe("the address of a customer's own server", () => {
       declares = { reaches: true, presign: true };
       expect(await prepare(one, deps({ typedHosts: undefined }))).toEqual({ ok: false, why: 'unsupported' });
       expect(calls).toEqual([]);
+    });
+  });
+
+  describe('the header check (#4315, §4.9)', () => {
+    const checkNow = Date.parse(NOW);
+    const signedFor = (r: { respond: { contentType: string; contentDisposition: string } }) => {
+      const q = {
+        'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+        'X-Amz-Credential': 'AKIDEXAMPLE/20260615/us-east-1/s3/aws4_request',
+        'X-Amz-Date': '20260615T120000Z',
+        'X-Amz-Expires': '60',
+        'X-Amz-SignedHeaders': 'host',
+        'X-Amz-Signature': 'a'.repeat(64),
+        'response-content-type': r.respond.contentType,
+        'response-content-disposition': r.respond.contentDisposition,
+      };
+      const query = Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+      return {
+        ok: true,
+        resolved: { itemId: 'a.pdf', path: 'docs/a.pdf', size: 1, contentType: null, etag: null },
+        url: `https://files-a.example.com/bucket/docs/a.pdf?${query}`,
+        expiresAt: '2026-06-15T12:01:00.000Z',
+      };
+    };
+    const signing = (over: Partial<VerticalConnectorDeps> = {}) => {
+      const fetched: string[] = [];
+      const through = deps({
+        call: async (target, request) => {
+          if (request.role !== 'presign-sample' && request.role !== 'presign' && request.role !== 'probe') return deps().call(target, request);
+          calls.push({ target, request });
+          const result =
+            request.role === 'probe' ? { ok: true, accountRef: 'acct', accountLabel: 'Acme files', facts: [], error: null }
+            : request.role === 'presign-sample' ? { itemId: 'a.pdf' }
+            : signedFor(request.request);
+          return { status: 200, body: { ok: true, result, state: [], uses: [] } };
+        },
+        sourceHeaderCheck: {
+          platformDomains: OWN,
+          now: () => checkNow,
+          fetch: async (url) => {
+            fetched.push(new URL(url).hostname);
+            const q = new URL(url).searchParams;
+            return { status: 206, type: 'basic', body: null, headers: new Headers({ 'content-type': q.get('response-content-type')!, 'content-disposition': q.get('response-content-disposition')! }) };
+          },
+        },
+        ...over,
+      });
+      return { through, fetched };
+    };
+    const rooted = async (who: { t: TenantId; s: ScopeId }) =>
+      host.admin.putConnectorState((await rowOf(who)).id, verticalConnectorBindingKey(who.s), {
+        scopeId: who.s, operation: 'docs/land', permission: LAND, options: { fileSourceRoot: { bucket: 'bucket', prefix: 'docs' } }, declared: {}, boundAt: NOW,
+      });
+    // Path-style links name the typed host itself, so each team's record sits under its own address.
+    const stored = async (who: { t: TenantId }) =>
+      host.admin.getConnectorState((await rowOf(who)).id, sourceHeaderCheckKey(who === one ? 'files-a.example.com' : 'files-b.example.com'), { tenantId: who.t });
+
+    it('runs when the connection is tested, on its first bound folder and its own address, and tells the person', async () => {
+      declares = { reaches: true, presign: true };
+      await save(one, { endpoint: A, token: 'a' });
+      await save(two, { endpoint: B, token: 'b' });
+      await rooted(one);
+      calls = [];
+      const { through, fetched } = signing();
+      const probed = await probe(one, through);
+      if (!probed.ok) throw new Error(probed.error);
+      expect(probed).toMatchObject({ ok: true, facts: [{ label: 'Files open in a browser', value: expect.stringMatching(/^yes/) }] });
+      expect(calls.map((c) => c.request.role)).toEqual(['probe', 'presign-sample', 'presign']);
+      expect(fetched).toEqual(['files-a.example.com']);
+      expect(await stored(one)).toEqual({ host: 'files-a.example.com', checkedAt: NOW, outcome: 'verified' });
+      expect((await stored(two)) ?? null).toBeNull();
+    });
+
+    it('runs when a folder is bound, and never fails the bind', async () => {
+      declares = { reaches: true, presign: true };
+      await save(one, { endpoint: A, token: 'a' });
+      calls = [];
+      const { through, fetched } = signing();
+      await inspect(one, through).bindScope(host, await rowOf(one), { tenantId: one.t, scopeId: one.s, vertical: SLUG, operation: 'docs/land', permission: LAND } as never);
+      // This binding names no root, so the check refuses to sign a read and records why; the bind stands.
+      expect(calls.map((c) => c.request.role)).toEqual(['bind', 'presign-sample']);
+      expect(fetched).toEqual([]);
+      expect(await stored(one)).toEqual({ host: 'files-a.example.com', checkedAt: NOW, outcome: 'refused' });
+    });
+
+    it('runs for no connector that does not sign, and nowhere the switch leaves it out', async () => {
+      await save(one, { endpoint: A, token: 'a' });
+      await rooted(one);
+      declares = { reaches: true };
+      const { through, fetched } = signing();
+      await probe(one, through);
+      declares = { reaches: true, presign: true };
+      await probe(one, signing({ sourceHeaderCheck: undefined }).through);
+      expect(fetched).toEqual([]);
+      expect((await stored(one)) ?? null).toBeNull();
     });
   });
 
