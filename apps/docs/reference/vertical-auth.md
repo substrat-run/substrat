@@ -271,6 +271,13 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   else "You". A seat reserved for an address adds `ownerAddressReserved: true` to the
   `needs-setup` answer: no first-sign-in window is open, but a sign-in whose issuer verified that
   address claims the seat, so the app should offer one. The address is never in the answer.
+  With `unbound: {}` the 401 becomes two answers, so a page that sends a signed-out visitor to
+  the issuer does not send back a person the issuer already signed in: `{ status: 'signed-out' }`
+  when there is no session, and `{ status: 'no-access', principal: null, display, email }` when
+  the person is signed in and holds no seat here. `unbound.extra` adds the app's own fields to
+  the second, such as a site picker or a sign-up state. A person with no seat reads them, so they
+  must say nothing about the tenant. `needs-setup` still comes first. The client's matching
+  setting is `session: { "unbound": true }` (see the CLI's `substrat client`).
 - `resolveSignedIn(directory, scopeId, subject)` — the principal a signed-in subject is in a
   scope, for a worker that resolves its own callers: `resolvePrincipal`, then the claim of a seat
   reserved for the address the subject's issuer verified.

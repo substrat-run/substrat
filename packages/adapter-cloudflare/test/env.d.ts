@@ -103,6 +103,8 @@ declare namespace Cloudflare {
     /** #2263: peerMod narrowed / without the caller — peer-local.test.ts. */
     NARROWED_PEER_SCOPE: DurableObjectNamespace;
     REMOVED_PEER_SCOPE: DurableObjectNamespace;
+    /** D-83: ScopeDO under its own namespace, the next version an environment is carried to — environment-peer-cap.test.ts. */
+    CARRIED_SCOPE: DurableObjectNamespace;
     /** #2349: scopes held to the stored migration set digest a test sets — migration-set-check.test.ts. */
     SET_CHECK_SCOPE: DurableObjectNamespace;
     /** K-69: scopes whose version identity the test moves — reconcile-on-wake.test.ts. */
