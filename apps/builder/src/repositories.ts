@@ -130,6 +130,22 @@ async function isAncestor(sb: SandboxLike, root: string, a: string, b: string): 
 }
 
 /**
+ * Whether a chat's stored work, read on commit `taken`, may be written over the checkout at `root`.
+ * A restore makes the tree the snapshot's, so it is right only where the snapshot is the newer
+ * tree: on the commit it was read on, or one before it. Over a later commit the checkout kept (a
+ * turn's commit whose push was refused) it would revert that commit's edits and delete its new
+ * files (#4693). A `taken` the checkout does not have went with a lost container, and the remote
+ * tip is the commit it was made on; a snapshot without one predates the record.
+ */
+export async function restorableOnto(sb: SandboxLike, root: string, taken: string | undefined): Promise<boolean> {
+  if (!taken) return true;
+  const head = await sb.exec('git rev-parse -q --verify HEAD', { cwd: root });
+  if (head.exitCode !== 0) return true;
+  if ((await sb.exec(`git cat-file -e ${shellQuote(`${taken}^{commit}`)}`, { cwd: root })).exitCode !== 0) return true;
+  return isAncestor(sb, root, head.stdout.trim(), taken);
+}
+
+/**
  * Present in a checkout's `.git` from the first step that replaces its tree until the chat's own
  * work is back on it. A process can stop at any step in between while the disk survives, and the
  * branch it was switching to may already be selected, so being on the branch is not being
@@ -180,7 +196,8 @@ export async function checkoutBranch(
     await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, staging]);
     await checkedExec(sb, `touch ${shellQuote(`${staging}/${PREPARING}`)} && { ! test -e ${shellQuote(root)} || rmdir ${shellQuote(root)}; } && mv ${shellQuote(staging)} ${shellQuote(root)}`);
   }
-  const resumed = !fresh && (await sb.exec(`test -e ${marker}`)).exitCode === 0;
+  const mark = fresh ? null : await sb.exec(`cat ${marker}`);
+  const resumed = mark?.exitCode === 0;
   const current = fresh ? null : (await sb.exec('git symbolic-ref --short -q HEAD', { cwd: root })).stdout.trim() || null;
   if (current === branch && !resumed) {
     await checkoutRepository(sb, access, root, branch);
@@ -188,14 +205,14 @@ export async function checkoutBranch(
   }
   // A resumed switch parked whatever it was leaving before it marked the tree, so what the tree
   // holds now is its own half-made work: discarded, never parked into the chat it was opening.
+  // Unless the marker says `carry`: edits from a branch no chat owns, which are nowhere else.
   const dirty = !fresh && !resumed && !!(await checkedExec(sb, 'git status --porcelain', root));
   const chatTree = current?.startsWith(CHAT_BRANCH_PREFIX) ?? false;
+  const carry = resumed ? mark!.stdout.trim() === 'carry' : dirty && !chatTree;
   if (dirty && chatTree) await prepare.park?.(current!);
-  if (!dirty || chatTree) {
-    if (!fresh && !resumed) await checkedExec(sb, `touch ${marker}`);
-    if (!fresh) {
-      await checkedExec(sb, 'if git rev-parse -q --verify HEAD >/dev/null; then git -c core.hooksPath=/dev/null reset -q --hard; else git read-tree --empty; fi && git clean -fdq', root);
-    }
+  if (!fresh && !resumed) await checkedExec(sb, `printf %s ${carry ? 'carry' : 'switch'} > ${marker}`);
+  if (!fresh && !carry) {
+    await checkedExec(sb, 'if git rev-parse -q --verify HEAD >/dev/null; then git -c core.hooksPath=/dev/null reset -q --hard; else git read-tree --empty; fi && git clean -fdq', root);
   }
   const local = (await sb.exec(`git rev-parse -q --verify ${shellQuote(`refs/heads/${branch}`)}`, { cwd: root })).stdout.trim() || null;
   const start = (await remoteTip(sb, access, root, branch)) ? branch : (await remoteTip(sb, access, root, base)) ? base : null;
