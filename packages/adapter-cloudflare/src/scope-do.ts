@@ -7672,6 +7672,8 @@ function scopeClass(
         ...(state.lake ? { lake: true } : {}),
         // K-74: the relay is owed each event too, where the broker has one.
         ...(state.relay ? { relay: true } : {}),
+        // D-90 (§5): the broker delivers the scope's queued peer calls itself.
+        ...(state.peer ? { peer: true } : {}),
       };
     }
 
@@ -7703,12 +7705,14 @@ function scopeClass(
       environment?: string,
       lake?: boolean,
       relay?: boolean,
+      /** D-90 (§5): the broker delivers this scope's queued peer calls itself. Nothing tells a scope so yet. */
+      peer?: boolean,
     ): Promise<boolean> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay);
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay, peer);
       if (next === prior) {
         this.noteDeliveryMode(prior);
         return false;
