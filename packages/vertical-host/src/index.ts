@@ -114,6 +114,10 @@ import {
   capabilityRevokeRequest,
   entityGrantRevokeAnswer,
   entityGrantRevokeRequest,
+  roleSeatTakeBack,
+  roleSeatTakeBackInput,
+  roleSeats,
+  type RoleSeatHolder,
   type EntityGrantRevokeRequest,
   type DenialFilter,
   type DenialSummary,
@@ -1377,6 +1381,9 @@ const memberInviteBody = z.object({
 }).strict();
 const memberRoleBody = z.object({ ...memberCaller, principal: principalIdOf, from: z.string().min(1), to: z.string().min(1) }).strict();
 const memberRemoveBody = z.object({ ...memberCaller, principal: principalIdOf }).strict();
+
+/** `/internal/role-seats/take-back` body (#3721): the scope, and the one seat staff named. No caller: staff act from outside the scope. */
+const roleSeatTakeBackBody = roleSeatTakeBackInput.extend({ tenantId: tenantIdOf, scopeId: scopeIdOf }).strict();
 
 /** `/internal/owner-transfer` body (#1665): the address plus `ownerTransferInput`'s two principals. */
 const ownerTransferBody = ownerTransferPair
@@ -2946,6 +2953,65 @@ export function mountPlatformSurface<Env extends object>(
     if (!host.revokeEntityGrantLocal) return c.notFound();
     const body = entityGrantRevokeRequest.parse(await c.req.json());
     return c.json(entityGrantRevokeAnswer.parse(await host.revokeEntityGrantLocal(body)));
+  });
+
+  // #3721: staff's read of who holds which scope role here, and the take-back of ONE named seat,
+  // for a scope whose tuples are in THIS deployment. The take-back is how a seat made before role
+  // holders were recorded (#2480) is cleared before a release declares that role holder: 'system';
+  // a host principal the app's own provision hook seats is seated again by that hook. Not bounded by
+  // a person (staff act from outside the scope, and a role of reserved keys is in no person's bound):
+  // the control plane decides who may ask, checks the scope is the tenant's (K-3) and audits the
+  // take-back around this call. Never the owner of record's last seat here: the owner hand-over
+  // (`/internal/owner-transfer`) is how an owner leaves. One seat per call; there is no bulk form.
+  const seatHost = (env: Env, verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[]) => {
+    const host = deps.hostFor(env);
+    if (verbs.some((v) => typeof host[v] !== 'function')) {
+      throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
+    }
+    return host as VerticalScopeHost & Required<Pick<VerticalScopeHost, 'listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole'>>;
+  };
+  const ownerOf = async (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) =>
+    deps.resolveOwner ? await deps.resolveOwner(env, ref) : null;
+
+  app.get('/internal/role-seats', async (c) => {
+    const ref = { tenantId: tenantIdOf.parse(c.req.query('tenantId')), scopeId: scopeIdOf.parse(c.req.query('scopeId')) };
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal']);
+    const [holders, state, owner] = await Promise.all([
+      host.listScopeRoleHolders(ref.tenantId, ref.scopeId),
+      host.roleStateLocal(ref.tenantId, ref.scopeId),
+      ownerOf(c.env, ref),
+    ]);
+    const stored = new Map(state.roles.map((r) => [r.key, r]));
+    const holderOf = (key: string): RoleSeatHolder => {
+      const role = stored.get(key);
+      return !role ? 'none' : role.holder ?? 'unrecorded';
+    };
+    const seats = holders.map((h) => ({ principal: h.principal, roleKey: h.roleKey, holder: holderOf(h.roleKey), owner: h.principal === owner }));
+    return c.json(roleSeats.parse({ seats }));
+  });
+
+  app.post('/internal/role-seats/take-back', async (c) => {
+    const body = roleSeatTakeBackBody.parse(await c.req.json());
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'revokeScopeRole']);
+    const [held, owner] = await Promise.all([
+      host.listScopeRoleHolders(body.tenantId, body.scopeId, body.principal).then((hs) => hs.map((h) => h.roleKey)),
+      ownerOf(c.env, body),
+    ]);
+    if (!held.includes(body.roleKey)) {
+      // 409, never 404: a 404 is how a deployment from before this route answers, which the control
+      // plane reads as an app to push again.
+      throw new HTTPException(409, { message: `${body.principal} holds no seat in role '${body.roleKey}' in scope ${body.scopeId}: nothing was taken back` });
+    }
+    const remaining = held.filter((r) => r !== body.roleKey);
+    if (owner === body.principal && remaining.length === 0) {
+      throw new HTTPException(409, {
+        message:
+          `${body.principal} is the owner of record of scope ${body.scopeId}, and '${body.roleKey}' is their last seat there: ` +
+          'hand the owner seat over first (owner-transfer), then take it back. Nothing was taken back',
+      });
+    }
+    await host.revokeScopeRole(body.scopeId, body.principal, body.roleKey);
+    return c.json(roleSeatTakeBack.parse({ principal: body.principal, roleKey: body.roleKey, remaining }));
   });
 
   // Platform-intent drain surface (platform-intents.md): the control plane PULLS this
