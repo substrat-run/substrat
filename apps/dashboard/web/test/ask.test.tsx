@@ -139,6 +139,25 @@ describe('⌘K Ask', () => {
     });
   });
 
+  it('#1749: hands the query it ran to the page, not to the conversation', async () => {
+    const withQuery = [
+      ...turnEvents().slice(0, -1),
+      { t: 'host-event', kind: 'query-ran', text: '2 steps · 1.4 s · 5 rows read', data: { reads: ['1. list_findings · 3 rows · 120 ms', '2. list_team_audit · 2 rows · 1.3 s'] }, id: 99 },
+      { t: 'turn-finish', reason: 'done', id: 100 },
+    ];
+    const queries: Array<{ total: string; reads: string[] }> = [];
+    const turn = await (async () => {
+      const model = new AssistantModel({ source: askSource(async () => ({ events: withQuery }), (q) => queries.push(q)) });
+      model.send('q');
+      await new Promise((resolve) => setTimeout(resolve));
+      return model.snapshot.turns[0]!;
+    })();
+    expect(queries).toEqual([{ total: '2 steps · 1.4 s · 5 rows read', reads: ['1. list_findings · 3 rows · 120 ms', '2. list_team_audit · 2 rows · 1.3 s'] }]);
+    // Not a line of the conversation: the block is drawn by the page, not folded into the reads.
+    expect(lines(turn).join(' ')).not.toContain('query-ran');
+    expect(lines(turn)).toEqual(['Read findings (3)', 'Read finding evidence', 'Read team audit (2+)']);
+  });
+
   it('a request that fails is on its turn, and the conversation goes on', async () => {
     const ask = vi.fn<AskFn>(async () => {
       throw new TypeError('Failed to fetch');

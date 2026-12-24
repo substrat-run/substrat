@@ -1235,6 +1235,13 @@ export interface DashboardClient {
   listAppDenials(input: { scopeId: string; until?: string; limit?: number }): Promise<{ entries: ({ id: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; permission: string; tenantId: string; scopeId: string | null; operation: string | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; invocationId: string | null; at: string; drainedAt: string | null; decodeError?: string })[]; limit: number }>;
 
   /**
+   * A named environment's own connections, which alone it may reach: never the team's, which are production's
+   *
+   * `GET /apps/{scopeId}/environments/{name}/connections` — `dashboard/list-app-environment-connections`
+   */
+  listAppEnvironmentConnections(input: { scopeId: string; name: string }): Promise<{ environment: string; effects: string; connections: ({ id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null; provider: string; providerName: string })[] }>;
+
+  /**
    * An app's environments, production first: the publisher's named ones only to the team that owns the vertical
    *
    * `GET /apps/{scopeId}/environments` — `dashboard/list-app-environments`
@@ -2026,6 +2033,8 @@ export const reads = {
   listAppDeadLetters: read("dashboard/list-app-dead-letters", "listAppDeadLetters"),
   /** One page of permission refusals in this app scope */
   listAppDenials: read("dashboard/list-app-denials", "listAppDenials"),
+  /** A named environment's own connections, which alone it may reach: never the team's, which are production's */
+  listAppEnvironmentConnections: read("dashboard/list-app-environment-connections", "listAppEnvironmentConnections"),
   /** An app's environments, production first: the publisher's named ones only to the team that owns the vertical */
   listAppEnvironments: read("dashboard/list-app-environments", "listAppEnvironments"),
   /** One page of an app's lifecycle trail (Activity panel), newest first */
@@ -2387,6 +2396,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/dead-letters`, "GET", undefined, omit(input, ["scopeId"])),
     listAppDenials: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/denials`, "GET", undefined, omit(input, ["scopeId"])),
+    listAppEnvironmentConnections: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/connections`, "GET", undefined, omit(input, ["scopeId","name"])),
     listAppEnvironments: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments`, "GET", undefined, omit(input, ["scopeId"])),
     listAppEvents: (input: Args) =>
