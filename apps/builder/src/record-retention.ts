@@ -42,8 +42,11 @@ import { studioAgentName } from './scope-workspace.js';
 import type { DueRemovedProject, MarkProjectRemovedInput, PurgedProject, UnmarkedTurnProject } from './turns.js';
 
 /** One pass's bounds: `calls` purge calls, each deleting at most `threadsPerCall` threads. */
-/** `pages` bounds how many pages of due projects one pass reads, so skipped ones never hold up the rest. */
-export const PURGE_DEFAULTS = { calls: 20, threadsPerCall: 10, pages: 10 } as const;
+/**
+ * A pass reads due projects `pageSize` at a time, at most `pages` pages, so projects it must skip
+ * (a team whose scopes are refused) never hold up the ones behind them: up to 1,000 a pass.
+ */
+export const PURGE_DEFAULTS = { calls: 20, threadsPerCall: 10, pageSize: 100, pages: 10 } as const;
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -100,11 +103,10 @@ export interface PurgePass {
 export async function purgeRemovedRecords(
 	env: StudioEnv,
 	listed: ProjectListing,
-	bounds: { calls?: number; threadsPerCall?: number; pages?: number } = {},
+	bounds: { calls?: number; threadsPerCall?: number; pageSize?: number; pages?: number } = {},
 ): Promise<PurgePass> {
-	const { calls, threadsPerCall, pages } = { ...PURGE_DEFAULTS, ...bounds };
+	const { calls, threadsPerCall, pageSize: limit, pages } = { ...PURGE_DEFAULTS, ...bounds };
 	const owner = await studioScope(env);
-	const limit = Math.min(calls, 100);
 	const pass: PurgePass = { purged: [], kept: [], skipped: [], pending: false };
 	let left = calls;
 	let after: { purgeAfter: string; projectId: string } | undefined;
@@ -199,9 +201,10 @@ export function everyAgentListing(agents: BackfillAgents, scopesOf: AdmittedScop
 	// call, however many of its projects are due.
 	const scopesByTeam = new Map<string, Promise<string[]>>();
 	return async ({ agentId, tenantId, projectId }) => {
-		if (await agents.listedById(agentId, tenantId, projectId)) return true;
+		// The scopes first: a team they are refused for is skipped before any agent is asked.
 		if (!scopesByTeam.has(tenantId)) scopesByTeam.set(tenantId, scopesOf(tenantId));
 		const scopes = await scopesByTeam.get(tenantId)!;
+		if (await agents.listedById(agentId, tenantId, projectId)) return true;
 		for (const name of [studioAgentName(tenantId), ...scopes.map((s) => studioAgentName(tenantId, s))]) {
 			if (await agents.listed(name, tenantId, projectId)) return true;
 		}

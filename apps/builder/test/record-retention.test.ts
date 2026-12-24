@@ -119,7 +119,7 @@ describe("a removed project's record, and a message's sender", () => {
 
 		expect(await retention.purgeRemovedRecords(env, unlisted, { calls: 1, threadsPerCall: 2 })).toEqual({ purged: ['P1'], kept: [], skipped: [], pending: false });
 		expect(await turnsOf('P1')).toEqual([]);
-		expect(retention.PURGE_DEFAULTS).toEqual({ calls: 20, threadsPerCall: 10, pages: 10 });
+		expect(retention.PURGE_DEFAULTS).toEqual({ calls: 20, threadsPerCall: 10, pageSize: 100, pages: 10 });
 	});
 
 	it('a repeated mark keeps the first removal date and adds the threads it names', async () => {

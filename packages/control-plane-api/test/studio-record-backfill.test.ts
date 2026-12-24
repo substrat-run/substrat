@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import {
+  backfillStudioRecords,
   createControlPlaneApi,
   DEV_ACTOR_HEADER,
   mintPushToken,
@@ -168,14 +169,65 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
     expect(await (await keep('P1')).json()).toEqual({ projectId: 'P1', dropped: true, tenantId: team });
     expect(await (await keep('P9')).json()).toEqual({ projectId: 'P9', dropped: false, tenantId: null });
     const audit = await host.admin.auditLog(staff, { action: ['keepStudioRemovedProject'] });
+    // Each call writes its attempt before it asks, then the answer under the mark's team.
     expect(audit.map((r) => ({ actor: r.actor, tenantId: r.tenantId, after: r.after }))).toEqual([
-      { actor: staff, tenantId: team, after: { projectId: 'P1', dropped: true } },
-      { actor: staff, tenantId: null, after: { projectId: 'P9', dropped: false } },
+      { actor: staff, tenantId: null, after: { projectId: 'P1', dropped: false, answered: false } },
+      { actor: staff, tenantId: team, after: { projectId: 'P1', dropped: true, answered: true } },
+      { actor: staff, tenantId: null, after: { projectId: 'P9', dropped: false, answered: false } },
+      { actor: staff, tenantId: null, after: { projectId: 'P9', dropped: false, answered: true } },
     ]);
     const token = await mintPushToken(secret, { actor: await pushActorFor(team), tenantId: team, tenantSlug: 'acme' });
     builder.mockClear();
     expect((await keep('P1', { 'x-service-token': token })).status).toBe(403);
     expect(builder).not.toHaveBeenCalled();
+  });
+
+  it('a keep whose answer is lost after the drop is still named by its attempt row, which a retry cannot recover', async () => {
+    const marks = new Map([['P1', team]]);
+    builder.mockImplementation(async (request) => {
+      const { projectId } = (await request.json()) as { projectId: string };
+      const tenant = marks.get(projectId) ?? null;
+      marks.delete(projectId);
+      // The studio drops the mark, then the answer is lost.
+      return tenant ? new Response('lost', { status: 500 }) : Response.json({ dropped: false, tenantId: null });
+    });
+    const keep = () => app.request('/builder-studio/removed-projects/P1/keep', { method: 'POST', headers: asStaff });
+    expect((await keep()).status).toBeGreaterThanOrEqual(500);
+    expect(await (await keep()).json()).toEqual({ projectId: 'P1', dropped: false, tenantId: null });
+    const audit = await host.admin.auditLog(staff, { action: ['keepStudioRemovedProject'] });
+    expect(audit.map((r) => r.after)).toEqual([
+      { projectId: 'P1', dropped: false, answered: false },
+      { projectId: 'P1', dropped: false, answered: false },
+      { projectId: 'P1', dropped: false, answered: true },
+    ]);
+  });
+
+  describe('when a row cannot be written', () => {
+    /** The host's admin, whose backfill rows fail from the `failAt`-th on. */
+    const failing = (failAt: number) => {
+      let n = 0;
+      return Object.assign(Object.create(host.admin) as typeof host.admin, {
+        recordStudioRecordBackfill: async (...args: Parameters<NonNullable<typeof host.admin.recordStudioRecordBackfill>>) => {
+          n += 1;
+          if (n >= failAt) throw new Error('the admin log is unavailable');
+          return host.admin.recordStudioRecordBackfill!(...args);
+        },
+      });
+    };
+    const studio = () => studioRecordBackfillService({ fetch: builder }, 'service-token');
+    const judging = () => builder.mock.calls.filter(([r]) => r.method === 'POST').length;
+
+    it('the attempt row fails: the studio is not asked, and nothing is marked', async () => {
+      await expect(backfillStudioRecords({ admin: failing(1), actor: staff, studio: studio() }, { dryRun: false, limit: 20 })).rejects.toThrow('the admin log is unavailable');
+      expect(judging()).toBe(0);
+      expect(await rows()).toEqual([]);
+    });
+
+    it('the result row fails: the call fails, and the attempt row names every project the run may have marked', async () => {
+      await expect(backfillStudioRecords({ admin: failing(2), actor: staff, studio: studio() }, { dryRun: false, limit: 20 })).rejects.toThrow('the admin log is unavailable');
+      expect(judging()).toBe(1);
+      expect((await rows()).map((r) => r.after)).toEqual([expect.objectContaining({ answered: false, askedIds: ['P1', 'P2'] })]);
+    });
   });
 
   it("names a tenant's admitted scopes for the purge, and refuses rather than cuts a list over its bound", async () => {

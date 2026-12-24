@@ -795,7 +795,7 @@ export default {
 			).then(
 				(pass) => {
 					console.log(JSON.stringify({ msg: 'studio.record.purged', ...pass }));
-					if (pass.skipped.length) console.error(JSON.stringify({ msg: 'studio.record.purge-skipped', skipped: pass.skipped }));
+					if (pass.skipped.length) console.error(JSON.stringify({ msg: 'studio.record.purge-skipped', stuck: pass.skipped.length, skipped: pass.skipped }));
 				},
 				(e: unknown) => console.error(JSON.stringify({ msg: 'studio.record.purge-failed', reason: reasonOf(e) })),
 			),

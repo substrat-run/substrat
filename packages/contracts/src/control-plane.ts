@@ -547,9 +547,15 @@ export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit
 export const studioRemovalKeptAudit = z
   .object({
     projectId: z.string().min(1).max(64),
-    /** The mark's team; null when there was no mark to drop. */
+    /** The mark's team; null when there was no mark to drop, and on the row written before asking. */
     tenantId: tenantId.nullable(),
     dropped: z.boolean(),
+    /**
+     * Whether the row is the studio's answer, or the attempt written before it was asked (`dropped`
+     * false, no team). A retry after a lost answer finds no mark, so the attempt row is what names the
+     * staff action that dropped it.
+     */
+    answered: z.boolean(),
   })
   .strict();
 export type StudioRemovalKeptAudit = z.infer<typeof studioRemovalKeptAudit>;

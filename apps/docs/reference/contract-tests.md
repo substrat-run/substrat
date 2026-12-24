@@ -65,7 +65,7 @@ own header says what it holds.
 | `scopeMembershipContractSuite` | K-82: at a scope whose roles are its own, every door that gives or takes a person's scope role records one `membership.roles-changed` event, whose id a take raises the person's removal fence to; a refused write records nothing, and a host whose roles are not its own records nothing | the **default** checker, on a host built with or without `ownRoles` |
 | `declaredRolesContractSuite` | #1343: a scope whose roles are its own reads its role *definitions* from the host's code behind a switch, while who holds a role is read where it was, so a removal takes effect at once with the switch on, off, and after it goes off again | the **default** checker, on a host declaring `DECLARED_ROLES_FIXTURE` |
 | `declaredEntitlementsContractSuite` | #1343: a host holding its entitlements as a constant of its code, behind a switch, fails closed both ways — a declared key is held with no grant stored, an undeclared one is not held though stored — and off, the stored grants decide again | the **default** checker, on a host declaring `DECLARED_ENTITLEMENTS_FIXTURE` |
-| `supportGrantContractSuite` | D-92: a tenant gives one app's developer team a time-bound read of its traces; every move is an admin row in the tenant's log, and a read under the grant is opened only for that team, inside the window, with its own row written first | the **default** checker |
+| `supportGrantContractSuite` | D-92: a tenant gives one app's developer team a time-bound read of its traces; every move is an admin row in the tenant's log, and a read under the grant is opened only for that team, inside the window, with its own row written first | `UNSAFE_allowAllChecker` in both shipped fixtures; the grant's window and its admin rows are the claim, not a permission |
 | `readSignalsContractSuite` | the signal socket of `GET /api/reads` (#4361): a host's sockets, write notes and recorded runs carry the kernel's decisions about which reads to ask for again to a page | the **default** checker, with `READ_SIGNALS_SUITE_LIMITS`; the adapter opens a socket its own way |
 | `brokerModeContractSuite` | a scope switched to the broker as its real path and back (K-74): off hands off nothing, live runs each intent once, an event is handed off only where it is owed something, and a cut-over or cut-back with messages in flight loses and doubles nothing; each named environment hands off to its own broker | no checker of its own: the suite plays the drain and the control plane's answer to the live receiver |
 | `brokerPeerContractSuite` | D-90's queue: a queued peer call handed off live is delivered by the broker through the platform's seam and settled once, done or refused; a crash at every step loses nothing and runs nothing twice, order holds, and a switch flipped in flight leaves each call exactly one effect | no checker of its own: the suite plays the peer target and the drain |
@@ -106,7 +106,7 @@ suite above is one an *adapter* runs. One more, `entityCheckConformanceSuite`, h
 [its own section](#the-entity-check-kit) below. The complete adapter wiring — every suite,
 with the reason beside each — is
 [`packages/adapter-sqlite/test/contract.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/contract.test.ts),
-except three suites each mounted in a file of its own, with a Cloudflare twin of the same
+except six suites each mounted in a file of its own, with a Cloudflare twin of the same
 name:
 
 | suite | SQLite fixture | Cloudflare fixture |
@@ -114,6 +114,9 @@ name:
 | `verticalEventsContractSuite` | [`vertical-events.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/vertical-events.test.ts) | [`vertical-events.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/vertical-events.test.ts) |
 | `scopeRepointContractSuite` | [`scope-repoint.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/scope-repoint.test.ts) | [`scope-repoint.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/scope-repoint.test.ts) |
 | `directoryRestoreSuite` | [`directory-restore-tables.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/directory-restore-tables.test.ts) | [`directory-restore-tables.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/directory-restore-tables.test.ts) |
+| `readSignalsContractSuite` | [`read-signals.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/read-signals.test.ts) | [`read-signals.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/read-signals.test.ts) |
+| `brokerModeContractSuite` | [`broker-mode.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/broker-mode.test.ts) | [`broker-mode.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/broker-mode.test.ts) |
+| `brokerPeerContractSuite` | [`broker-peer.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/broker-peer.test.ts) | [`broker-peer.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/broker-peer.test.ts) |
 
 The count is deliberately not written here: it grows with every merged guarantee.
 

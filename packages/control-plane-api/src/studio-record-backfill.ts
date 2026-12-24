@@ -207,8 +207,11 @@ export async function keepStudioRemovedProject(
   projectId: string,
 ): Promise<{ projectId: string; dropped: boolean; tenantId: string | null }> {
   if (!admin.recordStudioRemovalKept) throw new ControlPlaneError(501, 'this host cannot record a dropped studio mark on its admin log');
+  // The attempt first: a retry after a lost answer finds no mark to drop, so this row is what names the
+  // staff action. If it cannot be written, the studio is not asked.
+  await admin.recordStudioRemovalKept(actor, { projectId, tenantId: null, dropped: false, answered: false });
   const { dropped, tenantId } = await studio.keep(projectId);
-  await admin.recordStudioRemovalKept(actor, { projectId, tenantId: tenantId as TenantId | null, dropped });
+  await admin.recordStudioRemovalKept(actor, { projectId, tenantId: tenantId as TenantId | null, dropped, answered: true });
   return { projectId, dropped, tenantId };
 }
 

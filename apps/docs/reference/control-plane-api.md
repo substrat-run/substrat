@@ -333,16 +333,21 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   of the answer. A mark that fails is listed as unreadable and the page goes on, so the answer's row
   names every mark the call made; a call whose answer is lost leaves the first row alone, which names
   every project it may have marked. A retry does not find those again: a marked project is no longer
-  a candidate. Staff-only (`403` otherwise); `501` when the studio is not
-  configured or the host cannot write the row.
+  a candidate. If the first row cannot be written, the studio is not asked and nothing is marked.
+  Staff-only (`403` otherwise); `503` when the hosted studio binding or its token is missing; `501`
+  when the API was given no studio service or the host cannot write the row.
   **The way back.** Before its 30 days are over, staff drop a project's removal mark with
   `POST /builder-studio/removed-projects/:projectId/keep`. That deletes nothing and works for any
-  mark, the backfill's or a removal's. The answer is `{ projectId, dropped, tenantId }`, and each
-  call writes a `keepStudioRemovedProject` row under the mark's team. The project is then a
+  mark, the backfill's or a removal's. The answer is `{ projectId, dropped, tenantId }`. Each call
+  writes a `keepStudioRemovedProject` row before it asks (`answered: false`, naming the project), and
+  then the answer's row under the mark's team: a retry after a lost answer finds no mark, so the first
+  row is what names the drop. The project is then a
   backfill candidate again. Independently, the daily purge asks again before it deletes: the agent
   the mark names, the team's own, and every scope's with a studio admission on record, read from the
   control plane at that moment. One that lists the project keeps it, and one that cannot answer
-  leaves it for the next day.
+  leaves it for the next day. A pass reads on past the projects it leaves, up to 1,000 due marks, so a
+  team whose scopes are refused holds up no other team; the pass logs how many it left
+  (`studio.record.purge-skipped`, `stuck`).
 - **Source builder versions** — `GET /source-builds/toolchain` returns `{ cli, contracts }`, the
   `@substrat-run/cli` and `@substrat-run/contracts` versions the hosted builder builds with. A
   source build applies those versions' decisions (the compatibility date, the platform entry, the
