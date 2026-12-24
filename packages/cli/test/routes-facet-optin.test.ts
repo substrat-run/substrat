@@ -116,6 +116,15 @@ describe('the routes facet opt-in', () => {
     const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
     expect(told?.refusal).not.toMatch(/routes in their facet/);
   });
+
+  it("refuses the platform's host in a platform build told the plane ships the routes facet but not the host", async () => {
+    write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { ...ENTRY, platformHost: true } } }));
+    const routesOnly = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
+    expect(routesOnly?.line).toMatch(/platformHost is true, and this build is not told the platform uploads it/);
+    expect(routesOnly?.refusal).toMatch(/runs on the platform's own host[^]*Remove substrat\.entry\.platformHost/);
+    const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformHost: true });
+    expect(told?.refusal).not.toMatch(/platform's own host/);
+  });
 });
 
 describe('a push asks the plane whether it ships the routes facet', () => {

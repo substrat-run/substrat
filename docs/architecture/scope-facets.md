@@ -1100,8 +1100,9 @@ line minted.
 
 A release of such an entry carries the facet as `substrat-routes-facet.txt`, only to a plane that lists
 `routes-facet` (`assertPlaneShipsRoutesFacet`). `substrat push --check` refuses it, and so does a
-platform build not told the plane ships it (`entryVerdict`'s `routesFacets`, which no build is told
-yet). The entry is generated, so every push holds it to what `renderEntry` renders from the
+platform build not told the plane ships it (`entryVerdict`'s `routesFacets`). The builder tells it so
+only where its own `ROUTES_FACETS` is on beside its `SCOPE_FACETS`, and that switch is set in no
+environment. The control plane judges the release again at upload behind its own switch of that name. The entry is generated, so every push holds it to what `renderEntry` renders from the
 declaration: an entry that imports the routes after all is a drifted entry, refused as one.
 
 Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's own declaration rendered
@@ -1311,7 +1312,11 @@ lists `platform-host`. The uploader takes such a release behind its own switch (
 environment): `platformHostDecision` refuses one whose entry is not the host, that carries any script of its own
 beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, and
 names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
-upload gives the same answer, with nothing stored. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
+`PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
+switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
+release on the host. Nothing measures such a release's startup. `buildRelease` skips the measurement it makes of
+a pushed app, since the app's build is not what ships, and `lint:worker-startup` has no row for the host. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
 app's routes.
 
@@ -1325,4 +1330,15 @@ asks the directory whose scope it is, whether it is active and whether it is the
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
 
-Still to build: the first published build in the trusted table, then TEST.
+The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
+needed:
+
+- An app on the host. No app in the repo declares `substrat.entry.platformHost`, and no fixture to push exists
+  as `examples/supervised-broker` does for the broker. Todo runs on the host in local workerd only.
+- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
+  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
+  `ROUTES_FACETS` and `PLATFORM_HOST` too. For a call out to carry the mark: the app named in the control plane's
+  `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
+  `GATED_FENCE=on`.
+- A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
+  measures it, so Cloudflare's validation 10021 would be the first to say it is too much.
