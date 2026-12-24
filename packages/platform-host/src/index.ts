@@ -160,6 +160,8 @@ const DEV_NODE: Node = { tenantId: tenantId.parse(DEV_NODE_TENANT_ID), scopeId: 
  * rendered entry fails to compile or to start: the script then serves nothing.
  */
 export function definePlatformHost(raw: unknown, options: PlatformHostOptions = {}): PlatformHost {
+  // The schema admits only the door's own options in `door` (PLATFORM_HOST_DOOR_OPTIONS): what the entry writes
+  // below, and what the host never takes from an app, is refused there rather than spread over it.
   const data: PlatformHostData = platformHostData.parse(raw);
   const handles = options.handles ?? PLATFORM_HOST_HANDLES;
 

@@ -5,11 +5,13 @@
  * publishes is built by the same call `tools/platform-host-builds.mts` digests, from the same tree.
  *
  * Deterministic on purpose: no timestamp, no absolute path, no environment read. Two builds of one tree
- * with one lockfile give one digest, which is the whole of what the platform trusts.
+ * with one lockfile give one digest, which is the whole of what the platform trusts. The first line names
+ * the package's version, so each release's bytes are its own even when no code on the host's path changed:
+ * one digest is one version, and revoking it withdraws exactly that release.
  */
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,8 +20,17 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const DATA_MODULE = './substrat-platform-host-data.txt';
 export const OUT = join(HERE, 'dist', 'platform-host.js');
 
-/** The host's bytes and their sha256 (hex), built from `dist/module.js` and the packages it imports. */
-export async function bundleHost() {
+/** The version in this package's manifest: the one a release publishes these bytes as. */
+export function manifestVersion() {
+  return JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version;
+}
+
+/**
+ * The host's bytes and their sha256 (hex), built from `dist/module.js` and the packages it imports, for
+ * `version` (the manifest's when not given).
+ */
+export async function bundleHost({ version = manifestVersion() } = {}) {
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`bundleHost: not a version: ${version}`);
   const result = await build({
     entryPoints: [join(HERE, 'dist', 'module.js')],
     bundle: true,
@@ -32,6 +43,7 @@ export async function bundleHost() {
     external: ['cloudflare:*', 'node:*', DATA_MODULE],
     minify: true,
     legalComments: 'none',
+    banner: { js: `/* @substrat-run/platform-host@${version} */` },
     // Paths in the output are relative to this package, never to the machine that built it.
     absWorkingDir: HERE,
     logLevel: 'silent',

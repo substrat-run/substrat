@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendRow, baseProblems, parseRows, type Row } from './platform-host-builds.mts';
+import { appendRow, baseProblems, bundledDigest, parseRows, recordRow, type Row } from './platform-host-builds.mts';
 
 const D = (c: string) => c.repeat(64);
 const table = (...lines: string[]) => ['export const X = [', '  // platform-host-builds: rows', ...lines.map((l) => `  ${l},`), '  // platform-host-builds: end', '];'].join('\n');
@@ -48,4 +48,22 @@ test("a new row is the version this tree releases, trusted, with the digest this
 test('appends a row the parser reads back', () => {
   const out = appendRow(table(JSON.stringify(A)), B);
   assert.deepEqual(parseRows(out), { rows: [A, B], problems: [] });
+});
+
+// Needs `packages/platform-host/dist/module.js` built, as the checks job has it: the real bundler, twice.
+test('the release step runs twice over unchanged bytes: each version is its own digest, and both are recorded', async () => {
+  const build = async (version: string) => (await bundledDigest(version)).digest;
+  const first = await recordRow(table(), '0.1.0', build);
+  assert.ok('source' in first, JSON.stringify(first));
+  const second = await recordRow(first.source, '0.1.1', build);
+  assert.ok('source' in second, JSON.stringify(second));
+  const { rows, problems } = parseRows(second.source);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(rows.map((r) => [r.version, r.state]), [['0.1.0', 'trusted'], ['0.1.1', 'trusted']]);
+  assert.notEqual(rows[0]!.digest, rows[1]!.digest);
+  assert.ok((await bundledDigest('0.1.1')).text.startsWith('/* @substrat-run/platform-host@0.1.1 */'));
+  // Run again for a version that has its row: nothing changes.
+  assert.equal(((await recordRow(second.source, '0.1.1', never)) as { source: string }).source, second.source);
+  // A build that did repeat a digest is reported, never written.
+  assert.match(((await recordRow(second.source, '0.1.2', async () => rows[1]!.digest)) as { problems: string[] }).problems.join('\n'), /already recorded as 0\.1\.1/);
 });
