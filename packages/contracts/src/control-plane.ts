@@ -514,7 +514,12 @@ export const orphanSweepAudit = z
   .strict();
 export type OrphanSweepAudit = z.infer<typeof orphanSweepAudit>;
 
-/** One page of the studio's backfill of removed projects (#4379), as its admin-log row. Ids and counts. */
+/**
+ * One page of the studio's backfill of removed projects (#4379), as its admin-log row. Ids and counts.
+ * A run (not a dry run) writes two: one before the studio marks anything (`answered: false`, counts
+ * zero), naming every project it sends to be judged, and one from the studio's answer. A run whose
+ * answer was lost leaves the first alone, and it names every project the run may have marked.
+ */
 export const studioRecordBackfillAudit = z
   .object({
     dryRun: z.boolean(),
@@ -528,8 +533,12 @@ export const studioRecordBackfillAudit = z
     already: z.number().int().nonnegative(),
     /** The projects listed as removed: marked, or in a dry run what a run would mark. */
     projectIds: z.array(z.string().min(1).max(64)).max(100),
-    /** The projects found marked already, so a run cut short leaves none of its marks unnamed. */
+    /** The projects found marked already, by an earlier run or a removal, between the page read and the run. */
     alreadyIds: z.array(z.string().min(1).max(64)).max(100),
+    /** Whether the row is the studio's answer, or written before it was asked. */
+    answered: z.boolean(),
+    /** The projects sent to the studio to be judged: every one this page may mark. */
+    askedIds: z.array(z.string().min(1).max(64)).max(100),
   })
   .strict();
 export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit>;

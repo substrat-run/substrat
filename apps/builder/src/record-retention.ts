@@ -42,7 +42,8 @@ import { studioAgentName } from './scope-workspace.js';
 import type { DueRemovedProject, MarkProjectRemovedInput, PurgedProject, UnmarkedTurnProject } from './turns.js';
 
 /** One pass's bounds: `calls` purge calls, each deleting at most `threadsPerCall` threads. */
-export const PURGE_DEFAULTS = { calls: 20, threadsPerCall: 10 } as const;
+/** `pages` bounds how many pages of due projects one pass reads, so skipped ones never hold up the rest. */
+export const PURGE_DEFAULTS = { calls: 20, threadsPerCall: 10, pages: 10 } as const;
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -93,44 +94,57 @@ export interface PurgePass {
 /**
  * One bounded pass over what is due: each due project, oldest first, is asked about, then kept or
  * purged. At most `calls` calls are spent on keeping and purging, and a project that cannot be
- * judged never holds up the ones behind it.
+ * judged never holds up the ones behind it: a skip costs no call, and the pass reads on, a page at a
+ * time (at most `pages`), past the projects it skipped.
  */
 export async function purgeRemovedRecords(
 	env: StudioEnv,
 	listed: ProjectListing,
-	bounds: { calls?: number; threadsPerCall?: number } = {},
+	bounds: { calls?: number; threadsPerCall?: number; pages?: number } = {},
 ): Promise<PurgePass> {
-	const { calls, threadsPerCall } = { ...PURGE_DEFAULTS, ...bounds };
+	const { calls, threadsPerCall, pages } = { ...PURGE_DEFAULTS, ...bounds };
 	const owner = await studioScope(env);
-	const { projects } = await owner.invoke<{ projects: DueRemovedProject[] }>('studio/due-removed-projects', { limit: Math.min(calls, 100) });
+	const limit = Math.min(calls, 100);
 	const pass: PurgePass = { purged: [], kept: [], skipped: [], pending: false };
 	let left = calls;
-	for (const project of projects) {
-		if (left === 0) {
+	let after: { purgeAfter: string; projectId: string } | undefined;
+	reading: for (let read = 0; ; read += 1) {
+		if (read === pages) {
 			pass.pending = true;
 			break;
 		}
-		const { projectId } = project;
-		try {
-			if (await listed(project)) {
-				left -= 1;
-				if ((await owner.invoke<{ kept: boolean }>('studio/keep-removed-project', { projectId, reason: 'listed' })).kept) pass.kept.push(projectId);
-				continue;
+		const { projects } = await owner.invoke<{ projects: DueRemovedProject[] }>('studio/due-removed-projects', { limit, ...(after ? { after } : {}) });
+		for (const project of projects) {
+			if (left === 0) {
+				pass.pending = true;
+				break reading;
 			}
-			for (;;) {
-				left -= 1;
-				const step = await owner.invoke<PurgedProject>('studio/purge-removed-project', { projectId, threads: threadsPerCall });
-				if (step.kept) pass.kept.push(projectId);
-				else if (step.projectId !== null && step.done) pass.purged.push(projectId);
-				if (step.done) break;
-				if (left === 0) {
-					pass.pending = true;
-					break;
+			const { projectId } = project;
+			try {
+				if (await listed(project)) {
+					left -= 1;
+					if ((await owner.invoke<{ kept: boolean }>('studio/keep-removed-project', { projectId, reason: 'listed' })).kept) pass.kept.push(projectId);
+					continue;
 				}
+				for (;;) {
+					left -= 1;
+					const step = await owner.invoke<PurgedProject>('studio/purge-removed-project', { projectId, threads: threadsPerCall });
+					if (step.kept) pass.kept.push(projectId);
+					else if (step.projectId !== null && step.done) pass.purged.push(projectId);
+					if (step.done) break;
+					if (left === 0) {
+						pass.pending = true;
+						break reading;
+					}
+				}
+			} catch (e) {
+				// A skip costs no call: the next page is read past it, so it never holds up the rest.
+				pass.skipped.push({ projectId, reason: reasonOf(e) });
 			}
-		} catch (e) {
-			pass.skipped.push({ projectId, reason: reasonOf(e) });
 		}
+		if (projects.length < limit || left === 0) break;
+		const last = projects[projects.length - 1]!;
+		after = { purgeAfter: last.purgeAfter, projectId: last.projectId };
 	}
 	return pass;
 }
@@ -181,9 +195,13 @@ export type AdmittedScopes = (tenantId: string) => Promise<string[]>;
  * nothing and asks again the next day.
  */
 export function everyAgentListing(agents: BackfillAgents, scopesOf: AdmittedScopes): ProjectListing {
+	// One ask a team a pass, a refusal included: a team whose scopes cannot be read costs the pass one
+	// call, however many of its projects are due.
+	const scopesByTeam = new Map<string, Promise<string[]>>();
 	return async ({ agentId, tenantId, projectId }) => {
 		if (await agents.listedById(agentId, tenantId, projectId)) return true;
-		const scopes = await scopesOf(tenantId);
+		if (!scopesByTeam.has(tenantId)) scopesByTeam.set(tenantId, scopesOf(tenantId));
+		const scopes = await scopesByTeam.get(tenantId)!;
 		for (const name of [studioAgentName(tenantId), ...scopes.map((s) => studioAgentName(tenantId, s))]) {
 			if (await agents.listed(name, tenantId, projectId)) return true;
 		}
@@ -309,7 +327,7 @@ export async function backfillRemovedProjects(
 		}
 		// Each mark on its own: one that fails is reported and the page goes on, so the answer, and the
 		// audit row the control plane writes from it, names every mark this run made. A mark written
-		// whose answer was lost is `already` to the next run, which names it by id.
+		// whose answer was lost is named by the row the control plane writes before it asks.
 		let purgeAfter: string;
 		try {
 			({ purgeAfter } = await owner.invoke<{ purgeAfter: string }>('studio/mark-project-removed', {

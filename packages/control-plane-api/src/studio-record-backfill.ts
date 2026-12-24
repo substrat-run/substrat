@@ -17,8 +17,9 @@ import type { HostAdmin } from '@substrat-run/kernel';
  *
  * A dry run unless the body says `"dryRun": false`. A run marks each removed project as removed now,
  * so its 30 days count from the run. A second run adds nothing: a marked project is no longer a
- * candidate. Each page writes one admin-log row (`backfillStudioRemovedProjects`), after the studio's
- * answer. The answer and the row name projects and teams by id, and counts; nothing of a record.
+ * candidate. Each page writes an admin-log row (`backfillStudioRemovedProjects`) from the studio's
+ * answer; a run writes one before it too, naming every project it sends to be judged. The answer and
+ * the rows name projects and teams by id, and counts; nothing of a record.
  */
 
 /** Projects per page, and admitted scopes per team: more than that and the team's projects are not judged. */
@@ -57,7 +58,7 @@ export interface StudioRecordBackfillPage {
   removed: { projectId: string; tenantId: string; purgeAfter?: string }[];
   /** Never listed as removed: what could not be read. */
   unreadable: { projectId: string; tenantId: string | null; reason: string }[];
-  /** Marked already, by an earlier run or a removal: named so a run cut short leaves none unnamed. */
+  /** Marked already, by an earlier run or a removal, between the page read and the run. */
   already: { projectId: string; tenantId: string }[];
   counts: { judged: number; removed: number; listed: number; unreadable: number; already: number };
 }
@@ -151,6 +152,22 @@ export async function backfillStudioRecords(
     projects.push({ projectId: p.projectId, tenantId: p.tenantId, scopeIds: scopesOf.get(p.tenantId)! });
   }
 
+  // Before a run asks the studio, the log names every project it may mark: a call whose answer is
+  // lost, or whose last row fails, leaves no mark unnamed. A retry would not find them again, since
+  // the candidates leave a marked project out. A dry run marks nothing, so it writes its answer alone.
+  const askedIds = projects.map((p) => p.projectId);
+  if (!body.dryRun && projects.length) {
+    await admin.recordStudioRecordBackfill(actor, {
+      dryRun: false,
+      cursor: body.cursor ?? null,
+      nextCursor: page.nextCursor,
+      judged: 0, removed: 0, listed: 0, unreadable: 0, already: 0,
+      projectIds: [],
+      alreadyIds: [],
+      answered: false,
+      askedIds,
+    });
+  }
   const judged = projects.length
     ? await studio.judge({ dryRun: body.dryRun, projects })
     : { dryRun: body.dryRun, removed: [], unreadable: [], already: [], counts: { judged: 0, removed: 0, listed: 0, unreadable: 0, already: 0 } };
@@ -174,6 +191,8 @@ export async function backfillStudioRecords(
     ...answer.counts,
     projectIds: answer.removed.map((r) => r.projectId),
     alreadyIds: answer.already.map((r) => r.projectId),
+    answered: true,
+    askedIds,
   });
   return answer;
 }

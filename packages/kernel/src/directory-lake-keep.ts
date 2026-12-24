@@ -170,7 +170,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   resumeBrokerReceiver: after('receiver', 'moved'),
   sendBrokerMessageNow: after('messageId', 'receiver', 'moved'),
   // #4379: ids and counts only; a project id is a ULID.
-  backfillStudioRemovedProjects: after('dryRun', 'cursor', 'nextCursor', 'judged', 'removed', 'listed', 'unreadable', 'already', 'projectIds', 'alreadyIds'),
+  backfillStudioRemovedProjects: after('dryRun', 'cursor', 'nextCursor', 'judged', 'removed', 'listed', 'unreadable', 'already', 'projectIds', 'alreadyIds', 'answered', 'askedIds'),
   keepStudioRemovedProject: after('projectId', 'dropped'),
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.

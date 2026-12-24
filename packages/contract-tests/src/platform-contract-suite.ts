@@ -96,7 +96,7 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
     });
 
     it("writes a page of the studio's backfill of removed projects to the admin log, naming no tenant", async () => {
-      const page = { dryRun: true, cursor: null, nextCursor: 'P2', judged: 2, removed: 1, listed: 1, unreadable: 0, already: 1, projectIds: ['P1'], alreadyIds: ['P0'] };
+      const page = { dryRun: true, cursor: null, nextCursor: 'P2', judged: 2, removed: 1, listed: 1, unreadable: 0, already: 1, projectIds: ['P1'], alreadyIds: ['P0'], answered: true, askedIds: ['P1', 'P2'] };
       await fixture.host.admin.recordStudioRecordBackfill!(staff, page);
       const rows = await fixture.host.admin.auditLog(staff, { action: ['backfillStudioRemovedProjects'] });
       expect(rows).toEqual([expect.objectContaining({ actor: staff, tenantId: null, scopeId: null, after: page })]);

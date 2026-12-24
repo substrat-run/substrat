@@ -104,8 +104,10 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
 
     const audit = await rows();
     expect(audit.map((r) => ({ actor: r.actor, tenantId: r.tenantId, after: r.after }))).toEqual([
-      { actor: staff, tenantId: null, after: { dryRun: true, cursor: null, nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'], alreadyIds: ['P4'] } },
-      { actor: staff, tenantId: null, after: { dryRun: false, cursor: 'P0', nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'], alreadyIds: ['P4'] } },
+      { actor: staff, tenantId: null, after: { dryRun: true, cursor: null, nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'], alreadyIds: ['P4'], answered: true, askedIds: ['P1', 'P2'] } },
+      // A run names what it sends to be judged before the studio marks anything, then writes the answer.
+      { actor: staff, tenantId: null, after: { dryRun: false, cursor: 'P0', nextCursor: 'P3', judged: 0, removed: 0, listed: 0, unreadable: 0, already: 0, projectIds: [], alreadyIds: [], answered: false, askedIds: ['P1', 'P2'] } },
+      { actor: staff, tenantId: null, after: { dryRun: false, cursor: 'P0', nextCursor: 'P3', judged: 3, removed: 1, listed: 1, unreadable: 1, already: 0, projectIds: ['P1'], alreadyIds: ['P4'], answered: true, askedIds: ['P1', 'P2'] } },
     ]);
   });
 
@@ -119,19 +121,39 @@ describe("the studio's backfill of removed projects, behind a staff door", () =>
     expect(await rows()).toEqual([]);
   });
 
-  it('a page that dies halfway writes no row, and the repeat names by id every mark it left', async () => {
-    const answer = builder.getMockImplementation()!;
-    // The studio marked P1, then died before it answered.
-    builder.mockImplementation(async (request) => (request.method === 'POST' ? new Response('worker died', { status: 500 }) : answer(request)));
-    expect((await post({ dryRun: false })).status).toBeGreaterThanOrEqual(500);
-    expect(await rows()).toEqual([]);
+  it('a run names every project it may mark before the studio marks any, so a page that dies halfway leaves none unnamed', async () => {
+    // A studio whose candidates leave a marked project out, as `studio/unmarked-turn-projects` does.
+    const marked = new Set<string>();
+    let dies = true;
+    builder.mockImplementation(async (request) => {
+      if (request.method === 'GET') {
+        const all = [{ projectId: 'P1', tenantId: team }, { projectId: 'P2', tenantId: quiet }];
+        return Response.json({ projects: all.filter((p) => !marked.has(p.projectId)), nextCursor: null });
+      }
+      const { projects } = (await request.json()) as { projects: { projectId: string; tenantId: string }[] };
+      // It marks the first project, then the worker dies before it answers.
+      marked.add(projects[0]!.projectId);
+      if (dies) return new Response('worker died', { status: 500 });
+      return Response.json({
+        dryRun: false,
+        removed: projects.map((p) => ({ ...p, purgeAfter: '2027-01-23T10:00:00.000Z' })),
+        unreadable: [],
+        already: [],
+        counts: { judged: projects.length, removed: projects.length, listed: 0, unreadable: 0, already: 0 },
+      });
+    });
+    const asked = { dryRun: false, cursor: null, nextCursor: null, judged: 0, removed: 0, listed: 0, unreadable: 0, already: 0, projectIds: [], alreadyIds: [], answered: false };
 
-    builder.mockImplementation(async (request) => (request.method === 'POST'
-      ? Response.json({ dryRun: false, removed: [], unreadable: [], already: [{ projectId: 'P1', tenantId: team }], counts: { judged: 2, removed: 0, listed: 1, unreadable: 0, already: 1 } })
-      : answer(request)));
+    expect((await post({ dryRun: false })).status).toBeGreaterThanOrEqual(500);
+    expect((await rows()).map((r) => r.after)).toEqual([{ ...asked, askedIds: ['P1', 'P2'] }]);
+
+    // The retry's page no longer holds P1: only the row written before the first call names it.
+    dies = false;
     expect((await post({ dryRun: false })).status).toBe(200);
     expect((await rows()).map((r) => r.after)).toEqual([
-      { dryRun: false, cursor: null, nextCursor: 'P3', judged: 3, removed: 0, listed: 1, unreadable: 1, already: 1, projectIds: [], alreadyIds: ['P1'] },
+      { ...asked, askedIds: ['P1', 'P2'] },
+      { ...asked, askedIds: ['P2'] },
+      { ...asked, judged: 1, removed: 1, projectIds: ['P2'], answered: true, askedIds: ['P2'] },
     ]);
   });
 

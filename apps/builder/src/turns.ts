@@ -119,7 +119,7 @@ export const purgeRemovedProjectInput = z.object({
 });
 
 /** A removed project whose retention is over, and the agent to ask whether it is still listed. */
-export const dueRemovedProject = z.object({ projectId: z.string(), tenantId: z.string(), agentId: z.string() });
+export const dueRemovedProject = z.object({ projectId: z.string(), tenantId: z.string(), agentId: z.string(), purgeAfter: z.string() });
 export type DueRemovedProject = z.infer<typeof dueRemovedProject>;
 
 /**
@@ -228,7 +228,11 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 	'studio/due-removed-projects': {
 		summary: 'Removed projects whose retention is over, oldest first',
 		permission: 'studio:purge-records',
-		input: z.object({ limit: z.number().int().min(1).max(100).default(20) }),
+		input: z.object({
+			limit: z.number().int().min(1).max(100).default(20),
+			/** The last project of the page before, so a pass reads on past the ones it skipped. */
+			after: z.object({ purgeAfter: z.string().min(1).max(64), projectId: builderTurnInput.shape.projectId }).optional(),
+		}),
 		inputOptional: true,
 		output: z.object({ projects: z.array(dueRemovedProject) }),
 	},
@@ -591,11 +595,12 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 		},
 		'studio/due-removed-projects': async (ctx, input) => {
 			assertAllowed(await ctx.check(TURNS_PERM.purge));
+			const after = input?.after;
 			const rows = ctx.sql.query<RemovedRow>(
-				`SELECT ${REMOVED} FROM studio_removed_projects WHERE purge_after <= ? ORDER BY purge_after, project_id LIMIT ?`,
-				[ctx.now(), input?.limit ?? 20],
+				`SELECT ${REMOVED} FROM studio_removed_projects WHERE purge_after <= ?${after ? ' AND (purge_after > ? OR (purge_after = ? AND project_id > ?))' : ''} ORDER BY purge_after, project_id LIMIT ?`,
+				[ctx.now(), ...(after ? [after.purgeAfter, after.purgeAfter, after.projectId] : []), input?.limit ?? 20],
 			);
-			return { projects: rows.map((r) => ({ projectId: r.project_id, tenantId: r.tenant_id, agentId: r.agent_id })) };
+			return { projects: rows.map((r) => ({ projectId: r.project_id, tenantId: r.tenant_id, agentId: r.agent_id, purgeAfter: r.purge_after })) };
 		},
 		'studio/unmarked-turn-projects': async (ctx, input) => {
 			assertAllowed(await ctx.check(TURNS_PERM.purge));

@@ -202,6 +202,28 @@ describe('the backfill of projects removed before their removal was marked', () 
 		expect((await retention.backfillCandidates(env, {})).projects).toEqual([{ projectId: 'P1', tenantId: 'TEAM1' }]);
 	});
 
+	it("the purge reads on past a page of projects it must skip, asking a team's scopes once a pass", async () => {
+		// Two due projects of a team whose scopes cannot be read fill the first page; TEAM1's P3 is behind them.
+		const p3 = await finished('P3', 'TEAM1', 'T3');
+		for (const [projectId, tenantId] of [['P1', 'TEAMX'], ['P2', 'TEAMX'], ['P3', 'TEAM1']] as const) {
+			await retention.markProjectRemoved(env, { projectId, tenantId, agentId: `id-of-${tenantId}`, threadIds: [] });
+		}
+		clock.advance(30 * DAY);
+		const scopesAsked: string[] = [];
+		const listing = retention.everyAgentListing(agents, async (tenantId) => {
+			scopesAsked.push(tenantId);
+			if (tenantId === 'TEAMX') throw new Error('the team has more than 100 scopes with a studio workspace');
+			return [];
+		});
+		const pass = await retention.purgeRemovedRecords(env, listing, { calls: 2 });
+		expect(pass.skipped.map((s) => s.projectId)).toEqual(['P1', 'P2']);
+		expect(pass.purged).toEqual(['P3']);
+		expect(scopesAsked).toEqual(['TEAMX', 'TEAM1']);
+		expect(await threadGone(p3)).toBe(true);
+		// Bounded: a pass reads at most `pages` pages, and says it left work.
+		expect(await retention.purgeRemovedRecords(env, listing, { calls: 2, pages: 1 })).toMatchObject({ purged: [], pending: true });
+	});
+
 	it('the purge skips, deleting nothing, a project whose scopes or any agent cannot be read, and deletes it once all answer', async () => {
 		const thread = await markedAndDue();
 		const noScopes = retention.everyAgentListing(agents, async () => Promise.reject(new Error('the control plane answered 502')));

@@ -328,9 +328,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   run, and a second run adds nothing. Pass the answer's `nextCursor` as the next `cursor` until it
   is `null`. The answer names projects and teams by id, with counts, including those found marked
   `already`, and each page writes a `backfillStudioRemovedProjects` row to the admin log naming the
-  removed and the `already` ids. A mark that fails is listed as unreadable and the page goes on, so
-  the row names every mark the call made; a page that dies before it answers writes no row, and the
-  next call names what it marked among the `already` ids. Staff-only (`403` otherwise); `501` when the studio is not
+  removed and the `already` ids. A run (not a dry run) first writes a row with `answered: false`
+  naming every project it sends to be judged (`askedIds`), before anything is marked, then the row
+  of the answer. A mark that fails is listed as unreadable and the page goes on, so the answer's row
+  names every mark the call made; a call whose answer is lost leaves the first row alone, which names
+  every project it may have marked. A retry does not find those again: a marked project is no longer
+  a candidate. Staff-only (`403` otherwise); `501` when the studio is not
   configured or the host cannot write the row.
   **The way back.** Before its 30 days are over, staff drop a project's removal mark with
   `POST /builder-studio/removed-projects/:projectId/keep`. That deletes nothing and works for any
