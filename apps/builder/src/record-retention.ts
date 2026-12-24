@@ -20,7 +20,10 @@
  * erasure takes. `studioSenderOf` turns it into one — the same id for the same subject, every
  * time, and nothing stored to map it back — so `shredSubject` on the studio node with that id
  * deletes the messages they sent. Messages recorded before this carry no sender, and none is
- * guessed for them.
+ * guessed for them. The studio attaches no files to a message (it sends text only), so
+ * engine-assistant's `purgeAssistantSenderFiles`, which an erasure runs first where a message
+ * lists files, has nothing to remove here; once the studio sends files, an erasure of a studio
+ * sender runs it before `shredSubject`.
  */
 import { studioScope, type StudioEnv } from './studio.js';
 import type { MarkProjectRemovedInput, PurgedProject } from './turns.js';
