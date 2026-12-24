@@ -81,7 +81,7 @@ export const ENTITY_FORM_LABELS: Readonly<EntityFormLabels> = {
   submit: 'Save',
   saving: 'Saving…',
   saved: 'Saved',
-  refusal: (kind) => ({ required: 'This is required', number: 'Enter a number', decimal: 'Enter an amount like 12.50' })[kind],
+  refusal: (kind) => ({ required: 'This is required', number: 'Enter a number', decimal: 'Enter an amount like 12.50', clear: 'This cannot be left empty' })[kind],
   forbidden: 'You may not do this',
   conflict: 'This changed while you were editing it.',
   conflictKeep: 'Bring in the latest, keep my edits',
@@ -125,6 +125,8 @@ export class SubEntityForm extends SubstratElement {
   /** Bumped to re-create the controls (a reset), since a control keeps its own value. */
   #epoch = 0;
   #sent: Values = {};
+  #shape = '';
+  #row: string | null = null;
 
   constructor() {
     super();
@@ -192,22 +194,38 @@ export class SubEntityForm extends SubstratElement {
     return this.#model?.state;
   }
 
+  /** The fields' keys and kinds: a change in them is a different form, anything else is the same one re-rendered. */
+  static #shapeOf = (fields: readonly FieldSpec[]) => fields.map((f) => `${f.key}:${f.kind ?? 'text'}`).join('|');
+
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
-    if (['fields', 'values', 'save', 'load'].some((k) => changed.has(k)) && this.save) {
+    if (!changed.has('fields') && !changed.has('values') && this.#model) return;
+    const shape = SubEntityForm.#shapeOf(this.fields);
+    const row = this.values === undefined ? null : String(this.values.id ?? '');
+    const model = this.#model;
+    // A different form, or another row, starts over. The same row with new values, a new
+    // `save` or `load` function, or a new `fields` array of the same shape, does not: it would
+    // wipe what the person typed. `save` and `load` are read when they are called.
+    if (!model || shape !== this.#shape || row !== this.#row) {
       this.#epoch++;
+      this.#shape = shape;
+      this.#row = row;
       this.#model = new EntityFormModel(
         this.fields,
-        { save: (payload) => this.#send(payload), load: this.load },
+        { save: (payload) => this.#send(payload), load: () => (this.load ? this.load() : Promise.reject(new Error('no load'))) },
         () => this.requestUpdate(),
         this.values,
       );
+      return;
     }
+    model.fields = this.fields;
+    if (changed.has('values') && this.values !== undefined) model.rebase(this.values);
   }
 
   async #send(payload: Values): Promise<unknown> {
     this.#sent = payload;
-    return this.save!(payload);
+    if (!this.save) throw new Error('<sub-entity-form> has no save');
+    return this.save(payload);
   }
 
   async #submit(event: Event): Promise<void> {
@@ -215,6 +233,11 @@ export class SubEntityForm extends SubstratElement {
     const model = this.#model;
     if (!model) return;
     await model.submit();
+    const first = this.fields.find((f) => f.key in model.state.errors);
+    if (first) {
+      await this.updateComplete;
+      this.renderRoot.querySelector<HTMLElement>(`[data-field="${first.key}"] [name]`)?.focus();
+    }
     if (model.state.phase !== 'saved') return;
     this.dispatchEvent(new CustomEvent('sub-saved', { bubbles: true, composed: true, detail: { values: this.#sent } }));
     if (this.values === undefined) {
@@ -229,57 +252,60 @@ export class SubEntityForm extends SubstratElement {
     const raw = state.draft[field.key];
     const text = typeof raw === 'string' ? raw : '';
     const refusal = state.errors[field.key];
-    const message = refusal === undefined ? undefined : refusal === 'required' || refusal === 'number' || refusal === 'decimal' ? words.refusal(refusal) : refusal;
-    const common = {
-      disabled: field.readOnly === true || state.phase === 'saving' || state.phase === 'reloading',
-      invalid: message !== undefined,
-    };
+    const message =
+      refusal === undefined ? undefined : refusal === 'required' || refusal === 'number' || refusal === 'decimal' || refusal === 'clear' ? words.refusal(refusal) : refusal;
+    const moved = state.movedUnder.includes(field.key) ? words.movedUnder : undefined;
+    const busy = state.phase === 'saving' || state.phase === 'reloading';
+    const off = busy || (field.readOnly === true);
     const set = (value: string | boolean) => this.#model?.change(field.key, value);
-    const describedBy = message === undefined ? undefined : `${id}-error`;
     const kind = field.kind ?? 'text';
+    // A message belongs INSIDE the control's own hint slot: Web Awesome points the inner input's
+    // `aria-describedby` at that region, which is the only way a message reaches the real input
+    // across the shadow boundary (an id reference does not cross it, and ARIA on the host is not
+    // forwarded). The controls this package draws take it as their `hint`, which they describe the same way.
+    const noted = () => (message === undefined && moved === undefined ? nothing : html`<span slot="hint">${field.hint ? `${field.hint} ` : ''}${message === undefined ? nothing : html`<span class="error" role="alert">${message}</span>`}${moved === undefined ? nothing : html` <span class="moved">${moved}</span>`}</span>`);
+    const hintText = [message, moved].filter(Boolean).join(' ') || (field.hint ?? '');
+    const invalid = message === undefined ? nothing : '';
     let control: TemplateResult;
     switch (kind) {
       case 'longtext':
-        control = html`<wa-textarea id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text}
-          ?required=${field.required} ?disabled=${common.disabled} aria-invalid=${common.invalid} aria-describedby=${describedBy ?? nothing}
-          @input=${(e: Event) => set((e.target as HTMLTextAreaElement).value)}></wa-textarea>`;
+        control = html`<wa-textarea id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text} data-user-invalid=${invalid}
+          ?required=${field.required} ?readonly=${field.readOnly === true} ?disabled=${busy}
+          @input=${(e: Event) => set((e.target as HTMLTextAreaElement).value)}>${noted()}</wa-textarea>`;
         break;
       case 'boolean':
-        control = html`<wa-switch id=${id} name=${field.key} ?checked=${raw === true} ?disabled=${common.disabled} hint=${field.hint ?? ''}
-          @change=${(e: Event) => set((e.target as HTMLInputElement).checked)}>${field.label}</wa-switch>`;
+        control = html`<wa-switch id=${id} name=${field.key} ?checked=${raw === true} ?disabled=${off} hint=${field.hint ?? ''}
+          @change=${(e: Event) => set((e.target as HTMLInputElement).checked)}>${field.label}${noted()}</wa-switch>`;
         break;
       case 'choice':
-        control = html`<wa-select id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text}
-          ?required=${field.required} ?disabled=${common.disabled} aria-invalid=${common.invalid} aria-describedby=${describedBy ?? nothing}
+        control = html`<wa-select id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text} data-user-invalid=${invalid}
+          ?required=${field.required} ?disabled=${off}
           @change=${(e: Event) => set((e.target as HTMLSelectElement).value)}>
           ${field.required || field.nullable === false ? nothing : html`<wa-option value="">${words.noneChosen}</wa-option>`}
           ${repeat(field.options ?? [], (o) => o.value, (o) => html`<wa-option value=${o.value}>${o.label}</wa-option>`)}
+          ${noted()}
         </wa-select>`;
         break;
       case 'date':
       case 'datetime':
-        control = html`<sub-date-input id=${id} name=${field.key} type=${kind} label=${field.label} hint=${field.hint ?? ''} .value=${text}
-          ?required=${field.required} ?disabled=${common.disabled} min=${field.min ?? nothing} max=${field.max ?? nothing} lang=${this.#lang}
+        control = html`<sub-date-input id=${id} name=${field.key} type=${kind} label=${field.label} hint=${hintText} .value=${text}
+          ?required=${field.required} ?disabled=${off} min=${field.min ?? nothing} max=${field.max ?? nothing} lang=${this.#lang}
           @sub-change=${(e: CustomEvent<{ value: string }>) => set(e.detail.value ?? '')}></sub-date-input>`;
         break;
       case 'reference':
-        control = html`<sub-reference-picker id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text}
+        control = html`<sub-reference-picker id=${id} name=${field.key} label=${field.label} hint=${hintText} .value=${text}
           .source=${field.source} .filters=${field.filters} .keyOf=${field.keyOf} .labelOf=${field.labelOf}
-          ?required=${field.required} ?disabled=${common.disabled} lang=${this.#lang}
+          ?required=${field.required} ?disabled=${off} lang=${this.#lang}
           @sub-change=${(e: CustomEvent<{ value: string }>) => set(e.detail.value ?? '')}></sub-reference-picker>`;
         break;
       default:
-        control = html`<wa-input id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text}
+        control = html`<wa-input id=${id} name=${field.key} label=${field.label} hint=${field.hint ?? ''} .value=${text} data-user-invalid=${invalid}
           type=${kind === 'number' ? 'number' : 'text'} inputmode=${kind === 'money' ? 'decimal' : kind === 'number' ? 'numeric' : nothing}
           step=${kind === 'number' ? 'any' : nothing} placeholder=${field.placeholder ?? ''}
-          ?required=${field.required} ?disabled=${common.disabled} aria-invalid=${common.invalid} aria-describedby=${describedBy ?? nothing}
-          @input=${(e: Event) => set((e.target as HTMLInputElement).value)}></wa-input>`;
+          ?required=${field.required} ?readonly=${field.readOnly === true} ?disabled=${busy}
+          @input=${(e: Event) => set((e.target as HTMLInputElement).value)}>${noted()}</wa-input>`;
     }
-    return html`<div class="field" data-field=${field.key}>
-      ${control}
-      ${message === undefined ? nothing : html`<div class="error" id="${id}-error" role="alert">${message}</div>`}
-      ${state.movedUnder.includes(field.key) ? html`<div class="moved">${words.movedUnder}</div>` : nothing}
-    </div>`;
+    return html`<div class="field" data-field=${field.key}>${control}</div>`;
   }
 
   render() {

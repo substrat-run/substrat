@@ -5,7 +5,7 @@
  * a `wa-*` tag is a plain element whose value the test sets. What jsdom cannot see — real
  * controls, the Enter key submitting, the look — is read in a browser.
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FieldSpec } from '../src/entity-form-model.js';
 import type { SubEntityForm } from '../src/entity-form.js';
 
@@ -71,10 +71,17 @@ describe('saving', () => {
   it('refuses an empty required field in words, without calling save, and clears it when edited', async () => {
     let calls = 0;
     const el = await formWith({ save: async () => void calls++ });
+    const focused = vi.spyOn(HTMLElement.prototype, 'focus');
     await submit(el);
+    expect(focused.mock.contexts.at(-1)).toBe(q(el, '[name="name"]'));
+    focused.mockRestore();
     expect(calls).toBe(0);
     expect(q(el, '[data-field="name"] .error').textContent).toBe('This is required');
-    expect(q(el, '[name="name"]').getAttribute('aria-invalid')).toBe('true');
+    // The message sits in the control's own hint slot, which Web Awesome describes its inner input by;
+    // an `aria-*` on the host would not reach that input across the shadow boundary.
+    expect(q(el, '[name="name"] > [slot="hint"] .error').textContent).toBe('This is required');
+    expect(q(el, '[name="name"]').hasAttribute('aria-invalid')).toBe(false);
+    expect(q(el, '[name="name"]').hasAttribute('aria-describedby')).toBe(false);
     type(el, 'name', 'x');
     await flush(el);
     expect(el.shadowRoot!.querySelector('[data-field="name"] .error')).toBeNull();
@@ -156,5 +163,87 @@ describe('words', () => {
     expect(q(el, 'wa-button[type="submit"]').textContent).toBe('Spara');
     await submit(el);
     expect(q(el, '[data-field="name"] .error').textContent).toBe('Krävs');
+  });
+});
+
+describe('a refreshed property', () => {
+  const two = FIELDS.slice(0, 3);
+  async function editing() {
+    const sent: unknown[] = [];
+    const el = await formWith({ fields: two, values: { id: 'r1', name: 'A', notes: 'n', qty: 1 }, save: async (p) => void sent.push(p) });
+    return { el, sent };
+  }
+
+  it('keeps what was typed when `values` arrives again, new but equal', async () => {
+    const { el } = await editing();
+    type(el, 'name', 'typed');
+    el.values = { id: 'r1', name: 'A', notes: 'n', qty: 1 };
+    await flush(el);
+    expect(q<HTMLInputElement>(el, '[name="name"]').value).toBe('typed');
+  });
+
+  it('takes a field the person has not touched from the new values, keeps the touched one and marks it when it moved', async () => {
+    const { el, sent } = await editing();
+    type(el, 'name', 'typed');
+    el.values = { id: 'r1', name: 'theirs', notes: 'changed', qty: 1 };
+    await flush(el);
+    expect(q<HTMLInputElement>(el, '[name="name"]').value).toBe('typed');
+    expect(q<HTMLInputElement>(el, '[name="notes"]').value).toBe('changed');
+    expect(q(el, '[data-field="name"] .moved').textContent).toBe('Also changed by someone else');
+    expect(el.shadowRoot!.querySelector('[data-field="notes"] .moved')).toBeNull();
+    await submit(el);
+    expect(sent).toEqual([{ name: 'typed' }]);
+  });
+
+  it('keeps what was typed when a parent hands it new `save`, `load` and `fields` of the same shape, and calls the latest save', async () => {
+    const { el } = await editing();
+    type(el, 'name', 'typed');
+    const later: unknown[] = [];
+    el.save = async (p) => void later.push(p);
+    el.load = async () => ({});
+    el.fields = two.map((f) => ({ ...f }));
+    await flush(el);
+    expect(q<HTMLInputElement>(el, '[name="name"]').value).toBe('typed');
+    await submit(el);
+    expect(later).toEqual([{ name: 'typed' }]);
+  });
+
+  it('starts over for another row, and for fields of another shape', async () => {
+    const { el } = await editing();
+    type(el, 'name', 'typed');
+    el.values = { id: 'r2', name: 'B', notes: '', qty: 2 };
+    await flush(el);
+    expect(q<HTMLInputElement>(el, '[name="name"]').value).toBe('B');
+    type(el, 'name', 'typed again');
+    el.fields = [...two, { key: 'extra', label: 'Extra' }];
+    await flush(el);
+    expect(q<HTMLInputElement>(el, '[name="name"]').value).toBe('B');
+  });
+});
+
+describe('an edit that changes nothing, or clears what cannot be cleared', () => {
+  it('writes nothing when nothing changed', async () => {
+    let calls = 0;
+    const el = await formWith({ fields: FIELDS.slice(0, 2), values: { name: 'A', notes: '' }, save: async () => void calls++ });
+    await submit(el);
+    expect(calls).toBe(0);
+  });
+
+  it('refuses to empty a number that cannot be sent empty, rather than saying saved over it', async () => {
+    let calls = 0;
+    const el = await formWith({ fields: FIELDS.slice(0, 3), values: { name: 'A', notes: '', qty: 3 }, save: async () => void calls++ });
+    type(el, 'qty', '');
+    await submit(el);
+    expect(calls).toBe(0);
+    expect(q(el, '[data-field="qty"] .error').textContent).toBe('This cannot be left empty');
+    expect(q(el, '[role="status"]').textContent).toBe('');
+  });
+});
+
+describe('a read-only field', () => {
+  it('is read-only, not disabled, so it stays in the tab order', async () => {
+    const el = await formWith({ fields: [{ key: 'name', label: 'Name', readOnly: true }], values: { name: 'A' }, save: async () => undefined });
+    expect(q(el, '[name="name"]').hasAttribute('readonly')).toBe(true);
+    expect(q(el, '[name="name"]').hasAttribute('disabled')).toBe(false);
   });
 });

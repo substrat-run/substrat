@@ -174,3 +174,34 @@ describe('clear', () => {
     expect(model.state.draft).toMatchObject({ title: '', list: '' });
   });
 });
+
+describe('an edit', () => {
+  const stored = { title: 'A', notes: '', estimate: 4, price: '1', done: false, due: null, list: 'l1' };
+
+  it('refuses to empty a non-nullable number instead of leaving it out and saying saved', async () => {
+    const { model, saved } = make({}, stored);
+    model.change('price', '');
+    await model.submit();
+    expect(saved).toEqual([]);
+    expect(model.state).toMatchObject({ phase: 'editing', errors: { price: 'clear' } });
+    // a nullable one may be emptied: it is sent as null
+    model.change('price', '1');
+    model.change('estimate', '');
+    await model.submit();
+    expect(saved).toEqual([{ estimate: null }]);
+  });
+
+  it('does not write when nothing changed', async () => {
+    const { model, saved } = make({}, stored);
+    await model.submit();
+    expect(saved).toEqual([]);
+  });
+
+  it('rebases onto new values without losing what was typed', () => {
+    const { model } = make({}, stored);
+    model.change('title', 'mine');
+    model.rebase({ ...stored, notes: 'theirs', title: 'theirs too' });
+    expect(model.state.draft).toMatchObject({ title: 'mine', notes: 'theirs' });
+    expect(model.state.movedUnder).toEqual(['title']);
+  });
+});

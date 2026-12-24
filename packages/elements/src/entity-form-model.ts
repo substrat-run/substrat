@@ -59,7 +59,7 @@ export interface Problem {
 export type FormPhase = 'editing' | 'saving' | 'saved' | 'conflict' | 'reloading';
 
 /** A client-side refusal: the renderer turns each into its words. */
-export type FormRefusal = 'required' | 'number' | 'decimal';
+export type FormRefusal = 'required' | 'number' | 'decimal' | 'clear';
 
 export interface FormState {
   phase: FormPhase;
@@ -96,7 +96,7 @@ export function draftOf(fields: readonly FieldSpec[], values: Values = {}): Draf
 }
 
 /** The refusals the form itself can make, by field. */
-export function checkDraft(fields: readonly FieldSpec[], draft: Draft): Record<string, FormRefusal> {
+export function checkDraft(fields: readonly FieldSpec[], draft: Draft, base?: Draft): Record<string, FormRefusal> {
   const out: Record<string, FormRefusal> = {};
   for (const f of fields) {
     if (f.readOnly) continue;
@@ -105,6 +105,9 @@ export function checkDraft(fields: readonly FieldSpec[], draft: Draft): Record<s
     if (kindOf(f) === 'boolean') continue;
     if (text === '') {
       if (f.required) out[f.key] = 'required';
+      // An edit that empties a field no write can send as empty would be left out, and the form
+      // would say saved over a value the server still holds.
+      else if (base && base[f.key] !== '' && !f.nullable && kindOf(f) !== 'text' && kindOf(f) !== 'longtext') out[f.key] = 'clear';
       continue;
     }
     if (kindOf(f) === 'number' && !Number.isFinite(Number(text))) out[f.key] = 'number';
@@ -184,7 +187,7 @@ export class EntityFormModel {
   readonly #editing: boolean;
 
   constructor(
-    readonly fields: readonly FieldSpec[],
+    public fields: readonly FieldSpec[],
     private readonly options: FormOptions,
     private readonly onChange: (state: FormState) => void,
     values?: Values,
@@ -208,14 +211,17 @@ export class EntityFormModel {
 
   async submit(): Promise<void> {
     if (this.state.phase !== 'editing' && this.state.phase !== 'saved') return;
-    const refused = checkDraft(this.fields, this.state.draft);
+    const refused = checkDraft(this.fields, this.state.draft, this.#editing ? this.#base : undefined);
     if (Object.keys(refused).length > 0) {
       this.#set({ errors: refused, formError: null, forbidden: false });
       return;
     }
+    const payload = payloadFrom(this.fields, this.state.draft, this.#editing ? this.#base : undefined);
+    // Nothing changed on an edit: there is nothing to write, so no empty write is made.
+    if (this.#editing && Object.keys(payload).length === 0) return;
     this.#set({ phase: 'saving', errors: {}, formError: null, forbidden: false });
     try {
-      await this.options.save(payloadFrom(this.fields, this.state.draft, this.#editing ? this.#base : undefined));
+      await this.options.save(payload);
     } catch (error) {
       this.#refused(problemOf(error));
       return;
@@ -239,6 +245,16 @@ export class EntityFormModel {
       this.#set({ phase: 'conflict', formError: problemOf(error).message });
       return;
     }
+    this.rebase(latest, keepMine);
+    this.#set({ phase: 'editing', formError: null });
+  }
+
+  /**
+   * Take `latest` as the stored row: every box the person has not touched shows it, the ones
+   * they have touched stay, and a touched one the stored row also moved is named in `movedUnder`.
+   * What a refreshed read and a reload after a 412 both do, so a live page never wipes typing.
+   */
+  rebase(latest: Values, keepMine = true): void {
     const was = this.#base;
     const next = draftOf(this.fields, latest);
     const draft: Draft = { ...next };
@@ -251,7 +267,8 @@ export class EntityFormModel {
       }
     }
     this.#base = next;
-    this.#set({ phase: 'editing', draft, errors: {}, movedUnder, dirty: this.#differs(draft, next) });
+    const kept = keepMine ? this.state.errors : {};
+    this.#set({ draft, errors: Object.fromEntries(Object.entries(kept).filter(([k]) => draft[k] === this.state.draft[k])), movedUnder, dirty: this.#differs(draft, next) });
   }
 
   /** After a created row is saved: empty boxes for the next one, still saying it saved. */
