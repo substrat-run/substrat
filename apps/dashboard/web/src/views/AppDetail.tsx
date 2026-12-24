@@ -193,7 +193,7 @@ export function AppDetail({
   environment?: string | null;
   /** Show another environment: production is `prod`, and its address names none. */
   onEnvironment?: (name: string) => void;
-  onDeleted: (opts?: { exportOffered: boolean }) => void;
+  onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void;
   /** The team's active Auth Server apps — offered as issuers on the Settings Identity card. */
   authServers?: AppRow[];
   /** #2192: the team's app scope ids — where a related request in another app may be opened. */
@@ -3908,7 +3908,7 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => void; authServers: AppRow[]; canManageApp: boolean }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[]; canManageApp: boolean }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Tabs tabs={SETTINGS_SECTIONS} value={section} onChange={onSection} />
@@ -4245,26 +4245,39 @@ export function AppMembers({ teamId, app }: { teamId: string; app: AppRow }) {
   );
 }
 
-/** D-84: whether the team's app list shows this app as a plugin of another (the fleet read's host link). A read that fails is not a plugin: the server asks again at the delete. */
-function useIsPlugin(teamId: string, app: AppRow): boolean {
-  const [plugin, setPlugin] = useState(false);
+/**
+ * D-84: whether the team's app list shows this app as a plugin of another (the fleet read's host link):
+ * `null` while the read is pending or has failed, which the dialog treats as a plugin it cannot rule out.
+ * `reload` asks again.
+ */
+function useIsPlugin(teamId: string, app: AppRow): { plugin: boolean | null; reload: () => void } {
+  const [plugin, setPlugin] = useState<boolean | null>(null);
+  const [round, setRound] = useState(0);
   useEffect(() => {
-    if (DEV_MOCK) return;
+    if (DEV_MOCK) { setPlugin(false); return; }
     let live = true;
-    api.fleetHealth(teamId).then((r) => live && setPlugin(r.rows.some((x) => x.scopeId === app.app_scope_id && x.hostScopeId !== null)), () => undefined);
+    setPlugin(null);
+    api.fleetHealth(teamId).then(
+      (r) => live && setPlugin(r.rows.some((x) => x.scopeId === app.app_scope_id && x.hostScopeId !== null)),
+      () => live && setPlugin(null),
+    );
     return () => { live = false; };
-  }, [teamId, app.app_scope_id]);
-  return plugin;
+  }, [teamId, app.app_scope_id, round]);
+  return { plugin, reload: () => setRound((n) => n + 1) };
 }
 
-function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: (opts?: { exportOffered: boolean }) => void; authServers: AppRow[] }) {
+function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[] }) {
   const meta = verticalMeta(app.vertical_slug);
   const [name, setName] = useState(app.name);
   const [confirm, setConfirm] = useState('');
   const [open, setOpen] = useState(false);
   // D-84 (plugin-listing.md §7): a plugin's data goes with its scope, so the dialog offers the export first and
   // the delete carries that it was offered. The export taken, or the admin's own choice to go without it, is the offer.
-  const plugin = useIsPlugin(teamId, app);
+  const detected = useIsPlugin(teamId, app);
+  // The server's own refusal at the delete also makes it one, for a classification the page missed.
+  const [refusedAsPlugin, setRefusedAsPlugin] = useState(false);
+  // Not known yet, or not readable: the export is offered anyway, since an offer cannot hurt an ordinary app.
+  const plugin = refusedAsPlugin || detected.plugin !== false;
   const [exported, setExported] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [withoutExport, setWithoutExport] = useState(false);
@@ -4312,7 +4325,10 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         confirmLabel="Delete app"
         onCancel={() => { setOpen(false); setConfirm(''); setExported(null); setWithoutExport(false); setExportErr(null); }}
         confirmDisabled={confirm !== app.name || !exportOffered}
-        onConfirm={() => onDeleted(plugin ? { exportOffered: true } : undefined)}
+        onConfirm={async () => {
+          const refused = await onDeleted(plugin ? { exportOffered: true } : undefined);
+          if (refused === 'export-first') setRefusedAsPlugin(true);
+        }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
@@ -4326,7 +4342,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
           </div>
           {plugin && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              <div>{app.name} is a plugin. Its data is deleted with it, so export it first if you want to keep it.</div>
+              <div>{detected.plugin === true || refusedAsPlugin ? `${app.name} is a plugin. ` : 'Whether this app is a plugin could not be read; if it is, '}Its data is deleted with it, so export it first if you want to keep it.{detected.plugin === null && !refusedAsPlugin && <> <a href="#retry" onClick={(e) => { e.preventDefault(); detected.reload(); }}>Check again</a></>}</div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                 <Button variant="secondary" size="sm" onClick={exportFirst} disabled={exporting}>{exporting ? 'Exporting…' : exported ? 'Export again' : 'Export data'}</Button>
                 {exported && <span>{exported}</span>}

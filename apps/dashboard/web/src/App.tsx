@@ -630,7 +630,7 @@ export function App() {
   const [dataKept, setDataKept] = useState<{ app: AppRow; why: string } | null>(null);
   const deletingRef = useRef(false);
   const deleteApp = useCallback(
-    async (app: AppRow, opts?: { exportOffered: boolean }) => {
+    async (app: AppRow, opts?: { exportOffered: boolean }): Promise<'export-first' | undefined> => {
       // Guard the double-click: ignore a second delete while one is already in flight.
       if (deletingRef.current) return;
       deletingRef.current = true;
@@ -648,6 +648,8 @@ export function App() {
         go('/apps');
         setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
       } catch (e) {
+        // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
+        if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) return 'export-first';
         // Already gone (e.g. a slipped double-submit) is the state we wanted, not an error.
         if (isApiError(e) && e.status === 404) {
           await reloadApps();
@@ -1222,7 +1224,7 @@ export function App() {
           onTab={(t) => go(appPagePath(openApp.app_scope_id, t, route.env))}
           environment={route.env ?? null}
           onEnvironment={(env) => go(appPagePath(openApp.app_scope_id, env === 'prod' && route.tab === 'data/logs' ? 'data' : (route.tab ?? 'overview'), env))}
-          onDeleted={(opts) => void deleteApp(openApp, opts)}
+          onDeleted={(opts) => deleteApp(openApp, opts)}
           authServers={authServers}
           teamApps={apps.map((a) => a.app_scope_id)}
           canRestore={isTeamAdmin}
