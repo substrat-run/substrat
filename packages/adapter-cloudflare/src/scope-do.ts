@@ -1098,6 +1098,15 @@ interface OutboxRow {
 const REAPED_MARKER = '_substrat_reaped';
 
 /**
+ * K-69: the roster's word, held by the scope (`noteServed`): the tenant the platform said this
+ * deployment serves the scope for, written where it notes the scope on its sweeper's roster
+ * (provision, seat, reconcile) and nowhere else. KV, so no dump carries it to a copy, and `deleteAll`
+ * takes it with the scope. Read only where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`: there the scope's own
+ * alarm acts on nothing without it (`ownPathHeld`).
+ */
+export const SCOPE_SERVED_KEY = 'substrat:scope-served';
+
+/**
  * The `_substrat_meta` key of the tenant a scope was provisioned for (#1738): written by the first
  * projection, never re-pointed, and what every door's pair check holds a request to (#2016).
  */
@@ -6793,7 +6802,9 @@ function scopeClass(
         runtime !== 'facet' &&
         state?.passDefers === true &&
         this.cadenceDueByAlarm() &&
-        typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function'
+        typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function' &&
+        // K-69: the scope's own roster gate, so a pass keeps the retries, first attempts and checks it holds.
+        !this.ownPathHeld()
       );
     }
 
@@ -6934,7 +6945,7 @@ function scopeClass(
      * the alarm's own re-arm look at them.
      */
     private async armPurgeAlarm(tenantId: TenantId, scopeId: ScopeId, takesSchedules = false, fromPass = false, cadenceAt?: number): Promise<boolean> {
-      if (!this.dueAlarmApplies() || this.isCopyRead()) return false;
+      if (!this.dueAlarmApplies() || this.isCopyRead() || this.ownPathHeld()) return false;
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       const schedules = takesSchedules || held?.schedules === true;
       const samePair = held?.tenantId === tenantId && held.scopeId === scopeId;
@@ -7009,6 +7020,62 @@ function scopeClass(
       }
     }
 
+    /**
+     * K-69: the platform notes that this deployment serves the scope for `tenantId`, where it notes it
+     * on its sweeper's roster (`noteScope`): after a provision, a seat or a reconcile, never after a
+     * load. The roster stays platform-fed; this is its word held where the scope's own alarm can read
+     * it, so the gate does not need a sweeper to ask (`ownPathHeld`). Refused, and nothing written,
+     * for a reaped scope, one a facet serves, or one provisioned for another tenant or for none. Then
+     * arms the scope's alarm as a provision does, since with the switch on it waited for this word.
+     */
+    async noteServed(tenantId: string): Promise<{ noted: boolean }> {
+      if (runtime === 'facet' || (await this.isReaped())) return { noted: false };
+      if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
+      const tenant = tenantIdOf.parse(tenantId);
+      await this.ensureMigrations();
+      if (this.provisionedFor() !== tenant) return { noted: false };
+      this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
+      await this.armDueAtProjection(tenant);
+      return { noted: true };
+    }
+
+    /**
+     * K-69: where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`, whether the scope lacks the platform's word that it
+     * is served here for the tenant it was provisioned for (`noteServed`). Then a pass keeps the work it
+     * would leave to the alarm: the pass reaches only the scopes on its roster, and so may run it. A
+     * read that fails counts as missing. Off the switch, and on a facet, never.
+     */
+    private servedNoteMissing(): boolean {
+      if (runtime === 'facet' || !this.executorFirstDueSwitched()) return false;
+      try {
+        const noted = this.ctx.storage.kv.get<string>(SCOPE_SERVED_KEY);
+        return noted === undefined || noted !== this.provisionedFor();
+      } catch {
+        return true;
+      }
+    }
+
+    /**
+     * K-69: the roster gate on the scope's own path, where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`. The scope's
+     * alarm acts on nothing by itself (no schedule, purge, job, retry, first attempt or freshness check)
+     * unless the platform noted it here (`servedNoteMissing`), and never as a copy (`isCopy`), as a store
+     * a carry moved away from (`carried_away`, whose writes are refused) or as a reaped one. A fact it
+     * cannot read holds it: a store with no copy classification table cannot say it is no copy. Facets
+     * are not gated here: their supervisor asks the sweeper, whose roster still decides. Off the switch,
+     * never held, so nothing changes.
+     */
+    private ownPathHeld(): boolean {
+      if (runtime === 'facet' || !this.executorFirstDueSwitched()) return false;
+      try {
+        if (this.servedNoteMissing()) return true;
+        if (!this.hasTable('_substrat_copy_origin') || this.isCopy()) return true;
+        if (this.metaValue(CARRIED_AWAY_KEY) !== null) return true;
+        return this.ctx.storage.kv.get<boolean>(REAPED_MARKER) === true;
+      } catch {
+        return true;
+      }
+    }
+
     /** What this scope's sweeper answered `leavesDueWorkToScopes`, once per instance: the bundle, and so the answer, changes only with a new instance. */
     #sweeperLeavesDue: boolean | undefined;
 
@@ -7073,7 +7140,8 @@ function scopeClass(
         const state = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         if (!state) return;
         // The switch turned off, or the scope became a copy: the pass has it again, or nothing does.
-        if (!this.dueAlarmApplies() || this.isCopyRead()) {
+        // K-69: so too where the scope's own roster gate holds it (`ownPathHeld`), with no sweeper asked.
+        if (!this.dueAlarmApplies() || this.isCopyRead() || this.ownPathHeld()) {
           await this.ctx.storage.delete(PURGE_ALARM_KEY);
           return;
         }
@@ -10350,7 +10418,8 @@ function scopeClass(
       // #3540: due by event, and the pass's sweeper can take the alarm's call: the pass runs nothing
       // here, so a purge is never run by both. It arms the alarm instead, which is also how a bin
       // filled before the switch was turned on, or an alarm that was lost, comes to be armed.
-      if (mode === 'deferrable' && this.purgeDueByEvent()) {
+      // K-69: not where the scope lacks the platform's word that it is served here: the pass runs it.
+      if (mode === 'deferrable' && this.purgeDueByEvent() && !this.servedNoteMissing()) {
         await this.armPurgeAlarm(tenantId, scopeId, false, true);
         return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true };
       }
@@ -10432,7 +10501,8 @@ function scopeClass(
       // Only a run of a `due: 'event'` schedule puts it on that form.
       const row: DueScheduleGate = due ? read : { lastRunAt: read.lastRunAt, established: false, dueAt: null };
       const byCadence = timed !== undefined && !row.established;
-      if (mode === 'deferrable' && this.dueByEventSwitched() && !this.isCopyRead()) {
+      // K-69: nor where the scope's own roster gate holds it (`ownPathHeld`): the pass runs it, as for a copy.
+      if (mode === 'deferrable' && this.dueByEventSwitched() && !this.isCopyRead() && !this.ownPathHeld()) {
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
         await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
-import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
@@ -366,6 +366,8 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
       ownerRoleKey: 'boss',
     });
+    // K-69: the platform's word that the scope is served here, which the switch's roster gate reads (roster-gate.test.ts).
+    await fdHost.noteServedLocal(tenant, s);
     await runInDurableObject(fdDo(s), async (_i, state) => {
       await state.storage.deleteAlarm();
       const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
@@ -515,6 +517,22 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       expect(after.misses).toBe(3);
       expect(after.newest > held.newest).toBe(true);
       expect(await armedIn(s)).toBeGreaterThan(7 * 60_000); // 8 minutes, not the minute's floor
+    });
+
+    it('a scope the roster gate holds counts no miss, starts no back-off, and a commit does not clear one', async () => {
+      const { s } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      const before = (await fdState(s))!.firstBackoff!;
+      expect(before.misses).toBe(1);
+      // The platform's word that the scope is served here goes missing: the alarm acts on nothing.
+      await runInDurableObject(fdDo(s), (_i, state) => state.storage.kv.delete(SCOPE_SERVED_KEY));
+      await lose(fdDo(s), 0);
+      await runInDurableObject(fdDo(s), (i) => (i as unknown as { noteFirstAttemptDue(): Promise<void> }).noteFirstAttemptDue());
+      expect((await fdState(s))?.firstBackoff).toEqual(before); // the commit's note did not clear it
+      await lapse(s);
+      await fireFd(s);
+      expect(await fdState(s)).toBeUndefined(); // the held alarm drops its record: no miss, no new back-off
     });
 
     it('a new intent is never made to wait: it clears the back-off and arms the grace after itself', async () => {
