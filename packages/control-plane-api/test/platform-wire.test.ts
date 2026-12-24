@@ -365,6 +365,8 @@ describe('every call a client makes, resolved for a scope', () => {
     pruneDrainedEvents: [S, at, 5],
     redrainEvents: [S, at],
     rollbackScopeFromFacet: [T, S],
+    sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
+    sourceReadSettle: [{ scopeId: S, readId: X, outcome: 'issued', linkExpiresAt: at, size: 1 }],
   };
   /** The methods that send nothing of their own: each is reached through the ones above. */
   const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',

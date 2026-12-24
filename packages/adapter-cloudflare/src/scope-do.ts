@@ -12,6 +12,9 @@ import {
   type AttachmentRecord,
   type UploadLinkPolicy,
   type UploadLinkView,
+  type SourceReadRedeemBody,
+  type SourceReadRedeemed,
+  type SourceReadSettleBody,
   domainEvent,
   domainEventInput,
   eventId,
@@ -537,6 +540,12 @@ import {
   DOWNLOAD_LINK_DDL,
   STORE_PROOF_DDL,
   mintStoreProof,
+  SOURCE_READ_DDL,
+  mintSourceRead,
+  redeemSourceRead,
+  settleSourceRead,
+  sourceReadRefused,
+  type SourceReadPolicy,
   redeemStoreProof,
   confirmStoreProof,
   createAttachmentVerbs,
@@ -1587,6 +1596,7 @@ const KERNEL_DDL = `
   -- #2996 (K-64): store proofs, a short-lived, single-use proof that an operation checked the key
   -- of one store operation. Spine (kernel-written), shared with the other adapter from the kernel.
   ${STORE_PROOF_DDL}
+  ${SOURCE_READ_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -2938,6 +2948,8 @@ function scopeClass(
     private readonly attachmentTargets = new Map<string, AttachmentGate>();
     /** entityType → the `uploadLinks` policy its `attachmentTargets` entry declares; absent = no links. */
     private readonly uploadLinkPolicies = new Map<string, UploadLinkPolicy>();
+    /** #4315: file-source provider → the key that reads its items, and the entity it is checked on. */
+    private readonly sourceReadPolicies = new Map<string, SourceReadPolicy>();
     /**
      * entityType → the declared live-read gate (#938): the key a subscriber must hold
      * ON THAT ENTITY before a change to it is announced. Absent = announced to nobody;
@@ -3333,6 +3345,16 @@ function scopeClass(
           }
           this.uploadLinkPolicies.set(target.entityType, target.uploadLinks);
         }
+      }
+      // #4315: which key reads a file-source provider's items, and on which entity. Two modules
+      // declaring one provider alike is idempotent; differently is refused (mirror of the pure adapter).
+      for (const read of manifest.sourceReads ?? []) {
+        const policy: SourceReadPolicy = { permission: read.permission as PermissionKey, entityType: read.entityType };
+        const known = this.sourceReadPolicies.get(read.provider);
+        if (known && JSON.stringify(known) !== JSON.stringify(policy)) {
+          throw new Error(`conflicting sourceReads for provider '${read.provider}'`);
+        }
+        this.sourceReadPolicies.set(read.provider, policy);
       }
       // Live-read targets (#938): entityType → the read key a subscriber must pass ON
       // THAT ENTITY before a change to it is announced. Validated exactly like the
@@ -8680,6 +8702,42 @@ function scopeClass(
           confirmStoreProof({ sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) }, secret, { binding, operation }),
         );
         return null;
+      });
+    }
+
+    /**
+     * #4315: redeem a source read proof for the platform (`redeemSourceRead`): spent on this scope's
+     * queue, then the minter's key checked again under the tenant the platform acts for. The host has
+     * held the pair to the directory first (`assertLive`); here a scope this deployment does not hold,
+     * or one recorded for another tenant, is refused too, like an unknown proof, before its storage is
+     * migrated.
+     */
+    sourceReadRedeemReply(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<DoReply<SourceReadRedeemed>> {
+      return replyOf(async () => {
+        if (!(await this.holdsScope()) || this.tenantVerdict(input.tenantId).verdict === 'foreign') throw sourceReadRefused();
+        const tenantId = input.tenantId;
+        await this.ensureMigrations();
+        return redeemSourceRead(
+          {
+            sql: doSpineSql(this.sql),
+            now: instant.parse(new Date().toISOString()),
+            queue: (work) => this.queue.enqueue(work),
+            readOf: (provider) => this.sourceReadPolicies.get(provider),
+            checkAs: async (principal, permission, entity) =>
+              (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, permission, { tenantId, scopeId }, entity)).allowed,
+          },
+          input.proof,
+          input,
+        );
+      });
+    }
+
+    /** #4315: settle a redeemed read's audit row once (`settleSourceRead`); false when there was nothing to settle. */
+    sourceReadSettleReply(input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<DoReply<boolean>> {
+      return replyOf(async () => {
+        if (!(await this.holdsScope())) return false;
+        await this.ensureMigrations();
+        return this.queue.enqueue(() => settleSourceRead({ sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) }, input));
       });
     }
 
@@ -16468,6 +16526,27 @@ function scopeClass(
             binding,
             operation,
           ),
+        // #4315: a person's read of one item at its source, proven for the platform to redeem. Written
+        // once in the kernel; a consumer, a non-principal and an agent's call are refused there.
+        sourceItems: {
+          mintRead: (input) =>
+            mintSourceRead(
+              {
+                sql: doSpineSql(sql),
+                subject,
+                consumer: Boolean(systemActor),
+                // The MCP surface's mark is not carried to the context yet: such a call is refused by
+                // its operation's `mcp: false` and the open route's browser-session rule (§4.2).
+                throughAgent: false,
+                now: instant.parse(new Date().toISOString()),
+                check: runCheck,
+                assertWrites,
+                minted,
+                readOf: (provider) => this.sourceReadPolicies.get(provider),
+              },
+              input,
+            ),
+        },
         // #1672: mint / revoke / list, written once in the kernel — the pure adapter hands
         // the same function the same four things. The raw spine seam (the kernel's own write
         // to `_substrat_capabilities`), the operation's OWN check, and `ctx.emit`. A

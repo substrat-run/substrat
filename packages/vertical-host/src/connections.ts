@@ -1,4 +1,4 @@
-import { problemCodeOf, problemDetail, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
+import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
 import type {
   ConnectionBindResult,
   ConnectionBindingsRequest,
@@ -9,6 +9,8 @@ import type {
   ConnectionSyncResult,
   ErrorCode,
   OwnConnectionSummary,
+  SourceItemPresignRequest,
+  SourceItemPresignResult,
   connectionCheckoutRequest,
   z,
 } from '@substrat-run/contracts';
@@ -147,6 +149,24 @@ export function syncConnections(request: SyncConnectionsRequest): Promise<Connec
  */
 export function requestCheckout(request: CheckoutRequest): Promise<ConnectionCheckoutResult> {
   return relay(request, '/internal/connections/checkout', connectionCheckoutResult, `open a ${request.provider} checkout`);
+}
+
+export type PresignSourceItemRequest = ConnectionReadAccess & SourceItemPresignRequest;
+
+/**
+ * #4315: a short-lived read link for one item at the customer's own storage, signed by its connector,
+ * for the person whose operation minted `proof` (`ctx.sourceItems.mintRead`). Call it from the worker,
+ * on the request it is serving, right after that operation; the platform redeems the proof in the
+ * scope, which checks the minter's key again, asks the connector to sign, and judges the link before
+ * answering it. The link reads that one item for at most five minutes and is never stored; send the
+ * person to it (`mountSourceItemOpen` does), never fetch it from the worker.
+ *
+ * A refusal is a `ConnectionRequestError` whose problem names a `source_*` reason: the proof was spent,
+ * expired or altered, the connection is gone, the item is gone or outside the binding's folder, the
+ * storage did not answer, or its connector cannot sign links.
+ */
+export function presignSourceItem(request: PresignSourceItemRequest): Promise<SourceItemPresignResult> {
+  return relay(request, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, 'sign a read link');
 }
 
 /**

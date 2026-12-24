@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: building
 layer: plan
-description: "Scoped, synchronous presigned reads and uploads for file-source items whose bytes stay at the customer's storage (#4315). An app's operation checks its own key and mints a single-use proof; host code redeems it through the platform, which resolves the binding from its own record, runs the connector as the connection, judges the resolved item and the link itself against the bound folder, caps each link's life and settles one audit row. GET for one item; uploads as a single PUT or a multipart upload with resume, no silent overwrite, limits bound into each link, abandoned parts aborted, and the finished file landed once. Server-side work on an item runs as a call made for the connection. Reads are built first. Five decisions are left to the owner."
+description: "Scoped, synchronous presigned reads and uploads for file-source items whose bytes stay at the customer's storage (#4315). An app's operation checks its own key and mints a single-use proof; host code redeems it through the platform, which resolves the binding from its own record, runs the connector as the connection, judges the resolved item and the link itself against the bound folder, caps each link's life and settles one audit row. GET for one item; uploads as a single PUT or a multipart upload with resume, no silent overwrite, limits bound into each link, abandoned parts aborted, and the finished file landed once. Server-side work on an item runs as a call made for the connection. Reads are built first. The owner answered its five questions on 2026-12-24; the read half is built behind a switch that is off (#4315)."
 ---
 
 # RFC: presigned reads and uploads for file-source items whose bytes stay at the source
@@ -12,7 +12,13 @@ description: "Scoped, synchronous presigned reads and uploads for file-source it
 > [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors). What is
 > decided and what is built is there, and only there.
 
-**Status: proposed. Nothing here is agreed or built.** It answers
+**Status: accepted on 2026-12-24, and building: the read half is built behind a switch that is off.** The owner
+answered §11's five questions as recommended, with three changes written into the text below:
+multipart parts are **16 MiB**, not 64 (§5.2); the platform **never deletes an object it cannot prove
+it wrote** (§5.8, §5.11); and §4.17 says how files that are already connected become searchable. §13
+records what the first build PR made, what it decided while building, and what it left for later.
+
+It answers
 [#4315](https://github.com/substrat-run/substrat/issues/4315). It is a design before code, as the
 issue asks, because it decides who can get a working link to a customer's file.
 
@@ -22,8 +28,8 @@ issue asks, because it decides who can get a working link to a customer's file.
   connector's report. The open route refuses cross-site requests. Revoke and unbind abort open
   uploads. Server-side work runs as a call made for the connection, so D-98 is not amended.
 
-Everything that is not the owner's to decide is settled in the text. §11 asks the five questions that
-are. No code, no contract and no row of the target document change with this document.
+Everything that is not the owner's to decide is settled in the text. §11 records the five questions
+that were, and the owner's answers.
 
 Written against `origin/main` at `1198fdee8`. References are to symbols and files, not lines.
 
@@ -344,7 +350,10 @@ connector fault, counted) unless **all** of these hold:
   `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`, and optionally `X-Amz-Security-Token`)
   plus, for each kind of link:
   - a read: exactly `response-content-type` and `response-content-disposition`, with the values the
-    platform chose (§4.9);
+    platform chose (§4.9), and optionally `x-id=GetObject`, the one extra the JavaScript SDK's
+    presigner adds. `x-id` with any other value is refused. The SDK's flexible-checksum parameters
+    (`x-amz-sdk-checksum-algorithm`, `x-amz-checksum-*`) are refused on a read, so a connector built on
+    the SDK turns flexible checksums off when it presigns;
   - a single `PUT`: nothing more;
   - a part: exactly `partNumber` and `uploadId`, with the planned values.
 
@@ -464,8 +473,11 @@ only when the app asks for it **and** the type is on a short list a browser show
 `text/plain` is not on the list. A presigned link cannot set `nosniff`, and leaving it off costs a
 download instead of a view.
 
-**Type:** the resolved type when it is not active, and `application/octet-stream` when it is. "Active"
-is K-54's list, `isActiveContentType`.
+**Type:** chosen by the platform from the file name's extension, from a short passive list (PDF, the
+common image formats other than SVG, audio and video), and `application/octet-stream` for every other
+name. The stored type is never trusted: whoever uploaded the file set it. As built, the type is chosen
+before the connector is called, so the link's values are fixed before anything is signed. A type K-54
+calls active (`isActiveContentType`) is never served inline.
 
 **Bound** as the signed query parameters `response-content-type` and `response-content-disposition`.
 
@@ -476,6 +488,11 @@ server that ignores them would serve a third party's stored `.html` as HTML on i
   to presign a read of one file under the root, with distinctive override values.
 - The platform then fetches that link itself, `GET` with `Range: bytes=0-0`, after judging it by §4.6.
   It compares the answered `Content-Type` and `Content-Disposition` with the values it chose.
+- **That fetch goes through D-98's egress checks, as a connection's own call does.** The typed host is
+  resolved again at the fetch, not trusted from when the address was saved; the fetch is refused
+  unless every address it resolves to is public, the port is 443, and no redirect is followed. A name
+  that pointed at a public address when it was saved and points at a private one now gets no probe,
+  and so no browser link.
 - The result is recorded on the connection, with the time and the typed host it was checked against.
 - It is checked again when the address changes, and every 7 days at the connection's sweep.
 
@@ -559,10 +576,24 @@ D-98. That waits as a decision of its own, for when a customer cannot set CORS (
   or `none` (a typed or bookmarked address). Otherwise it answers 403, `source_open_cross_site`, and
   writes no row. Without this, any page the person visits could load the route as an `<img>` and write
   audit rows in their name, spending their link cap. A browser that sends no `Sec-Fetch-Site` must
-  present a one-use token the app's page embeds;
+  present a one-use token the app's page embeds (`?t=`, below);
 - **takes only a browser session**, never a bearer token (§4.2);
 - runs the app's minting operation as the signed-in person, and redeems the proof;
 - answers `302 Location: <link>` with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+
+**The one-use token**, for a browser that sends no `Sec-Fetch-Site`. The app's page is rendered for a
+signed-in person, and embeds a token `mintSourceOpenToken` makes for one entity:
+
+- it is an HMAC-SHA256 over the entity id, a digest of the person's session, an expiry and a random
+  nonce, under a secret the app holds (never the platform's);
+- it lives 60 seconds by default and 300 at most;
+- the route takes it only for the same entity and the same session, before its expiry, and only once:
+  its nonce is claimed in a store the app provides (`SpentTokens`), and a second use is refused;
+- an altered, expired, reused, other-entity or other-session token is refused as cross-site is, with no
+  row written.
+
+A browser that sends `Sec-Fetch-Site: same-origin` or `none` needs no token. One that sends
+`cross-site` or `same-site` is refused, token or not.
 
 **A navigation, a download, an `<img>`, a `<video>` and an `<audio>` element need no CORS**, because
 none is a cross-origin read by script. The customer's server needs no setting for opening, downloading,
@@ -677,6 +708,35 @@ credential (D-91).
 
 **Rejected: keep `null`.**
 
+### 4.17 How files that are already connected become searchable
+
+**Decided** (the owner asked for it to be described, 2026-12-24). A connected folder today lands each
+file one of three ways, and each has its own road to search:
+
+- **Bytes copied in** (`content: 'follows'`). The file is a kernel attachment, so the kernel's
+  extractors (K-43) and its attachment text index already make it searchable. Nothing here changes
+  that, and an app that moves to `at-source` keeps the attachments it has: it decides, as it does for
+  `replaces`, whether to drop them.
+- **Too large to copy** (`content: 'too-large'`), and every file that arrives **`at-source`** from now
+  on. The platform holds no bytes, so the kernel cannot index them. They become searchable through
+  `process` (§4.11): a call made for the connection reads the bytes at the source and writes the text
+  into the app's own rows, which the app's own search reads.
+- **Files landed before `process` exists for the connection** are reached by a **backfill the app
+  runs over its own rows**: the items it already holds, keyed by `itemId`, each sent to `process`
+  once, in pages, paced by the `process` caps (§4.14). It starts from the app's own scope, never from a
+  platform walk over every tenant (K-69), and it is resumable because a row that already has its text
+  is skipped. A changed file is reached by the next sweep's upsert, which marks its text stale.
+
+**Why.** Search needs the bytes once, and the only path to bytes that stay at the source that the
+platform admits is a call made for the connection. The app knows which of its rows still need text; the
+platform does not read the app's tables.
+
+**Rejected:**
+- **Re-sweep every folder from the start** to deliver every file again. It re-lands rows that are
+  already right, and still leaves the text to `process`.
+- **A platform-run index of items at the source.** §10 keeps kernel extraction over items at the source
+  out of scope.
+
 ## 5. Uploads, decision by decision
 
 ### 5.1 The upload roles, and the session
@@ -736,8 +796,9 @@ every other step is a small call the platform makes and checks.
 
 **Decided.** The platform chooses the plan from the declared size and the provider's limits.
 
-- **A single `PUT`** up to 64 MiB: one link, one request.
-- **Multipart above 64 MiB.** Parts are 64 MiB, raised to the smallest size that keeps the count within
+- **A single `PUT`** up to 16 MiB: one link, one request.
+- **Multipart above 16 MiB.** Parts are 16 MiB (the owner's choice, 2026-12-24: a dropped part costs
+  less to send again on a slow connection), raised to the smallest size that keeps the count within
   the provider's maximum. Every part but the last is the same size: some S3-compatible providers
   require it, and it costs nothing elsewhere.
 - **The provider's limits are the connector's declaration** (`limits` in the manifest). The platform
@@ -834,7 +895,7 @@ exists.
 
 **Decided.**
 
-- **A single `PUT`** is sent again with a fresh link. At 64 MiB or less, that is cheaper than tracking
+- **A single `PUT`** is sent again with a fresh link. At 16 MiB or less, that is cheaper than tracking
   parts.
 - **A multipart upload** resumes from the provider:
   1. The session row keeps the `uploadId`, the key, the plan and the declared size. The `uploadId` is a
@@ -947,6 +1008,13 @@ rule. This touches the revoke path, so it lands in a PR of its own (§12, step 1
 **It never aborts what it did not start.** Only `uploadId`s the platform recorded are aborted. The
 customer's own tools' uploads are left alone.
 
+**It never deletes an object it cannot prove it wrote** (the owner's rule, 2026-12-24). Aborting a
+recorded multipart upload deletes no object: an incomplete upload is not one. A finished object is
+never deleted by the platform, not at expiry, not on revoke, and not after a refusal at completion
+(§5.11). Proving it wrote an object would mean proving that the bytes at the key are the ones its
+upload put there and that no later writer replaced them; a storage server gives no such proof that
+holds against a second writer, so the platform does not try. What it cannot keep, it leaves, and says so.
+
 **The customer's backstop** is a lifecycle rule that aborts incomplete multipart uploads after 7 days,
 on storage that supports one. The documentation asks for it. It is the only clean-up after an abort
 that failed during a revoke.
@@ -1030,7 +1098,7 @@ After checks 0 to 5 of §4.13, an upload adds:
 | The type is admitted | `validation_failed`, `source_type_refused` |
 | The name is free (`fail`), at start and at completion | `conflict`, `source_item_exists` |
 | At completion, the parts match the plan, and the total matches the size | `conflict`, `source_upload_incomplete`; the session stays open |
-| The resolved item is under the root | `not_found`, `source_item_gone`; the platform removes what was written |
+| The resolved item is under the root | `not_found`, `source_item_gone`; nothing is landed and nothing is deleted (§5.8). The object stays where the provider put it, the session row records the refusal, and the connection's page says an upload ended outside the folder |
 | A link passes §4.6 | `unavailable`, `source_unreachable`; the link is dropped |
 | The provider and the credential | `unavailable`, `source_unreachable` or `source_credential_refused` |
 
@@ -1140,6 +1208,13 @@ was given which file, or who uploaded it, is kept for 90 days and then deleted.*
 customer's storage, so a bill would be a guess. Ninety days is long enough to answer "who had this
 file" after a leak is found. That record is personal data, so its retention is the owner's word.
 
+**The owner's answers (2026-12-24): yes to all five, as recommended.** Q1: links, and the app's server
+does not fetch them. Q2: the app's connector signs reads; the platform signs before uploads reach any
+customer. Q3: uploads may go to a server without conditional writes, with the window stated on the
+connection's page. Q4: per connected folder, read or read-write, read by default. Q5: not billed in v1;
+records kept 90 days. With them, three changes: 16 MiB parts (§5.2), no delete of an object the
+platform cannot prove it wrote (§5.8), and §4.17.
+
 ## 12. Build plan, in small PRs
 
 Each PR is additive, carries its changesets, and tests each refusal it adds on its own. **Reads come
@@ -1216,3 +1291,42 @@ first.**
       not hold up the revoke.
 14. **Upload documentation.** The CORS rule for uploads (the exposed `ETag` recommended, not required),
     the lifecycle rule, and the versions an app needs for uploads.
+
+## 13. What the first build PR made (reads, behind a switch that is off)
+
+Part of #4315. **Built**, with the switch `SOURCE_ITEM_PRESIGN` unset in every environment, so the
+control plane's `/internal/connections/presign` answers 404:
+
+- **Contracts:** the item grammar, `fileSourceRoot`, `resolvedItem` and the inside-the-root check; the
+  `presign` declaration on a connector and its request and answer; the read link check (§4.6, with the
+  `x-id` rule); the headers chosen by extension (§4.9); the refusal reasons; `sourceReads` on the
+  manifest; `content: 'at-source'`; the relay and redemption wire shapes.
+- **Kernel and both hosts:** `ctx.sourceItems.mintRead`, the `_substrat_source_reads` spine table,
+  redemption (spent at once, the minter's key checked again, the proof's scope and **tenant** both
+  matched: the tenant travels in the redemption body, since a scope's object does not always record
+  its tenant), settlement once, 90-day pruning at mint, and a 120-a-minute cap per minter. One contract
+  suite runs on SQLite and on the Durable Object.
+- **vertical-host:** the `presign` role in `runRole` (an injected connector cannot declare it), the
+  redemption routes a deployment serves to the platform, `presignSourceItem`, and
+  `mountSourceItemOpen` with its one-use token (§4.12).
+- **control-plane-api and the control plane:** the relay, in §4.13's order, and the connector call with
+  no state and no fetch.
+- **`PERMISSIONS.md`:** a section for `sourceReads`, shown only when an app declares one.
+
+**Decided while building:**
+- the type is chosen from the name, before the connector is called (§4.9);
+- the tenant is part of redemption, and a scope held by another tenant is refused as any other
+  mismatch is;
+- `x-id=GetObject` is admitted on a read and every SDK checksum parameter is refused (§4.6).
+
+**Not built, and what holds meanwhile:**
+- **Header verification** (§4.9) and its D-98 egress checks. The control plane answers "not verified"
+  for every connection, so a browser link is refused `source_presign_unsupported` even with the switch
+  on. Nothing a browser can use is issued before that step lands.
+- **`process`** (§4.11). The relay already answers a `process` audience without the header check, for
+  that step to use; **per-install caps** (§4.14);
+- **the MCP-surface mark** on a mint: an MCP call is not yet told apart, so until it is, a person's
+  call through MCP mints as their call from a page would (it still needs the key on the entity);
+- **documentation** (§12 step 7);
+- **uploads**, all of §5, in later PRs, the contract shaped to take them beside reads.
+

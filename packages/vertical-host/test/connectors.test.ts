@@ -539,3 +539,40 @@ describe('mountPlatformSurface — the connector routes', () => {
     expect(await res.json()).toEqual({ ok: false, refused: true, error: `${body.role} is not served on ${path}`, uses: [] });
   });
 });
+
+describe('presign (#4315)', () => {
+  const request = { itemId: 'reports/q3.pdf', method: 'GET', expiresInSeconds: 60, respond: { contentType: 'application/pdf', contentDisposition: 'inline; filename="q3.pdf"' } };
+  const presignReq = (over: Record<string, unknown> = {}) => ({ role: 'presign', provider: P, connection, scopeId: SCOPE, binding, request, state: [], ...over });
+  const signed = { ok: true, resolved: { itemId: 'reports/q3.pdf', path: 'inbox/reports/q3.pdf', size: 10, contentType: 'application/pdf', etag: null }, url: 'https://s3.example.test/files/inbox/reports/q3.pdf?X-Amz-Signature=00', expiresAt: '2026-12-24T12:01:00.000Z' };
+
+  it('declares the scheme and the URL style only when the connector signs, and refuses an injected connector that would', () => {
+    const sign = async () => signed as never;
+    expect(defineConnectors({ [P]: def({ presign: { scheme: 's3-sigv4', urlStyle: 'path', sign } }) }).declarations()[0]).toMatchObject({ presign: { scheme: 's3-sigv4', urlStyle: 'path' } });
+    expect(defineConnectors({ [P]: def() }).declarations()[0]).not.toHaveProperty('presign');
+    expect(() => defineConnectors({ [P]: { ...def({ presign: { scheme: 's3-sigv4', urlStyle: 'path', sign } }), credential: 'injected' } })).toThrow(/cannot sign read links/);
+  });
+
+  it('hands sign the connection, its secret and the scope and nothing it could call, and sends nothing', async () => {
+    let seen: Record<string, unknown> | undefined;
+    let sent = 0;
+    const { run, calls } = harness(
+      def({ presign: { scheme: 's3-sigv4', urlStyle: 'path', sign: async (ctx, r) => ((seen = { ...ctx, request: r }), signed as never) } }),
+      async () => { sent += 1; return { ok: true, status: 200 } as unknown as ConnectorResponse; },
+    );
+    expect(await run(presignReq())).toMatchObject({ ok: true, result: signed, uses: [] });
+    expect(Object.keys(seen!).sort()).toEqual(['connection', 'request', 'scope', 'secret']);
+    expect(seen).toMatchObject({ secret: { password: 'hunter2' }, scope: { tenantId: TENANT, scopeId: SCOPE, operation: 'docs/land', options: { folder: 'inbox' } }, request });
+    expect(sent).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it("passes the connector's refusal through, and refuses an answer outside the shape or a connector that does not sign", async () => {
+    const answering = (answer: unknown) => harness(def({ presign: { scheme: 's3-sigv4', urlStyle: 'path', sign: async () => answer as never } })).run(presignReq());
+    expect(await answering({ ok: false, refused: 'gone' })).toMatchObject({ ok: true, result: { ok: false, refused: 'gone' } });
+    expect(await answering({ ...signed, extra: 'x' })).toMatchObject({ ok: false });
+    expect(await answering({ ok: false, refused: 'teapot' })).toMatchObject({ ok: false });
+    expect(await harness(def()).run(presignReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/signs no read links/) });
+    // Only a PUT-less read is asked for: anything else does not parse.
+    expect(await harness(def()).run(presignReq({ request: { ...request, method: 'PUT' } }))).toMatchObject({ ok: false, refused: true });
+  });
+});

@@ -1,0 +1,163 @@
+import {
+  SOURCE_LINK_DEFAULT_TTL_SECONDS,
+  SOURCE_READ_REASON,
+  fileSourceRoot,
+  isVerticalConnectorProvider,
+  judgeSourceReadLink,
+  resolvedInsideRoot,
+  sourceItemIdRefusal,
+  sourceItemPresignRequest,
+  sourceReadPresignReason,
+  sourceReadRespondFor,
+  substratError,
+  type Connection,
+  type PlatformActorId,
+  type ScopeId,
+  type SourceItemPresignResult,
+  type SourceReadReason,
+  type SourceReadRedeemBody,
+  type SourceReadRedeemed,
+  type SourceReadSettleBody,
+  type TenantId,
+} from '@substrat-run/contracts';
+import { connectionUsableBy, type ScopeHost } from '@substrat-run/kernel';
+import { effectScope } from './connection-binding-relay.js';
+import type { SourcePresignPrepared } from './vertical-connectors.js';
+
+/**
+ * `/internal/connections/presign` (#4315, `docs/rfc/source-item-presign.md` §4.3, §4.13): a short-lived
+ * read link for one item at the customer's own storage, for the person whose operation minted the
+ * proof. The app's worker asks it right after that operation; nothing the caller names is trusted:
+ *
+ * 1. **The caller** is proven to be the scope it names, and the scope is not a preview or a fork
+ *    (the binding relays' gate, `effectScope`).
+ * 2. **The proof** is redeemed in that scope, once, matching the provider, the connection and the item,
+ *    and its minter's key is checked again there. Every failure is one refusal, `source_read_refused`.
+ * 3. **The connection** is live, usable by the scope, and bound to it.
+ * 4. **The connector** declares `presign`, and the connection's server passed the header check (§4.9).
+ * 5. **The item id** is in the grammar, checked here before the provider is asked.
+ * 6. **The connector signs**, after it resolved the item. Its refusal is mapped to a reason; its text is
+ *    never kept.
+ * 7. **The resolved item** lies under the binding's root, which is read from the stored binding, never
+ *    the request (§4.5). Missing, a folder and outside the folder are one answer.
+ * 8. **The link** is judged by its scheme (§4.6) against the typed host, the root's bucket, the resolved
+ *    key and the headers the platform chose. A link that fails is dropped unseen.
+ *
+ * Each outcome after the redemption settles the read's audit row. No refusal names the item, a path
+ * or a link, and the link is returned to the worker only.
+ */
+export interface SourceItemPresignRelayOptions {
+  /** Whether the caller was established as the scope it names. */
+  proven: boolean;
+  /** Redeem the proof in the scope's deployment: the redemption, or null when the scope refused it. */
+  redeem(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadRedeemBody): Promise<SourceReadRedeemed | null>;
+  /** Settle the read's audit row in the scope's deployment. */
+  settle(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadSettleBody): Promise<void>;
+  /** The binding, declaration and typed host of a vertical-defined connection, and its signer (`verticalConnectorPresigner`). */
+  presigner(connection: Connection, scopeId: ScopeId): Promise<SourcePresignPrepared>;
+  /** Whether the connection's server honours the bound response headers (§4.9). */
+  headersVerified(connection: Connection): Promise<boolean>;
+  /** K-54's active types (`isActiveContentType`), never bound into a link. */
+  isActive(type: string): boolean;
+  /** The platform's clock, in milliseconds. */
+  now(): number;
+  /** A link the connector answered and the platform refused: the connector-fault counter (§4.6). Never handed the link. */
+  linkRefused?(connection: Connection, why: string): void;
+}
+
+const CODE_OF: Record<SourceReadReason, 'forbidden' | 'conflict' | 'not_found' | 'unavailable'> = {
+  source_open_cross_site: 'forbidden',
+  source_link_delegation: 'forbidden',
+  source_read_refused: 'forbidden',
+  source_disconnected: 'forbidden',
+  source_presign_unsupported: 'conflict',
+  source_item_gone: 'not_found',
+  source_unreachable: 'unavailable',
+  source_credential_refused: 'unavailable',
+};
+
+const SAID: Record<SourceReadReason, string> = {
+  source_open_cross_site: 'the file was not opened from the app',
+  source_link_delegation: 'only a person in a browser reads a file at its source',
+  source_read_refused: 'source read refused: the proof is not a live one this scope minted for this item',
+  source_disconnected: 'the storage connection is not live or not bound to this scope',
+  source_presign_unsupported: "the storage's connector cannot sign read links for a browser",
+  source_item_gone: 'the file is not there',
+  source_unreachable: 'the storage did not answer',
+  source_credential_refused: "the storage refused the connection's credential; reconnect it",
+};
+
+/** The one refusal a reason is answered with: its code, its reason, a sentence naming nothing. */
+export function sourceReadRefusal(reason: SourceReadReason) {
+  return substratError(CODE_OF[reason], SAID[reason], { reason });
+}
+
+export async function relaySourceItemPresign(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: SourceItemPresignRelayOptions,
+): Promise<SourceItemPresignResult> {
+  const parsed = sourceItemPresignRequest.safeParse(body);
+  if (!parsed.success) throw substratError('validation_failed', `invalid presign request: ${parsed.error.issues[0]?.path.join('.') || '(root)'}`);
+  const input = parsed.data;
+  const scope = await effectScope(host, actor, input, options);
+  const at = { tenantId: input.tenantId, scopeId: input.scopeId };
+  // The connection names the provider the proof is checked against. An unknown one cannot match a
+  // row, so it is the proof's refusal, and spends nothing.
+  const connection = (await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical })).find(
+    (c) => c.id === input.connectionId,
+  );
+  if (!connection) throw sourceReadRefusal(SOURCE_READ_REASON.readRefused);
+  const redeemed = await options.redeem(at, {
+    tenantId: input.tenantId,
+    scopeId: input.scopeId,
+    proof: input.proof,
+    provider: connection.provider,
+    connectionId: connection.id,
+    itemId: input.itemId,
+  });
+  if (!redeemed) throw sourceReadRefusal(SOURCE_READ_REASON.readRefused);
+
+  const settle = (outcome: SourceReadSettleBody['outcome'], more: Pick<SourceReadSettleBody, 'linkExpiresAt' | 'size'> = {}) =>
+    options.settle(at, { scopeId: input.scopeId, readId: redeemed.readId, outcome, ...more });
+  const refuse = async (reason: SourceReadReason): Promise<never> => {
+    await settle(reason);
+    throw sourceReadRefusal(reason);
+  };
+
+  if (connection.status !== 'active' || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
+  // v1 signs through an app-defined connector only; a first-party one declares no presign yet.
+  if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
+  const prepared = await options.presigner(connection, scope.id);
+  if (!prepared.ok) return refuse(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
+  if (redeemed.audience === 'browser' && !(await options.headersVerified(connection))) return refuse(SOURCE_READ_REASON.presignUnsupported);
+  if (sourceItemIdRefusal(input.itemId) !== null) return refuse(SOURCE_READ_REASON.itemGone);
+  // The root is the stored binding's, never the request's.
+  const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
+  if (!root.success) return refuse(SOURCE_READ_REASON.presignUnsupported);
+
+  const respond = sourceReadRespondFor(input.itemId, redeemed.inline, options.isActive);
+  const expiresInSeconds = SOURCE_LINK_DEFAULT_TTL_SECONDS;
+  const signed = await prepared.sign({ itemId: input.itemId, method: 'GET', expiresInSeconds, respond });
+  if (!signed.ok) return refuse(SOURCE_READ_REASON.unreachable);
+  const answer = signed.answer;
+  if (!answer.ok) return refuse(sourceReadPresignReason(answer.refused));
+  if (!resolvedInsideRoot(root.data, answer.resolved, input.itemId)) return refuse(SOURCE_READ_REASON.itemGone);
+  const judged = judgeSourceReadLink(answer.url, {
+    typedHost: prepared.typedHost,
+    urlStyle: prepared.presign.urlStyle,
+    bucket: root.data.bucket,
+    key: answer.resolved.path,
+    respond,
+    now: options.now(),
+    expiresInSeconds,
+    answeredExpiresAt: answer.expiresAt,
+  });
+  if (!judged.ok) {
+    options.linkRefused?.(connection, judged.why);
+    return refuse(SOURCE_READ_REASON.unreachable);
+  }
+  await settle('issued', { linkExpiresAt: judged.expiresAt, ...(answer.resolved.size !== null ? { size: answer.resolved.size } : {}) });
+  return { url: answer.url, expiresAt: judged.expiresAt };
+}

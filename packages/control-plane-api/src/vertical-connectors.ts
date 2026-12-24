@@ -41,6 +41,10 @@ import {
   type TenantId,
   type VerticalConnectorBinding,
   type VerticalConnectorDeclaration,
+  sourcePresignAnswer,
+  type SourcePresignAnswer,
+  type SourcePresignDeclaration,
+  type SourcePresignRequest,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, runningVersionOf, ulid, type ConnectionBinder, type ConnectorSweeper, type ScopeHost, type ServingPointer } from '@substrat-run/kernel';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
@@ -796,6 +800,74 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
   return binding;
+}
+
+/**
+ * #4315: what the platform needs before it asks a vertical-defined connector to sign one read link: the
+ * scope's binding (its stored options carry the root), the declared `presign`, and the host the
+ * connection's customer typed in (D-98), which the link is judged against. Read without calling the
+ * connector, so every local check runs before the provider is asked.
+ */
+export type SourcePresignPrepared =
+  | {
+      ok: true;
+      binding: VerticalConnectorBinding;
+      presign: SourcePresignDeclaration;
+      typedHost: string;
+      sign(request: SourcePresignRequest): Promise<SourcePresignSigned>;
+    }
+  | { ok: false; why: 'disconnected' | 'unsupported' };
+
+/** What the connector's signing came to: its answer, or that the call did not complete. Never the connector's own text. */
+export type SourcePresignSigned = { ok: true; answer: SourcePresignAnswer } | { ok: false };
+
+/**
+ * #4315: prepare and make the `presign` call for `connection` in `scopeId` (§4.4): the scope's running
+ * version's declaration, the stored binding, and one call carrying no connector state. The call's uses
+ * are recorded as every call's are; the connector's error text is not kept (§4.8).
+ */
+export function verticalConnectorPresigner(deps: VerticalConnectorDeps) {
+  return async (connection: Connection, scopeId: ScopeId): Promise<SourcePresignPrepared> => {
+    const stored = verticalConnectorBinding.safeParse(
+      await deps.host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId }),
+    );
+    if (!stored.success || stored.data.scopeId !== scopeId) return { ok: false, why: 'disconnected' };
+    const resolved = await deps.resolve({
+      tenantId: connection.tenantId,
+      vertical: connection.vertical,
+      scopeId,
+      provider: connection.provider,
+      connectionOwner: connection.ownerScopeId,
+    });
+    if ('refused' in resolved) return { ok: false, why: 'disconnected' };
+    const presign = resolved.declaration.presign;
+    if (!presign) return { ok: false, why: 'unsupported' };
+    const through = await callThrough(deps, resolved, await openFor(deps, connection));
+    // A link is judged against the address the customer typed in; a connection without one gets none.
+    if (through.target.connectionHost === undefined) return { ok: false, why: 'unsupported' };
+    const binding = stored.data;
+    return {
+      ok: true,
+      binding,
+      presign,
+      typedHost: through.target.connectionHost,
+      sign: async (request) => {
+        const answered = await answerOf(deps, connection, through.target, {
+          role: 'presign',
+          provider: connection.provider,
+          connection: through.connection,
+          scopeId,
+          binding,
+          request,
+          state: [],
+        });
+        if (!answered.ok) return { ok: false };
+        await answered.recordUses();
+        const answer = sourcePresignAnswer.safeParse(answered.response.result);
+        return answer.success ? { ok: true, answer: answer.data } : { ok: false };
+      },
+    };
+  };
 }
 
 const LISTED_FIXED = new Set(['scopeId', 'operation', 'permission']);

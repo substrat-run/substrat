@@ -207,6 +207,9 @@ import {
   type PlatformActorId,
   type OnBehalfOf,
   type PrincipalId,
+  type SourceReadRedeemBody,
+  type SourceReadRedeemed,
+  type SourceReadSettleBody,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -331,6 +334,12 @@ import {
   UPLOAD_LINK_DDL,
   DOWNLOAD_LINK_DDL,
   STORE_PROOF_DDL,
+  SOURCE_READ_DDL,
+  mintSourceRead,
+  redeemSourceRead,
+  settleSourceRead,
+  sourceReadRefused,
+  type SourceReadPolicy,
   mintStoreProof,
   redeemStoreProof,
   confirmStoreProof,
@@ -2144,6 +2153,9 @@ const KERNEL_DDL = `
   -- #2996 (K-64): store proofs, a short-lived, single-use proof that an operation checked the key
   -- of one store operation. Spine (kernel-written), shared with the other adapter from the kernel.
   ${STORE_PROOF_DDL}
+  -- #4315: presigned source reads, a single-use proof that an operation checked a person's read of
+  -- one item at its source, and the audit row of the link it led to. Shared with the other adapter.
+  ${SOURCE_READ_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -3124,6 +3136,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly attachmentTargets = new Map<string, AttachmentGate>();
   /** entityType → the `uploadLinks` policy its `attachmentTargets` entry declares; absent = no links. */
   private readonly uploadLinkPolicies = new Map<string, UploadLinkPolicy>();
+  /** provider → the key and entity type a module's `sourceReads` declares for its items (#4315). */
+  private readonly sourceReadPolicies = new Map<string, SourceReadPolicy>();
   /** operation name → who binds it: the owning module, its entitlementKey and its declared
    *  schedules — the §4.3 gate's input, resolved per invoke by `requiredEntitlementFor` (#1654). */
   private readonly operationEntitlement = new Map<string, OperationEntitlement>();
@@ -4617,6 +4631,16 @@ export class SqliteScopeHost implements ScopeHost {
         }
         this.uploadLinkPolicies.set(target.entityType, target.uploadLinks);
       }
+    }
+    // #4315: which key reads a file-source provider's items, and on which entity. Two modules
+    // declaring one provider alike is idempotent; differently is refused, as attachment gates are.
+    for (const read of manifest.sourceReads ?? []) {
+      const policy: SourceReadPolicy = { permission: read.permission as PermissionKey, entityType: read.entityType };
+      const known = this.sourceReadPolicies.get(read.provider);
+      if (known && JSON.stringify(known) !== JSON.stringify(policy)) {
+        throw new Error(`conflicting sourceReads for provider '${read.provider}'`);
+      }
+      this.sourceReadPolicies.set(read.provider, policy);
     }
     // WITHDRAWAL (K-17): suppress another module's default binding. Order
     // independent — a manifest may withdraw an operation whose module has not
@@ -7918,6 +7942,51 @@ export class SqliteScopeHost implements ScopeHost {
     }
     const rt = this.runtime(row.tenant_id as TenantId, scopeId);
     await rt.actor.enqueue(() => confirmStoreProof({ sql: spineSql(rt.db), now: this.clock() }, input.proof, input));
+  }
+
+  /**
+   * #4315: redeem a source read proof in `scopeId` for the platform (`redeemSourceRead`): spent on the
+   * scope's queue, then the minter's key checked again. A scope this host does not hold is refused
+   * the same way as an unknown proof, without its storage being created.
+   */
+  async sourceReadRedeemLocal(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<SourceReadRedeemed> {
+    const held = this.heldScopeRow(scopeId);
+    // A scope of another tenant than the one the platform acts for is refused like an unknown proof.
+    if (!held || held.tenantId !== input.tenantId) throw sourceReadRefused();
+    const rt = this.runtime(held.tenantId, scopeId);
+    const now = this.clock();
+    return redeemSourceRead(
+      {
+        sql: spineSql(rt.db),
+        now,
+        queue: (work) => rt.actor.enqueue(work),
+        readOf: (provider) => this.sourceReadPolicies.get(provider),
+        checkAs: async (principal, permission, entity) =>
+          (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, permission, { tenantId: held.tenantId, scopeId }, entity)).allowed,
+      },
+      input.proof,
+      input,
+    );
+  }
+
+  /** #4315: settle a redeemed read's audit row once (`settleSourceRead`). False when there was nothing to settle. */
+  async sourceReadSettleLocal(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean> {
+    const held = this.heldScopeRow(scopeId);
+    if (!held) return false;
+    const rt = this.runtime(held.tenantId, scopeId);
+    return rt.actor.enqueue(() => settleSourceRead({ sql: spineSql(rt.db), now: this.clock() }, input));
+  }
+
+  /** A scope this host holds (not reaped, with storage), without creating its storage, or undefined. */
+  private heldScopeRow(scopeId: ScopeId): { tenantId: TenantId } | undefined {
+    const row = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as
+      | { tenant_id: string; status: string }
+      | undefined;
+    const held =
+      row !== undefined &&
+      row.status !== 'reaped' &&
+      (this.scopes.has(`${row.tenant_id}/${scopeId}`) || existsSync(join(this.dir, `${row.tenant_id}__${scopeId}.sqlite`)));
+    return held ? { tenantId: row.tenant_id as TenantId } : undefined;
   }
 
   /**
@@ -19467,6 +19536,27 @@ export class SqliteScopeHost implements ScopeHost {
           binding,
           operation,
         ),
+      // #4315: a person's read of one item at its source, proven for the platform to redeem. Written
+      // once in the kernel; a consumer, a non-principal and an agent's call are refused there.
+      sourceItems: {
+        mintRead: (input) =>
+          mintSourceRead(
+            {
+              sql: spineSql(rt.db),
+              subject,
+              consumer: Boolean(overrideActor),
+              // The MCP surface's mark is not carried to the context yet: such a call is refused by
+              // its operation's `mcp: false` and the open route's browser-session rule (§4.2).
+              throughAgent: false,
+              now: this.clock(),
+              check: runCheck,
+              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              minted,
+              readOf: (provider) => this.sourceReadPolicies.get(provider),
+            },
+            input,
+          ),
+      },
       // #1672: mint / revoke / list, written once in the kernel. The raw spine seam (this
       // is the kernel's own write to `_substrat_capabilities`), the operation's OWN check —
       // the predicate `grant` shares — and `ctx.emit` for the minted/revoked events. A

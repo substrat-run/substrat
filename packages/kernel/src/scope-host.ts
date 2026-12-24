@@ -3,6 +3,7 @@ import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
+import type { SourceReadMintInput } from './source-read.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
@@ -249,6 +250,7 @@ import type {
   NotedTransition,
   VerticalTraceSampling,
   StoreProof,
+  SourceReadProof,
   OutsideConnectorReleaseAudit,
   OutsideConnectorSelection,
   OutsideConnectorStart,
@@ -839,6 +841,23 @@ export interface OperationContext {
    * The secret is withheld from the invocation's idempotency record, as every kernel secret is.
    */
   storeProof(binding: string, operation: string): Promise<StoreProof>;
+  /**
+   * Presigned reads of file-source items whose bytes stay at the customer's storage (#4315,
+   * `docs/rfc/source-item-presign.md`). `mintRead` checks the key a module's `sourceReads` declares for
+   * the provider, on the app's entity, as the caller, and records a single-use proof in the scope's
+   * spine, in this transaction. Host code hands the proof to `presignSourceItem` (vertical-host) after
+   * the operation commits; the platform redeems it here, checks the key again as the minter, and only
+   * then asks the connector for a link of one object, a few minutes long.
+   *
+   * - **A person's own call only.** A consumer, a schedule, a system door, a capability, a peer and a
+   *   call made through the MCP surface are refused `forbidden`, reason `source_link_delegation`.
+   * - **One minute, one redemption**, and the row is the audit row: who was issued a link to which
+   *   entity's item, kept 90 days, never the item id or the link.
+   * - At most 120 a minute per person in a scope (`rate_limited`).
+   */
+  sourceItems: {
+    mintRead(input: SourceReadMintInput): Promise<SourceReadProof>;
+  };
   /**
    * One page of the TRASH of a declared entity (#119) — `ctx.page` over the trashed rows,
    * with the declared trash key checked on EACH row inside the kernel, so a handler cannot

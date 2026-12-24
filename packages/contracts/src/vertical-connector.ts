@@ -9,6 +9,7 @@ import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
+import { sourcePresignDeclaration, sourcePresignRequest } from './source-item.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
@@ -118,6 +119,10 @@ export const verticalConnectorDeclaration = z
     sweepsConnection: z.literal(true).optional(),
     binds: z.boolean(),
     dispatches: z.boolean(),
+    // #4315: the code answers a presigned read of one item (`presign`), signed by this scheme, so
+    // the platform knows how to judge the link. Optional and present only when the code supplies the
+    // hook, so a manifest without it reads as it did before the field existed.
+    presign: sourcePresignDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
   })
@@ -565,6 +570,22 @@ function connectorCallRequestOf<
           state: connectorCallState,
           ...sweepExtra,
           ...sendExtra,
+        })
+        .strict(),
+      // #4315 (source-item-presign.md §4.4): one presigned read of one item of the scope's binding,
+      // asked by the platform after it redeemed a person's proof. Scoped: the binding is the scope's,
+      // and the connector resolves the item before it signs. The answer's `result` is
+      // `sourcePresignAnswer`, and the platform judges the resolution and the link itself before
+      // anyone sees it. `state` is the scope's; a presign writes none that matters.
+      z
+        .object({
+          role: z.literal('presign'),
+          provider,
+          connection,
+          scopeId,
+          binding: verticalConnectorBinding,
+          request: sourcePresignRequest,
+          state: connectorCallState,
         })
         .strict(),
       z

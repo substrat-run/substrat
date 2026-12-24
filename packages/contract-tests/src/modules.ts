@@ -48,6 +48,7 @@ import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
 import { storeProofMod } from './store-proof-module.js';
+import { sourceReadMod } from './source-read-module.js';
 import { retentionMod, retentionPurgeMod } from './system-remove-module.js';
 import { manyMigrationsMod } from './many-migrations.js';
 import { commentedDdlMod } from './migration-comments.js';
@@ -3242,6 +3243,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2996: the store-proof fixture. Inert for every other suite — only the store suites invoke an
   // `sp/*` operation, and its keys are held by no role another suite defines.
   storeProofMod,
+  // #4315: the source-read fixture. Inert for every other suite — only `sourceReadContractSuite`
+  // grants its entitlement or invokes an `sr/*` operation, and its key is held by no other role.
+  sourceReadMod,
   // #3434: a target with a `removePermission`, for `systemAttachmentRemoveContractSuite`. Inert
   // for every other suite — only that suite grants its entitlement.
   retentionMod,

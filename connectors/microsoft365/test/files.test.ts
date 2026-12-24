@@ -1434,6 +1434,7 @@ describe('the public contract', () => {
                       "follows",
                       "unchanged",
                       "too-large",
+                      "at-source",
                     ],
                     "type": "string",
                   },
