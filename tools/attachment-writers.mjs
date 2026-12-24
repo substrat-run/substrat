@@ -102,7 +102,7 @@ export const COMPUTED_TARGETS = {
   'packages/adapter-cloudflare/src/capture-cut-sql.ts':
     { sites: 2, reason: "a busy copy's cut: the changed rows set aside into the copy's own numbered _substrat_capture_cut_* tables, which only the copy reads and which end with it" },
   'packages/adapter-cloudflare/src/app-install-index.ts':
-    { sites: 5, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants and its copy of the directory's scope rows) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
+    { sites: 7, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants, its copy of the directory's scope rows and, option A, its install intents) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
     { sites: 6, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) its claims-due list and the row that says staff stopped it, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-apply.ts':
