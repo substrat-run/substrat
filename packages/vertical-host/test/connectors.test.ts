@@ -604,6 +604,35 @@ describe('presign (#4315)', () => {
     expect(await sampling({ itemId: 'a' })).toMatchObject({ ok: false });
     expect(await harness(def()).run(sampleReq)).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/signs no read links/) });
   });
+
+  it('runs a declared process task with fetch and no landing, declares the tasks, and refuses another task (§4.11)', async () => {
+    const processReq = (task = 'extract-text') => ({ role: 'process', provider: P, connection, scopeId: SCOPE, binding, request: { itemId: 'reports/q3.pdf', task }, state: [] });
+    const resolved = { itemId: 'reports/q3.pdf', path: 'inbox/reports/q3.pdf', size: 3, contentType: null, etag: null };
+    let seen: string[] = [];
+    let sent = 0;
+    const processor = (answer: unknown) =>
+      def({
+        bind: async () => ({}),
+        process: {
+          tasks: ['extract-text'],
+          run: async (ctx) => {
+            seen = Object.keys(ctx).sort();
+            await ctx.fetch('https://s3.example.test/files/inbox/reports/q3.pdf');
+            return answer as never;
+          },
+        },
+      });
+    const answer = { ok: true, resolved, land: [{ itemId: 'reports/q3.pdf', text: 'q3' }] };
+    const fetchOne = async () => { sent += 1; return { ok: true, status: 200 } as unknown as ConnectorResponse; };
+    expect(await harness(processor(answer), fetchOne).run(processReq())).toMatchObject({ ok: true, result: answer });
+    expect(seen).toEqual(['connection', 'fetch', 'scope', 'secret']);
+    expect(sent).toBe(1);
+    expect(defineConnectors({ [P]: processor(answer) }).declarations()[0]).toMatchObject({ process: { tasks: ['extract-text'] } });
+    expect(defineConnectors({ [P]: def() }).declarations()[0]).not.toHaveProperty('process');
+    expect(await harness(processor(answer)).run(processReq('thumbnail'))).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/no 'thumbnail' task/) });
+    expect(await harness(processor({ ...answer, land: 'x' })).run(processReq())).toMatchObject({ ok: false });
+    expect(await harness(def()).run(processReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/processes no items/) });
+  });
 });
 
 describe('webhook (#4806)', () => {

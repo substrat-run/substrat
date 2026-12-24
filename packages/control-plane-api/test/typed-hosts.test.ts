@@ -32,6 +32,7 @@ import {
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
   verticalConnectorPresigner,
+  verticalConnectorProcessor,
   verticalConnectorSweeper,
   type TypedHostDoor,
   type VerticalConnectorDeps,
@@ -59,7 +60,7 @@ describe("the address of a customer's own server", () => {
   let one: { t: TenantId; s: ScopeId };
   let two: { t: TenantId; s: ScopeId };
   let calls: { target: VerticalConnectorTarget; request: ConnectorCallRequest }[];
-  let declares: { reaches?: true; sweepsConnection?: true; presign?: true };
+  let declares: { reaches?: true; sweepsConnection?: true; presign?: true; process?: true };
   let attempts: TenantId[];
   let left: number;
 
@@ -98,6 +99,7 @@ describe("the address of a customer's own server", () => {
       dispatches: true,
       ...(declares.sweepsConnection ? { sweepsConnection: true } : {}),
       ...(declares.presign ? { presign: { scheme: 's3-sigv4', urlStyle: 'path' } } : {}),
+      ...(declares.process ? { process: { tasks: ['extract-text'] } } : {}),
     });
   const deps = (over: Partial<VerticalConnectorDeps> = {}): VerticalConnectorDeps => ({
     host,
@@ -118,6 +120,7 @@ describe("the address of a customer's own server", () => {
         'sweep-connection': { scopes: [], more: false },
         presign: { ok: false, refused: 'gone' },
         'presign-sample': { itemId: null },
+        process: { ok: false, refused: 'gone' },
       }[request.role as string];
       return { status: 200, body: { ok: true, result: result ?? null, state: [], uses: [] } };
     },
@@ -214,6 +217,29 @@ describe("the address of a customer's own server", () => {
       expect(await prepare(one)).toEqual({ ok: false, why: 'unsupported' });
       declares = { reaches: true, presign: true };
       expect(await prepare(one, deps({ typedHosts: undefined }))).toEqual({ ok: false, why: 'unsupported' });
+      expect(calls).toEqual([]);
+    });
+  });
+
+  describe('a process call (#4315, §4.11)', () => {
+    it("carries its own binding and request and no connector state, through the connection's exit; and calls nothing without a binding or a declared process", async () => {
+      declares = { reaches: true, process: true };
+      await save(one, { endpoint: A, token: 'a' });
+      calls = [];
+      const prepare = async () => verticalConnectorProcessor(deps())(await rowOf(one), one.s);
+      expect(await prepare()).toEqual({ ok: false, why: 'disconnected' });
+      await bound(one);
+      calls = [];
+      const prepared = await prepare();
+      expect(prepared).toMatchObject({ ok: true, process: { tasks: ['extract-text'] }, binding: { scopeId: one.s } });
+      if (!prepared.ok) throw new Error('unprepared');
+      const request = { itemId: 'reports/q3.pdf', task: 'extract-text' };
+      expect(await prepared.run(request)).toEqual({ ok: true, answer: { ok: false, refused: 'gone' } });
+      expect(calls.map((c) => [c.request.role, c.target.connectionHost])).toEqual([['process', 'files-a.example.com']]);
+      expect(calls[0]!.request).toMatchObject({ scopeId: one.s, binding: { scopeId: one.s }, request, state: [] });
+      declares = { reaches: true };
+      calls = [];
+      expect(await prepare()).toEqual({ ok: false, why: 'unsupported' });
       expect(calls).toEqual([]);
     });
   });
