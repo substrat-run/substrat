@@ -88,6 +88,24 @@ describe("an environment's peers are seated no further than its cap (D-83)", () 
     expect(await writes(environment)).toBe('permission_denied');
   });
 
+  // D-90's gap seen in TEST on 2026-12-24: a queued call to a clean-room answering environment was refused
+  // `permission_denied`. A clean room reaches the deployment as an empty restore marked a copy, and only the
+  // control plane's own host provisions it, so nothing seated the peers' grants. #5080 seats it through
+  // `/internal/environment-seat`: the queued call then answers, within the keys the install holds. Before
+  // that seat it is still refused, now one gate earlier: a copy holding no cap is capped to nothing, so
+  // the caller is no peer of the scope (`forbidden`), where TEST, before #5080, met no tuple (403).
+  it('answers a queued call to a clean-room environment once it is seated, and refuses it before', async () => {
+    const cleanRoom = scopeId.parse(ulid());
+    await hostFor().restoreScopeLocal(cleanRoom, [], { markCopy: { kind: 'preview', forkedFrom: null }, tenantId: t });
+    const queued = (operation: string, input?: unknown) =>
+      hostFor().verticalInvokeLocal(board, t, cleanRoom, operation, input, { queued: true }).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    expect(await queued('peer/note', { id: ulid(), body: 'x' })).toBe('forbidden');
+
+    expect(await hostFor().seatScopeLocal({ tenantId: t, scopeId: cleanRoom, peerCap: { [PEER_CALLER]: ['peer:read', 'peer:write'] } }))
+      .toMatchObject({ peerCapped: true });
+    expect(await queued('peer/note', { id: ulid(), body: 'x' })).toBe('admitted');
+  });
+
   // A carry onto a new version lands in another script's store, which holds no cap (it is store-local).
   // The directory marked the environment's store a copy, so no cap reads as capped to nothing: neither a
   // carry bound before its seat nor a seat that fails answers a peer with a key the cap would withhold.

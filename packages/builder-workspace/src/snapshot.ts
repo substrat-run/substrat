@@ -80,7 +80,9 @@ export async function snapshotWorkspace(
 		try {
 			content = await ws.readFile(`${verticalDir}/${rel}`);
 		} catch {
-			skipped.push(rel); // deleted between ls and read, or unreadable
+			// A tracked file deleted from the tree is listed too: absent, so the snapshot records the
+			// deletion. Skipped would read as present, and a restore would leave the file in (#4693).
+			if (await ws.exists(`${verticalDir}/${rel}`)) skipped.push(rel);
 			continue;
 		}
 		// NUL = binary (readFile already mangled it); oversize = not editor fare.

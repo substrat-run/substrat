@@ -362,8 +362,9 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   presents it. `@substrat-run/vertical-host` no longer exports a call for any of them (decision
   (d)(3)), so only versions built before that make one; the routes go with step 7.
 - **A write with no credential in it is asked for by writing** (decision (d)(1)). Bind, unbind,
-  the connect-link revoke and the mail-in request, rotate and revoke are platform intents an
-  operation writes after its own check (`requestConnectionBind`, `requestConnectionUnbind`,
+  a scope's revoke of its own connection (#4828), the connect-link revoke and the mail-in request,
+  rotate and revoke are platform intents an operation writes after its own check
+  (`requestConnectionBind`, `requestConnectionUnbind`, `requestConnectionRevoke`,
   `requestConnectLinkRevoke`, `requestMailInAddressChange`). The drain runs the same core as the
   route, for the scope it read the row from and the principal the kernel stamped on it, and writes
   the outcome back as an event (platform-intents.md §3f). This upsert stays a relay: it carries

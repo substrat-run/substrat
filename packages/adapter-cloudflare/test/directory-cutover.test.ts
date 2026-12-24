@@ -842,6 +842,32 @@ describe('directory cut-over, identity links (K-68 step 3e)', () => {
     expect(await directory.resolveIdentity(t, PROVIDER, 'sub-b')).toEqual({ principal: 'p-b', scopeId: null });
   });
 
+  // #1343 phase 4: a link that names no scope is given one in one statement, never unlinked and linked
+  // again, so the person is never without it; a link naming a scope, or held by another principal, is not moved.
+  it('names a scope on a scopeless link in one write, in the directory and in a cut-over tenant\'s object, and moves no other link', async () => {
+    const { directory, world } = await verified(withLinks);
+    const t = world.t;
+    const scoped = entry(t, 'scopeIdentityLink');
+    expect(await directory.scopeIdentityLink(t, PROVIDER, 'sub-a', 'p-a', 'scope-d', scoped as never)).toBe(true);
+    expect(await adminIds(directory, [scoped.id])).toEqual([scoped.id]);
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-a')).toEqual({ principal: 'p-a', scopeId: 'scope-d' });
+    // Named already, by this write or any other: not moved, and no admin row.
+    const again = entry(t, 'scopeIdentityLink');
+    expect(await directory.scopeIdentityLink(t, PROVIDER, 'sub-a', 'p-a', 'scope-e', again as never)).toBe(false);
+    expect(await adminIds(directory, [again.id])).toEqual([]);
+    expect(await directory.resolveIdentity(t, PROVIDER, 'sub-a')).toEqual({ principal: 'p-a', scopeId: 'scope-d' });
+    // Held by another principal: not moved.
+    expect(await directory.scopeIdentityLink(t, 'oidc:other', 'sub-a2', 'p-x', 'scope-d', entry(t, 'scopeIdentityLink') as never)).toBe(false);
+
+    // Cut over: written first in the object, then the directory's fallback, which agree.
+    expect((await flip(directory, t, 'on')).tables).toContain('_substrat_identities');
+    const cut = entry(t, 'scopeIdentityLink');
+    expect(await directory.scopeIdentityLink(t, 'oidc:other', 'sub-a2', 'p-a', 'scope-d', cut as never)).toBe(true);
+    expect(await adminIds(directory, [cut.id])).toEqual([cut.id]);
+    expect(await directory.resolveIdentity(t, 'oidc:other', 'sub-a2')).toEqual({ principal: 'p-a', scopeId: 'scope-d' });
+    expect(await identitiesIn(directory, t)).toEqual(await identitiesIn(tenantObject(t), t));
+  });
+
   it('two links of one subject to different principals at once: exactly one wins, in the object and in the directory', async () => {
     const { directory, world } = await verified(withLinks);
     const t = world.t;

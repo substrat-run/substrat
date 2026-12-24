@@ -208,10 +208,12 @@ export {
 export type { OutcomeEventStamp, PlatformRequestSettle } from './email-intent.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, never by calling up.
 export { requestConnect, requestConnectCredential, requestConnectLink } from './connect-intent.js';
-// K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing.
+// K-58 step 6 (#3374 (d)(1)): the relay writes — bind, unbind, a link's revoke, the mail-in address — asked for by writing;
+// and (#4828) a scope's revoke of its own connection.
 export {
   requestConnectLinkRevoke,
   requestConnectionBind,
+  requestConnectionRevoke,
   requestConnectionUnbind,
   requestMailInAddressChange,
 } from './relay-intents.js';

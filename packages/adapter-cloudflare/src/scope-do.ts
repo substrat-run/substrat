@@ -467,6 +467,7 @@ import { argsWithSignedTables } from './signed-dump.js';
 import {
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
+  FACET_MOVE_MAX_STALLS,
   FACET_ROLLBACK_KEY,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
@@ -482,6 +483,8 @@ import {
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveDueAt,
+  stalledOnce,
+  stalledOut,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SCOPE_TRANSITION_FENCE_KEY,
   SCOPE_TRANSITION_ISSUED_KEY,
@@ -2341,6 +2344,10 @@ export type TogetherAnswerWire =
 const CARRIED_AWAY_WRITE_REFUSAL =
   'this copy of the scope was carried to another script and wiped (#1722); it takes no writes — ' +
   'a request that reaches it was routed before the move';
+/** Why a sealed store refuses a mark as a copy: the scope is served elsewhere, and the mark belongs there. */
+const CARRIED_AWAY_MARK_REFUSAL =
+  'this copy of the scope was sealed (carried or moved away) and serves nothing; nothing was marked — ' +
+  'mark it again, where the scope is served now';
 
 function toRpcError(err: unknown): Error {
   if (err instanceof Error) {
@@ -11807,8 +11814,12 @@ function scopeClass(
 
     /** Mark this scope a copy (#2005, `markCopyOrigin`): the repair of a copy that predates the
      *  marker. Answers whether this call stamped it; a store that already reads as a copy is left
-     *  as it is, and a load's events mark is never moved (#2009). */
+     *  as it is, and a load's events mark is never moved (#2009). A sealed store (a carry's or a
+     *  move's tombstone) is refused, as every other write to it is: the bookkeeping path skips that
+     *  refusal, and a mark taken here would be lost with the tombstone while the scope serves unmarked
+     *  where it went (#3466). Made again, it reaches the class the route names. */
     markCopy(): boolean {
+      if (this.carriedAwayCopy) throw substratError('conflict', CARRIED_AWAY_MARK_REFUSAL);
       let marked = false;
       this.revision.transactionSync(() => {
         marked = this.revision.bookkeeping(() => markCopyOrigin(this.switchSql(), new Date().toISOString()));
@@ -14828,6 +14839,45 @@ function scopeClass(
       }
     }
 
+    /**
+     * Finish a rollback whose facet's seal committed and whose route did not (its run stopped between the
+     * two): the record still names the facet, which is sealed and serves nothing, so until the route moves
+     * back every call is refused. Only where a rollback's copy is marked here (`OBJECT_COPY_KEY`) and this
+     * store holds it whole (no stage, no load part done, no tombstone), and only once the facet answers that
+     * it is sealed toward this object: then this copy is the scope (no wipe touches it, and nothing writes
+     * the facet after its seal), and the route moves back under a fresh rollback claim, as the rollback
+     * itself would have. A claim another transition holds leaves it to that one, and this wake comes back
+     * when its lease runs out. Asked on every wake of a moved scope's object form, which nothing arms but
+     * this scope's own work, so a scope not mid-rollback pays one key read.
+     */
+    private async routeSealedRollback(): Promise<void> {
+      const kv = this.ctx.storage.kv;
+      const scopeId = kv.get<string>(OBJECT_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return;
+      if (this.carriedAwayCopy || this.loadInPieces || this.stageHead() !== null) return;
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      if (unwrapReply(await facet.moveCheck()).carriedAwayTo !== classMoveTarget('object')) {
+        // Not sealed yet: a rollback still holding its claim may seal it, so come back when its lease ends.
+        // With none, nothing is left to finish here: the platform's next rollback continues the copy.
+        const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        if (held?.to === 'object' && held.until > Date.now()) await this.armAlarmBy(held.until);
+        return;
+      }
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'object');
+      if ('refused' in claimed) {
+        const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        if (claimed.refused === 'held' && held) await this.armAlarmBy(held.until);
+        return;
+      }
+      try {
+        await this.setScopeClassHere('object', claimed.fence);
+      } finally {
+        await this.releaseScopeTransition(claim);
+      }
+    }
+
     /** Track B: this scope's unfinished work as key-value storage holds it, for a move to carry. Reads only. */
     async scopeWorkState(): Promise<ScopeWorkState> {
       const { storage } = this.ctx;
@@ -15014,13 +15064,29 @@ function scopeClass(
       const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
       if (held?.to !== 'object' || held.fence !== fence) return { refused: 'superseded' };
       this.ctx.storage.kv.put(FACET_ROLLBACK_KEY, { fence, copy } satisfies FacetRollbackProgress);
+      // The load is whole here: the check and the facet's seal are next, then the route. A run that stops
+      // between the seal and the route leaves every call refused; this wake, once its claim has lapsed,
+      // moves the route itself (`routeSealedRollback`).
+      if (copy.loaded) await this.armAlarmBy(held.until);
       return { noted: true };
     }
 
-    /** The copy a rollback whose run stopped recorded here, for the next rollback to continue; null when none. */
-    facetRollbackCopy(): FacetMoveCopyProgress | null {
+    /**
+     * The copy a rollback whose run stopped recorded here, for the next rollback to continue; null when
+     * none. Asked with the rollback claim's token (`fence`), the rollback takes it up: counted as one more
+     * run from that point (`FacetMoveCopyProgress.stalls`) before the run starts, so a run that stops
+     * the same way each time, by an error or by being evicted, is counted though nothing catches it.
+     */
+    async facetRollbackCopy(fence?: number): Promise<FacetMoveCopyProgress | null> {
       this.assertObjectForm('facetRollbackCopy');
-      return this.ctx.storage.kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY)?.copy ?? null;
+      const kv = this.ctx.storage.kv;
+      const progress = kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY);
+      if (!progress || fence === undefined) return progress?.copy ?? null;
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held?.to !== 'object' || held.fence !== fence) throw substratError('precondition_failed', SUPERSEDED_TRANSITION_REFUSAL);
+      const copy = stalledOnce(progress.copy);
+      kv.put(FACET_ROLLBACK_KEY, { fence, copy } satisfies FacetRollbackProgress);
+      return copy;
     }
 
     /**
@@ -15129,6 +15195,7 @@ function scopeClass(
     private async facetMoveOnWake(): Promise<boolean> {
       if ((await this.scopeClassHere()) === 'supervised') {
         await this.recordSealedMove();
+        await this.routeSealedRollback();
         return true;
       }
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
@@ -15154,7 +15221,22 @@ function scopeClass(
       let failed = false;
       // One wake copies for its budget, then pauses at the next boundary, the last stage's included; the next continues (step 4).
       const copyUntil = Date.now() + facetMoveWake.budgetMs;
+      // A paused copy this wake continues counts one more run from its recorded point, written before the
+      // copy starts: a wake killed or evicted at the same step each time reaches no catch to count it.
+      const resume = registration.copy ? stalledOnce(registration.copy) : undefined;
       try {
+        if (resume) {
+          if (stalledOut(resume)) {
+            // Continued from the same point as often as it may and no further: ended, and counted below
+            // as a failed attempt, so the next try copies from the start after its backoff.
+            await this.endPausedCopy(scope, resume);
+            throw new Error(
+              `the paused copy was continued ${FACET_MOVE_MAX_STALLS} times from the same point and got no further ` +
+                `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); it was ended, and the source still serves the scope, whole`,
+            );
+          }
+          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: resume } satisfies FacetMoveRegistration);
+        }
         await copyAndSeal({
           scopeId: scope,
           tenantId: tenant as TenantId,
@@ -15168,7 +15250,7 @@ function scopeClass(
           // next one this copy to continue (or, a step behind the target, to start again), never a
           // capture and a stage nobody holds.
           onProgress: (copy) => this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy } satisfies FacetMoveRegistration),
-          ...(registration.copy ? { resume: registration.copy } : {}),
+          ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           beforeAttempt: async () => {
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {

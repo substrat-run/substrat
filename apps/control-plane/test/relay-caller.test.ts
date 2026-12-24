@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { migrationDigestOf, platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { migrationDigestOf, platformActorId, principalId, scopeId, SOCIAL_RELAY_SELF_PATH, SOCIAL_RELAY_SELF_PROVEN_HEADER, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-api';
@@ -307,6 +307,30 @@ describe('the relay holds a proven caller to its own scope', () => {
       const proven = await new RelayGateway(createExecutionContext(), testEnv()).fetch(bare(asAuthServer(authA)));
       const neither = await worker.fetch(bare({}), testEnv());
       expect([proven.status, neither.status]).toEqual([200, 403]);
+    });
+
+    it('a call marked as made on the proof alone is never let in on the shared credential; an unmarked one still is (K-58 step 7)', async () => {
+      const body = { tenantId: tA, scopeId: authA, hasClient: true };
+      const marked = { [SOCIAL_RELAY_SELF_PROVEN_HEADER]: '1' };
+      const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        // `direct` carries the shared credential and no proof.
+        const ctx = createExecutionContext();
+        const onCredential = await worker.fetch(request(SOCIAL_RELAY_SELF_PATH, body, marked), testEnv(), ctx);
+        await waitOnExecutionContext(ctx);
+        expect(onCredential.status).toBe(403);
+        expect(await onCredential.json()).toMatchObject({ detail: expect.stringContaining('proven caller') });
+        const refusals = logged.mock.calls.map(([l]) => String(l)).filter((l) => l.includes('"substrat":"relay-refused"'));
+        expect(refusals.map((l) => JSON.parse(l))).toEqual([expect.objectContaining({ family: 'social-relay-self', reason: 'unproven' })]);
+        // Marked and proven: let in on the proof, as an install built since sends it.
+        const proven = await viaGateway(SOCIAL_RELAY_SELF_PATH, body, { ...marked, ...asAuthServer(authA) });
+        expect(proven.status).toBe(200);
+        // The old path in parallel: an install built before the mark, on the shared credential, still reaches it.
+        const old = await direct(SOCIAL_RELAY_SELF_PATH, body);
+        expect(old.status).toBe(200);
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     it("refuses another tenant's install, and a scope that is not an Auth Server install", async () => {
