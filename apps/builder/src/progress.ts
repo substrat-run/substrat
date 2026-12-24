@@ -26,14 +26,18 @@ export interface WorkSnapshot {
 	readonly skipped: readonly string[];
 	/** The commit the tree was read on; absent in a snapshot stored before it was recorded. */
 	readonly head?: string;
+	/** When the tree was read. */
+	readonly generatedAt?: string;
 }
 
 /** The work in a stored snapshot, or null when it holds none or cannot be read. */
 export function workIn(stored: string | undefined): WorkSnapshot | null {
 	if (!stored) return null;
 	try {
-		const snap = JSON.parse(stored) as { work?: boolean; files?: Record<string, string>; skipped?: string[]; head?: string };
-		return snap.work && snap.files ? { files: snap.files, skipped: snap.skipped ?? [], ...(snap.head ? { head: snap.head } : {}) } : null;
+		const snap = JSON.parse(stored) as { work?: boolean; files?: Record<string, string>; skipped?: string[]; head?: string; generatedAt?: string };
+		return snap.work && snap.files
+			? { files: snap.files, skipped: snap.skipped ?? [], ...(snap.head ? { head: snap.head } : {}), ...(snap.generatedAt ? { generatedAt: snap.generatedAt } : {}) }
+			: null;
 	} catch {
 		return null;
 	}

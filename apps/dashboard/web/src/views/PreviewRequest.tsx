@@ -20,7 +20,7 @@ const POLL_FOR_MS = 30 * 60_000;
  * ordinary CI → preview → PR comment loop; this page polls the same read until the preview
  * has a URL and then sends the person to it.
  */
-export function PreviewRequest({ teamId, repo, pr }: { teamId: string; repo: string; pr: number }) {
+export function PreviewRequest({ teamId, repo, pr, slug }: { teamId: string; repo: string; pr: number; slug?: string }) {
   // One instance per PR: App keys this page by (team, repo, pr), so nothing here outlives the
   // request it was opened for.
   const [view, setView] = useState<PullPreview | null>(null);
@@ -38,7 +38,7 @@ export function PreviewRequest({ teamId, repo, pr }: { teamId: string; repo: str
 
   const read = async (): Promise<PullPreview | null> => {
     try {
-      const v = await teamApi(teamId).githubPreviewRequest({ repo, pr });
+      const v = await teamApi(teamId).githubPreviewRequest({ repo, pr, ...(slug ? { slug } : {}) });
       if (live.current) {
         setView(v);
         setError(null);
@@ -89,7 +89,7 @@ export function PreviewRequest({ teamId, repo, pr }: { teamId: string; repo: str
     setBusy(true);
     setError(null);
     try {
-      const result = await teamApi(teamId).requestGithubPreview({ repo, pr });
+      const result = await teamApi(teamId).requestGithubPreview({ repo, pr, ...(slug ? { slug } : {}) });
       if (!result.ok) setNeedsPermissions(true);
       else {
         setGaveUp(false);

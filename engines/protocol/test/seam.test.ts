@@ -100,7 +100,7 @@ describe('engine-protocol — the seam is parsed, not asserted', () => {
     );
     expect(columnsOf(protocolSignatureRequestRow)).toBe(
       'id, instance_id, party_label, party_kind, party_ref, signature_kind, method, ' +
-        'auth_level, contact_key_id, contact_ciphertext, status, content_hash, external_ref, ' +
+        'auth_level, sign_order, contact_key_id, contact_ciphertext, status, content_hash, external_ref, ' +
         'resolved_note, requested_by, requested_at, resolved_at',
     );
   });

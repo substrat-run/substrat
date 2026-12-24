@@ -127,6 +127,7 @@ import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type Li
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, hasPackageJson, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { acceptPushBuild } from './push-build-accept.js';
+import { DEPLOY_WORKFLOW_PATH, combineDeliveryOutcomes, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, workflowPathFor, writeLink } from './repo-links.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
 import { buildableProject, PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
@@ -593,6 +594,8 @@ interface RepoLink {
    * or null: none given. Stored only; nothing starts a build from a push yet (#2955).
    */
   pushBuilds?: PushBuildConsent | null;
+  /** The workflow file this vertical's setup committed (#2949); absent on a link stored before it was kept, which used the shared path. */
+  workflowPath?: string;
 }
 
 /**
@@ -622,8 +625,9 @@ interface PrPoll {
 /** The RPC surface of GithubRepoLinkDO, for the worker-side stub cast. */
 interface RepoLinkStub {
   setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void>;
-  getLink(): Promise<RepoLink | null>;
-  setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
+  /** Every vertical this repository deploys, by slug (#2949). */
+  getLinks(): Promise<RepoLink[]>;
+  setPushBuilds(tenantId: string, slug: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
   onPullRequest(evt: PrEvent): Promise<{ handled: boolean }>;
   onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome>;
 }
@@ -652,25 +656,20 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
    * the owner changed it cannot write its stale copy back.
    */
   async setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void> {
-    const current = (await this.ctx.storage.get<RepoLink>('link')) ?? null;
-    await this.ctx.storage.put('link', linkKeepingConsent(current, link));
+    await writeLink<RepoLink>(this.ctx.storage, link);
   }
 
-  /** The stored link, or null for a repo never set up — what the settings and the Build preview page read. */
-  async getLink(): Promise<RepoLink | null> {
-    return (await this.ctx.storage.get<RepoLink>('link')) ?? null;
+  /** Every link the repo holds, one per vertical — what the settings and the Build preview page read. */
+  async getLinks(): Promise<RepoLink[]> {
+    return readLinks<RepoLink>(this.ctx.storage);
   }
 
   /**
-   * Give or withdraw the owner's consent to building on push (D-66) on the stored link, only while
-   * it is `tenantId`'s; null, writing nothing, when there is none or it is another team's.
+   * Give or withdraw the owner's consent to building on push (D-66) on `slug`'s stored link, only
+   * while it is `tenantId`'s; null, writing nothing, when there is none or it is another team's.
    */
-  async setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null> {
-    const link = await this.ctx.storage.get<RepoLink>('link');
-    if (!link || link.tenantId !== tenantId) return null;
-    const next: RepoLink = { ...link, pushBuilds: storedConsent(link.pushBuilds, consent) };
-    await this.ctx.storage.put('link', next);
-    return next;
+  async setPushBuilds(tenantId: string, slug: string, consent: PushBuildConsent | null): Promise<RepoLink | null> {
+    return updateLink<RepoLink>(this.ctx.storage, tenantId, slug, (link) => ({ ...link, pushBuilds: storedConsent(link.pushBuilds, consent) }));
   }
 
   /**
@@ -680,12 +679,20 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
    * the route sends nothing here while `GITHUB_PUSH_BUILDS` is off.
    */
   async onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome> {
+    // Every vertical the repo deploys judges the delivery against its own link, consent and project
+    // (#2949); a repo with none still answers the delivery, as `unlinked`.
+    const links = await readLinks<RepoLink>(this.ctx.storage);
+    const outcomes = await Promise.all((links.length > 0 ? links : [null]).map((link) => this.#judgeDelivery(delivery, link)));
+    return combineDeliveryOutcomes(outcomes);
+  }
+
+  /** One link's judgement of a delivery (`null`: the repo has no link). */
+  #judgeDelivery(delivery: PushDelivery, link: RepoLink | null): Promise<PushBuildOutcome | CheckRerunOutcome> {
     const env = this.env;
     const common = {
       enabled: pushBuildsOn(env),
       secret: env.GITHUB_APP_WEBHOOK_SECRET ?? '',
       target: async () => {
-        const link = await this.ctx.storage.get<RepoLink>('link');
         if (!link) return null;
         const cp = controlPlaneFor(env, link.tenantId);
         return deliveryTarget(link, (vertical) => cp.projectRepository(vertical), async () => (await cp.getTenant())?.slug ?? null);
@@ -708,15 +715,25 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
   }
 
   async onPullRequest(evt: PrEvent): Promise<{ handled: boolean }> {
-    const link = await this.ctx.storage.get<RepoLink>('link');
-    if (!link) return { handled: false };
-    const key = `poll:${evt.prNumber}`;
+    const links = await readLinks<RepoLink>(this.ctx.storage);
+    if (links.length === 0) return { handled: false };
+    // Each vertical the repo deploys answers for itself: its own comment, poll and reap (#2949).
+    for (const link of links) await this.#onPullRequestFor(link, links.length > 1, evt);
+    return { handled: true };
+  }
+
+  /**
+   * One link's share of a PR event. `shared`: another vertical lives in the repo, so a PR is
+   * waited on only when it touches this one's directory, as the on-request comment already asks.
+   */
+  async #onPullRequestFor(link: RepoLink, shared: boolean, evt: PrEvent): Promise<void> {
+    const key = pollKey(link.slug, evt.prNumber);
     const action = previewActionFor(previewModeOf(link), evt);
-    if (action === 'ignore') return { handled: true };
+    if (action === 'ignore') return;
     if (action === 'reap') {
       await this.ctx.storage.delete(key);
       await this.reap(link, evt.prNumber, evt.installationId);
-      return { handled: true };
+      return;
     }
     if (action === 'ask') {
       // The comment IS the trigger in an `on-request` repo: its link opens the page whose
@@ -727,31 +744,44 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
       if (cfg && (await prReachesWorkflow(link.path, () => listPullRequestFiles(cfg, evt.installationId, link.repo, evt.prNumber)))) {
         await upsertPrComment(
           cfg, evt.installationId, link.repo, evt.prNumber, PREVIEW_COMMENT_MARKER,
-          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber)),
+          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber, shared ? link.slug : undefined)),
         ).catch(() => {});
       }
-      return { handled: true };
+      return;
+    }
+    if (shared) {
+      const cfg = githubConfig(this.env);
+      if (!cfg || !(await prReachesWorkflow(link.path, () => listPullRequestFiles(cfg, evt.installationId, link.repo, evt.prNumber)))) return;
     }
     await this.ctx.storage.put<PrPoll>(key, { installationId: evt.installationId, deadline: Date.now() + PR_POLL_WINDOW_MS });
     // One alarm serves every active poll; arm only when none is pending.
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(Date.now() + PR_POLL_INTERVAL_MS);
     }
-    return { handled: true };
   }
 
   async alarm(): Promise<void> {
-    const link = await this.ctx.storage.get<RepoLink>('link');
-    if (!link) return;
+    const links = await readLinks<RepoLink>(this.ctx.storage);
+    if (links.length === 0) return;
     const polls = await this.ctx.storage.list<PrPoll>({ prefix: 'poll:' });
     if (polls.size === 0) return;
-    const cp = controlPlaneFor(this.env, link.tenantId);
+    const primary = await primarySlug(this.ctx.storage);
     const cfg = githubConfig(this.env);
-    // One CP read serves every open PR; a CP hiccup just means the next tick retries.
-    const previews: PreviewRecord[] = await cp.listPreviews(link.slug).catch(() => []);
+    // One CP read per vertical serves every open PR it waits on; a CP hiccup just means the next tick retries.
+    const previewsOf = new Map<string, PreviewRecord[]>();
     let remaining = 0;
     for (const [key, poll] of polls) {
-      const prNumber = Number(key.slice('poll:'.length));
+      const watch = parsePollKey(key, links, primary);
+      const link = watch && links.find((l) => l.slug === watch.slug);
+      if (!watch || !link) {
+        await this.ctx.storage.delete(key);
+        continue;
+      }
+      const { prNumber } = watch;
+      if (!previewsOf.has(link.slug)) {
+        previewsOf.set(link.slug, await controlPlaneFor(this.env, link.tenantId).listPreviews(link.slug).catch(() => []));
+      }
+      const previews = previewsOf.get(link.slug)!;
       const row = previews.find((p) => p.tag === previewTag(prNumber) && p.url);
       try {
         if (row?.url && cfg) {
@@ -7795,13 +7825,15 @@ async function setupGithubCiIn(
   // path `apps/helpdesk` registers `helpdesk`, exactly what an in-package push claims.
   const path = packageDirOrThrow(body.path);
   const slug = slugify((path ? path.split('/').pop() : undefined) ?? body.repo.split('/').pop() ?? 'app');
-  const workflowPath = DEPLOY_WORKFLOW_PATH;
   const link = repoLinkStub(c.env, body.repo);
-  const stored = await link.getLink();
-  // One repo link still owns the shared Actions secret and preview webhooks (#2949).
-  if (stored && (stored.tenantId !== node.tenantId || stored.slug !== slug)) {
+  const held = await link.getLinks();
+  const stored = held.find((l) => l.slug === slug) ?? null;
+  // The repo's one Actions secret holds a team's push credential: another team's link keeps it (#2949).
+  // A second vertical of the SAME team joins instead, with a workflow file of its own.
+  if (held.some((l) => l.tenantId !== node.tenantId)) {
     throw new HTTPException(409, { message: 'This repository is already linked to a different deployment. Configure an additional workflow and its credential manually.' });
   }
+  const workflowPath = workflowPathFor(held, slug);
   const { token, tenantSlug } = await cp.mintPushToken();
   // The link's explicit choice only: a link stored before the mode existed re-commits on request.
   const previews = resolvePreviewMode({ requested: body.previews, stored: stored?.previews });
@@ -7827,7 +7859,7 @@ async function setupGithubCiIn(
   // setup refreshes it. Repos wired before this existed link on their next re-run.
   // The mode is stored only beside a committed workflow, so the two never disagree.
   // The owner's consent to building on push (D-66) is not written here: the link's store keeps it.
-  await link.setLink({ tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null });
+  await link.setLink({ tenantId: node.tenantId, slug, repo: body.repo, previews, path: path ?? null, workflowPath });
   // #2953: the connected repository becomes the vertical's project repository, with the branch and
   // directory the workflow was set up with, so the first push builds from it rather than creating a
   // hosted one. Asked after the link, and never a reason to fail the setup: the workflow, its
@@ -8175,9 +8207,12 @@ app.post('/api/github/webhook', async (c) => {
  * The repo's link when THIS team set it up, else null — a link another team holds reads as
  * none, so nothing here says which team that is.
  */
-async function teamRepoLink({ c, node }: TeamContext, repo: string): Promise<RepoLink | null> {
-  const link = await repoLinkStub(c.env, repo).getLink();
-  return link && link.tenantId === node.tenantId ? link : null;
+async function teamRepoLink({ c, node }: TeamContext, repo: string, slug?: string): Promise<RepoLink | null> {
+  const picked = pickLink(await repoLinkStub(c.env, repo).getLinks(), node.tenantId, slug);
+  if (picked && 'ambiguous' in picked) {
+    throw new HTTPException(409, { message: `This repository deploys more than one of this team's apps (${picked.ambiguous.join(', ')}). Name one.` });
+  }
+  return picked?.link ?? null;
 }
 
 /**
@@ -8192,8 +8227,6 @@ async function githubInstallationForRepo(ctx: TeamContext, repo: string): Promis
   return githubInstallationFor(ctx, named);
 }
 
-/** Where one-click setup commits the deploy workflow. */
-const DEPLOY_WORKFLOW_PATH = '.github/workflows/substrat-deploy.yml';
 
 /** What pushes to a linked repository can build: the app's project's branch, or why there is none. */
 type PushBuildsFrom = { branch: string; reason: null } | { branch: null; reason: 'no-project' | 'elsewhere' };
@@ -8215,8 +8248,8 @@ async function pushBuildsFrom(ctx: TeamContext, link: RepoLink): Promise<PushBui
  * link's explicit choice, so a repo with no choice stored shows `on-request`, as setup will
  * commit, even while its older workflow still previews every PR.
  */
-async function githubRepoLinkIn(ctx: TeamContext, { repo }: { repo: string }) {
-  const link = await teamRepoLink(ctx, repo);
+async function githubRepoLinkIn(ctx: TeamContext, { repo, slug }: { repo: string; slug?: string }) {
+  const link = await teamRepoLink(ctx, repo, slug);
   const previews = resolvePreviewMode({ stored: link?.previews });
   const pushBuilds = pushBuildsOn(ctx.c.env);
   // A repo this team has not linked has no setting to change yet, so nobody is asked who may.
@@ -8246,7 +8279,7 @@ async function setGithubPushBuildsIn(
   body: z.infer<(typeof dashboardRoutes)['dashboard/set-github-push-builds']['input']>,
 ) {
   const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
-  const link = await teamRepoLink(ctx, body.repo);
+  const link = await teamRepoLink(ctx, body.repo, body.slug);
   let consent: PushBuildConsent | null;
   try {
     consent = changedConsent(
@@ -8268,7 +8301,7 @@ async function setGithubPushBuildsIn(
     }
   }
   // A link removed or handed to another team between the read and the write is not written.
-  const stored = await repoLinkStub(ctx.c.env, body.repo).setPushBuilds(ctx.node.tenantId, consent);
+  const stored = await repoLinkStub(ctx.c.env, body.repo).setPushBuilds(ctx.node.tenantId, link?.slug ?? '', consent);
   if (!stored) {
     throw new HTTPException(404, { message: 'This repository is not linked to this team. Set up deployment first.' });
   }
@@ -8276,8 +8309,8 @@ async function setGithubPushBuildsIn(
 }
 
 /** The linked app's slug on the plane, and the plane to ask about it; 404 for a repo this team has not linked. */
-async function linkedProject(ctx: TeamContext, repo: string) {
-  const link = await teamRepoLink(ctx, repo);
+async function linkedProject(ctx: TeamContext, repo: string, slug?: string) {
+  const link = await teamRepoLink(ctx, repo, slug);
   if (!link) throw new HTTPException(404, { message: 'This repository is not linked to this team. Set up deployment first.' });
   const plane = teamPlane(ctx);
   const tenant = await plane.getTenant();
@@ -8286,8 +8319,8 @@ async function linkedProject(ctx: TeamContext, repo: string) {
 }
 
 /** Which repository a linked repo's app builds from (#2953), for the setup card. Changes nothing. */
-async function githubProjectIn(ctx: TeamContext, { repo }: { repo: string }) {
-  const { link, plane, vertical } = await linkedProject(ctx, repo);
+async function githubProjectIn(ctx: TeamContext, { repo, slug }: { repo: string; slug?: string }) {
+  const { link, plane, vertical } = await linkedProject(ctx, repo, slug);
   const status = await plane.projectRepository(vertical);
   const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
   return {
@@ -8311,7 +8344,7 @@ async function repointGithubProjectIn(
 ) {
   const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
   if (!mayChangeConsent(role)) throw new HTTPException(403, { message: 'Only the team owner can change which repository the app builds from.' });
-  const { link, plane, vertical } = await linkedProject(ctx, body.repo);
+  const { link, plane, vertical } = await linkedProject(ctx, body.repo, body.slug);
   if (link.path === undefined) {
     throw new HTTPException(409, { message: 'This repository was linked before its directory was kept. Update the deployment first.' });
   }
@@ -8329,9 +8362,9 @@ async function repointGithubProjectIn(
 }
 
 /** The repo's link, its installation and the PR — or the 4xx a Build preview page reads as a message. */
-async function linkedPullRequest(ctx: TeamContext, repo: string, pr: number) {
+async function linkedPullRequest(ctx: TeamContext, repo: string, pr: number, slug?: string) {
   const cfg = githubOrThrow(ctx.c.env);
-  const link = await teamRepoLink(ctx, repo);
+  const link = await teamRepoLink(ctx, repo, slug);
   if (!link) throw new HTTPException(404, { message: `${repo} does not deploy to this team — set it up under Verticals → Deploy from GitHub` });
   const installationId = await githubInstallationForRepo(ctx, repo);
   if (!installationId) throw new HTTPException(409, { message: 'GitHub is not connected' });
@@ -8345,8 +8378,8 @@ async function linkedPullRequest(ctx: TeamContext, repo: string, pr: number) {
  * asked for a preview, and the preview's URL once the repo's CI has built it. The page polls
  * this after its button, and sends the person to `previewUrl` when one appears.
  */
-async function githubPreviewRequestIn(ctx: TeamContext, { repo, pr }: { repo: string; pr: number }) {
-  const { link, pull } = await linkedPullRequest(ctx, repo, pr);
+async function githubPreviewRequestIn(ctx: TeamContext, { repo, pr, slug }: { repo: string; pr: number; slug?: string }) {
+  const { link, pull } = await linkedPullRequest(ctx, repo, pr, slug);
   // No preview yet (or a plane hiccup) reads as none; the page keeps polling.
   const previews: PreviewRecord[] = await teamPlane(ctx).listPreviews(link.slug).catch(() => []);
   const row = previews.find((p) => p.tag === previewTag(pr) && p.url);
@@ -8387,9 +8420,9 @@ async function teamBuildIn(ctx: TeamContext, { buildId }: { buildId: string }) {
  * this team's. The App's label write also triggers the repo-link DO's watch (the `labeled`
  * webhook), which comments the URL on the PR once CI has built it.
  */
-async function requestGithubPreviewIn(ctx: TeamContext, { repo, pr }: { repo: string; pr: number }) {
+async function requestGithubPreviewIn(ctx: TeamContext, { repo, pr, slug }: { repo: string; pr: number; slug?: string }) {
   await assertMayManageApps(ctx.host, ctx.node);
-  const { cfg, link, installationId, pull } = await linkedPullRequest(ctx, repo, pr);
+  const { cfg, link, installationId, pull } = await linkedPullRequest(ctx, repo, pr, slug);
   // The link stores the bare name; the registry keys the vertical `<tenantSlug>/<name>`.
   await assertOwnedBareFromCp(teamPlane(ctx), link.slug);
   if (pull.state !== 'open') throw new HTTPException(409, { message: `#${pr} is closed — a closed pull request has no preview` });

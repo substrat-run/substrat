@@ -1127,21 +1127,21 @@ export interface DashboardClient {
    *
    * `GET /github/preview-request` — `dashboard/github-preview-request`
    */
-  githubPreviewRequest(input: { repo: string; pr: number }): Promise<{ repo: string; pr: number; slug: string; title: string; htmlUrl: string; state: "open" | "closed"; requested: boolean; previewUrl: string | null; canRequest: boolean }>;
+  githubPreviewRequest(input: { repo: string; slug?: string; pr: number }): Promise<{ repo: string; pr: number; slug: string; title: string; htmlUrl: string; state: "open" | "closed"; requested: boolean; previewUrl: string | null; canRequest: boolean }>;
 
   /**
    * Which repository a linked repo's app builds from, and whether the caller may move a hosted one to that repo
    *
    * `GET /github/project` — `dashboard/github-project`
    */
-  githubProject(input: { repo: string }): Promise<{ vertical: string; state: string; projectId: string | null; directory: string | null; canRepoint: boolean }>;
+  githubProject(input: { repo: string; slug?: string }): Promise<{ vertical: string; state: string; projectId: string | null; directory: string | null; canRepoint: boolean }>;
 
   /**
    * Whether one-click setup linked a repo to this team, and the preview mode setup would commit
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
    */
-  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: "no-project" | "elsewhere" | "unread" | null } }>;
+  githubRepoLink(input: { repo: string; slug?: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: "no-project" | "elsewhere" | "unread" | null } }>;
 
   /**
    * The deploy workflow to commit by hand, from the same generator one-click setup uses
@@ -1619,14 +1619,14 @@ export interface DashboardClient {
    *
    * `POST /github/project` — `dashboard/repoint-github-project`
    */
-  repointGithubProject(input: { repo: string; branch: string; projectId: string }): Promise<{ outcome: string; reason?: string }>;
+  repointGithubProject(input: { repo: string; slug?: string; branch: string; projectId: string }): Promise<{ outcome: string; reason?: string }>;
 
   /**
    * Build a PR's preview: label it `preview` through the GitHub App, which starts the repo's preview job
    *
    * `POST /github/preview-request` — `dashboard/request-github-preview`
    */
-  requestGithubPreview(input: { repo: string; pr: number }): Promise<{ ok: true } | { ok: false; needsPermissions: true }>;
+  requestGithubPreview(input: { repo: string; slug?: string; pr: number }): Promise<{ ok: true } | { ok: false; needsPermissions: true }>;
 
   /**
    * Resend one message this app's delivery broker gave up on: it is due again, its attempts afresh
@@ -1794,7 +1794,7 @@ export interface DashboardClient {
    *
    * `POST /github/push-builds` — `dashboard/set-github-push-builds`
    */
-  setGithubPushBuilds(input: { repo: string; on: boolean; branch?: string }): Promise<{ pushBuilds: { branch: string; by: string; at: string } | null }>;
+  setGithubPushBuilds(input: { repo: string; slug?: string; on: boolean; branch?: string }): Promise<{ pushBuilds: { branch: string; by: string; at: string } | null }>;
 
   /**
    * One-click deploy: commit the workflow to a repo and store a push credential for this team as its secret

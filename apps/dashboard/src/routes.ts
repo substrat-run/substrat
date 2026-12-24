@@ -2586,12 +2586,14 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ workflowPath: z.string(), workflow: z.string() }),
     http: { method: 'GET', path: '/github/workflow-preview' },
   },
+  // `slug` on this and the routes below (#2949): which of the repository's apps, when this team deploys
+  // more than one from it. Omitted, the team's only link is meant; with several, a 409 lists them.
   'dashboard/github-repo-link': {
     summary: "Whether one-click setup linked a repo to this team, and the preview mode setup would commit",
     // A repo linked to another team reads as not linked: this answer names no other team.
     // `previews` is what setup would commit unless told otherwise: the link's explicit choice,
     // else `on-request`.
-    input: z.object({ repo: githubRepo }),
+    input: z.object({ repo: githubRepo, slug: z.string().min(1).max(100).optional() }),
     // `pushBuilds` (D-66): the team owner's consent to have pushes to `branch` build the app, null
     // when none was given; a repo not linked to this team reads as none. `pushBuildsOn`: whether
     // this environment starts builds from pushes at all, so the card can say when it does not.
@@ -2621,14 +2623,14 @@ export const dashboardRoutes = defineRoutes({
     // A flat object rather than a union on `on`, so the generated client can type it; turning
     // it on without a branch is refused with a 400 by the handler, and for a branch the app's
     // project does not build from with a 409, since no push to it would ever build.
-    input: z.object({ repo: githubRepo, on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
+    input: z.object({ repo: githubRepo, slug: z.string().min(1).max(100).optional(), on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
     output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'POST', path: '/github/push-builds' },
   },
   'dashboard/github-project': {
     summary: "Which repository a linked repo's app builds from, and whether the caller may move a hosted one to that repo",
     // #2953: only for a repo this team linked (404 otherwise).
-    input: z.object({ repo: githubRepo }),
+    input: z.object({ repo: githubRepo, slug: z.string().min(1).max(100).optional() }),
     output: z.object({
       /** The app, as its versions are registered. */
       vertical: z.string(),
@@ -2647,13 +2649,13 @@ export const dashboardRoutes = defineRoutes({
     summary: "Build a linked app from its GitHub repository instead of the repository Substrat hosts for it: the team owner's explicit choice",
     // D-66, #2953: only the team owner (403), only a repo this team linked (404), and only the
     // hosted project the caller was shown, by its id. `refused` says why nothing changed.
-    input: z.object({ repo: githubRepo, branch: z.string().min(1).max(200), projectId: z.string().min(1).max(100) }),
+    input: z.object({ repo: githubRepo, slug: z.string().min(1).max(100).optional(), branch: z.string().min(1).max(200), projectId: z.string().min(1).max(100) }),
     output: z.object({ outcome: z.string(), reason: z.string().optional() }),
     http: { method: 'POST', path: '/github/project' },
   },
   'dashboard/github-preview-request': {
     summary: "One PR of a linked repo and its preview: what the Build preview page shows",
-    input: z.object({ repo: githubRepo, pr: z.coerce.number().int().positive() }),
+    input: z.object({ repo: githubRepo, slug: z.string().min(1).max(100).optional(), pr: z.coerce.number().int().positive() }),
     output: z.object({
       repo: z.string(),
       pr: z.number().int(),
@@ -2683,7 +2685,7 @@ export const dashboardRoutes = defineRoutes({
   },
   'dashboard/request-github-preview': {
     summary: "Build a PR's preview: label it `preview` through the GitHub App, which starts the repo's preview job",
-    input: z.object({ repo: githubRepo, pr: z.number().int().positive() }),
+    input: z.object({ repo: githubRepo, slug: z.string().min(1).max(100).optional(), pr: z.number().int().positive() }),
     // `ok: false` is an installation that may not write labels: re-approve the App, or add the label by hand.
     output: z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), needsPermissions: z.literal(true) })]),
     http: { method: 'POST', path: '/github/preview-request' },

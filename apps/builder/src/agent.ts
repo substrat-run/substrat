@@ -101,7 +101,7 @@ import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
 import { MemoryTurns, stageSnapshot } from './submitted-source.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, restorableOnto, saveRepository, shellQuote } from './repositories.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote, type Settled, unfinishedPreparation } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
@@ -214,6 +214,24 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 				url: string;
 			},
 	};
+}
+
+/** What the person reads in the chat when its work was combined with a change made elsewhere (repositories.ts). */
+/** Unsaved work put back over a version of the chat someone else changed after it was kept. */
+const RESTORED_OVER_NEWER = 'Your unsaved work in this chat was put back from a copy kept before its last container stopped, onto a version of this chat that was changed elsewhere after that copy was made. Where both changed the same file, your copy is shown, so some of those other changes may look undone: check the changes before you save.';
+
+function settledNotice(outcome: Settled): string {
+	const work = 'carried' in outcome && outcome.carried ? ' Your unsaved edits were saved with it.' : '';
+	if (outcome.how === 'merged') {
+		return `Changes made to this chat elsewhere were combined with your work in it, so some files may have changed on their own. Nothing was lost.${work}`;
+	}
+	if (outcome.how === 'set-aside') {
+		return `Your work in this chat could not be combined with a change made to the same chat elsewhere. Nothing was deleted: your work is kept on the branch "${outcome.branch}", and this chat now goes on from the other version.${work}`;
+	}
+	if (outcome.why === 'set-aside') {
+		return 'Changes made to this chat elsewhere could not be combined with your work, and your work could not be put on a branch of its own yet, so nothing was changed. Your work is still here and nothing was lost; this is tried again the next time the chat is opened.';
+	}
+	return 'Changes were made to this chat elsewhere, and your unsaved edits could not be saved to combine them yet. Your edits are still here, and nothing was lost; they are combined the next time the chat opens with everything saved.';
 }
 
 export class BuilderAgent extends DurableObject<Env> {
@@ -584,12 +602,26 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * this is the one place that sees the loss: the next caller finds a repository. Returns how
 	 * many files that work changed.
 	 */
-	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<number> {
+	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry, told?: (text: string) => void): Promise<number> {
 		const root = this.#repoRoot(entry);
 		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
 		// unfinished work in its own snapshot, put back by `restore` when that chat is next opened.
 		// A switch that stopped before its restore finished is repeated whole (#4693).
+		// A stopped preparation of another chat that only that chat can finish (its carried edits,
+		// its combine's push and notice) is finished first, under that chat: never under this one.
+		const owed = await unfinishedPreparation(pair.sb, root);
+		const other = owed && owed !== chat.branch ? entry.chats?.find((c) => c.branch === owed) : undefined;
+		if (other) await this.#restoreProject(pair, entry, other);
 		let restored = 0;
+		const notify = async (text: string) => {
+			// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.
+			const state = await this.#state(chat.id);
+			if (state.history.at(-1)?.text !== text) {
+				state.history.push({ role: 'assistant', text });
+				await this.ctx.storage.put(`state:${chat.id}`, state);
+			}
+			told?.(text);
+		};
 		const { fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant), root, chat.branch, entry.repository.branch, {
 			park: async (branch) => {
 				const left = entry.chats?.find((c) => c.branch === branch);
@@ -598,9 +630,28 @@ export class BuilderAgent extends DurableObject<Env> {
 					throw new Error(`the unsaved work of chat "${left.title}" could not be saved, so it stays open`);
 				}
 			},
-			restore: async () => {
+			publish: async (commit, name) => {
+				const access = await this.#access(entry, 'write', this.#tenant);
+				await repositoryGit(pair.sb, access, ['push', access.remote, `${commit}:refs/heads/${name}`], root);
+			},
+			settled: async (outcome) => { await notify(settledNotice(outcome)); },
+			workHead: async () => workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)))?.head ?? null,
+			carried: async () => { await this.ctx.storage.delete(this.#snapshotKey(chat)); },
+			// The editor and the file pane read this copy without the sandbox. A tree held only here
+			// is stored as work, so a lost container puts it back; a failed save keeps the old copy.
+			replaced: async (only) => { await this.#saveSnapshot(pair.sb, entry, chat, only ? 'work' : 'commit'); },
+			restore: async (readOn) => {
 				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
-				restored = work && await restorableOnto(pair.sb, root, work.head) ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+				const fits = work && (readOn ? work.head === readOn : await restorableOnto(pair.sb, root, work.head));
+				restored = fits ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+				// Read on a commit this checkout does not have (it went with its container), and put
+				// back whole over one committed after it was read: where both changed a file, the copy
+				// wins, so the other writer's change looks undone among the person's edits.
+				if (restored && work?.head && work.generatedAt && !readOn
+					&& (await pair.sb.exec(`git cat-file -e ${shellQuote(`${work.head}^{commit}`)}`, { cwd: root })).exitCode !== 0) {
+					const at = (await pair.sb.exec('git log -1 --format=%cI', { cwd: root })).stdout.trim();
+					if (at && Date.parse(at) > Date.parse(work.generatedAt)) await notify(RESTORED_OVER_NEWER);
+				}
 			},
 		});
 		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });
@@ -1114,7 +1165,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		const prepare = async () => {
 			await checkpoint();
 			try {
-				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat);
+				// The turn writes its history back at the end, so it keeps the notice in its own copy too.
+				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat, (text) => {
+					if (state.history.at(-1)?.text !== text) state.history.push({ role: 'assistant', text });
+					record?.note('work-set-aside', text);
+					emit({ type: 'error', message: text, fatal: false });
+				});
 			} finally {
 				await checkpoint();
 			}
