@@ -84,6 +84,10 @@
 import {
   CONNECTOR_SCRIPT_PREFIX,
   CONNECTOR_SEND_NONCE_CONSUME_PATH,
+  CONNECTOR_LANDING_HEADER,
+  CONNECTOR_LANDING_INVOKE_PATH,
+  CONNECTOR_LANDING_UPLOAD_PATH,
+  CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES,
   isConnectorPlatformHost,
   CREDENTIAL_REF_HEADER,
   errorCode,
@@ -123,6 +127,7 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
@@ -244,6 +249,14 @@ export interface Env extends InjectionEnv {
    * `unavailable`, so a script's door sends nothing.
    */
   CONNECTOR_NONCES?: { consume(caller: unknown, ask: unknown): Promise<unknown> };
+  /**
+   * connector-scripts.md §5.1: the router's `ConnectorLandings` entrypoint, which verifies the door a
+   * reconcile carries (the envelope the router signed) against this dispatch's policy and hands the
+   * landing on to the control plane. Absent (bound in no environment yet): every landing is `unavailable`.
+   */
+  CONNECTOR_LANDINGS?: {
+    land(caller: unknown, token: { envelope: string | null; signature: string | null }, landing: unknown, bytes?: Uint8Array): Promise<unknown>;
+  };
   /**
    * The control plane's `RelayGateway` entrypoint — the relay, reached with the caller this
    * dispatch was made for (see `relay`). Absent (an environment deployed before it) ⇒ relay
@@ -1036,17 +1049,6 @@ function traceContextOf(request: Request): { traceparent?: string } {
 }
 
 /**
- * Hand one scope-store call to the router (#2207). The caller is the dispatch, not the body.
- * The platform's own answers carry a code reserved to it (#2815), so the vertical can tell
- * them from its store's: the refusing rule's code (#2406), or else `substrat.refused` for a
- * 4xx and `substrat.unavailable` for a 5xx.
- *
- * Every answer here, refusals included, is the strict `storeResponse` envelope (#2209), never a
- * problem document (#113): the scope host reads this hop through the kernel's `callScopeStore`,
- * which parses it with `storeResponse` and answers anything else as `badEnvelope`. It reads the
- * envelope into a `StoreError`, which is the problem.
- */
-/**
  * A connector script's line to the platform (connector-scripts.md §5.2): consume the nonce its `send` call
  * carried, before anything is sent. Answered only for a dispatch the router made into a connector script
  * for ONE connection (`slug` a `substrat-connector-*` name, a tenant and a connection on the policy), and
@@ -1059,7 +1061,11 @@ async function connectorPlatformLine(request: Request, env: Env): Promise<Respon
   if (!policy?.slug?.startsWith(CONNECTOR_SCRIPT_PREFIX) || !policy.tenant || !policy.connection) {
     return answer({ ok: false, reason: 'caller' }, 403);
   }
-  if (request.method !== 'POST' || new URL(request.url).pathname !== CONNECTOR_SEND_NONCE_CONSUME_PATH) {
+  const pathname = new URL(request.url).pathname;
+  if (request.method === 'POST' && (pathname === CONNECTOR_LANDING_INVOKE_PATH || pathname === CONNECTOR_LANDING_UPLOAD_PATH)) {
+    return landingLine(request, env, { script: policy.slug, tenantId: policy.tenant, connectionId: policy.connection }, pathname === CONNECTOR_LANDING_UPLOAD_PATH);
+  }
+  if (request.method !== 'POST' || pathname !== CONNECTOR_SEND_NONCE_CONSUME_PATH) {
     return answer({ ok: false, reason: 'unknown' }, 404);
   }
   if (!env.CONNECTOR_NONCES) return answer({ ok: false, reason: 'unavailable' }, 503);
@@ -1072,6 +1078,49 @@ async function connectorPlatformLine(request: Request, env: Env): Promise<Respon
   }
 }
 
+/**
+ * connector-scripts.md §5.1: one landing a script's reconcile makes through its door. An invoke's landing is
+ * the body; an upload's is the `x-substrat-landing` header and its bytes the body, read only up to the most
+ * one buffered connector upload may carry. The token travels in the K-58 envelope headers, as the router
+ * signed it. The router judges the token against `caller`, which is this dispatch's policy.
+ */
+async function landingLine(request: Request, env: Env, caller: { script: string; tenantId: string; connectionId: string }, upload: boolean): Promise<Response> {
+  const refused = (reason: string, status: number) => Response.json({ outcome: 'refused', reason }, { status });
+  if (!env.CONNECTOR_LANDINGS) return refused('unavailable', 503);
+  let landing: unknown;
+  let bytes: Uint8Array | undefined;
+  if (upload) {
+    const declared = Number(request.headers.get('content-length'));
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES) return refused('door', 413);
+    try {
+      landing = JSON.parse(request.headers.get(CONNECTOR_LANDING_HEADER) ?? 'null');
+    } catch {
+      return refused('door', 400);
+    }
+    bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength !== declared) return refused('door', 400);
+  } else {
+    landing = await request.json().catch(() => null);
+  }
+  const token = { envelope: request.headers.get(WIRE_ENVELOPE_HEADER), signature: request.headers.get(WIRE_SIGNATURE_HEADER) };
+  try {
+    return Response.json(await env.CONNECTOR_LANDINGS.land(caller, token, landing, bytes));
+  } catch {
+    return refused('unavailable', 503);
+  }
+}
+
+/**
+ * Hand one scope-store call to the router (#2207). The caller is the dispatch, not the body.
+ * The platform's own answers carry a code reserved to it (#2815), so the vertical can tell
+ * them from its store's: the refusing rule's code (#2406), or else `substrat.refused` for a
+ * 4xx and `substrat.unavailable` for a 5xx.
+ *
+ * Every answer here, refusals included, is the strict `storeResponse` envelope (#2209), never a
+ * problem document (#113): the scope host reads this hop through the kernel's `callScopeStore`,
+ * which parses it with `storeResponse` and answers anything else as `badEnvelope`. It reads the
+ * envelope into a `StoreError`, which is the problem.
+ */
 async function storeCall(request: Request, env: Env): Promise<Response> {
   const problem = (status: number, error: string, ruleCode?: string): Response => {
     const code = ruleCode ?? (status < 500 ? PLATFORM_STORE_CODE.refused : PLATFORM_STORE_CODE.unavailable);

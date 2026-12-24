@@ -162,6 +162,7 @@ import {
   retryOwedDependentErasures,
   AccessSummarySlot,
   type KeptAccessSummary,
+  type ScopeAttachments,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -438,7 +439,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { consumeConnectorScriptNonce } from './connector-scripts.js';
+import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
@@ -5835,6 +5836,37 @@ export class ConnectorSendNonceCalls extends WorkerEntrypoint<Env> {
       },
       caller,
       ask,
+    );
+  }
+}
+
+/** Who reads a connection for a connector script's landing door (§5.1): the platform, never a person. */
+const CONNECTOR_LANDING_ACTOR = platformActorId.parse('01JZ00000000000000000000CD');
+
+/**
+ * connector-scripts.md §5.1 (owner decision 2026-12-08): lands what a connector script's reconcile lands
+ * through the door it was handed, as the connection, in the door's one scope. Only the router binds it
+ * (`CONNECTOR_LANDINGS`), and only after verifying the door's token, signed with its own key, against the
+ * dispatch's policy; `verified` is that and nothing the script said. Bound by no environment yet: until the
+ * router binds it every landing is `unavailable`, and no reconcile is placed on a script anywhere.
+ */
+export class ConnectorLandingCalls extends WorkerEntrypoint<Env> {
+  async land(verified: unknown, landing: unknown, bytes?: Uint8Array): Promise<unknown> {
+    const host = hostFor(this.env);
+    const of = (t: string) => ({ tenantId: tenantId.parse(t) });
+    return landConnectorScriptLanding(
+      {
+        connection: async (t, provider, id) =>
+          (await host.admin.listConnections(CONNECTOR_LANDING_ACTOR, { tenantId: tenantId.parse(t), provider })).find((c) => c.id === id),
+        state: (id, t) => connectionStateOfHost(host.admin, connectionIdSchema.parse(id), of(t)),
+        invoke: async (id, t, scope, operation, input) =>
+          (await host.getConnectorScope(connectionIdSchema.parse(id), scopeId.parse(scope), of(t))).invoke(operation, input),
+        upload: async (id, t, scope, file) =>
+          (await host.getConnectorAttachments(connectionIdSchema.parse(id), scopeId.parse(scope), undefined, of(t))).upload(file as Parameters<ScopeAttachments['upload']>[0]),
+      },
+      verified,
+      landing,
+      bytes,
     );
   }
 }

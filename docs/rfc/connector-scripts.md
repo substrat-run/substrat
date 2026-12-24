@@ -238,16 +238,81 @@ connection, and upload one attachment to that scope. Each answers what the in-pr
 including the app's refusals, so the connector's branching is unchanged. The platform records every
 use against the call, and the door dies when the call answers.
 
-**Open questions.**
+**Open questions**, with the answer this section's build takes. Each is the safer answer, written
+here so it can be reversed by a later decision rather than discovered in code.
 
 1. *Decided 2026-12-08, with the proposal:* the door is on the router, beside the dispatch and the
    envelope keys, not on the control plane.
-2. Is one token per call enough, or does each landing need its own nonce, so that a retried request
-   lands once?
-3. Attachments: does the sealed PDF stream through the door, or is it uploaded to a staging object
-   first and moved into the scope when the answer is applied?
-4. Once a door exists, are answered landings (above) kept as the cheaper path for connectors that do
-   not branch, or retired in its favour?
+2. *Answered in the build:* each landing carries a nonce of its own, as the owner suggested. One token
+   per call is not enough, because the token is the same for every landing of the call: a retried
+   request could not be told from a second one. The platform keeps each landing under its door with the
+   answer it was given, so a retried request lands once and is answered what it was answered the first
+   time. A request still in flight under the same nonce is told to retry (`unavailable`) and lands
+   nothing. The token itself is not spent, since the call needs it for every landing; the router
+   verifies it on each one and the control plane judges the nonce.
+3. *Answered in the build:* the sealed PDF goes through the door, buffered, with nothing staged. Staging
+   would need storage of its own (an object, and a pass to remove what an answer never moved), which this
+   change does not add. An upload is held to the most one buffered connector upload may carry
+   (`CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES`, 16 MiB), refused at the egress worker before it is read and
+   again by the router, and to exactly the length its landing declares. A door admits one upload, which
+   is what Scrive's reconcile makes. A larger file is a streamed upload, which no door takes yet.
+4. *Answered in the build:* answered landings are kept, as the owner suggested, for connectors that do not
+   branch (Stripe's reconcile, `CONNECTOR_LANDING_IN_ANSWER`). They are the cheaper path: no door, no token
+   and no round trip per landing. A connector takes the door only when what it lands next depends on what
+   a landing answered.
+
+**Built, behind switches that are off everywhere.**
+
+- **The door.** `placedReconcile` places a reconcile on the connector's script only where the registration
+  declares a script serving `reconcile` and `REMOTE_CONNECTORS` names the provider. The call must also carry
+  its state (`CONNECTOR_STATE_IN_CALL`), since no live state crosses a hop, and the provider's credential
+  binding must not be enforced (D-81), as for a send. Scrive declares no script, so nothing is placed. Where
+  one is placed, the control plane opens a door in the connection's own state first
+  (`substrat:landing-door:<id>`, `openLandingDoor` in control-plane-api). The door holds its one scope, its
+  record, the operations it may invoke, the uploads it has left and its expiry. Scrive's door admits
+  `protocol/record-signature` and one upload.
+- **The token.** The router signs the door with its own K-58 key (`signLandingDoor`) when it dispatches the
+  reconcile, and puts it in the call. The envelope's audience is the script. Its tenant and scope are the
+  call's. Its target names the connection and the record (`connectorLandingDoorTarget`), its body is the
+  door's id, and it expires no later than the call's timeout, at most K-58's longest envelope (120 s). The
+  router refuses a reconcile to a script that carries no door, or a door of its own, and sends nothing
+  when it cannot sign (`WIRE_SIGN` off, or no usable key). The door is signed in, never by the control plane.
+- **A landing.** The script lands through `connectorLandingDoorClient` in contracts, which gives it the
+  `scope().invoke` and `attachments().upload` it is handed in process. A scope's refusal comes back in the
+  words the in-process door threw, so Scrive's branching is unchanged. The request goes to the egress
+  worker's `connector.substrat.internal` line (`/landing/invoke`, `/landing/upload`) rather than a public
+  URL, because a script's outbound reaches nothing else. The egress worker answers it only for a dispatch into
+  a `substrat-connector-*` script for one connection, and hands the router that policy as the caller. The
+  router's `ConnectorLandings` entrypoint verifies the token against that caller, never against anything
+  the script says. It then hands the control plane what it verified: the script, the tenant, the token's
+  scope, the connection, the record and the door.
+- **The platform's half.** The control plane's `ConnectorLandingCalls` (`landConnectorScriptLanding`) refuses a
+  caller that names no live connection of its tenant for the script's provider. It then judges the landing
+  against the door in that connection's state (`landThroughDoor`): the door's id and record, its scope,
+  open or closed, its expiry, the operation, the upload left and the nonce. It lands in the door's one scope
+  as the connection, through the same connector doors an in-process call is handed, so the connection's
+  standing grants still decide what it may do there.
+- **The close.** When the call is over (answered, failed or thrown), the door is closed, and every later
+  landing through it is refused. Doors and landings are removed once expired, by the next door opened on
+  the same connection, so no pass is needed.
+- **Refused, each with a test:** a replayed landing (answered the same, landed once), a token past its
+  expiry, tampered, absent or signed by another key, or presented by a router that no longer signs
+  (`token`). Also refused as `token`: a token for another script, tenant, connection, record or door. A
+  landing in another scope than the door's, an attachment to another scope, an operation the door was not
+  opened for, a second upload, an upload whose bytes are not the length it declares, and a landing after
+  the call answered (`scope`, `operation`, `uploads`, `door`, `closed`). A caller that is no connector
+  script's dispatch, another provider's script, or a connection outside its tenant (`caller`). A carried
+  state may not name a `substrat:` key, so no carried call reads or writes a door.
+- **Off:** the router's door (`CONNECTOR_LANDINGS` on the egress worker, bound to the router's
+  `ConnectorLandings`) and the control plane's (`CONNECTOR_LANDINGS` on the router, bound to the control
+  plane's `ConnectorLandingCalls`) are bound in no environment, so every landing is `unavailable`. To turn
+  Scrive's reconcile on in one environment, four things are needed. Scrive's registration declares a
+  script serving `reconcile`, and its script lands through the client. The two bindings are set, the
+  control plane deployed before the router and the router before the egress worker. The router signs
+  (`WIRE_SIGN`). `CONNECTOR_STATE_IN_CALL` and `REMOTE_CONNECTORS` name Scrive, in a reviewed change for
+  that environment.
+
+Until then, Scrive's reconcile is served in process, handed its doors beside the call.
 
 ### 5.2 Decided 2026-12-08 (owner decision, as proposed): a nonce for `send` over a hop
 

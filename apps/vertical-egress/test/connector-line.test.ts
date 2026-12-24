@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { CONNECTOR_SEND_NONCE_CONSUME_URL, mintConnectorCallNonce } from '@substrat-run/contracts';
+import {
+  CONNECTOR_LANDING_HEADER,
+  CONNECTOR_LANDING_INVOKE_URL,
+  CONNECTOR_LANDING_UPLOAD_URL,
+  CONNECTOR_SEND_NONCE_CONSUME_URL,
+  mintConnectorCallNonce,
+} from '@substrat-run/contracts';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import worker, { type Env } from '../src/worker.js';
 
 /**
@@ -59,5 +66,45 @@ describe("a connector script's line to the platform (§5.2)", () => {
     });
     expect(failing.status).toBe(503);
     expect(await failing.json()).toEqual({ ok: false, reason: 'unavailable' });
+  });
+});
+
+describe("a reconcile's landings on the line (§5.1)", () => {
+  const SCRIVE = { slug: 'substrat-connector-scrive', tenant: TENANT, hosts: ['api.scrive.example'], scope: '', connection: CONNECTION };
+  const token = { [WIRE_ENVELOPE_HEADER]: 'env', [WIRE_SIGNATURE_HEADER]: 'sig' };
+  const landing = { door: mintConnectorCallNonce(), record: 'inst-1', nonce: mintConnectorCallNonce(), kind: 'invoke', operation: 'protocol/record-signature' };
+
+  function landingLine(policy: Partial<NonNullable<Env['OUTBOUND_POLICY']>>, request: Request, land?: NonNullable<Env['CONNECTOR_LANDINGS']>['land']) {
+    const env: Env = {
+      ROUTER: { fetch: async () => new Response('routed') } as unknown as Fetcher,
+      PLATFORM_BASE_DOMAINS: 'substrat.run',
+      OUTBOUND_POLICY: { ...SCRIVE, ...policy },
+      ...(land ? { CONNECTOR_LANDINGS: { land } } : {}),
+    };
+    return worker.fetch(request, env);
+  }
+
+  it('hands the router the dispatch policy as the caller, the token from its headers, and an upload its bytes', async () => {
+    const seen: unknown[][] = [];
+    const land = async (...args: unknown[]) => (seen.push(args), { outcome: 'landed', result: { id: 'att-1' } });
+    const invoked = await landingLine({}, new Request(CONNECTOR_LANDING_INVOKE_URL, { method: 'POST', headers: token, body: JSON.stringify(landing) }), land);
+    expect(await invoked.json()).toEqual({ outcome: 'landed', result: { id: 'att-1' } });
+    const upload = { ...landing, kind: 'upload', length: 3 };
+    await landingLine({}, new Request(CONNECTOR_LANDING_UPLOAD_URL, { method: 'POST', headers: { ...token, [CONNECTOR_LANDING_HEADER]: JSON.stringify(upload), 'content-length': '3' }, body: 'pdf' }), land);
+    const caller = { script: 'substrat-connector-scrive', tenantId: TENANT, connectionId: CONNECTION };
+    expect(seen[0]).toEqual([caller, { envelope: 'env', signature: 'sig' }, landing, undefined]);
+    expect(seen[1]!.slice(0, 3)).toEqual([caller, { envelope: 'env', signature: 'sig' }, upload]);
+    expect(new TextDecoder().decode(seen[1]![3] as Uint8Array)).toBe('pdf');
+  });
+
+  it('refuses a dispatch for no connection, and an upload over the buffered limit, without asking the router', async () => {
+    let asked = false;
+    const land = async () => ((asked = true), { outcome: 'landed', result: null });
+    const noConnection = await landingLine({ connection: undefined }, new Request(CONNECTOR_LANDING_INVOKE_URL, { method: 'POST', headers: token, body: JSON.stringify(landing) }), land);
+    expect(noConnection.status).toBe(403);
+    const tooLarge = await landingLine({}, new Request(CONNECTOR_LANDING_UPLOAD_URL, { method: 'POST', headers: { ...token, [CONNECTOR_LANDING_HEADER]: '{}', 'content-length': String(64 * 1024 * 1024) }, body: 'x' }), land);
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toEqual({ outcome: 'refused', reason: 'door' });
+    expect(asked).toBe(false);
   });
 });

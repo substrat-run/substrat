@@ -16,6 +16,7 @@ import {
   bindingOptionsRefusal,
   ConnectionRelayError,
   connectionBindingOptions,
+  connectionStateOf,
   keyedBindings,
   keyedDispatch,
   keyedInspection,
@@ -208,6 +209,7 @@ import {
   placedConnectionSweep,
   placedDispatch,
   placedProbes,
+  placedReconcile,
   placedSend,
   type ConnectorScriptEnv,
   type ConnectorScriptSpec,
@@ -627,7 +629,18 @@ function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, { fetch, of 
   return firstPartyReturnDoor<ScriveReconcileResult>(
     environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, of, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
     'scrive',
-    scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) }),
+    // §5.1: a reconcile placed on Scrive's script, where its registration declares one serving `reconcile`
+    // (none does yet) and `REMOTE_CONNECTORS` names it, lands through a door the router signs: the one
+    // operation Scrive's reconcile invokes, and the one sealed PDF it uploads.
+    placedReconcile(
+      scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) }),
+      scriveSpec(env),
+      {
+        env,
+        state: (connection, tenant) => connectionStateOf(host.admin, connectionId.parse(connection), { tenantId: tenantId.parse(tenant) }),
+        landings: { operations: ['protocol/record-signature'], uploads: 1 },
+      },
+    ),
   );
 }
 
