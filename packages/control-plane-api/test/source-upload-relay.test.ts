@@ -368,13 +368,21 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     expect(w.s3.objects.get('team/clips/a.mov')!.size).toBe(5);
   });
 
-  it('without conditional writes, a single PUT is signed and handed over with no If-None-Match, which such a server would answer 501', async () => {
+  it("without conditional writes, a small file is one part, so 'fail' holds against a file that appears after the start", async () => {
     const w = world({ s3: { conditionalCreate: false, uniformParts: true } });
-    await w.start();
+    // No single PUT: it would write the key itself, before any last look at the name could refuse it.
+    expect(await w.start()).toMatchObject({ plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 1 } });
+    expect(w.record()).toMatchObject({ uploadId: 'up-1' });
     const { links } = await w.step('parts', { parts: [{ number: 1 }] });
-    expect(w.s3.calls.find((c) => c.op === 'parts')).toMatchObject({ ifNoneMatch: false });
-    expect(links[0]!.url).toContain(`X-Amz-SignedHeaders=${encodeURIComponent('content-length;content-type;host')}&`);
-    expect(links[0]!.headers).toEqual({ 'content-length': String(10 * MiB), 'content-type': 'video/mp4' });
+    expect(links[0]!.url).toContain('x-id=UploadPart');
+    expect(links[0]!.headers).toEqual({ 'content-length': String(10 * MiB) });
+    w.s3.uploadPart('team/clips/a.mov', 1, 10 * MiB);
+    // Someone else writes the same name between the start and the completion.
+    w.s3.put('team/clips/a.mov', 5);
+    expect(await reasonOf(w.step('complete'))).toBe('source_item_exists');
+    expect(w.s3.count('complete')).toBe(0);
+    expect(w.s3.objects.get('team/clips/a.mov')!.size).toBe(5);
+    expect(w.landed).toEqual([]);
   });
 
   it('without conditional writes, a second HEAD refuses the completion before it is made', async () => {

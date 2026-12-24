@@ -95,6 +95,9 @@ describe('the connector declaration', () => {
 describe('planSourceUpload', () => {
   it('plans one PUT up to 16 MiB, zero bytes included', () => {
     expect(planSourceUpload(0, AWS)).toEqual({ plan: { kind: 'single' } });
+    // Without conditional writes (§5.4): never a single PUT, a small or empty file as one part.
+    expect(planSourceUpload(10 * MiB, AWS, undefined, { singlePut: false })).toEqual({ plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 1 } });
+    expect(planSourceUpload(0, AWS, undefined, { singlePut: false })).toEqual({ plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 1 } });
     expect(planSourceUpload(SOURCE_UPLOAD_PART_BYTES, AWS)).toEqual({ plan: { kind: 'single' } });
   });
 

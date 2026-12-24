@@ -889,16 +889,19 @@ needs its own key and an `If-Match` on the etag the person last saw.
   `name (xxxxxxxx).ext`, where the eight characters come from the session id. It `HEAD`s that name too.
 
 **`If-None-Match: *` is sent where S3 honours it, and nowhere else:**
-- on a single `PUT`, signed into its link, on a server with conditional writes (§17);
+- on a single `PUT`, signed into its link. A single `PUT` is planned only on a server with conditional
+  writes; on one without, every upload is planned as parts (§17);
 - on CompleteMultipartUpload, which the platform makes.
 
 UploadPart takes no conditional. Signing one into part links would do nothing at best, and at worst
 break every multipart upload on a server that answers 501 to an unsupported conditional.
 
 **What the provider enforces.** With `conditionalCreate: true` (AWS S3 is), the provider refuses an
-overwrite atomically. A connector that declares `false` gets a second `HEAD` just before completing.
-That narrows the race to writers outside the platform but does not close it, and the connection's page
-says so (§11 Q3).
+overwrite atomically. A connector that declares `false` gets every upload as parts, a small file as one
+part, and a second `HEAD` just before completing. Nothing reaches the key until the completion, so the
+window left is the time between that `HEAD` and the provider applying CompleteMultipartUpload: one round
+trip. A file written at the name in that window, by a writer outside the platform or by a second upload
+completing at the same moment, is overwritten. The connection's page says so (§11 Q3).
 
 **A conflict at completion keeps the parts.** The session stays open until it expires, so the person can
 abandon it.
@@ -1523,11 +1526,14 @@ exists, because every folder reads as `read`.
   the last leaves the file where it is for the next sync to land.
 - **Turning the switch off stops the clean-up too.** Open uploads are then left to the customer's
   lifecycle rule; the switch is meant to be turned off only once none are open.
-- **On a server without conditional writes, a single `PUT` is not conditional either.** Its link is
-  signed, and judged, over `content-length;content-type;host` alone (the `parts` call carries
-  `ifNoneMatch`), since such a server may answer 501 to the header and refuse every small upload. Its
-  window is the same as a multipart upload's: the second `HEAD` before completing. This corrects §5.4,
-  which signed the header into every single `PUT`.
+- **On a server without conditional writes, there is no single `PUT`.** Every upload is planned as
+  parts, a small file (or an empty one) as one part, which S3 takes as a last part of any size. A single
+  `PUT` writes the key itself, from whenever the browser sends it, so a `HEAD` before completing could
+  only see an overwrite afterwards, never refuse it. A multipart upload writes nothing at the key until
+  the completion the platform makes right after its last `HEAD`, so the window left on such a server is
+  that one round trip (§5.4), and no `PUT` carries a header the server might answer 501 to. A single
+  `PUT` always signs `If-None-Match: *`; the `parts` call still says so (`ifNoneMatch`), so one planned
+  before a redeploy that dropped conditional writes fails loudly rather than overwrite.
 - **A renamed name is held to 255 bytes at mint.** The tag is always eight characters, so under
   `rename` the name it would be renamed to is judged with the name, before any session exists. The key's
   1024 bytes still cannot be judged until the folder's prefix is read, at the start.

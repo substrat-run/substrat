@@ -241,7 +241,8 @@ async function abortAtOnce(run: Run, key: string, uploadId: string | null): Prom
 
 async function start(run: Run, target: NonNullable<SourceUploadRedeemBody['target']>): Promise<SourceUploadRelayResult<'start'>> {
   const { redeemed, prepared, root } = run;
-  const plan = planSourceUpload(target.size, prepared.upload.limits, redeemed.maxBytes);
+  // §5.4: without conditional writes, never a single PUT, which would write the key before the last look.
+  const plan = planSourceUpload(target.size, prepared.upload.limits, redeemed.maxBytes, { singlePut: prepared.upload.conditionalCreate });
   if ('refused' in plan) return run.refuse(SOURCE_UPLOAD_REASON.tooLarge);
   // `fail` takes the name or nothing; `rename` takes it when free, else the platform's own name (§5.4).
   let key = sourceUploadKey(root, target.directory, target.name);
@@ -306,8 +307,10 @@ async function parts(run: Run, record: SourceUploadRecord, asked: { number: numb
   }
   const sized = asked.map((p) => ({ ...p, size: plan.kind === 'single' ? record.size : sourceUploadPartSize(plan, record.size, p.number) }));
   const expiresInSeconds = SOURCE_LINK_MAX_TTL_SECONDS;
-  // A single PUT is conditional only where the server takes the header (§5.4); a part never is.
-  const ifNoneMatch = record.uploadId === null && run.prepared.upload.conditionalCreate;
+  // A single PUT always carries If-None-Match: it is planned only where the server takes the header
+  // (§5.4), and one planned before a redeploy that dropped conditional writes fails loudly rather than
+  // overwrite. A part never carries it.
+  const ifNoneMatch = record.uploadId === null;
   const signed = await run.prepared.call({ op: 'parts', key: record.key, uploadId: record.uploadId, contentType: record.contentType, parts: sized, expiresInSeconds, ifNoneMatch });
   if (!signed.ok) return run.refuse(SOURCE_READ_REASON.unreachable);
   if (!signed.answer.ok) return run.refuse(callReason(signed.answer.refused));

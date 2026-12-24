@@ -24,7 +24,8 @@ import {
  * - {@link providerUploadLimits}: what a connector declares its provider enforces, refused at push when
  *   it contradicts itself (§5.2);
  * - {@link planSourceUpload}: one `PUT` up to 16 MiB, else equal 16 MiB parts raised only as far as the
- *   provider's part count needs (§5.2, the owner's 16 MiB);
+ *   provider's part count needs (§5.2, the owner's 16 MiB); on a server without conditional writes,
+ *   always parts (§5.4);
  * - {@link sourceUploadNameRefusal} and {@link sourceUploadKey}: the key is built by the platform from
  *   grammar segments, never taken from the app (§5.3); {@link renamedSourceUploadName} is the `rename`
  *   rule's name, picked by the platform, never by the provider (§5.4);
@@ -203,15 +204,26 @@ export type SourceUploadPlan = z.infer<typeof sourceUploadPlan>;
  * raised again to the smallest size that keeps the count within its maximum. Every part but the last
  * is the same size. `ceiling` is the declaration's (or a mint's narrower) maximum, under the platform's
  * 50 GiB.
+ *
+ * `singlePut: false` plans every file as parts, a small one as one part (S3 takes a last part of any
+ * size, an empty one included). The platform asks for that on a server without conditional writes
+ * (§5.4): a single `PUT` writes the key itself, so nothing could refuse it once the browser sends it,
+ * while a multipart upload writes nothing at the key until its completion, which the platform makes
+ * right after its last look at the name.
  */
-export function planSourceUpload(size: number, limits: ProviderUploadLimits, ceiling = SOURCE_UPLOAD_MAX_BYTES): { plan: SourceUploadPlan } | { refused: 'too-large' | 'invalid' } {
+export function planSourceUpload(
+  size: number,
+  limits: ProviderUploadLimits,
+  ceiling = SOURCE_UPLOAD_MAX_BYTES,
+  options: { singlePut?: boolean } = {},
+): { plan: SourceUploadPlan } | { refused: 'too-large' | 'invalid' } {
   if (!Number.isSafeInteger(size) || size < 0) return { refused: 'invalid' };
   if (size > Math.min(ceiling, SOURCE_UPLOAD_MAX_BYTES, limits.maxObjectBytes)) return { refused: 'too-large' };
-  if (size <= Math.min(SOURCE_UPLOAD_PART_BYTES, limits.singlePutMaxBytes)) return { plan: { kind: 'single' } };
+  if (options.singlePut !== false && size <= Math.min(SOURCE_UPLOAD_PART_BYTES, limits.singlePutMaxBytes)) return { plan: { kind: 'single' } };
   let partSize = Math.min(Math.max(SOURCE_UPLOAD_PART_BYTES, limits.partMinBytes), limits.partMaxBytes);
   if (Math.ceil(size / partSize) > limits.maxParts) partSize = Math.ceil(size / limits.maxParts);
   if (partSize > limits.partMaxBytes) return { refused: 'too-large' };
-  return { plan: { kind: 'multipart', partSize, partCount: Math.ceil(size / partSize) } };
+  return { plan: { kind: 'multipart', partSize, partCount: Math.max(1, Math.ceil(size / partSize)) } };
 }
 
 /** The size of part `number` (1-based) of a multipart plan for `size` bytes. */
@@ -286,9 +298,9 @@ export type SourceUploadLinkExpectation = SigV4LinkTarget &
  * Judge a presigned upload link before the app sees it (§4.6), by the SigV4 core a read is judged by:
  *
  * - a single `PUT`: no query parameter but SigV4's (and `x-id=PutObject`), and `X-Amz-SignedHeaders`
- *   exactly `content-length;content-type;host;if-none-match` on a server with conditional writes, and
- *   `content-length;content-type;host` on one without (`ifNoneMatch`): a server that answers 501 to the
- *   header would refuse every small upload, so its window is the completion's HEAD instead (§5.4);
+ *   exactly `content-length;content-type;host;if-none-match` when `ifNoneMatch`, and
+ *   `content-length;content-type;host` when not. The relay always asks for the header: it plans a
+ *   single `PUT` only on a server with conditional writes, and every upload as parts elsewhere (§5.4);
  * - a part: exactly `partNumber` and `uploadId` with the planned values (and `x-id=UploadPart`), and
  *   `X-Amz-SignedHeaders` exactly `content-length;host`. `If-None-Match` is never signed into a part:
  *   UploadPart takes no conditional, and a server answering 501 to one would break every upload (§5.4);
