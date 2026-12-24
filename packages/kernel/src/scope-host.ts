@@ -64,6 +64,7 @@ import type {
   CopyMarkAudit,
   OrphanSweepAudit,
   DeliveryRedriveAudit,
+  BuilderSenderErasureAudit,
   FacetMoveAudit,
   BrokerDeadLetterAudit,
   BrokerQueueMoveAudit,
@@ -6048,6 +6049,12 @@ export interface HostAdmin {
    * moved. `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordDeliveryRedrive(actor: PlatformActorId, entry: DeliveryRedriveAudit): Promise<void>;
+  /**
+   * #4379: one staff run of the builder studio's sender erasure, dry run or not, written after the
+   * studio answers. Platform-wide (no tenant): one run can reach many teams. Counts only. Throws
+   * when the row cannot be written.
+   */
+  recordBuilderSenderErasure(actor: PlatformActorId, entry: BuilderSenderErasureAudit): Promise<void>;
   /**
    * Track B (scope-facets.md §6): one staff move on a scope's place (a move registered, withdrawn, or a
    * rollback), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws

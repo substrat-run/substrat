@@ -205,6 +205,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
+  // D-83 with D-89: what a hosted answer says when environments' contract bindings wait for RECONCILE_OWNER.
+  'ENVIRONMENT_CONTRACT_BINDINGS_WAIT',
   'ENVIRONMENT_PEER_CAP_META_KEY',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
   'ENVIRONMENT_SECRETS_DDL',
@@ -975,6 +977,9 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentReapRefusalIn',
   // D-93 Q3 and Q4: whether a scope's environment answers a provider from its recording, read by every open.
   'environmentRecordedConnectorIn',
+  // D-83 with D-89: the environments' scopes a change to production's contract bindings re-seats with the install.
+  'environmentScopesBoundFromIn',
+  'environmentScopesOfAppsIn',
   'environmentSecretsIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',
@@ -1660,6 +1665,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scheduleStateHasKind',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
+  // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
+  'scopeContractBindingsIn',
   'scopeMembershipFence',
   'scopeMembershipStateIn',
   'scopeMembershipTakenIn',

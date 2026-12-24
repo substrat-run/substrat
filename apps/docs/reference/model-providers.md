@@ -114,7 +114,9 @@ neither catalogue the card is generated from, so they are a hand-kept table,
 `DECISION_MODELS`, reviewed as a diff like the card. `decisionModelFor(spec)` names the row by
 its exact id: Cloudflare's Clef family, with the `model` selector its input carries, its
 context window and its input price. `rateFor` falls back to that table, so a decision call
-prices on the same path as any other: input tokens only, output free.
+prices on the same path as any other: input tokens only, output free. A decision reply that
+reports no tokens is priced from the bytes of the request instead (`unit: 'request-byte'`), at
+`DECISION_BYTES_PER_TOKEN` (4) bytes a token, through `listRateOfUnits` and `listCostOfUnits`.
 
 **Margin is the caller's vocabulary.** The builder studio charges list × 1.2 for its own
 spend; the platform will charge list × (1 + its margin) for inference it provides

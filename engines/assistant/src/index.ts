@@ -13,7 +13,9 @@
  *      after. A thread leaves only WHOLE: `deleteThread`, by its owner under
  *      `assistant:delete` (a retention purge, #4379), or an erasure of its owner — or, for
  *      the `user-message` a message wrote on someone's behalf, an erasure of its `sender`
- *      (never the `turn-start` above it, so the newest `seq` is never a sender's).
+ *      (never the `turn-start` above it, so the newest `seq` is never a sender's). A host whose
+ *      scope cannot run the kernel's erasure (the studio's, which has no control plane) reaches
+ *      the same rows with `eraseSenderMessages`, one of the caller's threads at a time.
  *   2. **Only the lease holder writes the assistant's side.** `acquireRun` takes a
  *      single-writer lease; `appendEvents` is fenced by it, so a holder that was replaced
  *      while still running (a zombie) cannot write. A holder that stopped beating can be
@@ -100,6 +102,10 @@ import {
   releaseRunInput,
   resolveApprovalInput,
   sendMessageInput,
+  eraseSenderInput,
+  erasedSender,
+  senderMessages as senderMessagesShape,
+  senderMessagesInput,
   thread as threadShape,
   threadIdInput,
   type AcquireRunInput,
@@ -110,12 +116,16 @@ import {
   type ClaimedApproved,
   type CreateThreadInput,
   type DeletedThread,
+  type EraseSenderInput,
+  type ErasedSender,
   type EventsPage,
   type ListThreadsInput,
   type ReadEventsInput,
   type ReleaseRunInput,
   type ResolveApprovalInput,
   type SendMessageInput,
+  type SenderMessages,
+  type SenderMessagesInput,
   type SentMessage,
   type Thread,
   type ThreadIdInput,
@@ -133,6 +143,8 @@ export type {
   ClaimedApproved,
   CreateThreadInput,
   DeletedThread,
+  EraseSenderInput,
+  ErasedSender,
   EventsPage,
   ListThreadsInput,
   ReadEventsInput,
@@ -155,6 +167,7 @@ export {
   type AssistantApprovalResolvedPayload,
   type AssistantThreadClosedPayload,
   type AssistantThreadDeletedPayload,
+  type AssistantSenderErasedPayload,
 } from './events.js';
 
 /**
@@ -179,6 +192,7 @@ export const ASSISTANT_CONFLICT_REASONS = [
   'approval_expired',
   'no_turn_open',
   'thread_has_files',
+  'sender_has_files',
 ] as const;
 export type AssistantConflictReason = (typeof ASSISTANT_CONFLICT_REASONS)[number];
 
@@ -746,6 +760,76 @@ export function deleteThread(ctx: OperationContext, rawInput: ThreadIdInput): De
     payload: { threadId: row.id },
   });
   return { deleted: true };
+}
+
+/**
+ * Where one sender's messages are, in the caller's own threads (#4379): per thread, how many,
+ * and how many of them list a stored file. What `eraseSenderMessages` would reach, read first so
+ * a host can show it before anything is erased. Paged by thread id.
+ */
+export function senderMessages(ctx: OperationContext, rawInput: SenderMessagesInput): SenderMessages {
+  const input = senderMessagesInput.parse(rawInput);
+  const rows = ctx.sql.query<{ threadId: string; messages: number; files: number }>(
+    `SELECT e.thread_id AS threadId, COUNT(*) AS messages,
+            SUM(CASE WHEN json_array_length(e.body, '$.files') > 0 THEN 1 ELSE 0 END) AS files
+       FROM assistant_events e JOIN assistant_threads t ON t.id = e.thread_id
+      WHERE e.sender_id = ? AND e.type = 'user-message' AND t.subject_id = ? ${input.after ? 'AND e.thread_id > ?' : ''}
+      GROUP BY e.thread_id ORDER BY e.thread_id LIMIT ?`,
+    input.after ? [input.sender, String(ctx.principal), input.after, input.limit] : [input.sender, String(ctx.principal), input.limit],
+  );
+  return returns(senderMessagesShape, 'sender messages', {
+    threads: rows,
+    next: rows.length === input.limit ? rows[rows.length - 1]!.threadId : null,
+  });
+}
+
+/**
+ * How many messages in the caller's own threads carry no sender: written before senders were
+ * recorded, or by the owner for themselves. Nobody can be named for them, so an erasure of a
+ * sender never reaches them, and none is guessed.
+ */
+export function unattributedMessages(ctx: OperationContext): { messages: number } {
+  const [row] = ctx.sql.query<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM assistant_events e JOIN assistant_threads t ON t.id = e.thread_id
+      WHERE e.type = 'user-message' AND e.sender_id IS NULL AND t.subject_id = ?`,
+    [String(ctx.principal)],
+  );
+  return { messages: row!.n };
+}
+
+/**
+ * Erase one sender's messages from one of the caller's threads: their `user-message` rows, which
+ * are exactly what the kernel's erasure of that sender deletes (the subject column `sender_id`).
+ * Everything else stays: the turn each message opened, the answers to it and every other
+ * sender's message are the thread owner's record. As the owner, like `deleteThread`: somebody
+ * else's thread reads as one holding nothing to erase.
+ *
+ * Refused (`sender_has_files`) while one of those messages lists a file: the files are bytes the
+ * rows do not hold, so the host removes them first, as before an erasure. A repeat erases nothing
+ * and emits nothing, so a host that stopped part-way goes on where it stopped.
+ */
+export function eraseSenderMessages(ctx: OperationContext, rawInput: EraseSenderInput): ErasedSender {
+  const input = eraseSenderInput.parse(rawInput);
+  const raw = ctx.sql.query<ThreadRow>(`SELECT ${THREAD_COLUMNS} FROM assistant_threads WHERE id = ?`, [input.threadId])[0];
+  if (!raw) return { erased: 0 };
+  const row = storedThread(raw);
+  if (row.subject_id !== String(ctx.principal)) return { erased: 0 };
+  const [found] = ctx.sql.query<{ n: number; files: number | null }>(
+    `SELECT COUNT(*) AS n, SUM(CASE WHEN json_array_length(body, '$.files') > 0 THEN 1 ELSE 0 END) AS files
+       FROM assistant_events WHERE thread_id = ? AND sender_id = ? AND type = 'user-message'`,
+    [row.id, input.sender],
+  );
+  if (!found || found.n === 0) return { erased: 0 };
+  if ((found.files ?? 0) > 0) {
+    throw conflict('sender_has_files', `${found.files} of the sender's messages in thread ${row.id} still list stored files; remove them first`);
+  }
+  ctx.sql.exec(`DELETE FROM assistant_events WHERE thread_id = ? AND sender_id = ? AND type = 'user-message'`, [row.id, input.sender]);
+  emitAssistantEvent(ctx, row.subject_id, {
+    type: 'assistant.sender-erased',
+    entity: threadRef(row.id),
+    payload: { threadId: row.id, messages: found.n },
+  });
+  return returns(erasedSender, 'erased sender', { erased: found.n });
 }
 
 const DEFAULT_STALE_MS = 15_000;

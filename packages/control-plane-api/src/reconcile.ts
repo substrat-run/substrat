@@ -25,7 +25,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { seatedEntitlementsOf, switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
-import { connectionGrantsForScope } from './vertical-client.js';
+import { connectionEntityGrantsForScope, connectionGrantsForScope } from './vertical-client.js';
 
 /** The slice of `HostAdmin` a gather needs. Narrow on purpose: this reads, never writes. */
 export interface ReconcileGatherAdmin {
@@ -43,6 +43,8 @@ export interface ReconcilePayload {
   entitlements: EntitlementGrant[];
   identityLinks: unknown[];
   connectionGrants: unknown[];
+  /** #4857: the narrowed ones, apart (`connectionEntityGrantsForScope`). */
+  connectionEntityGrants?: unknown[];
   connectionKeys: unknown[];
   /** #2071: the reached version's reviewed shapes — see {@link reviewedEntityGrants}. */
   entityGrants?: EntityGrantShape[];
@@ -125,13 +127,9 @@ export async function reconcilePayloadFor(
   const identityLinks = (await admin.listIdentityLinks(actor, scope.tenantId)).map(
     ({ tenantId: _tenantId, ...link }) => link,
   );
-  const connectionGrants = scope.vertical
-    ? connectionGrantsForScope(
-        (await admin.listConnectionGrants(actor, scope.tenantId)) as never,
-        scope.vertical,
-        scope.id,
-      )
-    : [];
+  const grantRecords = scope.vertical ? await admin.listConnectionGrants(actor, scope.tenantId) : [];
+  const connectionGrants = scope.vertical ? connectionGrantsForScope(grantRecords as never, scope.vertical, scope.id) : [];
+  const connectionEntityGrants = scope.vertical ? connectionEntityGrantsForScope(grantRecords as never, scope.vertical, scope.id) : [];
   const connectionKeys = scope.vertical
     ? await admin.connectionSealingKeys(scope.tenantId, scope.vertical, scope.id)
     : [];
@@ -141,6 +139,7 @@ export async function reconcilePayloadFor(
     entitlements,
     identityLinks,
     connectionGrants: connectionGrants as unknown[],
+    connectionEntityGrants: connectionEntityGrants as unknown[],
     connectionKeys,
     ...(entityGrants ? { entityGrants } : {}),
   };

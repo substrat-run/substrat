@@ -190,6 +190,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  builderSenderErasureAudit,
   facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
@@ -350,6 +351,7 @@ import {
   type PeerRecording,
   verticalSlug,
   entityObjectRef,
+  entityOfGrantObject,
   type Coverage,
   type PeerCoverage,
   type PeerSpec,
@@ -2477,7 +2479,7 @@ interface ScopeStubRpc {
    *  scope check consults both (rule 2 inheritance). */
   listConnectionGrants(
     now: string,
-  ): Promise<{ subject: string; relation: string; expires_at: string | null }[]>;
+  ): Promise<{ subject: string; relation: string; object: string; expires_at: string | null }[]>;
   /** A declared entity-grant shape's grant: marker plus keys, one unit (#2071). */
   grantEntityShape(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<void>;
   grantEntityShapeAndAuditIntent(principal: PrincipalId, entity: EntityRef, permissions: readonly string[]): Promise<void>;
@@ -2541,6 +2543,12 @@ interface ScopeStubRpc {
   /** Tombstone a scope tuple by exact (subject, relation, object). Idempotent. */
   revokeTuple(subject: string, relation: string, object: string, at: string, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<boolean>;
   revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<boolean>;
+  /** #4857: a connection's key on ONE target here, taken off every other it held, in one unit. */
+  writeConnectionKey(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>>;
+  /** #4857: a connection's key taken back here from whichever target holds it. Idempotent. */
+  revokeConnectionKey(subject: string, relation: string, at: string): Promise<boolean>;
+  /** #4857: converge the connection keys held on one entity on the delivered list. */
+  convergeConnectionEntityKeys(keys: readonly { subject: string; relation: string; object: string; expiresAt: string | null }[]): Promise<number>;
   hasEffectiveRoleGrantFor(tenantId: string, subject: string): Promise<boolean>;
   /** Attachment surface, metadata half (#473) — see the ScopeDO methods of the same names.
    *  `connectionId` (#476) gates as a connection instead of `principal` when set. Each answers
@@ -3090,6 +3098,12 @@ export interface ConnectorDelegation {
     vertical: string;
     permission: PermissionKey;
     expiresAt?: string;
+    /**
+     * #4857: the key on this one entity of the scope. An implementation must deliver it where a
+     * deployment built before it refuses (a route of its own), never in a body such a deployment
+     * would read as a scope-wide grant.
+     */
+    entity?: EntityRef;
   }): Promise<void>;
   /**
    * Tombstone that tuple in the serving deployment (#2732), `grant`'s mirror: `true` when one was
@@ -3876,6 +3890,18 @@ export interface SkippedConnectionGrant {
  * #2430: the line a host writes when a provision or reconcile skips delivered connection grants that
  * name a key reserved to a system principal here. Ids and keys only.
  */
+/**
+ * #4857: the connection grants a provision or seat delivered, scope-wide and narrowed together. Absent
+ * both, absent: `seatableConnectionGrants` tells "none delivered" from "an empty list".
+ */
+const deliveredConnectionGrants = (input: {
+  connectionGrants?: ProjectedConnectionGrant[];
+  connectionEntityGrants?: ProjectedConnectionGrant[];
+}): ProjectedConnectionGrant[] | undefined =>
+  input.connectionGrants || input.connectionEntityGrants
+    ? [...(input.connectionGrants ?? []), ...(input.connectionEntityGrants ?? [])]
+    : undefined;
+
 const connectionGrantsSkippedLine = (tenantId: string, scopeId: string, skipped: readonly SkippedConnectionGrant[]) => ({
   substrat: 'connection-grants-skipped' as const,
   level: 'warn' as const,
@@ -10853,6 +10879,8 @@ export class CloudflareScopeHost implements ScopeHost {
         // the scope class's when the scope is served here; a delegated scope's deployment judges
         // its own at delivery (`connectorGrantLocal`). A grant recorded before stays.
         await this.refuseReservedGrant([grant.permission], this.connectorDelegation ? null : (grant.node.scopeId ?? null));
+        // #4857: refused before anything is written, so a malformed ref records nothing.
+        const entityObject = grant.entity ? entityObjectRef(grant.entity, 'grantToConnection') : null;
         // #592: the directory-side record FIRST, so a grant whose tuple delivery
         // fails below is still gathered by the next provision/reconcile — the
         // repair channel — instead of vanishing. The tuple stays the only thing
@@ -10865,6 +10893,7 @@ export class CloudflareScopeHost implements ScopeHost {
           tenantId: grant.node.tenantId,
           permission: grant.permission,
           scopeId: grant.node.scopeId ?? null,
+          ...(entityObject ? { entity: entityObject } : {}),
           expiresAt: grant.expiresAt ?? null,
           grantedBy: grant.grantedBy,
           grantedAt: new Date().toISOString(),
@@ -10878,6 +10907,7 @@ export class CloudflareScopeHost implements ScopeHost {
             provider: conn.provider,
             permission: grant.permission,
             node: grant.node,
+            ...(grant.entity ? { entity: grant.entity } : {}),
           },
         ));
         if (!grant.node.scopeId) {
@@ -10896,14 +10926,17 @@ export class CloudflareScopeHost implements ScopeHost {
             vertical,
             permission: grant.permission,
             expiresAt: grant.expiresAt,
+            ...(grant.entity ? { entity: grant.entity } : {}),
           });
         } else {
-          await writeGrant(
-            subjectRef({ kind: 'connection', id: grant.connectionId }),
+          // #4857: one target per key per scope — the scope, or the entity named.
+          await this.connectorGrantLocal(
+            grant.connectionId as ConnectionId,
+            grant.node.scopeId,
             grant.permission,
-            grant.node,
-            undefined,
             grant.expiresAt,
+            undefined,
+            grant.entity,
           );
         }
       },
@@ -13705,19 +13738,21 @@ export class CloudflareScopeHost implements ScopeHost {
         // grants are tombstoned by the revoke cascade and absent by construction.
         const rows = await this.cp.listConnectionGrants(tenantId);
         await this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
-        return rows.map((r) =>
-          connectionGrantRecord.parse({
+        return rows.map((r) => {
+          const entity = entityOfGrantObject(r.entity);
+          return connectionGrantRecord.parse({
             connectionId: r.connection_id,
             tenantId: r.tenant_id,
             vertical: r.vertical,
             permission: r.permission,
             scopeId: r.scope_id,
+            ...(entity ? { entity } : {}),
             expiresAt: r.expires_at,
             grantedBy: r.granted_by,
             grantedAt: r.granted_at,
             revokedAt: r.revoked_at,
-          }),
-        );
+          });
+        });
       },
 
       updateConnectionSecret: async (
@@ -14049,6 +14084,10 @@ export class CloudflareScopeHost implements ScopeHost {
       recordDeliveryRedrive: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         await this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
+      },
+      /** #4379: one staff run of the builder studio's sender erasure. Platform-wide, counts only. */
+      recordBuilderSenderErasure: async (actor, entry) => {
+        await this.recordAdmin(actor, 'eraseBuilderSender', { tenantId: null }, null, builderSenderErasureAudit.parse(entry));
       },
       /** Track B: one staff move on a scope's place, written after the scope's own answer. */
       recordFacetMove: async (actor, entry) => {
@@ -15205,25 +15244,28 @@ export class CloudflareScopeHost implements ScopeHost {
             r.revoked_at === null &&
             (r.expires_at === null || r.expires_at > now),
         )
-        .map((r) => ({ subject: r.subject, relation: r.relation, expires_at: r.expires_at })),
+        .map((r) => ({ subject: r.subject, relation: r.relation, object: r.object, expires_at: r.expires_at })),
     ];
-    // One tuple per (connection, permission) however many stores answered.
+    // One tuple per (connection, permission, target) however many stores answered.
     const seen = new Set<string>();
     return rows
       .filter((r) => {
-        const key = `${r.subject}\u0000${r.relation}`;
+        const key = `${r.subject}\u0000${r.relation}\u0000${r.object}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       })
       .sort((a, b) => a.subject.localeCompare(b.subject) || a.relation.localeCompare(b.relation))
-      .map((r) =>
-      projectedConnectionGrant.parse({
-        connectionId: r.subject.slice('connection:'.length),
-        permission: r.relation.slice('granted:'.length),
-        ...(r.expires_at ? { expiresAt: r.expires_at } : {}),
-      }),
-    );
+      .map((r) => {
+        // #4857: a key held on one entity is reported with it, never as if it reached the scope.
+        const entity = entityOfGrantObject(r.object);
+        return projectedConnectionGrant.parse({
+          connectionId: r.subject.slice('connection:'.length),
+          permission: r.relation.slice('granted:'.length),
+          ...(entity ? { entity } : {}),
+          ...(r.expires_at ? { expiresAt: r.expires_at } : {}),
+        });
+      });
   }
 
   private async writeScopeTuple(
@@ -16266,6 +16308,10 @@ export class CloudflareScopeHost implements ScopeHost {
      *  delivered, and every delegated call re-passes the platform's live-connection gate
      *  first, so a stale tuple cannot act. */
     connectionGrants?: ProjectedConnectionGrant[];
+    /** #4857: the tenant's connection grants for THIS scope narrowed to one entity each, seated on
+     *  that entity. Apart from `connectionGrants` so a deployment built before it ignores them,
+     *  rather than dropping the entity and seating the key scope-wide. */
+    connectionEntityGrants?: ProjectedConnectionGrant[];
     /** Live connections' PUBLIC sealing keys for this tenant's vertical (#687), gathered by
      *  the platform and projected so module code can `ctx.sealToConnection` — the channel a
      *  CP-less vertical uses to hand a connector a value the spine must not hold in the
@@ -16350,7 +16396,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const ownerRole = input.roles.find((r) => r.key === ownerRoleKey);
     const ownerRefusal = ownerRoleApplies && ownerRole ? reservedRoleRefusal(ownerRole, reserved, 'person') : null;
     if (ownerRefusal) throw substratError('forbidden', `the owner's seat: ${ownerRefusal}`);
-    const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants);
+    const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, deliveredConnectionGrants(input));
     const services = await this.servicePrincipals?.(input.tenantId, input.scopeId);
     await this.migrateAndRecord(input.tenantId, input.scopeId); // create the module tables (setMigrationState no-ops on a null CP)
     // #2531: judged again in the projection's own unit, on the roles and seats the scope holds as it
@@ -16767,7 +16813,8 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(connectionGrants ?? []).map((g) => ({
         subject: `connection:${g.connectionId}`,
         relation: `granted:${g.permission}`,
-        object: `scope:${scopeId}`,
+        // #4857: a grant narrowed to one entity is seated there, never at the scope.
+        object: g.entity ? entityObjectRef(g.entity, 'connectionEntityGrants') : `scope:${scopeId}`,
         expires_at: g.expiresAt ?? null,
       })),
     ];
@@ -16811,6 +16858,8 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId;
     scopeId: ScopeId;
     connectionGrants?: ProjectedConnectionGrant[];
+    /** #4857: as on provision — narrowed grants, seated on their entity. */
+    connectionEntityGrants?: ProjectedConnectionGrant[];
     switchedOff?: readonly ModuleId[];
     tenantHeld?: readonly ModuleId[];
     switchedOffPeers?: readonly string[];
@@ -16841,7 +16890,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const carry = recordedOffFromWire(input);
-    const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, input.connectionGrants); // #2430
+    const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, deliveredConnectionGrants(input)); // #2430
     await this.migrateAndRecord(input.tenantId, input.scopeId);
     const seated = await stub.seatTuplesFor(
       input.tenantId,
@@ -16865,6 +16914,18 @@ export class CloudflareScopeHost implements ScopeHost {
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const { switchedOff } = seated;
+    // #4857: a platform that delivers the narrowed grants delivers all of them, so the scope's keys on
+    // one entity converge on that list. Absent ⇒ a platform from before, which knows none: left as they are.
+    if (input.connectionEntityGrants) {
+      await stub.convergeConnectionEntityKeys(
+        (connections.seat ?? []).filter((g) => g.entity).map((g) => ({
+          subject: `connection:${g.connectionId}`,
+          relation: `granted:${g.permission}`,
+          object: entityObjectRef(g.entity!, 'connectionEntityGrants'),
+          expiresAt: g.expiresAt ?? null,
+        })),
+      );
+    }
     const contractBindings = input.contractBindings
       ? await this.applyContractBindingsLocal(input.tenantId, input.scopeId, input.contractBindings)
       : undefined;
@@ -17341,16 +17402,21 @@ export class CloudflareScopeHost implements ScopeHost {
     /** The tenant the platform grants for, which the scope is held to before anything is written
      *  (`refuseOutsideTenant`). Absent from a control plane built before it, which is answered as before. */
     tenantId?: TenantId,
+    /** #4857: the one entity of the scope the key is held on; absent, the whole scope. Either way the
+     *  key comes off any other target it held here, so a re-grant moves it. */
+    entity?: EntityRef,
   ): Promise<void> {
+    const object = entity ? entityObjectRef(entity, 'connectorGrantLocal') : `scope:${scopeId}`;
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'connectorGrantLocal', 'granted');
     // #2430: against the reservations of the scope served here, as `grantToConnection` asks.
     await this.refuseReservedGrant([permission], scopeId);
-    await this.writeScopeTuple(
-      scopeId,
-      subjectRef({ kind: 'connection', id: connectionId }),
-      `granted:${permission}`,
-      `scope:${scopeId}`,
-      expiresAt ?? null,
+    unwrapReply(
+      await this.scopeStub(scopeId).writeConnectionKey(
+        subjectRef({ kind: 'connection', id: connectionId }),
+        `granted:${permission}`,
+        object,
+        expiresAt ?? null,
+      ),
     );
   }
 
@@ -17367,10 +17433,10 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId?: TenantId,
   ): Promise<boolean> {
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'connectorRevokeLocal', 'revoked');
-    return this.scopeStub(scopeId).revokeTuple(
+    // #4857: from whichever target the key is held on here, the scope or one entity of it.
+    return this.scopeStub(scopeId).revokeConnectionKey(
       subjectRef({ kind: 'connection', id: connectionId }),
       `granted:${permission}`,
-      `scope:${scopeId}`,
       new Date().toISOString(),
     );
   }

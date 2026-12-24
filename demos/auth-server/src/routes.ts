@@ -318,6 +318,20 @@ app.get('/api/client-options', async (c) => {
 });
 
 /**
+ * Whether the app a pending consent is for may call the team's other apps as the person (#3360),
+ * for the consent screen to say so. Answers one boolean, and `true` only to a signed-in person.
+ */
+app.post('/api/consent-reach', async (c) => {
+  const url = new URL(c.req.url);
+  url.pathname = '/__consent-reach';
+  const res = await issuerFor(c.env, c.req.raw).fetch(
+    new Request(url, { method: 'POST', headers: c.req.raw.headers, body: await c.req.text() }),
+  );
+  c.header('cache-control', 'no-store');
+  return c.json(await res.json());
+});
+
+/**
  * The identifier-first screen's second step (`resolveSignInRoute`): given the address typed,
  * which way in does this client offer it? Public like `/api/client-options`, and for the same
  * reason — it answers from the client's policy and the address's DOMAIN, never from whether

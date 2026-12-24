@@ -114,6 +114,7 @@ export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileD
       ...node,
       entitlements: payload.entitlements as never,
       connectionGrants: payload.connectionGrants as never,
+      connectionEntityGrants: payload.connectionEntityGrants as never,
       // Sealing keys only for an environment given connections of its own: one given none keeps what it holds.
       ...(own ? { connectionKeys: payload.connectionKeys as never } : {}),
       peerCap,

@@ -32,7 +32,7 @@ import { addDecimal, listUsdOfUnits, mulDecimal, mulDivDecimal, type ModelUsageU
 import { RATE_CARD } from './rate-card.generated.js';
 import { UNIT_RATE_CARD } from './unit-rate-card.generated.js';
 import { parseModelSpec } from './spec.js';
-import { decisionModelFor, type DecisionModel } from './decision-models.js';
+import { DECISION_BYTES_PER_TOKEN, decisionModelFor, type DecisionModel } from './decision-models.js';
 
 export interface RateTier {
 	/**
@@ -187,9 +187,15 @@ export function unitRateFor(model: string): UnitRate | null {
  * The list rate of `unit` on `model`, in USD per 10^12 units: (USD per 1M seconds) × 1M ÷ (bytes
  * per second). What a unit line carries beside its price, so that a sum of lines is priced from
  * their summed quantity (#4724). null when the card has no row for the model, or its row counts
- * another unit.
+ * another unit. `request-byte` is a decision model's (#4821): its input rate per 1M tokens × 1M ÷
+ * `DECISION_BYTES_PER_TOKEN`.
  */
 export function listRateOfUnits(model: string, unit: ModelUsageUnit): string | null {
+	if (unit === 'request-byte') {
+		// A decision model's input rate at the stated basis: (USD per 1M tokens) × 1M ÷ (bytes per token).
+		const decision = decisionModelFor(model);
+		return decision ? mulDivDecimal(decision.inputPer1M, '1000000', DECISION_BYTES_PER_TOKEN) : null;
+	}
 	const rate = unitRateFor(model);
 	if (!rate || rate.unit !== unit) return null;
 	return mulDivDecimal(rate.perMillionAudioSeconds, '1000000', rate.bytesPerSecond);
