@@ -1549,14 +1549,14 @@ export interface DashboardClient {
    *
    * `GET /billing/allowance` — `dashboard/read-billing-allowance`
    */
-  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string }; servingCeiling?: { ceilingUsd: string; heldUntil: string | null }; backgroundPause?: { pausedUntil: string | null } }>;
+  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string }; servingCeiling?: { ceilingUsd: string; heldUntil: string | null }; backgroundPause?: { pausedUntil: string | null }; notBilled?: { until: string | null } }>;
 
   /**
    * Whether this team has a card on file (owner or admin)
    *
    * `GET /billing/card` — `dashboard/read-billing-card`
    */
-  readBillingCard(): Promise<{ hasCard: boolean }>;
+  readBillingCard(): Promise<{ hasCard: boolean; notBilled?: { until: string | null } }>;
 
   /**
    * Read this team's persisted metered usage (owner or admin). Only code reviews are priced: what they would cost, and what is charged

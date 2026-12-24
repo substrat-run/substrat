@@ -101,6 +101,13 @@ export const teamBillingAllowance = z.object({
    */
   backgroundPause: z.object({ pausedUntil: instant.nullable() }).optional(),
   /**
+   * Staff marked the team that pays (the team itself, or its manager, D-80) not billable for this month
+   * (`NOT_BILLABLE_ENTITLEMENT`): it is not charged, refused, held or paused, and asked for no card.
+   * `until` is when the mark ends, null while open-ended; why staff marked it is never answered here.
+   * Absent for a billed team and from a plane that predates the mark.
+   */
+  notBilled: z.object({ until: instant.nullable() }).optional(),
+  /**
    * D-80: the tenants this team provisioned, each one's month at the platform's price, already in
    * `usedUsd`. Amounts only: no app, model or scope. Absent from a plane that predates it, and from a
    * managed tenant's own read.

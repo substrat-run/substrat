@@ -466,7 +466,7 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
         store.admin({
           ...op.audit,
           before: grant.before ? entitlementAuditOf(op.key, grant.before) : null,
-          after: entitlementAuditOf(op.key, grant.after),
+          after: { ...entitlementAuditOf(op.key, grant.after), ...(op.input.note !== undefined ? { note: op.input.note } : {}) },
         });
       }
       return { grant };

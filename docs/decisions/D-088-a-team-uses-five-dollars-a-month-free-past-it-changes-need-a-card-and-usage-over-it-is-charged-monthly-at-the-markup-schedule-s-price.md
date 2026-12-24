@@ -36,6 +36,41 @@ tracking: ["#3186"]
 > A card, or the month's turn, lifts it. This replaces the 50 USD default ceiling and its stop of serving; the
 > gate on changes and the monthly charge stand. What is built is in
 > [target-architecture.md](../target-architecture.md), and only there.
+>
+> **PROPOSED amendment, 2026-12-24 — not decided. The owner decides it on #3186.** Staff may mark a team
+> **not billable**. A marked team is never refused a change, never paused or capped, never asked for a card
+> and never charged, not even with a card on file. Its usage is metered as before and shown to staff.
+> The mark follows the payer: it covers every tenant the marked team pays for (D-80). It carries a required
+> reason, who set it, and an optional end. Only platform staff set or remove it, and both are in the admin
+> log. A tenant admin, an app and the billing app's `set-payment-standing` can do neither. Every place that
+> judges a payer asks one rule (`readPayerStanding` in `@substrat-run/contracts`), and a test lists those places. If the
+> mark cannot be read, the team is neither charged nor refused. The mark covers whole UTC months: the month
+> it is set in is not billed from its first day, the month it ends in is not billed to its last, and
+> removing it charges nothing for the months it covered.
+>
+> It is the platform-granted entitlement `not-billable`, granted with no `plan` and with its end as its
+> `expiresAt`. The grant is copied into every scope of the team, so it carries nothing private. The reason is
+> written only to the admin log: the staff route passes it as the grant's audit `note`, which the log row
+> keeps and the grant never stores, and `GET /admin-log` leaves it out for anyone but staff. Who set the mark
+> and when is that row's actor and time. Removing the mark ends the grant now, keeps the row, so the month
+> stays unbilled, and is a row of its own, so who ended it is recorded beside who set it and the setter is
+> never overwritten. There is no migration. A mark is not a card: a person whose only team is marked still
+> needs a card to make a second team.
+>
+> **Open questions, each with a recommendation:**
+>
+> 1. *A marked managed tenant under a paying manager.* Recommended: refuse the mark (409) until it is decided,
+>    because the manager is the payer and the mark would mean nothing. Later, if wanted, the managed tenant's
+>    usage could be left out of its manager's month.
+> 2. *Where the reason lives.* Recommended as built: in the admin log alone, read by staff. It is never in a
+>    scope, the dashboard or a tenant's admin-log read. A row older than the directory's log window reads
+>    with no reason; a column of its own would keep it forever, and needs a migration.
+> 3. *Whole months.* Recommended as built: the charge works by the month, so a month the mark touches is
+>    not billed.
+> 4. *A second team.* Recommended as built: a mark does not lift the card guard on making a second team,
+>    since the guard asks whether the person can pay, and a mark says the platform does not charge them.
+> 5. *Existing exemptions.* The staff exemption of 2026-12-10, a `payment-method` grant with an end, could
+>    move to the mark. Recommended: move them by hand once this is decided. This change moves none.
 
 
 **Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page

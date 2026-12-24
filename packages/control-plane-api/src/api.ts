@@ -159,6 +159,14 @@ import {
   staffPlatformCosts,
   teamBillingAllowance,
   PAYMENT_METHOD_ENTITLEMENT,
+  NOT_BILLABLE_ENTITLEMENT,
+  NOT_BILLABLE_REASON_MAX,
+  notBillableMarkOf,
+  notBillableSpanOf,
+  payerMayBeCharged,
+  payerMayBeStopped,
+  readPayerStanding,
+  type PayerStanding,
   type TeamBillingAllowance,
   type Tenant,
   tenantPlatformUsage,
@@ -691,7 +699,6 @@ import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './stora
 import { foldCostAnomalies } from './cost-anomalies.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
-  holdsCard,
   releaseServingHoldOnCard,
   SERVING_CEILING_USD_DEFAULT,
   servingCeilingCheck,
@@ -699,7 +706,7 @@ import {
   type ServingCeilingCheck,
   type ServingNotice,
 } from './serving-ceiling.js';
-import { allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_FIRST_MONTH, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { NOT_BILLABLE_ELSEWHERE, allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_FIRST_MONTH, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -4961,6 +4968,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const plan = entitlementGrantInput.parse(await c.req.json().catch(() => ({})));
     const key = c.req.param('key');
     const p = c.get('principal');
+    if (key === NOT_BILLABLE_ENTITLEMENT) return refuse(c, 'conflict', NOT_BILLABLE_ELSEWHERE);
     if (p.kind === 'tenant') {
       // #977: a tenant credential may grant its own tenant only what an INSTALL grants —
       // a key some vertical it can see declares (or that vertical's bare slug, the key a
@@ -4981,6 +4989,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   app.delete('/tenants/:tenantId/entitlements/:key', async (c) => {
+    if (c.req.param('key') === NOT_BILLABLE_ENTITLEMENT) return refuse(c, 'conflict', NOT_BILLABLE_ELSEWHERE);
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
     await c.var.admin.revokeEntitlement(c.get('actor'), tenantId, c.req.param('key'));
@@ -5389,7 +5398,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * D-88's gate (#3186): the refusal for a change made for `tenantId` while the team is past its
    * current month's free allowance with no card on file, or null to let it through. Null when the
    * switch is off, when no team is named (a staff call: the studio asks the standing route itself),
-   * for a team holding an unexpired `payment-method`, and when anything in the read fails: a team is
+   * for a team staff marked not billable or holding an unexpired `payment-method` (`readPayerStanding`),
+   * and when anything in the read fails: a team is
    * never refused on a usage it may not have. The month is compared as a lower bound (closed days and
    * calls so far), so a refusal is never early. D-80: a managed tenant is judged by the team that
    * provisioned it, by that team's card and that team's month, which counts the managed tenant's usage.
@@ -5407,8 +5417,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const team = tenant.provisionedByTenant ? ((await payerOf(admin, actor, tenantId)) ?? tenantId) : tenantId;
       const now = new Date();
       const at = now.toISOString();
-      const grants = await admin.listEntitlements(actor, team);
-      if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) return null;
+      // The one rule every judge asks: a payer staff marked not billable, one with a card, and one
+      // whose standing cannot be read are never refused.
+      if (!payerMayBeStopped(await readPayerStanding(() => admin.listEntitlements(actor, team), at))) return null;
       const window = allowanceWindow(at.slice(0, 7), now);
       if (typeof window === 'string') return null;
       // The card above is read on every change; the month may be the one this isolate read for the
@@ -5421,6 +5432,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return null;
     }
     return detail === null ? null : refuse(c, 'forbidden', detail, { reason: PAYMENT_REQUIRED_REASON });
+  };
+
+  /**
+   * The standing of the payer `tenantId` is billed through (D-80: the root of its provisioning chain),
+   * for `month` judged at `now`, through the one rule (`readPayerStanding`). A failed read is
+   * `unreadable`, never a throw.
+   */
+  const payerStandingFor = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, now: Date, month?: string): Promise<PayerStanding> => {
+    const at = now.toISOString();
+    return readPayerStanding(async () => {
+      const tenant = await admin.getTenant(actor, tenantId);
+      const payer = tenant?.provisionedByTenant ? ((await payerOf(admin, actor, tenantId)) ?? tenantId) : tenantId;
+      return admin.listEntitlements(actor, payer);
+    }, at, month);
   };
 
   // D-88 (#3186): a team's month against its free allowance. The month's closed days of platform
@@ -5439,6 +5464,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
     const allowance = await readTeamAllowance(c.var.admin, c.get('actor'), tenantId, window, now);
     if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+    // Staff marked the payer not billable for this month: said, with when the mark ends and never why,
+    // and no ceiling or pause is offered beside it. Only a billed payer with no card is held or paused.
+    const standing = await payerStandingFor(c.var.admin, c.get('actor'), tenantId, now, window.month);
+    if (standing.kind === 'not-billable') allowance.notBilled = { until: standing.span.until === null ? null : instant.parse(standing.span.until) };
+    const stoppable = payerMayBeStopped(standing);
     // D-88's serving ceiling, for Billing's banner: the ceiling, and the team's hold while it lasts.
     // The hold is written onto every tenant the payer pays for, so the tenant's own row answers it.
     // Shown to a team that pays for itself with no card, which the ceiling applies to, and to any
@@ -5449,7 +5479,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const until = await c.var.admin.servingHoldOf(actor, tenantId);
       const heldUntil = until !== null && until > at ? instant.parse(until) : null;
       const tenant = await c.var.admin.getTenant(actor, tenantId);
-      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && stoppable;
       if (heldUntil !== null || applies) {
         allowance.servingCeiling = { ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT, heldUntil };
       }
@@ -5462,7 +5492,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const until = await c.var.admin.backgroundPauseOf(actor, tenantId);
       const pausedUntil = until !== null && until > at ? instant.parse(until) : null;
       const tenant = pausedUntil === null ? await c.var.admin.getTenant(actor, tenantId) : undefined;
-      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && stoppable;
       if (pausedUntil !== null || applies) allowance.backgroundPause = { pausedUntil };
     }
     return c.json(allowance);
@@ -5484,6 +5514,64 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (admin.setBackgroundPause) await admin.setBackgroundPause(actor, payer, null);
     await admin.recordServingNotice(actor, payer, servingNoticeFor(new Date().toISOString().slice(0, 7), 'cleared'));
     return c.json({ payer, tenants });
+  });
+
+  // Staff's mark that the platform does not bill a team (D-88 amendment, proposed, #3186). A marked team
+  // is never refused a change, held, paused, asked for a card or charged, for every month the mark
+  // touches (`payerStandingOf`), and the teams it pays for (D-80) with it. The mark is the platform key
+  // `not-billable` with its optional end as `expiresAt` and nothing else: every grant is copied into the
+  // team's scopes, so its `plan` is null. The required reason is the grant's admin-log note (`note`), which
+  // is never stored on the grant; who set it and who ended it are those rows' actors, so ending a mark never
+  // changes who set it (`notBillableMarkOf`). `GET /admin-log` gives the note to staff only. Staff only, on neither allowlist, and the
+  // one door to the key: the generic entitlement routes refuse it, no app may declare it, and the
+  // billing app's `set-payment-standing` writes only `payment-method`. A managed tenant is refused: it
+  // is billed through the team that manages it, which is the one to mark (an open question for the owner).
+  // Ending a mark keeps its row with the end set to now, so the month it ended in stays unbilled.
+  const notBillableBody = z
+    .object({ reason: z.string().trim().min(1).max(NOT_BILLABLE_REASON_MAX), until: instant.nullable().optional() })
+    .strict();
+  const notBillableOf = async (c: Context<{ Variables: Vars }>, tenantId: TenantId) => {
+    const span = notBillableSpanOf(await c.var.admin.listEntitlements(c.get('actor'), tenantId), new Date().toISOString());
+    if (!span) return { tenantId, mark: null };
+    // Oldest first; the rows of this tenant's grants, of which the mark's are read.
+    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, action: ['grantEntitlement'] });
+    return { tenantId, mark: notBillableMarkOf(span, rows.map((r) => ({ actor: r.actor, at: r.at, after: r.after }))) };
+  };
+  const notBillableTenant = async (c: Context<{ Variables: Vars }>): Promise<TenantId | Response> => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'only platform staff mark a team not billable');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const tenant = await c.var.admin.getTenant(c.get('actor'), tenantId);
+    if (!tenant) return refuse(c, 'not_found', 'no such tenant');
+    return tenant.provisionedByTenant ? refuse(c, 'conflict', 'this tenant is billed through the team that manages it; mark that team') : tenantId;
+  };
+  app.get('/tenants/:tenantId/billing/not-billable', async (c) => {
+    const tenantId = await notBillableTenant(c);
+    return tenantId instanceof Response ? tenantId : c.json(await notBillableOf(c, tenantId));
+  });
+  app.put('/tenants/:tenantId/billing/not-billable', async (c) => {
+    const tenantId = await notBillableTenant(c);
+    if (tenantId instanceof Response) return tenantId;
+    const parsed = notBillableBody.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return refuse(c, 'validation_failed', `a mark needs a reason of 1 to ${NOT_BILLABLE_REASON_MAX} characters, and may end at an instant`);
+    const until = parsed.data.until ?? null;
+    if (until !== null && until <= new Date().toISOString()) return refuse(c, 'validation_failed', 'the mark must end in the future');
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
+    await c.var.admin.grantEntitlement(c.get('actor'), tenantId, NOT_BILLABLE_ENTITLEMENT, { expiresAt: until, plan: null, note: parsed.data.reason });
+    await releaseServingHoldOnCard(c.var.admin, c.get('actor'), tenantId);
+    await deliveredIfChanged(c, tenantId, before);
+    return c.json(await notBillableOf(c, tenantId));
+  });
+  app.delete('/tenants/:tenantId/billing/not-billable', async (c) => {
+    const tenantId = await notBillableTenant(c);
+    if (tenantId instanceof Response) return tenantId;
+    const now = new Date().toISOString();
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
+    // Ended, not deleted: the row says the mark covered this month, so the month stays unbilled.
+    if (notBillableSpanOf(before, now)?.live) {
+      await c.var.admin.grantEntitlement(c.get('actor'), tenantId, NOT_BILLABLE_ENTITLEMENT, { expiresAt: now });
+      await deliveredIfChanged(c, tenantId, before);
+    }
+    return c.json(await notBillableOf(c, tenantId));
   });
 
   // D-88's gate (#3186), as the builder studio asks it before a change it makes for a team: 200
@@ -5526,10 +5614,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/tenants/:tenantId/billing/card', async (c) => {
     const team = await cardTeam(c);
     if (team instanceof Response) return team;
-    const at = new Date().toISOString();
-    const grants = await c.var.admin.listEntitlements(c.get('actor'), team.tenantId);
-    const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
-    return c.json({ hasCard: grant !== undefined });
+    // `notBilled`: staff marked the team not billable, so Billing asks it for no card. A standing that
+    // cannot be read answers as no card and not marked, as before the mark.
+    const standing = await payerStandingFor(c.var.admin, c.get('actor'), team.tenantId, new Date());
+    const hasCard = standing.kind === 'card' || (standing.kind === 'not-billable' && standing.card);
+    return c.json(standing.kind === 'not-billable' ? { hasCard, notBilled: { until: standing.span.until } } : { hasCard });
   });
   app.post('/tenants/:tenantId/billing/card', async (c) => {
     const team = await cardTeam(c);
@@ -5574,8 +5663,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-88 (#3186): charge a closed month's overage, one page of teams at a time (`?limit=&cursor=`, the
   // tenant registry's page). A team is charged only when it holds a card now, its month is settled
   // (every day read: never a lower bound) and the amount over, cut to whole cents, is more than
-  // nothing; a managed tenant (D-80) is its manager's, and a team staff exempted with an end date reads
-  // `exempt`, since no card stands behind its grant. The connector keeps one charge per team-month,
+  // nothing; a managed tenant (D-80) is its manager's, a team staff exempted with an end date reads
+  // `exempt`, since no card stands behind its grant, and a team staff marked not billable during the
+  // month (or since) reads `not-billable` and is never charged for it. The connector keeps one charge per team-month,
   // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
   // Behind `billingOverage`.
   //
@@ -5622,17 +5712,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         results.push({ tenantId: tenant.id, outcome: 'managed' });
         continue;
       }
-      const at = now.toISOString();
-      const grants = await admin.listEntitlements(actor, tenant.id);
-      const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
-      if (!grant) {
+      // The one rule every judge asks, for the month charged: a team staff marked not billable at any
+      // moment from the month's start until now is not charged for it, card or no card, and a team
+      // whose standing cannot be read is not charged either.
+      const standing = await readPayerStanding(() => admin.listEntitlements(actor, tenant.id), now.toISOString(), month.data);
+      if (standing.kind === 'unreadable') {
+        results.push({ tenantId: tenant.id, outcome: 'unreadable', detail: `whether the team is billed could not be read: ${standing.error}` });
+        continue;
+      }
+      if (standing.kind === 'not-billable') {
+        const ends = standing.span.until === null ? '' : standing.span.live ? `, until ${standing.span.until}` : `, until it ended at ${standing.span.until}`;
+        results.push({ tenantId: tenant.id, outcome: 'not-billable', detail: `staff marked this team not billable${ends}` });
+        continue;
+      }
+      if (standing.kind === 'none') {
         results.push({ tenantId: tenant.id, outcome: 'no-card' });
         continue;
       }
       // A saved card's grant never ends (`setPaymentStandingHandler`); one with an end date is an
       // exemption staff gave, with no card behind it.
-      if (grant.expiresAt != null) {
-        results.push({ tenantId: tenant.id, outcome: 'exempt', detail: `exempt from the charge until ${grant.expiresAt}` });
+      if (!payerMayBeCharged(standing)) {
+        results.push({ tenantId: tenant.id, outcome: 'exempt', detail: `exempt from the charge until ${standing.until}` });
         continue;
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
@@ -22016,6 +22116,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #2064: each audited change's row says the outcome its operation stands at — the latest
     // outcome row wins — beside the raw row, which is returned as written.
     const resolved = await withAuditedOutcomes(c.var.admin, c.get('actor'), page.entries);
+    // #3186: a grant's note (staff's reason for a mark) is staff's: a tenant reading its own log gets the row without it.
+    if (c.get('principal').kind !== 'staff') {
+      for (const e of resolved) {
+        if (e.action !== 'grantEntitlement' || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
+        const { note: _staffOnly, ...rest } = e.after as Record<string, unknown>;
+        e.after = rest;
+      }
+    }
     // The cursor IS the last entry's id (ULID order is chronological), so the
     // page carries its own continuation and the console never assembles one.
     return c.json(historyPageOf({ entries: resolved, resume: page.resume }, filter.limit, (e) => e.id));

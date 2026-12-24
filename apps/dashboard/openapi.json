@@ -468,6 +468,25 @@
                   "properties": {
                     "hasCard": {
                       "type": "boolean"
+                    },
+                    "notBilled": {
+                      "type": "object",
+                      "properties": {
+                        "until": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "until"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -29991,6 +30010,25 @@
                       },
                       "required": [
                         "pausedUntil"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "notBilled": {
+                      "type": "object",
+                      "properties": {
+                        "until": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "until"
                       ],
                       "additionalProperties": false
                     }

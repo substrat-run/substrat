@@ -77,6 +77,7 @@ import {
   neutralUpstreamMarkers,
   withoutUpstreamReference,
   grantableEntitlements,
+  NOT_BILLABLE_ENTITLEMENT,
   bareSlug,
   PLACES_CONFIG_PREFIX,
   SHARED_ISSUER_CONFIG_KEY,
@@ -2027,8 +2028,9 @@ async function admitManager(
       };
     }
   }
-  // A revoke widens nothing, so a key declared before the rule can still be taken back.
-  return { declared, revocable: registered.entitlements ?? [] };
+  // A revoke widens nothing, so a key declared before the rule can still be taken back, except staff's
+  // mark that a team is not billable, which only staff end (D-88 amendment, proposed).
+  return { declared, revocable: (registered.entitlements ?? []).filter((key) => key !== NOT_BILLABLE_ENTITLEMENT) };
 }
 
 /**

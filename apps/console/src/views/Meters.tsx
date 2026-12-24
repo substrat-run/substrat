@@ -16,6 +16,7 @@ import { EXCLUSION_LABEL, gaugeView } from '../lib/storage';
 import { CostAnomalies } from './CostAnomalies';
 import { CostChart } from './CostChart';
 import { PlatformCosts } from './PlatformCosts';
+import { isSkuKey, type NotBilled } from '../lib/not-billed';
 
 /**
  * §5's meters, rendered (#38) — and the two that are missing, said out loud.
@@ -47,11 +48,13 @@ export interface MetersProps {
   /** Drill into a tenant — the meter is the fleet's index into who is costing what. */
   onOpenTenant: (id: TenantId) => void;
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
+  /** Tenants the platform does not bill (D-88 amendment, proposed): marked, and shown with what they cost. */
+  notBilled?: ReadonlyMap<TenantId, NotBilled>;
 }
 
 const num = (n: number) => n.toLocaleString();
 
-export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
+export function Meters({ api, tenants, onOpenTenant, onToast, notBilled }: MetersProps) {
   const [reading, setReading] = useState<MeterReading | null>(null);
   const [usage, setUsage] = useState<ModelUsageSummary | null>(null);
   const [busy, setBusy] = useState(false);
@@ -281,7 +284,7 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
       >
         <Table
           columns={skuColumns}
-          rows={reading?.entitlements ?? []}
+          rows={(reading?.entitlements ?? []).filter((r) => isSkuKey(r.entitlementKey))}
           emptyText="No entitlements granted anywhere in the fleet."
         />
       </Card>
@@ -304,7 +307,7 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
       </Card>
 
       {/* #3316 — Cloudflare cost per tenant and day, with the markup and price beside it, and the residual. */}
-      <PlatformCosts api={api} tenants={tenants} onOpenTenant={onOpenTenant} />
+      <PlatformCosts api={api} tenants={tenants} onOpenTenant={onOpenTenant} notBilled={notBilled} />
 
       {/* #3316 — a Durable Object class's rows read and written per day, flagged against the day before. */}
       <CostAnomalies api={api} />
