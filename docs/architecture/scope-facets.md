@@ -1299,9 +1299,21 @@ identity directory, the routes handles and the app at run time. Shown with Todo 
 (`demos/todo/test/workerd/supervised.test.ts`, at `https://host.test`): provisioned through the host's own platform
 surface, every operation route, the reads batch, the reference, the MCP tools, `/api/me`, Todo's own route through
 the host's door handle, an unmatched, an unrouted and a forged request and an unimplemented platform verb answer
-exactly as the rendered entry does, and Todo's world is seated and built through the host's handles. Nothing calls
-it yet: no upload carries it.
+exactly as the rendered entry does, and Todo's world is seated and built through the host's handles.
 
-Still to build: the uploader assembling the main module from the platform's build, from the declarations the
-version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;
-the gate trusting the claim once it does; then TEST.
+**The host as the main module.** It is published prebuilt (`dist/platform-host.js`, one deterministic module), and
+the platform knows a build only by the sha256 of those bytes, `trusted` or `revoked`, in contracts'
+`PLATFORM_HOST_BUILDS`. An app opts in with `substrat.entry.platformHost: true`, beside `scopes: "supervised"` and
+`routesFacet`: `substrat push` then ships, in place of its worker build, the host the app pins
+(`substrat-platform-host.js`) and the app's data (`substrat-platform-host-data.txt`, a Text module, made by the
+pinned model-emit from the declaration `substrat entry` renders), beside the two facets, and only to a plane that
+lists `platform-host`. The uploader takes such a release behind its own switch (`PLATFORM_HOST=on`, set in no
+environment): `platformHostDecision` refuses one whose entry is not the host, that carries any script of its own
+beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, and
+names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
+upload gives the same answer, with nothing stored. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
+app's routes. Nothing marks such a release yet.
+
+Still to build: the mark, set only on a trusted digest and checked again where it is used, and the gate and
+the fence trusting the caller once it is set; then TEST.

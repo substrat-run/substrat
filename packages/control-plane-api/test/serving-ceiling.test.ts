@@ -167,6 +167,16 @@ describe('the serving ceiling (D-88)', () => {
     expect(await hold(t)).toBeNull();
   });
 
+  it('leaves the hold and the pause when staff grant a card that has already expired', async () => {
+    const t = await team('8'); // past the $5 allowance and the $10 ceiling
+    await pauseCheck(t);
+    expect([await hold(t), await pause(t)]).toEqual([NEXT_MONTH, NEXT_MONTH]);
+    const body = JSON.stringify({ expiresAt: '2020-01-01T00:00:00.000Z' });
+    const res = await app.request(`/tenants/${t}/entitlements/${PAYMENT_METHOD_ENTITLEMENT}`, { method: 'PUT', headers: asStaff, body });
+    expect(res.status).toBe(200);
+    expect([await hold(t), await pause(t)]).toEqual([NEXT_MONTH, NEXT_MONTH]);
+  });
+
   it("shows Billing the ceiling and the hold, and nothing of it to a team with a card", async () => {
     const held = await team('8');
     await check(held);

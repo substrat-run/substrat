@@ -541,6 +541,12 @@ export const PLATFORM_FACET_EGRESS_GATE = 'gate';
  * off everywhere: a plane that does not list it refuses such a bundle.
  */
 export const PLATFORM_FEATURE_ROUTES_FACET = 'routes-facet';
+/**
+ * The plane uploads a release whose main module is the platform's own host (RFC §6.4, scope-facets.md §9):
+ * a bundle carrying {@link PLATFORM_HOST_MODULE} as its entry and the app's declarations as data. Behind a
+ * switch of its own, off everywhere: a plane that does not list it refuses such a bundle.
+ */
+export const PLATFORM_FEATURE_PLATFORM_HOST = 'platform-host';
 
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =

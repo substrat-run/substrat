@@ -1685,11 +1685,15 @@ const removeMemberInput = z.object({ memberId: z.string().min(1) });
  * person is removed can never land afterwards. §5.1's bound applies to removal as to
  * assignment: you cannot strip a role you could not have granted. The owner cannot be
  * removed. Returns the principal so the worker can sever their login; null for no match
- * (already gone, or the owner).
+ * (no such row, or the owner).
+ *
+ * A row already revoked answers its principal again with `alreadyRemoved`, emitting nothing and
+ * revoking nothing (#5136 review): a removal whose login was not severed on both sides (a shared
+ * unlink that failed after the roster changed) is asked again, and the worker severs it then.
  */
 const removeMemberOp: OperationHandler<
   z.infer<typeof removeMemberInput>,
-  { principal: string; roleKey: string } | null
+  { principal: string; roleKey: string; alreadyRemoved?: true } | null
 > = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.manageMembers));
   const input = removeMemberInput.parse(raw);
@@ -1697,7 +1701,13 @@ const removeMemberOp: OperationHandler<
     `SELECT * FROM dashboard_members WHERE id = ? AND status IN ('active','joining') AND role_key != 'owner'`,
     [input.memberId],
   )[0];
-  if (!row || !row.principal) return null;
+  if (!row || !row.principal) {
+    const gone = ctx.sql.query<DashboardMemberRow>(
+      `SELECT * FROM dashboard_members WHERE id = ? AND status = 'revoked' AND role_key != 'owner'`,
+      [input.memberId],
+    )[0];
+    return gone?.principal ? { principal: gone.principal, roleKey: gone.role_key, alreadyRemoved: true } : null;
+  }
   const bound = await ctx.canAssign(row.role_key);
   if (!bound.covered) {
     throw substratError(
@@ -2535,7 +2545,7 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Remove a member from the team',
     permission: DASHBOARD_PERM.manageMembers,
     input: removeMemberInput,
-    output: memberRef.nullable(),
+    output: memberRef.extend({ alreadyRemoved: z.literal(true).optional() }).nullable(),
   },
   'dashboard/leave-self': {
     summary: 'Leave the team',

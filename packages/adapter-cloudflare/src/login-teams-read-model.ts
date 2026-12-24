@@ -93,8 +93,18 @@ interface TenantRow {
 /**
  * THE membership read, over the directory's tables: the directory's `identityMemberships` answers
  * with it and the publisher computes an entry with it. Not on a central pool, no memberships.
+ *
+ * `linkScope` (#1343 phase 6) adds `linkScopeId` to each membership: the scope the link itself names,
+ * whether or not this directory holds a row for it. `scope` is joined to a scope row, so a link naming
+ * a scope another directory keeps (the dashboard's) reads `scope: null`; the dashboard asks that scope
+ * itself whether it belongs to the team. The publisher never asks, so the KV entry is unchanged.
  */
-export function readIdentityMemberships(sql: SqlStorage, provider: string, externalId: string): IdentityMembershipsRead {
+export function readIdentityMemberships(
+  sql: SqlStorage,
+  provider: string,
+  externalId: string,
+  options: { linkScope?: boolean } = {},
+): IdentityMembershipsRead {
   const pool = sql.exec('SELECT topology FROM _substrat_identity_pools WHERE provider = ?', provider).toArray()[0] as
     | { topology: string }
     | undefined;
@@ -102,7 +112,7 @@ export function readIdentityMemberships(sql: SqlStorage, provider: string, exter
   if (topology !== 'central') return { topology, memberships: [] };
   const rows = sql
     .exec(
-      `SELECT i.principal_id, s.scope_id, s.vertical, s.status AS scope_status,
+      `SELECT i.principal_id, i.scope_id AS link_scope_id, s.scope_id, s.vertical, s.status AS scope_status,
               t.tenant_id, t.slug, t.name, t.status, t.created_at, t.deleting_at, t.provisioned_by_tenant
          FROM _substrat_identities i
          JOIN tenants t ON t.tenant_id = i.tenant_id
@@ -113,7 +123,7 @@ export function readIdentityMemberships(sql: SqlStorage, provider: string, exter
       externalId,
     )
     .toArray() as unknown as Array<
-    TenantRow & { principal_id: string; scope_id: string | null; vertical: string | null; scope_status: string | null }
+    TenantRow & { principal_id: string; link_scope_id: string | null; scope_id: string | null; vertical: string | null; scope_status: string | null }
   >;
   // A link whose tenant row is gone names nothing a caller could land in: the inner join drops it.
   const memberships = rows.map((r) => ({
@@ -128,6 +138,7 @@ export function readIdentityMemberships(sql: SqlStorage, provider: string, exter
     } as Tenant,
     principal: r.principal_id,
     scope: r.scope_id === null ? null : { id: r.scope_id, vertical: r.vertical, status: r.scope_status ?? 'active' },
+    ...(options.linkScope === true ? { linkScopeId: r.link_scope_id } : {}),
   })) as IdentityMembership[];
   return { topology, memberships };
 }

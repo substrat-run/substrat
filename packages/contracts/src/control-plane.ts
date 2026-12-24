@@ -2780,6 +2780,15 @@ export const costDimension = z.enum([
   'dispatch_scripts',
   'wfp_script_days',
   'wfp_catalog_script_days',
+  // R2 (#3316): a bucket's peak stored bytes on the day (payload and metadata), and its billed
+  // operations by class (`R2_CLASS_A_ACTIONS`, `R2_CLASS_B_ACTIONS`). Standard storage: the platform
+  // keeps no bucket in Infrequent Access.
+  'r2_storage_bytes',
+  'r2_class_a_ops',
+  'r2_class_b_ops',
+  // One platform row (quantity 1, script `r2-read`) on each day whose R2 was read: a day without it
+  // has no R2 reading, which is never the same as a day with no R2 usage. Never priced.
+  'r2_read',
 ]);
 export type CostDimension = z.infer<typeof costDimension>;
 
@@ -2822,10 +2831,16 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   twice) leaves the object `unmapped`, since which installation it serves is not guessed. A scope
  *   class's object stays `unmapped` until its id is recorded (`scope`).
  *
- * `object` and `installation` name a tenant for the staff view only: they are in no tenant's
+ * - `bucket` (#3316): an R2 bucket the platform minted as one tenant's file store (#473): the tenant
+ *   its ledger (`blob_stores`) records it for, or, for a tenant whose ledger is in its own directory
+ *   object, the tenant id the platform wrote into the name it minted (`blobStoreBucketName`), only for
+ *   a tenant the directory holds. Any other `blob-` bucket is `unknown`; every other bucket (scope and
+ *   directory backups, the lake, store releases, mail-in, review sources) is `platform`.
+ *
+ * `object`, `installation` and `bucket` name a tenant for the staff view only: they are in no tenant's
  * platform usage, allowance or charge (`UNBILLED_ATTRIBUTIONS`).
  */
-export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation']);
+export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation', 'bucket']);
 export type CostAttribution = z.infer<typeof costAttribution>;
 
 /**
@@ -2834,7 +2849,7 @@ export type CostAttribution = z.infer<typeof costAttribution>;
  * the overage charge leave them out, so attributing them changed no tenant's bill; whether a tenant
  * is billed for them is the owner's decision, made apart from where they are attributed.
  */
-export const UNBILLED_ATTRIBUTIONS: ReadonlySet<CostAttribution> = new Set<CostAttribution>(['object', 'installation']);
+export const UNBILLED_ATTRIBUTIONS: ReadonlySet<CostAttribution> = new Set<CostAttribution>(['object', 'installation', 'bucket']);
 
 /**
  * One UTC day of one billed Cloudflare dimension at the finest grain the analytics report it
@@ -2993,8 +3008,40 @@ export const cloudflareUsageDay = z.object({
    * the reader names no namespace or the list failed: a day without it says nothing of the count.
    */
   dispatchScripts: z.number().int().nonnegative().optional(),
+  /**
+   * R2 (#3316): `r2StorageAdaptiveGroups` per bucket, the day's peak payload and metadata bytes, and
+   * `r2OperationsAdaptiveGroups` per (bucket, action), the requests. Absent for a day read before R2
+   * was, or whose R2 read failed: a day without it says nothing of R2, never that there was none.
+   */
+  r2: z
+    .object({
+      storage: z.array(z.object({ bucket: z.string().min(1), payloadBytes: z.number().nonnegative(), metadataBytes: z.number().nonnegative() })),
+      operations: z.array(z.object({ bucket: z.string().min(1), actionType: z.string().min(1), requests: z.number().nonnegative() })),
+    })
+    .optional(),
 });
 export type CloudflareUsageDay = z.infer<typeof cloudflareUsageDay>;
+
+/**
+ * R2's operation classes as Cloudflare's price list names them (#3316). `DeleteObject`, `DeleteBucket`
+ * and `AbortMultipartUpload` are free and in neither. An action in neither list and not free is counted
+ * as class A, the dearer, so a new action Cloudflare bills is never left out.
+ */
+export const R2_CLASS_A_ACTIONS: ReadonlySet<string> = new Set([
+  'ListBuckets', 'PutBucket', 'ListObjects', 'PutObject', 'CopyObject', 'CompleteMultipartUpload', 'CreateMultipartUpload',
+  'LifecycleStorageTierTransition', 'ListMultipartUploads', 'UploadPart', 'UploadPartCopy', 'ListParts', 'PutBucketEncryption',
+  'PutBucketCors', 'PutBucketLifecycleConfiguration',
+]);
+export const R2_CLASS_B_ACTIONS: ReadonlySet<string> = new Set([
+  'HeadBucket', 'HeadObject', 'GetObject', 'UsageSummary', 'GetBucketEncryption', 'GetBucketLocation', 'GetBucketCors',
+  'GetBucketLifecycleConfiguration',
+]);
+/**
+ * How many days back R2's analytics answer, and so the window inside which the cost rollup reads a
+ * day's R2, and reads it again for a read day that holds none (#3316).
+ */
+export const R2_ANALYTICS_DAYS = 31;
+export const R2_FREE_ACTIONS: ReadonlySet<string> = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 /**
  * How many days back the Workers telemetry query answers (#3358): Workers Logs and traces keep

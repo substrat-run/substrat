@@ -75,7 +75,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'tenantHoldsEntitlement', 'listEntitlements', 'meterRows', 'readTenantStorageGauge', 'recordScopeStorage',
   'listScopeStorage', 'listScopeStorageAttempts', 'pruneScopeStorage', 'recordRequestDay', 'listRequestDays',
   'listRequestRollupDays', 'listTenantRequestMeter', 'listRequestMeterDays', 'pruneRequestDays',
-  'recordCostDay', 'recordCostContainers', 'listCostDays', 'sumCostDays', 'listCostRollupDays',
+  'recordCostDay', 'recordCostContainers', 'listCostR2Due', 'recordCostR2', 'listCostDays', 'sumCostDays', 'listCostRollupDays',
   'pruneCostDays', 'listScopeObjectsDue', 'recordScopeObject', 'recordMeterDay', 'recordWokenMeterDay', 'pruneTenantScopeStorage', 'compareMeterDays', 'listMeterDays',
   'listMeterDayTakes', 'pruneMeterDays', 'recordStaleScopes', 'listStaleScopes', 'listStaleScopeTakes',
   'readPool', 'registerIdentityPool', 'identityTenants', 'identityTenantPage', 'identityMemberships', 'insertConnection',

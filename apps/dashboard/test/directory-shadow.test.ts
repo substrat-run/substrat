@@ -23,7 +23,9 @@ describe('the dashboard directory mode (#1343, phase 3)', () => {
     const local = namespace({});
     expect(directoryFor({ CONTROL_PLANE: local })).toBe(local);
     expect(directoryFor({ CONTROL_PLANE: local, DASHBOARD_DIRECTORY: 'local' })).toBe(local);
-    expect(() => directoryFor({ CONTROL_PLANE: local, DASHBOARD_DIRECTORY: 'shared' })).toThrow(/not a directory mode/);
+    expect(() => directoryFor({ CONTROL_PLANE: local, DASHBOARD_DIRECTORY: 'remote' })).toThrow(/not a directory mode/);
+    // Phase 6's `shared` refuses unless what it rests on is bound and running (directory-shared.test.ts).
+    expect(() => directoryFor({ CONTROL_PLANE: local, DASHBOARD_DIRECTORY: 'shared' })).toThrow(/needs SHARED_CONTROL_PLANE/);
   });
 
   it('shadows nothing without the shared binding or a rate, and says so', () => {

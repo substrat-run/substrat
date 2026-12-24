@@ -276,7 +276,7 @@ import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWi
 import type { FindingPruneReport } from './findings.js';
 import type { ScopeStorageAttempt, ScopeStorageFilter, ScopeStorageReadingInput } from './storage-gauge.js';
 import type { RequestDayFilter, RequestDayReadInput, RequestRollupDayFilter, TenantRequestMeterRow, RequestMeterDayRow } from './request-rollup.js';
-import type { CostContainersInput, CostContainersResult, CostDayFilter, CostDayReadInput, CostDayTotals, CostDayTotalsFilter, CostRollupDayFilter, ScopeObjectReadInput, ScopeObjectTarget } from './cost-rollup.js';
+import type { CostContainersInput, CostContainersResult, CostR2Input, CostR2Result, CostDayFilter, CostDayReadInput, CostDayTotals, CostDayTotalsFilter, CostRollupDayFilter, ScopeObjectReadInput, ScopeObjectTarget } from './cost-rollup.js';
 import type {
   MeterDayComparisonReading,
   MeterDayFilter,
@@ -5758,6 +5758,13 @@ export interface HostAdmin {
    * Not audited, as `recordCostDay` is not: cost inputs, written once per day.
    */
   recordCostContainers?(actor: PlatformActorId, input: CostContainersInput): Promise<CostContainersResult>;
+  /**
+   * #3316: the read days in a window that hold no R2 reading (`costR2DueRows`), and R2's rows added
+   * to one of them (`recordCostR2Rows`): refused for a day not read yet or one that holds its R2.
+   * Not audited, as `recordCostDay` is not.
+   */
+  listCostR2Due?(actor: PlatformActorId, window: { since: string; until: string }): Promise<string[]>;
+  recordCostR2?(actor: PlatformActorId, input: CostR2Input): Promise<CostR2Result>;
   /** Stored daily cost inputs (#3316). See `CostDayFilter`. Access-logged (K-24). */
   listCostDays?(actor: PlatformActorId, filter?: CostDayFilter): Promise<CostDay[]>;
   /** The cost rollup's record of each day it tried (#3316). Access-logged. */
