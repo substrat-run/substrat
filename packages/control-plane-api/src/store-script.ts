@@ -5,6 +5,7 @@ import {
   STORE_CANARY_FIXTURE_MAX_ROWS,
   STORE_DRIVERS,
   scopeStoreCanaryScriptName,
+  scopeStoreLoadedCanaryScriptName,
   storeDriverBasisAdmits,
   storeDriverReleaseDigest,
   storeCanaryFixture,
@@ -159,7 +160,9 @@ export interface ScopeStoreEnsurerOptions {
    * a loaded isolate of its own: its objects are all new, so none holds data in its own storage. A
    * script that exists keeps the entry it has. A script that records `SUBSTRAT_STORE_ISOLATION=loaded`
    * is rebuilt supervised whatever this says, since its objects' data lives in their driver facets and
-   * the other entry could not reach it. The canary script is not switched in this part.
+   * the other entry could not reach it. On, a driver's release is also canaried under the supervised
+   * entry, in `scopeStoreLoadedCanaryScriptName(driver)`, beside today's canary (part 3). Off, that
+   * script is neither read nor written: a rollout, a rebuild and a revoke are today's.
    */
   loadedIsolates?: boolean;
 }
@@ -251,21 +254,43 @@ export function createScopeStoreEnsurer(opts: ScopeStoreEnsurerOptions) {
  * hashed and judged, or undefined when it ships none or no release was loaded.
  */
 export function createStoreCanaryEnsurer(opts: ScopeStoreEnsurerOptions) {
-  return async (input: StoreCanaryTarget): Promise<{ scriptName: string; uploaded: boolean; fixture?: Uint8Array }> => {
+  return async (input: StoreCanaryTarget): Promise<StoreCanaryEnsured> => {
     const driver = (opts.drivers ?? STORE_DRIVERS).find((k) => k.driver === input.driver);
     if (!driver) throw new ControlPlaneError(403, `scope store driver '${input.driver}' is not registered`);
     const scriptName = scopeStoreCanaryScriptName(driver.driver);
     const to = 'to' in input ? input.to : undefined;
     // A rollout's target must carry a usable fixture, judged before the script is put, so a release
     // that cannot be canaried never reaches the canary script. The rebuild keeps what runs there.
-    const ensured = await scriptEnsurer(opts)(
-      { driver: driver.driver, vertical: SCOPE_STORE_CANARY, scriptName },
-      to,
-      { anySchema: true, existingOnly: 'existingOnly' in input, fixture: to !== undefined },
-    );
+    const rule = { anySchema: true, existingOnly: 'existingOnly' in input, fixture: to !== undefined };
+    const ensured = await scriptEnsurer(opts)({ driver: driver.driver, vertical: SCOPE_STORE_CANARY, scriptName }, to, rule);
     const fixture = ensured.release && fixtureBytesOf(ensured.release);
-    return { scriptName, uploaded: ensured.uploaded, ...(fixture ? { fixture } : {}) };
+    // D-70, part 3: with the switch on, the same release in a canary script under the supervised entry,
+    // moved and rebuilt with today's, so a release is canaried under both entries before any app moves.
+    // Its objects are fresh on every run and hold the release's fixture only. Off, it is not touched.
+    let loaded: { scriptName: string; uploaded: boolean } | undefined;
+    if (opts.loadedIsolates === true) {
+      const loadedName = scopeStoreLoadedCanaryScriptName(driver.driver);
+      const put = await scriptEnsurer(opts)({ driver: driver.driver, vertical: SCOPE_STORE_CANARY, scriptName: loadedName }, to, { ...rule, supervise: true });
+      if (put.release) loaded = { scriptName: loadedName, uploaded: put.uploaded };
+    }
+    return {
+      scriptName,
+      uploaded: ensured.uploaded || loaded?.uploaded === true,
+      ...(fixture ? { fixture } : {}),
+      ...(loaded ? { supervisedScriptName: loaded.scriptName } : {}),
+    };
   };
+}
+
+/**
+ * The canary script, whether anything was uploaded, the release's canary fixture, and, with the
+ * loaded-isolate switch on, the supervised canary script the release is also canaried in (D-70).
+ */
+export interface StoreCanaryEnsured {
+  scriptName: string;
+  uploaded: boolean;
+  fixture?: Uint8Array;
+  supervisedScriptName?: string;
 }
 
 /** Where the canary script goes: to a release (a rollout), or rebuilt where it is (the fleet rebuild). */
@@ -286,7 +311,7 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
   return async (
     script: EnsuredScript,
     to: string | undefined,
-    rule: { anySchema?: boolean; existingOnly?: boolean; fixture?: boolean; mayLoad?: boolean } = {},
+    rule: { anySchema?: boolean; existingOnly?: boolean; fixture?: boolean; mayLoad?: boolean; supervise?: boolean } = {},
   ): Promise<{ uploaded: boolean; release?: PythonStoreDriverRelease }> => {
     if (opts.approvals.registration.driver !== script.driver) {
       throw new ControlPlaneError(500, `store script '${script.scriptName}' was handed the approvals of driver '${opts.approvals.registration.driver}'`);
@@ -344,8 +369,9 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
         );
       }
     }
-    // D-70: supervised once, supervised for good; new only while the switch is on.
-    const supervised = current.isolation === STORE_ISOLATION_LOADED || (rule.mayLoad === true && opts.loadedIsolates === true && !current.exists);
+    // D-70: supervised once, supervised for good; new only while the switch is on. The supervised canary always.
+    const supervised =
+      rule.supervise === true || current.isolation === STORE_ISOLATION_LOADED || (rule.mayLoad === true && opts.loadedIsolates === true && !current.exists);
     let built: PythonStoreScript;
     try {
       const entryOptions = {

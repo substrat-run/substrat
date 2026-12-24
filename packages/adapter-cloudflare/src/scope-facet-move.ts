@@ -72,6 +72,15 @@ export const SCOPE_SUPERVISED_BINDING = SUPERVISED_BINDING;
 export const SCOPE_CLASS_KEY = 'substrat:scope-class';
 /** The object form's key-value key holding a registered move, until it is done. */
 export const FACET_MOVE_KEY = 'substrat:facet-move';
+
+/**
+ * The object form's mark that the facet may hold a copy of this scope it does not serve (its value is
+ * the scope id): written before every load a move makes into the facet, cleared once the route moves
+ * there or the copy is wiped (`wipeFacetCopy`). An unserved copy is a whole second copy of the scope's
+ * rows that nothing reads, which erasure and deletion reach only through this mark, so a withdrawal, a
+ * move that gives up, an erasure and a deletion wipe it. Kept in key-value storage, which no load drops.
+ */
+export const FACET_COPY_KEY = 'substrat:facet-copy';
 /** The object form's key-value key holding the one transition (a move or a rollback) under way. */
 export const SCOPE_TRANSITION_KEY = 'substrat:scope-transition';
 
@@ -398,6 +407,8 @@ export interface FacetMoveSide {
   takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }>;
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
+  /** The object form, as a forward move's source: the facet may hold a copy of `scopeId` (`FACET_COPY_KEY`). */
+  noteFacetCopy(scopeId: ScopeId): Promise<void>;
 }
 
 /** Inside `copyAndSeal`: the source turned out sealed, so the attempt stops before any load. */
@@ -682,6 +693,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           if (!sourceSealed && unwrapReply(await from.moveCheck()).carriedAwayTo !== null) sourceSealed = true;
           if (sourceSealed) throw new SourceSealed();
           if (input.beforeLoad) await input.beforeLoad();
+          // Before anything lands in the facet: a copy it does not serve is one the object form can find
+          // and wipe, whatever stops this move after the load.
+          if (toClass === 'supervised') await from.noteFacetCopy(scopeId);
           const out = await to.commitStagedDumpChecked(stageId, scopeId, {
             sourceScopeId: scopeId,
             exact: true,

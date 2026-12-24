@@ -10,6 +10,12 @@ import { DurableObject, env as ambient } from 'cloudflare:workers';
  * own storage holds, where the supervisor's nonces, fence and marker must not be; `mark` names the
  * isolate it runs in (module-level on purpose: per-object state at module level is what a review would
  * refuse, and here it shows which isolate answered).
+ *
+ * The alarm operations use `ctx.storage.setAlarm` as a driver does today, which a facet cannot hold
+ * (part 2): `arm` wants a wake 300 ms out, `arm-far` one an hour out, `arm-and-fail` one 300 ms out from a
+ * call that then fails, `arm-failing` one whose first run throws, `disarm` deletes it,
+ * `alarm-at` reads it back, and `alarms` (and `substrat.erase`, as the platform asks) counts the runs of
+ * `alarm()` that completed.
  */
 /** Drawn on the isolate's first `mark`, kept after: random values are not allowed at global scope. */
 let MARK: string | undefined;
@@ -24,6 +30,11 @@ const attempt = async (run: () => Promise<unknown>): Promise<{ ok: boolean; erro
 };
 
 export class ProbeStore extends DurableObject<Record<string, unknown>> {
+  /** The release this code is: 1 here, 2 in `store-supervisor-driver-v2.ts` (part 3, a rollout). */
+  version(): number {
+    return 1;
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const body = JSON.parse(await request.text()) as { operation?: string };
     const kv = this.ctx.storage.kv;
@@ -63,9 +74,36 @@ export class ProbeStore extends DurableObject<Record<string, unknown>> {
               .map(({ name }) => name)
               .filter((name) => !/^(sqlite_|_cf_)/.test(name)),
           };
+        case 'version':
+          return this.version();
         case 'mark':
           MARK ??= crypto.randomUUID();
           return MARK;
+        case 'arm':
+          await this.ctx.storage.setAlarm(Date.now() + 300);
+          return await this.ctx.storage.getAlarm();
+        case 'arm-far':
+          await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
+          return null;
+        case 'arm-and-fail':
+          // The wanted time commits, and the call fails before the supervisor reads it back: the state a
+          // crash between the driver's commit and the supervisor's follow leaves.
+          await this.ctx.storage.setAlarm(Date.now() + 300);
+          throw new Error('the call fails after the alarm was set');
+        case 'arm-failing':
+          kv.put('fail', true);
+          await this.ctx.storage.setAlarm(Date.now() + 300);
+          return null;
+        case 'disarm':
+          await this.ctx.storage.deleteAlarm();
+          return null;
+        case 'alarm-at':
+          return await this.ctx.storage.getAlarm();
+        case 'alarms':
+          return (kv.get('alarms') as number | undefined) ?? 0;
+        case 'substrat.erase':
+          // A platform envelope sends only `substrat.*` operations, and a fenced object admits only those: the count, for the fence test.
+          return { alarms: (kv.get('alarms') as number | undefined) ?? 0 };
         case 'substrat.wipe':
           kv.delete('n');
           return null;
@@ -74,5 +112,14 @@ export class ProbeStore extends DurableObject<Record<string, unknown>> {
       }
     })();
     return Response.json({ result });
+  }
+
+  override async alarm(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get('fail') !== undefined) {
+      kv.delete('fail');
+      throw new Error('the first run of this alarm fails');
+    }
+    kv.put('alarms', ((kv.get('alarms') as number | undefined) ?? 0) + 1);
   }
 }

@@ -2688,6 +2688,8 @@ function storeReleasesFor(env: Env) {
     },
     ensureCanary: async ({ loadRelease, approvals, ...input }: StoreCanaryTarget & { loadRelease: ScopeStoreEnsurerOptions['loadRelease']; approvals: StoreDriverApprovals }) =>
       createStoreCanaryEnsurer({ ...(await options()), loadRelease, approvals })(input),
+    // D-70, part 3: the same switch keeps the supervised canary, which a guarded revoke then reads too.
+    ...(env.STORE_LOADED_ISOLATES === 'on' ? { loadedCanaries: true } : {}),
     readScriptRelease: async (scriptName: string) => readStoreScriptSettings(await options(), scriptName),
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),
@@ -6507,9 +6509,9 @@ interface DirectorySplitDirectory {
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
   directoryObjectBookmarks(target: string): Promise<unknown>;
-  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string }>;
+  rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string; refill: { asked: boolean } }>;
   directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
-  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null }>;
+  restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null; refill: { asked: boolean } }>;
 }
 const directorySplit = (env: Env): DirectorySplitDirectory =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DirectorySplitDirectory;
@@ -8581,7 +8583,7 @@ export default {
         { ...(typeof bookmark === 'string' ? { bookmark } : {}), ...(typeof at === 'string' ? { at } : {}), ...(typeof force === 'boolean' ? { force } : {}) },
         actor,
       );
-      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo }) }));
+      console.log(JSON.stringify({ directoryObjectRewind: target, actor, ...('refused' in result ? { refused: result.refused } : { rewindingTo: result.rewindingTo, refillAsked: result.refill.asked }) }));
       if ('refused' in result) return refuse('conflict', result.refused);
       return c.json(result);
     });
@@ -8610,7 +8612,7 @@ export default {
       }
       const target = c.req.param('object');
       const result = await directorySplit(c.env).restoreDirectoryObject(target, { key, ...(typeof force === 'boolean' ? { force } : {}) }, actor);
-      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo }) }));
+      console.log(JSON.stringify({ directoryObjectRestore: target, actor, key, ...('refused' in result ? { refused: result.refused } : { epoch: result.epoch, undo: result.undo, refillAsked: result.refill.asked }) }));
       return 'refused' in result ? refuse('conflict', result.refused) : c.json(result);
     });
 
