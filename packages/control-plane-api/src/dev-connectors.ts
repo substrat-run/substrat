@@ -292,7 +292,7 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
       const bind = () => driverOf(row.provider).bind(row, { ...target, tenantId: row.tenantId, vertical });
       if (!platformConnectors.has(row.provider)) return bind();
       const landing = { connectionId: row.id, permission: permissionKey.parse(target.permission), node: { tenantId: row.tenantId, scopeId: target.scopeId } };
-      const held = (await host.connectionGrantsInScope(row.tenantId, target.scopeId)).some((g) => g.connectionId === row.id && g.permission === landing.permission);
+      const held = (await host.connectionGrantsInScope(row.tenantId, target.scopeId)).some((g) => g.connectionId === row.id && g.permission === landing.permission && !g.entity); // #4857: on the whole scope
       if (held) return bind();
       await host.admin.grantToConnection(actor, { ...landing, grantedBy: actor });
       try {

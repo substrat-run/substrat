@@ -25,6 +25,7 @@ import {
   connectionBindingOptions,
   relayConnectionBind,
   relayConnectionBindings,
+  relayConnectionEntityBind,
   relayConnectionCheckout,
   relayConnectionRevoke,
   relayConnectionSync,
@@ -291,14 +292,28 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(await listFortnoxBindings(connectionBindingDoor(host, conn).state)).toEqual([expect.objectContaining({ kind: 'supplier-invoice', firstPass: 'all' })]);
   });
 
-  it('grants the landing key on the one entity the bind names, and a rebind naming none moves it to the scope (#4857)', async () => {
+  // #4857: an entity in the scope-wide bind's body is refused, never dropped. A control plane from
+  // before the entity strips what it does not know and binds on the whole scope, so a narrowed bind
+  // has a route of its own (`relayConnectionEntityBind`), which such a control plane answers 404.
+  it('refuses a scope-wide bind that names an entity, and grants nothing (#4857)', async () => {
+    await runs('on-request');
+    const conn = await own(a);
+    const refused = await relayConnectionBind(host, relayActor, { ...bindBody(a, conn), entity: { entityType: 'folder', entityId: 'inbox' } }, landings())
+      .then(() => null, (e: unknown) => e as ConnectionRelayError);
+    expect(refused).toBeInstanceOf(ConnectionRelayError);
+    expect(refused!.status).toBe(400);
+    expect(refused!.message).toContain('/internal/connections/bind-entity');
+    expect(await holds(a, conn)).toBe(false);
+  });
+
+  it('grants the landing key on the one entity the entity bind names, and a scope-wide rebind moves it to the scope (#4857)', async () => {
     await runs('on-request');
     const conn = await own(a);
     const folder = { entityType: 'folder', entityId: 'inbox' };
     const targets = async () =>
       (await host.connectionGrantsInScope(t, a)).filter((g) => g.connectionId === conn).map((g) => [g.permission, g.entity ?? 'scope']);
 
-    await relayConnectionBind(host, relayActor, { ...bindBody(a, conn), entity: folder }, landings());
+    await relayConnectionEntityBind(host, relayActor, { ...bindBody(a, conn), entity: folder }, landings());
     expect(await targets()).toEqual([[LAND, folder]]);
 
     await relayConnectionBind(host, relayActor, bindBody(a, conn), landings());

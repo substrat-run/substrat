@@ -344,7 +344,7 @@ export const SCOPE_RPC_METHODS = [
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
   'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
-  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'writeConnectionKey', 'revokeConnectionKey', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
+  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'writeConnectionKey', 'revokeConnectionKey', 'convergeConnectionEntityKeys', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
   'applyDeliveryMode', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',

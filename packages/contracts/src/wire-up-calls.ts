@@ -35,7 +35,7 @@ export const WIRE_UP_CALLS = {
   /** C1, C2: the consent URL, and a connect link's mint and revoke. */
   consent: ['/internal/connections/connect-url', '/internal/connections/connect-links', '/internal/connections/connect-links/revoke'],
   /** D1: the connection writes. */
-  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
+  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/bind-entity', '/internal/connections/unbind'],
   /**
    * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
    * own request path is accepted on the caller the dispatch proves. An older vertical-host sends the

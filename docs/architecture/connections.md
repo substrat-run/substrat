@@ -453,6 +453,20 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   something changed. A deployment whose vertical-host predates the revoke route cannot take it:
   the call refuses with `ConnectorRevokeUnsupported` and changes nothing, so such an app cannot
   be unbound until it upgrades. `ConnectionInspector.unbindScope` is the binding's half.
+- **A key on one entity of the scope** (#4857). `grantToConnection` takes an optional `entity`, so
+  the landing key is held on one entity (and what the scope's entity graph puts under it) rather
+  than the whole scope. The entity's existence is not checked. The directory records such a grant in
+  `_substrat_connection_entity_grants`, a table of its own, never in `_substrat_connection_grants`:
+  code from before the entity reads that table alone and delivers every live row there as a
+  scope-wide grant, so a narrowed row in it would widen on a rollback. A (connection, permission,
+  scope) is live in at most one of the two tables. The reconcile delivers the narrowed grants apart
+  (`connectionEntityGrants`); a deployment whose vertical-host predates them drops them, so the
+  grant itself fails closed through `/internal/connector-entity-grant`, which such a deployment
+  answers 404. When the list is delivered, the scope's connection keys on entities converge on it:
+  one no record holds (a restore by older code, a revoke it never saw) is taken off. A bind on one
+  entity has its own route, `/internal/connections/bind-entity`; the scope-wide bind refuses a body
+  naming an entity rather than dropping it. The preflights before a bind, a sweep or a write-back ask
+  for the key on the whole scope and do not count one held on an entity.
 - **Attribution is the tenant principal's** (§3.5.1's law, both sides): `createdBy` lands on
   the connection row at create, and in the audit metadata as `rotatedBy` at rotate
   (`updateConnectionSecret` grew an additive `opts.rotatedBy`). The relay effects under a

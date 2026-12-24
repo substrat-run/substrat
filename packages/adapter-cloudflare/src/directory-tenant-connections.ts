@@ -28,6 +28,11 @@ export const CONNECTION_SECRETS = '_substrat_connection_secrets';
 export const CONNECTION_KEYS = '_substrat_connection_keys';
 export const CONNECTOR_STATE = '_substrat_connector_state';
 export const CONNECTION_GRANTS = '_substrat_connection_grants';
+/**
+ * #4857: a connection's key held on one entity of a scope. Kept in the same store as `CONNECTION_GRANTS`
+ * (routed by the grants' own cut-over), and keyed by its primary key, (connection, permission, scope).
+ */
+export const CONNECTION_ENTITY_GRANTS = '_substrat_connection_entity_grants';
 
 /** A grant record's key, as the dual-write keys it (`MIRROR_DECLARED_KEYS`): the target `''` tenant-wide. */
 export const connectionGrantKeyOf = (connectionId: string, permission: string, scopeId: string | null): string[] => [connectionId, permission, scopeId ?? ''];
@@ -304,25 +309,72 @@ export function revokeConnectionIn(store: ConnectionStore, id: string, at: strin
   return true;
 }
 
-/** #592: a revoked connection's live grant records tombstone at its revoke time. Idempotent. */
+/** #592: a revoked connection's live grant records tombstone at its revoke time, in both tables (#4857). Idempotent. */
 export function tombstoneConnectionGrantsIn(store: ConnectionStore, id: string, at: string): void {
   const rows = store.sql
     .exec(`UPDATE _substrat_connection_grants SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL RETURNING permission, scope_id`, at, id)
     .toArray() as { permission: string; scope_id: string | null }[];
   for (const r of rows) store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(id, r.permission, r.scope_id));
+  const narrowed = store.sql
+    .exec(`UPDATE _substrat_connection_entity_grants SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL RETURNING permission, scope_id`, at, id)
+    .toArray() as { permission: string; scope_id: string }[];
+  for (const r of narrowed) store.touched?.(CONNECTION_ENTITY_GRANTS, [id, r.permission, r.scope_id]);
 }
 
 /**
  * Record a connection grant (#592), upserting in place on re-grant (the unique (connection, permission,
  * target) index, which is also the row's key). This row is what provision/reconcile gather FROM; the
  * tuple stays the only thing the permission checker reads.
+ *
+ * #4857: a grant on one entity (`entity`, as `<entityType>:<entityId>`) is recorded in
+ * `_substrat_connection_entity_grants` instead, which code from before the entity existed never reads, so
+ * a control plane rolled back cannot deliver it as a scope-wide grant. The key is live on one target, so
+ * the record is live in one table: the other table's row for the same (connection, permission, scope) is
+ * tombstoned first.
  */
 export function recordConnectionGrantIn(store: ConnectionStore, row: ConnectionGrantRecord): void {
+  if (row.scopeId) {
+    const other = row.entity ? CONNECTION_GRANTS : CONNECTION_ENTITY_GRANTS;
+    const moved =
+      store.sql.exec(
+        `UPDATE ${other} SET revoked_at = ?
+         WHERE connection_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+        row.grantedAt,
+        row.connectionId,
+        row.permission,
+        row.scopeId,
+      ).rowsWritten > 0;
+    if (moved) {
+      store.touched?.(other, other === CONNECTION_GRANTS
+        ? connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId)
+        : [row.connectionId, row.permission, row.scopeId]);
+    }
+  }
+  if (row.entity) {
+    if (!row.scopeId) throw new Error('a connection grant on an entity names a scope: entity grants are scope-local');
+    store.sql.exec(
+      `INSERT OR REPLACE INTO _substrat_connection_entity_grants
+         (connection_id, tenant_id, vertical, permission, scope_id, entity, expires_at,
+          granted_by, granted_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      row.connectionId,
+      row.tenantId,
+      row.vertical,
+      row.permission,
+      row.scopeId,
+      row.entity,
+      row.expiresAt,
+      row.grantedBy,
+      row.grantedAt,
+    );
+    store.touched?.(CONNECTION_ENTITY_GRANTS, [row.connectionId, row.permission, row.scopeId]);
+    return;
+  }
   store.sql.exec(
     `INSERT OR REPLACE INTO _substrat_connection_grants
        (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-        granted_by, granted_at, revoked_at, entity)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+        granted_by, granted_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     row.connectionId,
     row.tenantId,
     row.vertical,
@@ -331,40 +383,57 @@ export function recordConnectionGrantIn(store: ConnectionStore, row: ConnectionG
     row.expiresAt,
     row.grantedBy,
     row.grantedAt,
-    row.entity ?? null,
   );
   store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId));
 }
 
 /**
  * #2526: a scope-level grant's record tombstoned, after the scope's tuple was delivered gone. Answers
- * whether the record moved.
+ * whether the record moved. #4857: in whichever table holds it, the scope or one entity of it.
  */
 export function revokeConnectionGrantIn(
   store: ConnectionStore,
   row: { connectionId: string; tenantId: string; permission: string; scopeId: string; revokedAt: string },
 ): boolean {
-  const changed =
-    store.sql.exec(
-      `UPDATE _substrat_connection_grants SET revoked_at = ?
-       WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
-      row.revokedAt,
-      row.connectionId,
-      row.tenantId,
-      row.permission,
-      row.scopeId,
-    ).rowsWritten > 0;
-  if (changed) store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId));
+  let changed = false;
+  for (const table of [CONNECTION_GRANTS, CONNECTION_ENTITY_GRANTS]) {
+    const moved =
+      store.sql.exec(
+        `UPDATE ${table} SET revoked_at = ?
+         WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+        row.revokedAt,
+        row.connectionId,
+        row.tenantId,
+        row.permission,
+        row.scopeId,
+      ).rowsWritten > 0;
+    if (!moved) continue;
+    changed = true;
+    store.touched?.(table, table === CONNECTION_GRANTS
+      ? connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId)
+      : [row.connectionId, row.permission, row.scopeId]);
+  }
   return changed;
 }
 
-/** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read. */
+/**
+ * The tenant's LIVE connection grants (#592) — the provision/reconcile gather read. #4857: the keys held
+ * on one entity, from their own table, beside the scope-wide and tenant-wide ones.
+ */
 export function listConnectionGrantsIn(sql: SqlStorage, tenantId: string): ConnectionGrantDoRow[] {
   return sql
     .exec(
-      `SELECT * FROM _substrat_connection_grants
-       WHERE tenant_id = ? AND revoked_at IS NULL
+      `SELECT connection_id, tenant_id, vertical, permission, scope_id, NULL AS entity,
+              expires_at, granted_by, granted_at, revoked_at
+         FROM _substrat_connection_grants
+        WHERE tenant_id = ? AND revoked_at IS NULL
+       UNION ALL
+       SELECT connection_id, tenant_id, vertical, permission, scope_id, entity,
+              expires_at, granted_by, granted_at, revoked_at
+         FROM _substrat_connection_entity_grants
+        WHERE tenant_id = ? AND revoked_at IS NULL
        ORDER BY connection_id, permission`,
+      tenantId,
       tenantId,
     )
     .toArray() as unknown as ConnectionGrantDoRow[];

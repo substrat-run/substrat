@@ -3814,10 +3814,25 @@ export class SqliteScopeHost implements ScopeHost {
       );
       -- One row per (connection, permission, target) — COALESCEd so the NULL
       -- (tenant-wide) target collides with itself and a re-grant upserts in place.
-      -- An entity (#4857, the \`entity\` column ALTERed in) narrows the target inside
-      -- its scope rather than adding one.
       CREATE UNIQUE INDEX IF NOT EXISTS _substrat_connection_grants_key
         ON _substrat_connection_grants (connection_id, permission, COALESCE(scope_id, ''));
+      -- #4857: a connection's key held on ONE entity of a scope (entity is <entityType>:<entityId>).
+      -- A table of its own rather than a column on the one above: code from before the entity existed
+      -- reads that table alone and would deliver a narrowed row as a scope-wide grant. A (connection,
+      -- permission, scope) is live in at most one of the two; each write tombstones the other's row.
+      CREATE TABLE IF NOT EXISTS _substrat_connection_entity_grants (
+        connection_id TEXT NOT NULL,
+        tenant_id     TEXT NOT NULL,
+        vertical      TEXT NOT NULL,
+        permission    TEXT NOT NULL,
+        scope_id      TEXT NOT NULL,
+        entity        TEXT NOT NULL,
+        expires_at    TEXT,
+        granted_by    TEXT NOT NULL,
+        granted_at    TEXT NOT NULL,
+        revoked_at    TEXT,
+        PRIMARY KEY (connection_id, permission, scope_id)
+      );
       -- A connector's own durable state (#101 gap 3), keyed by connection. The
       -- dispatch-idempotency ledger: (connection, event key) -> what was done,
       -- so a redelivery skips instead of repeating an outward effect. Directory-
@@ -12746,24 +12761,56 @@ export class SqliteScopeHost implements ScopeHost {
           this.directory.transaction(() => {
             const conn = check();
             if (!grant.node.scopeId) tuple();
-            this.directory
-              .prepare(
-                `INSERT OR REPLACE INTO _substrat_connection_grants
-                   (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-                    granted_by, granted_at, revoked_at, entity)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-              )
-              .run(
-                grant.connectionId,
-                grant.node.tenantId,
-                conn.vertical,
-                grant.permission,
-                grant.node.scopeId ?? null,
-                grant.expiresAt ?? null,
-                grant.grantedBy,
-                new Date().toISOString(),
-                entityObject,
-              );
+            const now = new Date().toISOString();
+            // #4857: the key is live on one target, so the record is live in one table: the other
+            // table's row for this (connection, permission, scope) is tombstoned first.
+            if (grant.node.scopeId) {
+              this.directory
+                .prepare(
+                  `UPDATE ${entityObject ? '_substrat_connection_grants' : '_substrat_connection_entity_grants'}
+                   SET revoked_at = ?
+                   WHERE connection_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+                )
+                .run(now, grant.connectionId, grant.permission, grant.node.scopeId);
+            }
+            if (entityObject) {
+              this.directory
+                .prepare(
+                  `INSERT OR REPLACE INTO _substrat_connection_entity_grants
+                     (connection_id, tenant_id, vertical, permission, scope_id, entity, expires_at,
+                      granted_by, granted_at, revoked_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+                )
+                .run(
+                  grant.connectionId,
+                  grant.node.tenantId,
+                  conn.vertical,
+                  grant.permission,
+                  grant.node.scopeId,
+                  entityObject,
+                  grant.expiresAt ?? null,
+                  grant.grantedBy,
+                  now,
+                );
+            } else {
+              this.directory
+                .prepare(
+                  `INSERT OR REPLACE INTO _substrat_connection_grants
+                     (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
+                      granted_by, granted_at, revoked_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+                )
+                .run(
+                  grant.connectionId,
+                  grant.node.tenantId,
+                  conn.vertical,
+                  grant.permission,
+                  grant.node.scopeId ?? null,
+                  grant.expiresAt ?? null,
+                  grant.grantedBy,
+                  now,
+                );
+            }
             this.recordAdmin(
               actor,
               'grantToConnection',
@@ -12809,12 +12856,15 @@ export class SqliteScopeHost implements ScopeHost {
         );
         this.directoryWriteAndAudit(
           () =>
-            this.directory
-              .prepare(
-                `UPDATE _substrat_connection_grants SET revoked_at = ?
-                 WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
-              )
-              .run(at, revoke.connectionId, revoke.node.tenantId, revoke.permission, revoke.node.scopeId).changes > 0 || tupleChanged,
+            // #4857: the record is in whichever table holds the key's target; both are tombstoned.
+            ['_substrat_connection_grants', '_substrat_connection_entity_grants']
+              .map((table) => this.directory
+                .prepare(
+                  `UPDATE ${table} SET revoked_at = ?
+                   WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
+                )
+                .run(at, revoke.connectionId, revoke.node.tenantId, revoke.permission, revoke.node.scopeId).changes > 0)
+              .some(Boolean) || tupleChanged,
           () =>
             this.recordAdmin(
               actor,
@@ -16892,11 +16942,20 @@ export class SqliteScopeHost implements ScopeHost {
         // grants are tombstoned by the revoke cascade and absent by construction.
         const rows = this.directory
           .prepare(
-            `SELECT * FROM _substrat_connection_grants
-             WHERE tenant_id = ? AND revoked_at IS NULL
+            // #4857: a key held on one entity is recorded in a table of its own, read here beside
+            // the scope-wide and tenant-wide rows.
+            `SELECT connection_id, tenant_id, vertical, permission, scope_id, NULL AS entity,
+                    expires_at, granted_by, granted_at, revoked_at
+               FROM _substrat_connection_grants
+              WHERE tenant_id = ? AND revoked_at IS NULL
+             UNION ALL
+             SELECT connection_id, tenant_id, vertical, permission, scope_id, entity,
+                    expires_at, granted_by, granted_at, revoked_at
+               FROM _substrat_connection_entity_grants
+              WHERE tenant_id = ? AND revoked_at IS NULL
              ORDER BY connection_id, permission`,
           )
-          .all(tenantId) as {
+          .all(tenantId, tenantId) as {
           connection_id: string;
           tenant_id: string;
           vertical: string;
@@ -16994,12 +17053,11 @@ export class SqliteScopeHost implements ScopeHost {
           .run(id);
         // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
         // next gather, so no later provision/reconcile delivers them again.
-          this.directory
-          .prepare(
-            `UPDATE _substrat_connection_grants SET revoked_at = ?
-             WHERE connection_id = ? AND revoked_at IS NULL`,
-          )
-            .run(now, id);
+          for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
+            this.directory
+              .prepare(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`)
+              .run(now, id);
+          }
           return true;
         }, () => this.recordAdmin(
           actor,
@@ -18535,8 +18593,6 @@ export class SqliteScopeHost implements ScopeHost {
     // under several accounts. Existing data always satisfies the wider key.
     this.directory.exec('DROP INDEX IF EXISTS _substrat_connections_live');
     this.ensureColumn(this.directory, '_substrat_admin_log', 'caused_by', 'caused_by TEXT');
-    // #4857: a connection grant narrowed to one entity; NULL on every existing row, which is scope-wide.
-    this.ensureColumn(this.directory, '_substrat_connection_grants', 'entity', 'entity TEXT');
     // #977: after the rebuild above, like `caused_by`.
     this.ensureColumn(this.directory, '_substrat_admin_log', 'on_behalf_of', 'on_behalf_of TEXT');
     // #2860: the same person, on the access log's rows.

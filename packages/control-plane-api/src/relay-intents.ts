@@ -36,6 +36,7 @@ import {
   type ScopeId,
   type TenantId,
   type z,
+  type EntityRef,
 } from '@substrat-run/contracts';
 import { attributeFailure } from './failure-attribution.js';
 import { deliveryPathOf, type PlatformRequestContext, type PlatformRequestHandler, type PlatformRequestOutcome } from './platform-drain.js';
@@ -88,8 +89,11 @@ export const RELAY_INTENT_RETRY_MAX_MS = 30 * 60_000;
 
 /** The relay cores the handlers run, each for the drained scope. Wired by the control plane. */
 export interface RelayWriteIntentDeps {
-  /** `relayConnectionBind`, with a proven caller. */
-  bind(input: ConnectionBindRequest): Promise<ConnectionBindResult>;
+  /**
+   * `relayConnectionBind`, with a proven caller; `relayConnectionEntityBind` when the intent names an
+   * entity (#4857).
+   */
+  bind(input: Omit<ConnectionBindRequest, 'entity'> & { entity?: EntityRef }): Promise<ConnectionBindResult>;
   /** `relayConnectionUnbind`, with a proven caller. */
   unbind(input: ConnectionUnbindRequest): Promise<ConnectionUnbindResult>;
   /** `relayConnectionRevoke`, with a proven caller (#4828). */

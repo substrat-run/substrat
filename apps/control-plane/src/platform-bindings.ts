@@ -59,7 +59,8 @@ export function platformBindings(provider: string): PlatformBindings {
       const scope = scopeIdSchema.parse(input.scopeId);
       if (!input.grantPreflighted) {
         const granted = await host.connectionGrantsInScope(tenant, scope);
-        if (!granted.some((g) => g.connectionId === connectionId && g.permission === input.permission)) {
+        // #4857: held on the whole scope; a key on one entity of it is not.
+        if (!granted.some((g) => g.connectionId === connectionId && g.permission === input.permission && !g.entity)) {
           throw new Error(
             `connection ${connectionId} does not hold '${input.permission}' on scope ${input.scopeId}, so an answer ` +
               `would reach ${provider} and then fail to land. Grant it first (grantToConnection), then bind.`,

@@ -339,6 +339,7 @@ import {
   relayConnectionUpsert,
   relayConnectionBind,
   relayConnectionBindings,
+  relayConnectionEntityBind,
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
@@ -3438,7 +3439,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
     binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
   };
   return {
-    bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    bind: (input) => (input.entity ? relayConnectionEntityBind : relayConnectionBind)(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     unbind: (input) => relayConnectionUnbind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revoke: (input) => relayConnectionRevoke(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revokeLink: (input) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, input),
@@ -8201,7 +8202,7 @@ export default {
         }
       };
     const bindingChange =
-      (run: typeof relayConnectionBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
+      (run: typeof relayConnectionBind | typeof relayConnectionEntityBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
         run(host, CONNECTION_RELAY_ACTOR, body, {
           proven,
           landings: {
@@ -8255,6 +8256,8 @@ export default {
       ),
     );
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
+    // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
+    app.post('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
     app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
     app.post(
       '/internal/connections/bindings',

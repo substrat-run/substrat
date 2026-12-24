@@ -646,6 +646,7 @@ import {
 } from './directory-tenant-sign-in.js';
 import { connectionTenantIn, CUTOVER_RETRY_MS, cutBackTenantsSql, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, REWIND_SETTLE_WAIT_MS, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
+  CONNECTION_ENTITY_GRANTS,
   CONNECTION_GRANTS,
   CONNECTIONS,
   getConnectorStateIn,
@@ -1854,6 +1855,23 @@ const DIRECTORY_DDL = `
   -- (tenant-wide) target collides with itself and a re-grant upserts in place.
   CREATE UNIQUE INDEX IF NOT EXISTS _substrat_connection_grants_key
     ON _substrat_connection_grants (connection_id, permission, COALESCE(scope_id, ''));
+  -- #4857: a connection's key held on ONE entity of a scope (entity is <entityType>:<entityId>).
+  -- A table of its own rather than a column on the one above: code from before the entity existed
+  -- reads that table alone and would deliver a narrowed row as a scope-wide grant. A (connection,
+  -- permission, scope) is live in at most one of the two; each write tombstones the other's row.
+  CREATE TABLE IF NOT EXISTS _substrat_connection_entity_grants (
+    connection_id TEXT NOT NULL,
+    tenant_id     TEXT NOT NULL,
+    vertical      TEXT NOT NULL,
+    permission    TEXT NOT NULL,
+    scope_id      TEXT NOT NULL,
+    entity        TEXT NOT NULL,
+    expires_at    TEXT,
+    granted_by    TEXT NOT NULL,
+    granted_at    TEXT NOT NULL,
+    revoked_at    TEXT,
+    PRIMARY KEY (connection_id, permission, scope_id)
+  );
   CREATE TABLE IF NOT EXISTS _substrat_connector_state (
     connection_id TEXT NOT NULL,
     state_key     TEXT NOT NULL,
@@ -3918,9 +3936,6 @@ export class ControlPlaneDO extends DurableObject {
     // #2614: the outside connector release a connection chose. Null on every existing row, which runs
     // the connector compiled into the platform.
     this.addColumn('_substrat_connections', 'release_digest TEXT');
-    // #4857: a connection grant narrowed to one entity of its scope, as the tuple's object
-    // (<entityType>:<entityId>). Null on every existing row, which is scope-wide (or tenant-wide).
-    this.addColumn('_substrat_connection_grants', 'entity TEXT');
     // builder-plane.md: which tenant owns a vertical (NULL = platform-owned).
     this.addColumn('verticals', 'owner_tenant TEXT');
     // The vertical's declared env-spec (moduleManifest.envSpec) as JSON, for config forms.
@@ -9952,7 +9967,18 @@ export class ControlPlaneDO extends DurableObject {
     row: ConnectionGrantInput,
     audit: AdminEntryInput,
   ): { vertical: string } | Promise<{ vertical: string }> {
-    if (this.grantsCutOver(row.tenantId)) return this.grantConnectionGrantFirst(row, audit);
+    if (this.grantsCutOver(row.tenantId)) {
+      // #4857: a key on one entity is recorded in its own table, which moves with the grants. A tenant whose
+      // flip froze the list before that table existed holds no copy of it in its object: refused there,
+      // before anything is written, rather than recorded in a store a flip off would not drain back.
+      if (row.entity && !this.directoryCutover?.cutOverFor(row.tenantId, CONNECTION_ENTITY_GRANTS)) {
+        throw substratError(
+          'precondition_failed',
+          `tenant ${row.tenantId} cannot record a connection's key on one entity until its directory is flipped off and on again`,
+        );
+      }
+      return this.grantConnectionGrantFirst(row, audit);
+    }
     if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
       return this.grantConnectionFirst(row, audit);
     }

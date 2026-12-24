@@ -2546,6 +2546,8 @@ interface ScopeStubRpc {
   writeConnectionKey(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>>;
   /** #4857: a connection's key taken back here from whichever target holds it. Idempotent. */
   revokeConnectionKey(subject: string, relation: string, at: string): Promise<boolean>;
+  /** #4857: converge the connection keys held on one entity on the delivered list. */
+  convergeConnectionEntityKeys(keys: readonly { subject: string; relation: string; object: string; expiresAt: string | null }[]): Promise<number>;
   hasEffectiveRoleGrantFor(tenantId: string, subject: string): Promise<boolean>;
   /** Attachment surface, metadata half (#473) — see the ScopeDO methods of the same names.
    *  `connectionId` (#476) gates as a connection instead of `principal` when set. Each answers
@@ -16906,6 +16908,18 @@ export class CloudflareScopeHost implements ScopeHost {
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
     const { switchedOff } = seated;
+    // #4857: a platform that delivers the narrowed grants delivers all of them, so the scope's keys on
+    // one entity converge on that list. Absent ⇒ a platform from before, which knows none: left as they are.
+    if (input.connectionEntityGrants) {
+      await stub.convergeConnectionEntityKeys(
+        (connections.seat ?? []).filter((g) => g.entity).map((g) => ({
+          subject: `connection:${g.connectionId}`,
+          relation: `granted:${g.permission}`,
+          object: entityObjectRef(g.entity!, 'connectionEntityGrants'),
+          expiresAt: g.expiresAt ?? null,
+        })),
+      );
+    }
     const contractBindings = input.contractBindings
       ? await this.applyContractBindingsLocal(input.tenantId, input.scopeId, input.contractBindings)
       : undefined;

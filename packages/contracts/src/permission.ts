@@ -136,6 +136,8 @@ export const connectionGrant = z
      * into one folder holds its key there and beneath it, by the walk a principal's narrowed grant
      * takes, and nowhere else. Needs a scope node: entity tuples are scope-local. A connection holds a
      * key in a scope on one target at a time, so a re-grant on another entity (or on none) moves it.
+     * The entity's existence is NOT checked: the key is held on the reference as given, and reaches
+     * whatever the scope's entity graph puts under it, now or later.
      */
     entity: entityRef.optional(),
     expiresAt: instant.optional(),

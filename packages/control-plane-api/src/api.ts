@@ -6633,7 +6633,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const scope = scopeIdSchema.parse(binding.scopeId);
       try {
         const grants = await c.var.host.connectionGrantsInScope(row.tenantId, scope);
-        return { ...binding, permissionHeld: grants.some((g) => g.connectionId === row.id && g.permission === binding.permission), permissionInspectionError: undefined };
+        return { ...binding, // #4857: held on the whole scope; a key on one entity of it is not.
+        permissionHeld: grants.some((g) => g.connectionId === row.id && g.permission === binding.permission && !g.entity), permissionInspectionError: undefined };
       } catch (error) {
         // A stored target remains inspectable when its scope is inactive or its
         // deployment is unavailable. Unknown authority must not read as a missing grant.
@@ -6662,7 +6663,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const optionsRefused = bindingOptionsRefusal(row.provider, input as { kind?: string; form?: string; years?: unknown; firstPass?: unknown; writeback?: unknown });
     if (optionsRefused) return refuseStatus(c, 422, optionsRefused);
     const grants = await c.var.host.connectionGrantsInScope(row.tenantId, scopeId);
-    if (!grants.some((g) => g.connectionId === row.id && g.permission === input.permission)) {
+    // #4857: held on the whole scope; a key on one entity of it is not.
+    if (!grants.some((g) => g.connectionId === row.id && g.permission === input.permission && !g.entity)) {
       return refuseStatus(c, 409, `connection does not hold '${input.permission}' on scope ${scopeId}; grant it through the tenant's authorized connection flow, then bind`);
     }
     // A change the held binding cannot take in place is the operator's to act on, not a failed write.

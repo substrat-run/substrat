@@ -4612,8 +4612,8 @@ export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
 export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
 export type { ConnectLinkListRequest } from './connect-link.js';
-export { listBindings, syncConnections, requestCheckout, ConnectionRequestError } from './connections.js';
-export type { ConnectionReadAccess, ListBindingsRequest, SyncConnectionsRequest, CheckoutRequest } from './connections.js';
+export { listBindings, syncConnections, requestCheckout, bindConnectionOnEntity, ConnectionRequestError } from './connections.js';
+export type { ConnectionReadAccess, ListBindingsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest } from './connections.js';
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
 export * from './mcp-search.js';

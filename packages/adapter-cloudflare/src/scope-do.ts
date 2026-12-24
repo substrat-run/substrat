@@ -4899,6 +4899,51 @@ function scopeClass(
     }
 
     /**
+     * #4857: converge the connection keys this scope holds on ONE entity on the list the platform
+     * delivered (`connectionEntityGrants`, gathered from the directory's records). In one unit: a live
+     * connection key on an entity the list does not name is tombstoned — a record a restore by older
+     * code dropped, or a revoke it never saw — and each listed key is written explicitly, as
+     * `writeConnectionKey` does, so one a reconcile raced is back at the next. Keys at the scope or the
+     * tenant are not touched: those are `connectionGrants`', and the seat is additive for them.
+     * Answers how many keys came off.
+     */
+    async convergeConnectionEntityKeys(
+      keys: readonly { subject: string; relation: string; object: string; expiresAt: string | null }[],
+    ): Promise<number> {
+      for (const k of keys) {
+        if (!k.subject.startsWith('connection:') || !k.relation.startsWith('granted:') || /^(scope|tenant):/.test(k.object)) {
+          throw substratError('validation_failed', 'convergeConnectionEntityKeys takes connection keys held on one entity');
+        }
+      }
+      const listed = new Set(keys.map((k) => `${k.subject}\n${k.relation}\n${k.object}`));
+      return this.queue.enqueue(() => this.inRoleUnit(() => {
+        const at = new Date().toISOString();
+        const live = this.sql.exec(
+          `SELECT subject, relation, object FROM _substrat_tuples
+           WHERE subject LIKE 'connection:%' AND relation LIKE 'granted:%'
+             AND object NOT LIKE 'scope:%' AND object NOT LIKE 'tenant:%' AND revoked_at IS NULL`,
+        ).toArray() as { subject: string; relation: string; object: string }[];
+        let removed = 0;
+        for (const t of live) {
+          if (listed.has(`${t.subject}\n${t.relation}\n${t.object}`)) continue;
+          removed += this.sql.exec(
+            `UPDATE _substrat_tuples SET revoked_at = ? WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+            at, t.subject, t.relation, t.object,
+          ).rowsWritten;
+        }
+        for (const k of keys) {
+          this.sql.exec(
+            `UPDATE _substrat_tuples SET revoked_at = ?
+             WHERE subject = ? AND relation = ? AND object <> ? AND revoked_at IS NULL`,
+            at, k.subject, k.relation, k.object,
+          );
+          writeExplicitTupleIn(this.switchSql(), k.subject, k.relation, k.object, { kind: 'replace', expiresAt: k.expiresAt });
+        }
+        return removed;
+      }));
+    }
+
+    /**
      * #4857: take a connection's key back in this scope from whichever target it is held on — the
      * scope or one entity of it. `true` when one was live, so a repeat is a no-op nobody audits.
      */
