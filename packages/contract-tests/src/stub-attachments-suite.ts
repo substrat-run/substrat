@@ -87,6 +87,24 @@ export function stubAttachmentsContractSuite(adapterName: string, makeFixture: (
       expect(errorCodeOf(refused)).toBe('permission_denied');
     });
 
+    it('a stub held past a suspension serves no files, as the host verb does not', async () => {
+      const s2 = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s2, vertical: VERTICAL });
+      await host.admin.activateScope(staff, t, s2);
+      const stub = await host.getScope(alice, t, s2);
+      expect(await stub.attachments!()).toBeDefined();
+      await host.admin.suspendScope(staff, t, s2);
+      await expect(host.attachments(alice, t, s2)).rejects.toThrow();
+      await expect(stub.attachments!()).rejects.toThrow();
+      await host.admin.unsuspendScope(staff, t, s2);
+      expect(await stub.attachments!()).toBeDefined();
+    });
+
+    it('an impersonated stub has no files', async () => {
+      const session = await host.admin.beginImpersonation(staff, { tenantId: t, scopeId: s, principal: alice, reason: 'support request' });
+      expect((await host.getImpersonatedScope(session.id, t, s)).attachments).toBeUndefined();
+    });
+
     it('a stub that is not a person acting as themselves has no files', async () => {
       expect((await host.getSystemScope(MODULE, t, s)).attachments).toBeUndefined();
       const delegated = await host.getScope(alice, t, s, { delegation: { actor: 'app', scope: [RET_READ] } });
