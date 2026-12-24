@@ -26,7 +26,8 @@
  */
 import type { BrokerMessage, BrokerMessageKind, BrokerSql, DeliveryReceiver } from './delivery-broker.js';
 import { DeliveryFailure } from './delivery-policy.js';
-import { LAKE_RECEIVER, LIVE_LAKE_MODE } from './broker-lake-receiver.js';
+import { PEER_INVOKE_KIND } from '@substrat-run/contracts';
+import { LAKE_RECEIVER } from './broker-lake-receiver.js';
 
 export type DeliveryMode = 'off' | 'live';
 
@@ -70,6 +71,13 @@ export interface HandOffOptions {
    * given no relay has no such subscription, so the event is owed nothing more.
    */
   relay?: boolean;
+  /**
+   * D-90 (§5): the broker delivers the scope's queued peer calls itself (`PEER_RECEIVER`,
+   * `broker-peer.ts`) rather than asking the platform's drain to run them. Only with `mode: 'live'`,
+   * and only a `peer-invoke` intent is owed it; every other intent is still owed `LIVE_RECEIVER`.
+   * Off by default: nothing tells a hosted scope so yet.
+   */
+  peer?: boolean;
 }
 
 /**
@@ -93,27 +101,53 @@ export const RELAY_SUBSCRIPTION = 'relay';
  * a control plane that knows them, hands off with `relay`.
  */
 export const LIVE_RELAY_MODE = 'live+relay';
+/**
+ * D-90 (§5): the subscription the broker delivers a scope's queued peer calls under, itself
+ * (`peerIntentReceiver` in `broker-peer.ts`), when the scope handed them off with `peer`.
+ */
+export const PEER_RECEIVER = 'peer';
 export const LIVE_LAKE_RELAY_MODE = 'live+lake+relay';
 
-/** Each live mode, and the receivers its events are owed. */
-const LIVE_EVENT_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
-  live: [],
-  [LIVE_LAKE_MODE]: [LAKE_RECEIVER],
-  [LIVE_RELAY_MODE]: [RELAY_SUBSCRIPTION],
-  [LIVE_LAKE_RELAY_MODE]: [LAKE_RECEIVER, RELAY_SUBSCRIPTION],
-};
+/** The flags a live mode may carry after `live`, in the one order a stored mode spells them. */
+const LIVE_FLAGS = ['lake', 'relay', 'peer'] as const;
+type LiveFlag = (typeof LIVE_FLAGS)[number];
+
+/**
+ * The flags a stored live mode names (`live`, `live+lake`, `live+relay+peer`, …), or null for a mode
+ * that is not live. Only the canonical spelling `storedHandoffMode` writes is read: a flag out of order,
+ * repeated or unknown makes the mode unknown, owed what an unknown mode is owed.
+ */
+function liveFlagsOf(mode: string | null | undefined): Readonly<Record<LiveFlag, boolean>> | null {
+  if (!mode) return null;
+  const [head, ...rest] = mode.split('+');
+  if (head !== 'live') return null;
+  const flags: Record<LiveFlag, boolean> = { lake: false, relay: false, peer: false };
+  let at = -1;
+  for (const f of rest) {
+    const i = (LIVE_FLAGS as readonly string[]).indexOf(f);
+    if (i <= at) return null;
+    at = i;
+    flags[f as LiveFlag] = true;
+  }
+  return flags;
+}
 
 /**
  * The receivers a message is owed, from the mode it was handed off under: `undefined` is every
- * receiver the store has (no mode: A1–A4's behaviour). Only names the store knows are owed.
+ * receiver the store has (no mode: A1–A4's behaviour). Only names the store knows are owed. `type` is
+ * the event's type or the intent's kind: under a mode with `peer` (D-90), a `peer-invoke` intent is
+ * owed the broker's own peer delivery (`PEER_RECEIVER`) instead of the live receiver.
  */
-export function receiversFor(mode: string | null | undefined, kind: BrokerMessageKind): readonly string[] | undefined {
+export function receiversFor(mode: string | null | undefined, kind: BrokerMessageKind, type?: string): readonly string[] | undefined {
   // A scope from before hands off in shadow, whose recorder is gone: owed nothing, held until pruned.
   if (mode === 'shadow') return [];
-  // Live: an intent is owed the real receiver; an event the lake (A6) and the relay (K-74) where its
-  // mode says so. Neither ever owes an intent: there is nothing to ship or relay.
-  const extra = mode && Object.hasOwn(LIVE_EVENT_RECEIVERS, mode) ? LIVE_EVENT_RECEIVERS[mode] : undefined;
-  if (extra) return kind === 'intent' ? [LIVE_RECEIVER] : extra;
+  // Live: an intent is owed the real receiver (or, with `peer`, a peer call the broker's own); an event
+  // the lake (A6) and the relay (K-74) where its mode says so. Neither ever owes an intent.
+  const flags = liveFlagsOf(mode);
+  if (flags) {
+    if (kind === 'intent') return flags.peer && type === PEER_INVOKE_KIND ? [PEER_RECEIVER] : [LIVE_RECEIVER];
+    return [...(flags.lake ? [LAKE_RECEIVER] : []), ...(flags.relay ? [RELAY_SUBSCRIPTION] : [])];
+  }
   // K-74's receiver's half: an event another app's broker relayed is owed its one import subscription.
   if (mode?.startsWith(RELAYED_MODE_PREFIX)) return [mode.slice(RELAYED_MODE_PREFIX.length)];
   return undefined;
@@ -130,11 +164,9 @@ export const RELAYED_MODE_PREFIX = 'relayed:';
  * The mode a broker stores with a message, from what its handoff said: `live` with `lake` and/or
  * `relay` is the live mode naming them; anything else is the mode as handed off, and null for none.
  */
-export function storedHandoffMode(options: { mode?: string; lake?: boolean; relay?: boolean }): string | null {
+export function storedHandoffMode(options: { mode?: string; lake?: boolean; relay?: boolean; peer?: boolean }): string | null {
   if (options.mode !== 'live') return options.mode ?? null;
-  const lake = options.lake === true;
-  const relay = options.relay === true;
-  return lake && relay ? LIVE_LAKE_RELAY_MODE : lake ? LIVE_LAKE_MODE : relay ? LIVE_RELAY_MODE : 'live';
+  return ['live', ...LIVE_FLAGS.filter((f) => options[f] === true)].join('+');
 }
 
 /** How long the shadow recorder kept a record: the week its comparison was read over, and a day. */

@@ -30,6 +30,10 @@
       "types": "./dist/egress-deny.d.ts",
       "default": "./dist/egress-deny.js"
     },
+    "./platform-host-builds": {
+      "types": "./dist/platform-host-builds.d.ts",
+      "default": "./dist/platform-host-builds.js"
+    },
     "./outbound-match": {
       "types": "./dist/outbound-match.d.ts",
       "default": "./dist/outbound-match.js"

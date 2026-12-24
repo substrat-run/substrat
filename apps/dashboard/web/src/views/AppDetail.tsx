@@ -4,7 +4,7 @@ import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
-import { readOwnerSeat } from '../lib/owner-seat';
+import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
@@ -113,12 +113,35 @@ function deriveSurfaceUrls(hostnames: AppHostnamesView | null, fallbackHostname:
 /**
  * The header's "Visit" control: a plain button for a single-surface app, a dropdown of
  * every surface's public URL when the vertical fronts more than one.
+ *
+ * Visiting the app's own surface goes through a claim link while its owner seat needs one
+ * (#3723, `visitTarget`): an older app never reserves the seat for the installer, so after its
+ * first-sign-in window a plain sign-in meets a 401 and nothing says why. The tab is opened at the
+ * click, which a popup blocker allows, and pointed at the link or the app once that is decided.
  */
-function VisitControl({ surfaces }: { surfaces: SurfaceUrl[] }) {
+function VisitControl({ surfaces, teamId, scopeId, canClaim }: { surfaces: SurfaceUrl[]; teamId: string; scopeId: string; canClaim: boolean }) {
+  const visit = (s: SurfaceUrl) => {
+    const appUrl = `https://${s.hostname}`;
+    // A claim link opens on the app surface's canonical hostname, so only that surface goes through one.
+    const appSurface = s.surface === null || s.surface === 'app';
+    const tab = appSurface && canClaim && !DEV_MOCK ? window.open('', '_blank') : null;
+    if (!tab) {
+      window.open(appUrl, '_blank');
+      return;
+    }
+    tab.opener = null;
+    void visitTarget(appUrl, {
+      canClaim,
+      readSeat: () => teamApi(teamId).appOwnerSeat({ scopeId }),
+      mint: () => teamApi(teamId).appOwnerClaim({ scopeId }),
+    }).then((url) => {
+      tab.location.href = url;
+    });
+  };
   if (surfaces.length === 0) return null;
   if (surfaces.length === 1) {
     const only = surfaces[0]!;
-    return <Button size="sm" onClick={() => window.open(`https://${only.hostname}`, '_blank')}>Visit ↗</Button>;
+    return <Button size="sm" onClick={() => visit(only)}>Visit ↗</Button>;
   }
   return (
     <Dropdown
@@ -134,7 +157,10 @@ function VisitControl({ surfaces }: { surfaces: SurfaceUrl[] }) {
         ),
         details: <Ic name="external" size={12} />,
       }))}
-      onSelect={(hostname) => window.open(`https://${hostname}`, '_blank')}
+      onSelect={(hostname) => {
+        const s = surfaces.find((x) => x.hostname === hostname);
+        if (s) visit(s);
+      }}
     />
   );
 }
@@ -279,7 +305,7 @@ export function AppDetail({
         app={app}
         statusKind={statusKind}
         statusLabel={statusLabel}
-        actions={shown.kind === 'production' ? <VisitControl surfaces={surfaceUrls} /> : undefined}
+        actions={shown.kind === 'production' ? <VisitControl surfaces={surfaceUrls} teamId={teamId} scopeId={app.app_scope_id} canClaim={canRestore} /> : undefined}
         environments={environments}
         shownEnvironment={shown.kind === 'production' ? PRODUCTION_ENVIRONMENT : shown.name}
         onEnvironment={(name) => onEnvironment?.(name)}

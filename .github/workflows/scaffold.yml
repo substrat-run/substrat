@@ -72,3 +72,6 @@ jobs:
       # disk; what it reads about `@substrat-run/*` still comes only from the registry.
       - run: pnpm install --frozen-lockfile --filter substrat --ignore-scripts
       - run: node tools/publish-manifests.mjs --registry
+      # RFC §6.4: each platform host build the platform trusts has, as npm serves its version, the digest
+      # its row names. A version not on npm yet (recorded by its Version PR, publish pending) is a note.
+      - run: pnpm lint:platform-host-builds --registry

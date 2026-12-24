@@ -8,6 +8,7 @@ import type {
   TenantMeterRow,
   TenantStatus,
 } from '@substrat-run/contracts';
+import { NOT_BILLABLE_ENTITLEMENT } from '@substrat-run/contracts';
 import { foldStorageGauge, holdsStore } from './storage-gauge.js';
 
 /**
@@ -160,6 +161,9 @@ export function foldMeterReading(input: MeterInput): MeterReading {
   const bySku = new Map<string, EntitlementMeterRow>();
   const skuKey = (key: string, plan: string | null) => `${key}\u0000${plan ?? ''}`;
   for (const grant of input.entitlements) {
+    // Staff's not-billable mark (D-88 amendment, proposed) is a platform grant, not a SKU: it is
+    // licensed to nobody, so it counts in no licensing figure, live or lapsed.
+    if (grant.entitlementKey === NOT_BILLABLE_ENTITLEMENT) continue;
     const held = grantsByTenant.get(grant.tenantId);
     if (!held) continue; // not in this reading's tenant set
     const live = isLive(grant, input.readAt);

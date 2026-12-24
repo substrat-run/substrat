@@ -213,9 +213,23 @@ declareConnectorEvents(host, connectors);   // beside host.registerModule(...)
 ```
 
 The event becomes a platform request; the platform opens the connection and calls `dispatch` with
-it. Delivery is **at least once**, so key what you do on the event id. A routed event needs exactly
-one live connection for the provider in that tenant: with none, or with two, the platform cannot
-choose one, and the event is retried until the attempt ceiling.
+it. Delivery is **at least once**, so key what you do on the event id.
+
+Which connection the event goes through is decided by the scope that emitted it:
+
+- **The one the event names**, when its payload carries a top-level `connectionId`. Only a
+  connection bound to that scope can be named: its own, or the tenant's bound there. Naming any
+  other (unknown, revoked, unbound, another scope's) settles the event failed, in the same words for
+  each.
+- **Its own connection bound to it**, when there is exactly one. An own connection the scope has
+  unbound (after changing account, say) is never chosen.
+- **The tenant's connection** otherwise. With no live one, or with two, the event is retried until
+  the attempt ceiling.
+
+A scope with several of its own bound whose event names none is sent through the tenant's
+connection, as it always was, and the platform logs a warning naming the app and how many are
+bound. An app that binds several accounts of one provider should put the `connectionId` in every
+event it routes.
 
 ## What the context gives you
 

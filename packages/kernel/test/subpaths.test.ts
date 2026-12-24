@@ -93,6 +93,8 @@ describe('zero-import subpaths (#1998)', () => {
       './egress-gate',
       './invocation-record',
       './outbound-match',
+      // RFC §6.4: the platform host builds the platform trusts, which the egress fence bundles alone.
+      './platform-host-builds',
       './public-read',
       // #3708: the router's geo codes, whose normaliser wire-signing's unsigned-header list checks with.
       './routed-geo',

@@ -639,6 +639,12 @@ export const entitlementGrantInput = z.object({
   expiresAt: instant.nullable().optional(),
   quota: z.number().int().positive().nullable().optional(),
   plan: z.string().min(1).nullable().optional(),
+  /**
+   * A note for this change alone (#3186): written to the change's admin-log row (`after.note`) and never
+   * stored on the grant, so no scope's copy of the grant carries it. A grant with a note is always a change
+   * to record, even when its fields are unchanged.
+   */
+  note: z.string().trim().min(1).max(1000).optional(),
 });
 // `z.input`, not `z.infer`: callers hand in plain ISO strings; the adapters
 // parse (and brand) at the boundary.
@@ -693,12 +699,19 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
  * (none), `bound-unavailable` (the bound one went away), `unbound` (the tenant has one live install of
  * it, which an install, or a promote where `PEOPLE_BINDING_BACKFILL=on`, would bind, and none has yet). ABSENT = bound, or not a dependent.
+ *
+ * `addressReserved` is the vertical's (#3202): present, `true`, only while the seat is unclaimed and
+ * reserved for an address, so a sign-in whose issuer verified that address claims it though
+ * `firstSignIn` is closed. The address itself is never part of the answer. ABSENT = not reserved,
+ * which is every app from before #3730; the dashboard's Visit sends those through a claim link once
+ * the window has closed (#3723).
  */
 export const ownerSeat = z.object({
   state: z.enum(['claimed', 'unclaimed', 'unknown']),
   owner: principalId.nullable(),
   firstSignIn: z.object({ open: z.boolean(), until: z.string().nullable() }).nullable(),
   claimLink: z.object({ expiresAt: z.string() }).nullable(),
+  addressReserved: z.literal(true).optional(),
   peopleFrom: verticalSlug.optional(),
   peopleChoice: z.enum(['ambiguous', 'not-installed', 'bound-unavailable', 'unbound']).optional(),
 });
@@ -2064,8 +2077,13 @@ export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
  * provider's cadence: the tenant's connections bound to the scope and the scope's own. The poll is
  * the sweep's own, so it lands nothing an unchanged book would not have skipped anyway. A binding
  * polled in the last minute refuses the whole call (429); nothing is queued.
+ *
+ * `connectionId` (#4856) polls that one binding alone, so a scope with two bindings of one provider
+ * syncs one, and only that binding's own last minute refuses it. It must be a connection of
+ * `provider` bound to the scope that the scope may use; any other (unknown, revoked, unbound, another
+ * scope's) is refused 404 in the same words.
  */
-export const connectionSyncRequest = z.object({ tenantId, scopeId, provider: connectionProvider });
+export const connectionSyncRequest = z.object({ tenantId, scopeId, provider: connectionProvider, connectionId: connectionId.optional() });
 export type ConnectionSyncRequest = z.infer<typeof connectionSyncRequest>;
 
 /** What one binding's poll did. An allow-list, as {@link connectionBindingStatus}. */

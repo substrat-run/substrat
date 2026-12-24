@@ -598,7 +598,7 @@ opinion about static files, and a vertical with no UI must legitimately declare 
 `build` runs before assets are collected, so the directory may be pure build output.
 `app/` is part of the app's one pnpm package: its dependencies go in the root
 `package.json`, never in an `app/package.json` with a lockfile of its own, which `substrat push`
-refuses. Never
+warns about now and a later version refuses. Never
 base64-inline a built `app/dist` into a generated worker module: it costs ~+33 % script size
 and a worker invocation per image.
 

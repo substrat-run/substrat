@@ -203,6 +203,9 @@ export {
   provisionChildHandler,
   archiveScopeHandler,
   peerInvokeHandler,
+  runIntentStep,
+  type IntentStep,
+  type IntentStepWhere,
   ENVIRONMENT_PEER_UNPAIRED,
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
@@ -227,6 +230,7 @@ export {
   type ProvisionChildInput,
   type ProvisionSiblingResult,
 } from './platform-drain.js';
+export { brokerPeerDelivery, type BrokerPeerDeliveryDeps } from './broker-peer-delivery.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
 export { wireCountsCache, WIRE_COUNTS_TTL_MS, type WireCountsCache } from './wire-down-channel.js';
@@ -887,6 +891,8 @@ export {
   withCarriedState,
   type CarriedStateSelection,
 } from './carried-connector-state.js';
+// connector-scripts.md §5.2: a send's nonce over a hop, claimed, consumed and closed in the connection's own state.
+export { claimConnectorNonce, closeConnectorNonce, consumeConnectorNonce, purgeConnectorNonces } from './connector-send-nonce.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

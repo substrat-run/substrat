@@ -129,6 +129,11 @@ export interface DeliveryModeState {
    * (`wake.brokerRelay`), so its events handed off live are also owed the relay. Only ever beside `live`.
    */
   relay?: true;
+  /**
+   * D-90 (§5): the scope's queued peer calls are the broker's to deliver itself, so each `peer-invoke`
+   * intent handed off live is owed the peer receiver. Only ever beside `live`.
+   */
+  peer?: true;
 }
 
 /**
@@ -146,15 +151,18 @@ export function deliveryModeAfter(
   lake?: boolean,
   /** K-74: the answer said the relay is owed the scope's events (`wake.brokerRelay`). Kept only beside live. */
   relay?: boolean,
+  /** D-90 (§5): the broker delivers the scope's queued peer calls itself. Kept only beside live. */
+  peer?: boolean,
 ): { next: DeliveryModeState | null; seeded: HandoffMarks | null } {
   if (mode === 'off') return { next: null, seeded: null };
   const env = environment ? { environment } : {};
   const owned = {
     ...(lake === true ? { lake: true as const } : {}),
     ...(relay === true ? { relay: true as const } : {}),
+    ...(peer === true ? { peer: true as const } : {}),
   };
   if (prior?.mode === 'live') {
-    if (prior.environment === environment && prior.lake === owned.lake && prior.relay === owned.relay) {
+    if (prior.environment === environment && prior.lake === owned.lake && prior.relay === owned.relay && prior.peer === owned.peer) {
       return { next: prior, seeded: null };
     }
     return { next: { mode, ...env, ...owned }, seeded: null };

@@ -16,6 +16,8 @@ import { KNOWN_SKUS } from '../lib/skus';
 import { d1DatabaseUrl, r2BucketUrl, type PlatformRuntime, type TenantStores } from '../lib/cf-links';
 import type { Api } from '../lib/api';
 import { StorageCard } from './StorageCard';
+import { NotBillableCard } from './NotBillableCard';
+import { isSkuKey, type NotBilled } from '../lib/not-billed';
 import { RoleAssignmentCard } from './RoleAssignmentCard';
 
 /** One row of the store inventory below — the two ledgers flattened into the one
@@ -102,6 +104,9 @@ export interface TenantDetailProps {
   runtime: PlatformRuntime | null;
   /** Display name of the tenant that provisioned this one (#412), if any. */
   provisionedByName?: string;
+  /** Whether staff marked this tenant's payer not billable (D-88 amendment), and the payer's name. */
+  notBilled?: NotBilled;
+  payerName?: string;
   /** Open another tenant's detail (used by the provenance link to the parent). */
   onOpen?: (id: TenantId) => void;
   onBack: () => void;
@@ -109,7 +114,7 @@ export interface TenantDetailProps {
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
-export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, runtime, provisionedByName, onOpen, onBack, onChanged, onToast }: TenantDetailProps) {
+export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, runtime, provisionedByName, notBilled, payerName, onOpen, onBack, onChanged, onToast }: TenantDetailProps) {
   const [confirmSuspend, setConfirmSuspend] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmReap, setConfirmReap] = useState(false);
@@ -167,6 +172,9 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
       onToast('Refused', (e as Error).message, 'danger');
     }
   }
+
+  // Staff's not-billable mark is shown and changed on the Billing card; the generic routes refuse it.
+  const keys = entitlements.filter((g) => isSkuKey(g.entitlementKey));
 
   const columns: TableColumn<Scope>[] = [
     { header: 'Scope', render: (s) => s.name },
@@ -372,17 +380,19 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
         <Table columns={columns} rows={scopes} emptyText="No scopes provisioned yet." />
       </Card>
 
+      <NotBillableCard api={api} tenant={tenant} notBilled={notBilled} payerName={payerName ?? provisionedByName} onChanged={onChanged} onToast={onToast} />
+
       <Card
         title="Entitlements"
         description="Per-tenant SKU keys. A module whose key isn't held doesn't register — its operations simply don't resolve."
         actions={<Button variant="secondary" onClick={() => setGranting(true)}>Grant key</Button>}
         footer="The platform has no key catalogue — this list is maintained by the console."
       >
-        {entitlements.length === 0 ? (
+        {keys.length === 0 ? (
           <span style={{ fontSize: 13, color: 'var(--text-placeholder)' }}>No keys held — no billed module loads for this tenant.</span>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {entitlements.map((g) => {
+            {keys.map((g) => {
               // Mirrors the gate's lazy-at-read predicate: expired = fails closed.
               const expired = g.expiresAt !== null && g.expiresAt <= new Date().toISOString();
               return (
