@@ -13,6 +13,9 @@ import {
   generatedEntryRequired,
 } from '../src/entry.js';
 import { CannotRun } from '../src/changeset.js';
+import { createHash } from 'node:crypto';
+import { PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
+import { formatPlatformHost, platformHostRelease } from '../src/platform-host.js';
 import { committedRevision, workingTree } from '../src/surface.js';
 
 /**
@@ -588,6 +591,61 @@ export const moreOperations = { 'desk/more': {} };\n`);
     pinHost(root, '8.8.8', SURFACING_HOST);
     pinEmitter(root, '0.3.0', 'export function renderEntry() { return "import { mountRoutes } from \'./routes.js\'; defineScopeSupervisorDO({ app: \'desk\' });\\n"; }\n');
     await expect(emitEntry(root)).rejects.toThrow(/0\.3\.0 does not render substrat\.entry\.routesFacet/);
+  });
+
+  // RFC §6.4: the platform's own host in place of the entry, reading the same declaration as data.
+  const RENDER_HOST_DATA = `${RENDER_FACETS}export function platformHostDataOf(config) {
+  return { v: 1, app: config.supervisor.app, by: 'pinned 9.9.9', declarations: config.declarations };
+}\n`;
+  const declareHost = (patch: (s: Record<string, any>) => void = () => {}) => {
+    declareRoutes();
+    declareScopes((s) => {
+      s.entry.routesFacet = true;
+      s.entry.platformHost = true;
+      patch(s);
+    });
+    pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinHost(root, '8.8.8', SURFACING_HOST);
+  };
+
+  it('makes the platform host\'s data from the declaration the entry renders, by the model-emit the app pins (RFC §6.4)', async () => {
+    declareHost();
+    pinEmitter(root, '9.9.9', RENDER_HOST_DATA);
+    const written = await emitEntry(root);
+    expect(written.hostData).toEqual({ v: 1, app: 'desk', by: 'pinned 9.9.9', declarations: { format: 1, by: 'pinned kernel', roles: ['admin', 'member'], data: {} } });
+    expect(await emitEntry(root, { check: true })).toMatchObject({ code: 0, status: 'clean', hostData: written.hostData });
+  });
+
+  it.each<[string, (s: Record<string, any>) => void, string, RegExp]>([
+    ['a value other than true', (s) => (s.entry.platformHost = 'yes'), RENDER_HOST_DATA, /platformHost is true or absent/],
+    ['no routes facet', (s) => delete s.entry.routesFacet, RENDER_HOST_DATA, /serves only an app whose every scope and whose routes run in their facets[^]*Remedy/],
+    ['scopes "new-supervised"', (s) => (s.entry.scopes = 'new-supervised'), RENDER_HOST_DATA, /serves only an app whose every scope/],
+    ['a pinned emitter that predates it', () => {}, RENDER_FACETS, /9\.9\.9 has no platformHostDataOf[^]*Remedy: upgrade/],
+  ])('platformHost (RFC §6.4): refuses %s', async (_label, patch, emitter, refusal) => {
+    declareHost(patch);
+    pinEmitter(root, '9.9.9', emitter);
+    const run = emitEntry(root);
+    await expect(run).rejects.toBeInstanceOf(CannotRun);
+    await expect(run).rejects.toThrow(refusal);
+  });
+
+  it('packages the host the app pins and that data, naming the build by its digest, and only from a current entry (RFC §6.4)', async () => {
+    declareHost();
+    pinEmitter(root, '9.9.9', RENDER_HOST_DATA);
+    await emitEntry(root);
+    await expect(platformHostRelease(root)).rejects.toThrow(/@substrat-run\/platform-host does not resolve[^]*Remedy: add/);
+    const HOST = 'export default "the published host";\n';
+    write(root, 'node_modules/@substrat-run/platform-host/package.json', JSON.stringify({
+      name: '@substrat-run/platform-host', version: '6.6.6', type: 'module', exports: { './platform-host.js': './dist/platform-host.js' },
+    }));
+    write(root, 'node_modules/@substrat-run/platform-host/dist/platform-host.js', HOST);
+    const host = await platformHostRelease(root);
+    expect(host.modules.map((m) => [m.name, m.type])).toEqual([[PLATFORM_HOST_MODULE, 'application/javascript+module'], [PLATFORM_HOST_DATA_MODULE, 'text/plain']]);
+    expect(JSON.parse(new TextDecoder().decode(host.modules[1]!.content))).toEqual((await emitEntry(root)).hostData);
+    expect(host).toMatchObject({ digest: createHash('sha256').update(HOST).digest('hex'), state: 'unknown', version: '6.6.6' });
+    expect(formatPlatformHost(host)).toMatch(/platform-host@6\.6\.6 \(sha256 [0-9a-f]{12}…\): a build this CLI does not know the platform published/);
+    write(root, 'src/worker.generated.ts', '// edited by hand\n');
+    await expect(platformHostRelease(root)).rejects.toThrow(/is not what the app's declarations render[^]*run `substrat entry`/);
   });
 
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([

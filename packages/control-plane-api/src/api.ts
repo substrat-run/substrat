@@ -208,6 +208,9 @@ import {
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_FEATURE_ROUTES_FACET,
+  PLATFORM_FEATURE_PLATFORM_HOST,
+  PLATFORM_HOST_DATA_MODULE,
+  PLATFORM_HOST_MODULE,
   type ScopeStoreNeed,
   type StoreErasure,
   type StoreDriverRegistration,
@@ -654,6 +657,7 @@ import {
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
+  platformHostDecision,
   platformSweeperDecision,
 } from './platform-entry.js';
 import {
@@ -1155,6 +1159,14 @@ export interface ControlPlaneApiOptions {
    * listed. A version accepted while it was on is never refused at a later upload.
    */
   routesFacets?: boolean;
+  /**
+   * Upload a release whose main module is the platform's own host (RFC §6.4, scope-facets.md §9): a push
+   * whose bundle carries `PLATFORM_HOST_MODULE` as its entry, the app's data beside it and no script of
+   * its own, and the plane lists `PLATFORM_FEATURE_PLATFORM_HOST`. Its own switch, beside `routesFacets`
+   * and only for a release whose scopes and routes run in their facets. Absent ⇒ off: such a push is
+   * refused, and nothing is listed. A version accepted while it was on is never refused at a later upload.
+   */
+  platformHost?: boolean;
   /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
    * into a facet and roll back: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
@@ -3862,6 +3874,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET] : []),
       // 25d A: a routes facet, behind its own switch.
       ...(options.routesFacets ? [PLATFORM_FEATURE_ROUTES_FACET] : []),
+      // RFC §6.4: the platform's own host as a release's main module, behind its own switch.
+      ...(options.platformHost ? [PLATFORM_FEATURE_PLATFORM_HOST] : []),
     ].join(','));
     if (advisory?.minVersion) c.header(CLI_MIN_VERSION_HEADER, advisory.minVersion);
     if (advisory?.latestVersion) c.header(CLI_LATEST_VERSION_HEADER, advisory.latestVersion);
@@ -17500,6 +17514,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const routesFacetSupply = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetSupply);
     if ('refuse' in routesFacetSupply) return refuseStatus(c, 422, routesFacetSupply.refuse);
+    // RFC §6.4 (scope-facets.md §9): the platform's own host as the main module, behind a switch of its own,
+    // off everywhere. Nothing is recorded: every later upload reads the same answer off the bundle.
+    if (modules.some((m) => m.name === PLATFORM_HOST_MODULE || m.name === PLATFORM_HOST_DATA_MODULE) && !options.platformHost) {
+      return refuseStatus(
+        c,
+        422,
+        "this release runs on the platform's own host (substrat.entry.platformHost), and this platform does not upload one yet: " +
+          'remove substrat.entry.platformHost, run `substrat entry`, and push again',
+      );
+    }
+    const hostSupply = await platformHostDecision({ entry: manifest.entry, modules });
+    if ('refuse' in hostSupply) return refuseStatus(c, 422, hostSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and

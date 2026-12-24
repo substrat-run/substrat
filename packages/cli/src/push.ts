@@ -46,6 +46,8 @@ import {
   PLATFORM_FEATURE_SCOPE_FACET,
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_FEATURE_ROUTES_FACET,
+  PLATFORM_FEATURE_PLATFORM_HOST,
+  PLATFORM_HOST_MODULE,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
@@ -1734,6 +1736,40 @@ export function declaresRoutesFacet(dir: string): boolean {
 }
 
 /**
+ * RFC §6.4: whether the project at `dir` ships the platform's own host as its main module
+ * (`substrat.entry.platformHost`). Read here rather than through entry.ts, which imports this module;
+ * whether the declaration holds together is `substrat entry`'s to refuse.
+ */
+export function declaresPlatformHost(dir: string): boolean {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { platformHost?: unknown } } }).substrat;
+  return s?.entry?.platformHost !== undefined;
+}
+
+/**
+ * Does the target control plane upload a release whose main module is the platform's own host (RFC §6.4,
+ * scope-facets.md §9)? Such a release carries the host and the app's data in place of its worker build,
+ * and a plane that does not take one refuses it. A plane says so with `PLATFORM_FEATURE_PLATFORM_HOST`,
+ * behind a switch of its own. Silence is a refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsPlatformHost(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_PLATFORM_HOST)) return;
+  throw new Error(
+    `substrat.entry.platformHost runs the release on the platform's own host, and the control plane at ${opts.controlPlaneUrl} does not say it ` +
+      `uploads one (no '${PLATFORM_FEATURE_PLATFORM_HOST}' in its ${PLATFORM_FEATURES_HEADER} header).\n\n` +
+      '  Remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again, or push to a platform that takes it.',
+  );
+}
+
+/**
  * Does the target control plane put its routes module in front of an app's routes facet (25d A,
  * scope-facets.md §9)? A release whose entry declares `substrat.entry.routesFacet` no longer imports
  * its routes: a plane that does not load the facet would deploy a script whose own routes answer
@@ -2422,6 +2458,8 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
   // 25d A: and routes run in their facet only on a plane that says it loads them.
   if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
+  // RFC §6.4: and the platform's own host as the main module only on a plane that says it uploads one.
+  if (declaresPlatformHost(opts.dir)) await assertPlaneShipsPlatformHost(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = await snapshotToSend(opts);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
@@ -2479,9 +2517,12 @@ export async function buildRelease(
   const files = readdirSync(out).filter((f) => /\.(m?js)$/.test(f) && !f.endsWith('.map'));
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
+  // RFC §6.4: a release on the platform's own host ships the host in place of the worker build.
+  const platformHost = declaresPlatformHost(opts.dir);
   // In a process of its own while the surface and the migrations are read, so it adds no time of its
-  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on.
-  const startup = opts.measureStartup
+  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on. The
+  // platform's host is not the build measured, so a release on it is not measured.
+  const startup = opts.measureStartup && !platformHost
     ? measureStartupHeapMB(join(out, entry)).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`))
     : undefined;
 
@@ -2523,6 +2564,23 @@ export async function buildRelease(
     const facet = new TextEncoder().encode(await bundleRoutesFacet(opts.dir));
     modules.push({ name: PLATFORM_ROUTES_FACET_MODULE, content: facet, type: 'text/plain' });
     console.log(`packaged the routes facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's routes module`);
+  }
+  // RFC §6.4 (scope-facets.md §9): the platform's own host in place of the worker build, and the app's
+  // declarations as the data it reads. The script runs none of the app's code; its scopes and routes run
+  // in the facets above. Part of the bundle, so part of its digest.
+  let mainModule = entry;
+  if (platformHost) {
+    if (passes) {
+      throw new Error(
+        "substrat.entry.platformHost runs none of the app's code in the script, and the package places jobs in a container, " +
+          'which ship as script beside the entry. Remove substrat.entry.platformHost, or the container jobs.',
+      );
+    }
+    const { platformHostRelease, formatPlatformHost } = await import('./platform-host.js');
+    const host = await platformHostRelease(opts.dir);
+    modules.splice(0, files.length, ...host.modules);
+    mainModule = PLATFORM_HOST_MODULE;
+    console.log(formatPlatformHost(host));
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 
@@ -2645,7 +2703,7 @@ export async function buildRelease(
   const manifest = boundManifest(parseManifest({
     version: opts.version,
     name: opts.name ?? opts.slug,
-    entry,
+    entry: mainModule,
     compatibilityDate,
     compatibilityFlags,
     doClasses,

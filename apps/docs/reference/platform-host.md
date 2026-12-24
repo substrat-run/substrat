@@ -42,6 +42,27 @@ A row is recorded when a version is cut (`pnpm version-packages`), and never cha
 from `trusted` to `revoked`. `pnpm lint:platform-host-builds` holds that against the base branch and,
 after a release, holds each row to the bytes npm serves for its version.
 
+## Running an app on it
+
+An app opts in in its `package.json`, beside every scope and its routes in their facets:
+
+```json
+"substrat": {
+  "entry": { "scopes": "supervised", "routes": "src/routes.ts", "routesFacet": true, "platformHost": true }
+}
+```
+
+with `@substrat-run/platform-host` among its dependencies. `substrat entry` then also makes the host's data
+from the same declaration, with the model-emit the app pins, and refuses the field anywhere else. `substrat
+push` ships, in place of the app's worker build, the host the app pins as the release's main module
+(`substrat-platform-host.js`) and that data (`substrat-platform-host-data.txt`), beside the two facets, and
+says whether the platform knows the build. It ships them only to a control plane that lists `platform-host`
+among its features.
+
+The control plane takes such a release only behind a switch of its own, off by default, and refuses one
+that carries any script of its own beside the host, whose data is missing or of another version, or whose
+scopes or routes are not in their facets.
+
 ## Versions
 
 The package is in the `fixed` group, so it is released with every kernel release, and an app pins it
