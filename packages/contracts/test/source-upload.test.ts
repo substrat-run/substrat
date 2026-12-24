@@ -27,6 +27,7 @@ import {
   sourceUploadPartSize,
   sourceUploadSettleBody,
   sourceWriteDeclaration,
+  sourceWriteDeclarationOffences,
   verticalConnectorDeclaration,
   type ProviderUploadLimits,
   type SourceUploadLinkExpectation,
@@ -159,6 +160,13 @@ describe('the key the platform builds', () => {
     if (typeof directory === 'string' && typeof name === 'string') expect(sourceUploadKey({ prefix: 'team' }, directory, name)).toBeNull();
   });
 
+  it('holds the name a rename would write to 255 bytes too, and only under the rename rule', () => {
+    const name = `${'x'.repeat(245)}.pdf`; // 249 bytes; renamed, 260
+    expect(sourceUploadNameRefusal('', name, 'fail')).toBeNull();
+    expect(sourceUploadNameRefusal('', name, 'rename')).toMatch(/renamed/);
+    expect(sourceUploadNameRefusal('', `${'x'.repeat(240)}.pdf`, 'rename')).toBeNull(); // renamed, exactly 255
+  });
+
   it('refuses a key over 1024 bytes', () => {
     expect(sourceUploadKey({ prefix: 'p' }, Array.from({ length: 9 }, () => 'd'.repeat(120)).join('/'), 'a.pdf')).toBeNull();
   });
@@ -174,7 +182,8 @@ describe('judgeSourceUploadLink', () => {
   const NOW = Date.parse('2026-12-24T12:00:00Z');
   const SHA = `${'A'.repeat(43)}=`;
   const target = { typedHost: 'files.example.net', urlStyle: 'path' as const, bucket: 'archive', key: 'team/big.mov', now: NOW, expiresInSeconds: 300 };
-  const put: SourceUploadLinkExpectation = { ...target, kind: 'put' };
+  const put: SourceUploadLinkExpectation = { ...target, kind: 'put', ifNoneMatch: true };
+  const unconditional: SourceUploadLinkExpectation = { ...target, kind: 'put', ifNoneMatch: false };
   const part: SourceUploadLinkExpectation = { ...target, kind: 'part', partNumber: 3, uploadId: 'up-1' };
   const link = (query: Record<string, string>, drop: string[] = []) => {
     const params: Record<string, string> = {
@@ -196,12 +205,14 @@ describe('judgeSourceUploadLink', () => {
   it('admits a single PUT and a part, with and without a checksum, and the x-id of each', () => {
     expect(judgeSourceUploadLink(link({ 'X-Amz-SignedHeaders': PUT_SIGNED }), put)).toEqual({ ok: true, expiresAt: '2026-12-24T12:05:00.000Z' });
     expect(judgeSourceUploadLink(link({ 'X-Amz-SignedHeaders': `${PUT_SIGNED};x-amz-checksum-sha256`, 'x-id': 'PutObject' }), { ...put, sha256: SHA }).ok).toBe(true);
+    expect(judgeSourceUploadLink(link({ 'X-Amz-SignedHeaders': 'content-length;content-type;host' }), unconditional).ok).toBe(true);
     expect(judgeSourceUploadLink(link(partQuery), part).ok).toBe(true);
     expect(judgeSourceUploadLink(link({ ...partQuery, 'X-Amz-SignedHeaders': 'content-length;host;x-amz-checksum-sha256', 'x-id': 'UploadPart' }), { ...part, sha256: SHA }).ok).toBe(true);
   });
 
   it.each<[string, Record<string, string>, SourceUploadLinkExpectation, string[]?]>([
     ['a PUT signing no if-none-match', { 'X-Amz-SignedHeaders': 'content-length;content-type;host' }, put],
+    ['a PUT signing if-none-match for a server without conditional writes', { 'X-Amz-SignedHeaders': PUT_SIGNED }, unconditional],
     ['a PUT signing no content-length', { 'X-Amz-SignedHeaders': 'content-type;host;if-none-match' }, put],
     ['a PUT signing only host, as a read does', { 'X-Amz-SignedHeaders': 'host' }, put],
     ['a PUT whose checksum was asked for and not signed', { 'X-Amz-SignedHeaders': PUT_SIGNED }, { ...put, sha256: SHA }],
@@ -230,11 +241,12 @@ describe('judgeSourceUploadLink', () => {
   });
 
   it('names the headers the client must send, every value the platform chose', () => {
-    expect(sourceUploadLinkHeaders({ kind: 'put', contentLength: 10, contentType: 'video/quicktime' })).toEqual({
+    expect(sourceUploadLinkHeaders({ kind: 'put', contentLength: 10, contentType: 'video/quicktime', ifNoneMatch: true })).toEqual({
       'content-length': '10',
       'content-type': 'video/quicktime',
       'if-none-match': '*',
     });
+    expect(sourceUploadLinkHeaders({ kind: 'put', contentLength: 10, contentType: 'video/quicktime', ifNoneMatch: false })).toEqual({ 'content-length': '10', 'content-type': 'video/quicktime' });
     expect(sourceUploadLinkHeaders({ kind: 'part', contentLength: 16 * MiB, sha256: SHA })).toEqual({ 'content-length': String(16 * MiB), 'x-amz-checksum-sha256': SHA });
   });
 });
@@ -289,6 +301,14 @@ describe('sourceWrites', () => {
   ])('refuses %s', (_name, patch) => {
     expect(sourceWriteDeclaration.safeParse({ ...write, ...patch }).success).toBe(false);
   });
+
+  it('holds a set of declarations together: a key some module declares, and one entry per provider', () => {
+    const modules = [{ manifest: { id: 'files', permissions: [{ key: 'files:upload' }] } }];
+    expect(sourceWriteDeclarationOffences([{ provider: 'acme.files', permission: 'files:upload' }], modules)).toEqual([]);
+    expect(sourceWriteDeclarationOffences([{ provider: 'acme.files', permission: 'files:other' }], modules)).toEqual([expect.stringMatching(/'files:other', which no registered module declares/)]);
+    const twice = [{ provider: 'acme.files', permission: 'files:upload' }, { provider: 'acme.files', permission: 'files:upload' }];
+    expect(sourceWriteDeclarationOffences(twice, modules)).toEqual([expect.stringMatching(/declared more than once/)]);
+  });
 });
 
 describe('the session wires', () => {
@@ -328,7 +348,7 @@ describe('the upload role (§5.1)', () => {
 
   it('signs at most 100 parts a call, each within the platform-capped life', () => {
     const parts = (n: number, ttl = 300) => ({
-      op: 'parts', key: 'team/a.mov', uploadId: 'u1', contentType: 'video/mp4', expiresInSeconds: ttl,
+      op: 'parts', key: 'team/a.mov', uploadId: 'u1', contentType: 'video/mp4', expiresInSeconds: ttl, ifNoneMatch: false,
       parts: Array.from({ length: n }, (_, i) => ({ number: i + 1, size: 16 * MiB })),
     });
     expect(sourceUploadCall.safeParse(parts(100)).success).toBe(true);

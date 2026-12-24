@@ -888,7 +888,7 @@ needs its own key and an `If-Match` on the etag the person last saw.
   `name (xxxxxxxx).ext`, where the eight characters come from the session id. It `HEAD`s that name too.
 
 **`If-None-Match: *` is sent where S3 honours it, and nowhere else:**
-- on a single `PUT`, signed into its link;
+- on a single `PUT`, signed into its link, on a server with conditional writes (§16);
 - on CompleteMultipartUpload, which the platform makes.
 
 UploadPart takes no conditional. Signing one into part links would do nothing at best, and at worst
@@ -1472,6 +1472,25 @@ exists, because every folder reads as `read`.
   the last leaves the file where it is for the next sync to land.
 - **Turning the switch off stops the clean-up too.** Open uploads are then left to the customer's
   lifecycle rule; the switch is meant to be turned off only once none are open.
+- **On a server without conditional writes, a single `PUT` is not conditional either.** Its link is
+  signed, and judged, over `content-length;content-type;host` alone (the `parts` call carries
+  `ifNoneMatch`), since such a server may answer 501 to the header and refuse every small upload. Its
+  window is the same as a multipart upload's: the second `HEAD` before completing. This corrects §5.4,
+  which signed the header into every single `PUT`.
+- **A renamed name is held to 255 bytes at mint.** The tag is always eight characters, so under
+  `rename` the name it would be renamed to is judged with the name, before any session exists. The key's
+  1024 bytes still cannot be judged until the folder's prefix is read, at the start.
+- **Redemption compares the proof's minter with the session's.** A later step proved by anyone but the
+  person who started the upload is refused and spends nothing, an abort excepted. The continue verb
+  already refused to mint such a proof; this holds the same line where the proof is spent.
+- **`substrat push` holds `sourceReads` and `sourceWrites` together**: a key no module declares, or a
+  provider declared twice, is refused before anything uploads.
+- **The method is not yet bound to a link.** A presigned SigV4 URL does not say which method it was
+  signed for: the method is part of the signature, which only the server can check. So until the
+  platform signs, the relay judges a link's key, query, signed headers and life, and trusts the
+  connector to have signed `PUT` (as it trusts a read link to be a `GET`). The method is bound when the
+  platform's own signer builds the canonical request (step 1 of the proposal below): it signs `PUT` for
+  a part or a single upload, and nothing else.
 
 **Not built, and what holds meanwhile:** the tenant's door to choose `read-write`, with the window a
 server without conditional writes leaves stated on the connection's page (§11 Q3, Q4); the abort on

@@ -225,9 +225,12 @@ export function sourceUploadPartSize(plan: Extract<SourceUploadPlan, { kind: 'mu
 /**
  * Why `directory` and `name` do not make a key the platform builds, or `null`. The directory is `''`
  * (the bound folder itself) or grammar segments, relative to the bound prefix; the name is ONE grammar
- * segment of at most 255 bytes. The answer never echoes either.
+ * segment of at most 255 bytes. Under the `rename` rule the name it may be renamed to is held to the
+ * same 255 bytes, here, before any session exists: the tag is always eight characters, so the length
+ * is known at mint and an upload is never refused later only because its file was already there. The
+ * answer never echoes either.
  */
-export function sourceUploadNameRefusal(directory: unknown, name: unknown): string | null {
+export function sourceUploadNameRefusal(directory: unknown, name: unknown, conflict?: SourceUploadConflict): string | null {
   if (typeof directory !== 'string' || typeof name !== 'string') return 'not strings';
   if (directory !== '') {
     const why = sourceItemIdRefusal(directory);
@@ -237,8 +240,14 @@ export function sourceUploadNameRefusal(directory: unknown, name: unknown): stri
   const why = sourceItemIdRefusal(name);
   if (why !== null) return `the name: ${why}`;
   if (new TextEncoder().encode(name).length > SOURCE_UPLOAD_NAME_MAX_BYTES) return `the name is longer than ${SOURCE_UPLOAD_NAME_MAX_BYTES} bytes`;
+  if (conflict === 'rename' && new TextEncoder().encode(renamedSourceUploadName(name, RENAME_TAG_LENGTH_PROBE)).length > SOURCE_UPLOAD_NAME_MAX_BYTES) {
+    return `the name, renamed on a conflict, would be longer than ${SOURCE_UPLOAD_NAME_MAX_BYTES} bytes`;
+  }
   return null;
 }
+
+/** Any id: only the tag's length matters when judging a renamed name's length. */
+const RENAME_TAG_LENGTH_PROBE = '00000000';
 
 /**
  * The key the platform writes to: `prefix/directory/name` from the binding's stored root, never a key
@@ -269,7 +278,7 @@ export const sourceUploadSha256 = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, 'a SH
 /** What a single `PUT` or a part link must say, beside where it points (§4.6, §5.6). */
 export type SourceUploadLinkExpectation = SigV4LinkTarget &
   (
-    | { kind: 'put'; sha256?: string }
+    | { kind: 'put'; ifNoneMatch: boolean; sha256?: string }
     | { kind: 'part'; partNumber: number; uploadId: string; sha256?: string }
   );
 
@@ -277,7 +286,9 @@ export type SourceUploadLinkExpectation = SigV4LinkTarget &
  * Judge a presigned upload link before the app sees it (§4.6), by the SigV4 core a read is judged by:
  *
  * - a single `PUT`: no query parameter but SigV4's (and `x-id=PutObject`), and `X-Amz-SignedHeaders`
- *   exactly `content-length;content-type;host;if-none-match`;
+ *   exactly `content-length;content-type;host;if-none-match` on a server with conditional writes, and
+ *   `content-length;content-type;host` on one without (`ifNoneMatch`): a server that answers 501 to the
+ *   header would refuse every small upload, so its window is the completion's HEAD instead (§5.4);
  * - a part: exactly `partNumber` and `uploadId` with the planned values (and `x-id=UploadPart`), and
  *   `X-Amz-SignedHeaders` exactly `content-length;host`. `If-None-Match` is never signed into a part:
  *   UploadPart takes no conditional, and a server answering 501 to one would break every upload (§5.4);
@@ -290,7 +301,8 @@ export type SourceUploadLinkExpectation = SigV4LinkTarget &
 export function judgeSourceUploadLink(url: string, expect: SourceUploadLinkExpectation): SourceLinkJudgement {
   const checksum = expect.sha256 !== undefined ? ';x-amz-checksum-sha256' : '';
   if (expect.kind === 'put') {
-    return judgeSigV4Link(url, expect, { kind: 'a single PUT link', extras: {}, xId: 'PutObject', signedHeaders: `content-length;content-type;host;if-none-match${checksum}` });
+    const conditional = expect.ifNoneMatch ? ';if-none-match' : '';
+    return judgeSigV4Link(url, expect, { kind: 'a single PUT link', extras: {}, xId: 'PutObject', signedHeaders: `content-length;content-type;host${conditional}${checksum}` });
   }
   return judgeSigV4Link(url, expect, {
     kind: 'a part link',
@@ -306,12 +318,12 @@ export function judgeSourceUploadLink(url: string, expect: SourceUploadLinkExpec
  * otherwise fails at the provider rather than writing a different length.
  */
 export function sourceUploadLinkHeaders(
-  input: { kind: 'put'; contentLength: number; contentType: string; sha256?: string } | { kind: 'part'; contentLength: number; sha256?: string },
+  input: { kind: 'put'; contentLength: number; contentType: string; ifNoneMatch: boolean; sha256?: string } | { kind: 'part'; contentLength: number; sha256?: string },
 ): Record<string, string> {
   const headers: Record<string, string> = { 'content-length': String(input.contentLength) };
   if (input.kind === 'put') {
     headers['content-type'] = input.contentType;
-    headers['if-none-match'] = '*';
+    if (input.ifNoneMatch) headers['if-none-match'] = '*';
   }
   if (input.sha256 !== undefined) headers['x-amz-checksum-sha256'] = input.sha256;
   return headers;
@@ -340,6 +352,27 @@ export const sourceWriteDeclaration = z
   })
   .strict();
 export type SourceWriteDeclaration = z.infer<typeof sourceWriteDeclaration>;
+
+/**
+ * Why a set of source-write declarations does not hold together, one line each, as
+ * `sourceReadDeclarationOffences` says it for reads: a provider declared twice (which key would upload
+ * to it?), and a key no registered module declares, which no one could be granted. `substrat push`
+ * refuses either before anything uploads.
+ */
+export function sourceWriteDeclarationOffences(
+  writes: readonly { provider: string; permission: string }[],
+  modules: readonly { manifest: { id?: string; permissions?: readonly { key: string }[] } }[],
+): string[] {
+  const offences: string[] = [];
+  const declared = new Set(modules.flatMap((m) => (m.manifest.permissions ?? []).map((p) => p.key)));
+  const seen = new Set<string>();
+  for (const w of writes) {
+    if (seen.has(w.provider)) offences.push(`source writes: '${w.provider}' is declared more than once`);
+    seen.add(w.provider);
+    if (!declared.has(w.permission)) offences.push(`source writes: '${w.provider}' is uploaded to with '${w.permission}', which no registered module declares`);
+  }
+  return offences;
+}
 
 // ─── The wires (§5.1) ────────────────────────────────────────────────────────────────────────────
 
@@ -474,6 +507,8 @@ export const sourceUploadCall = z.discriminatedUnion('op', [
         .min(1)
         .max(SOURCE_UPLOAD_PARTS_PER_CALL),
       expiresInSeconds: z.number().int().min(1).max(SOURCE_LINK_MAX_TTL_SECONDS),
+      /** A single PUT's link signs `If-None-Match: *` only when this is true; a part's never does. */
+      ifNoneMatch: z.boolean(),
     })
     .strict(),
   z.object({ op: z.literal('status'), key: uploadKey, uploadId: uploadId.nullable() }).strict(),

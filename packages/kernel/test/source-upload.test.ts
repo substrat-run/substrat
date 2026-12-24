@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { errorCodeOf, instant, permissionKey, principalId, type CheckSubject } from '@substrat-run/contracts';
-import { continueSourceUpload, mintSourceUpload, sourceWriteTypeAdmitted, type SourceUploadVerbDeps, type SourceWritePolicy } from '../src/source-upload.js';
+import {
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  sourceWriteTypeAdmitted,
+  type SourceUploadRedeemDeps,
+  type SourceUploadVerbDeps,
+  type SourceWritePolicy,
+} from '../src/source-upload.js';
 import { ulid } from '../src/ulid.js';
 
 /**
@@ -97,6 +105,13 @@ describe('ctx.sourceItems.mintUpload', () => {
     expect(touched).toEqual([]);
   });
 
+  it('refuses, under the rename rule, a name whose renamed form would pass 255 bytes, before any check', async () => {
+    const { deps: d, touched } = deps();
+    const refused = await refusalOf(mintSourceUpload(d, { ...input, name: `${'x'.repeat(245)}.mov`, conflict: 'rename' }));
+    expect(reasonOf(refused)).toBe('source_name_refused');
+    expect(touched).toEqual([]);
+  });
+
   it('refuses a provider no module declares an upload for, before any check', async () => {
     const { deps: d, touched } = deps({ writeOf: () => undefined });
     const refused = await refusalOf(mintSourceUpload(d, input));
@@ -119,5 +134,65 @@ describe('sourceWriteTypeAdmitted', () => {
   it('admits an active type only by an exact entry', () => {
     expect(sourceWriteTypeAdmitted({ contentTypes: ['image/*'] }, 'image/svg+xml')).toBe(false);
     expect(sourceWriteTypeAdmitted({ contentTypes: ['image/*', 'image/svg+xml'] }, 'image/svg+xml')).toBe(true);
+  });
+});
+
+describe('redeemSourceUpload', () => {
+  // The continue verb refuses to mint a later step for anyone but the minter; a proof row that reaches
+  // the table another way (here, planted) must still not move someone else's upload on.
+  const alice = ulid();
+  const bob = ulid();
+  const sessionId = ulid();
+  const now = instant.parse('2026-12-24T12:00:00.000Z');
+  function world(step: 'parts' | 'abort') {
+    const spent: unknown[] = [];
+    const session = {
+      id: sessionId,
+      provider: 'acme.files',
+      connection_id: 'conn-1',
+      entity_type: 'folder',
+      entity_id: 'f1',
+      minted_by: alice,
+      target_hash: 'h',
+      conflict: 'fail',
+      size: 10,
+      content_type: 'video/quicktime',
+      max_bytes: 1000,
+      status: 'open',
+      plan: null,
+      opened_at: '2026-12-24T11:00:00.000Z',
+      expires_at: '2026-12-25T11:00:00.000Z',
+    };
+    const proof = { id: 'p1', session_id: sessionId, step, minted_by: bob, expires_at: '2026-12-24T12:01:00.000Z', redeemed_at: null };
+    const deps: SourceUploadRedeemDeps = {
+      sql: {
+        query: <T>(q: string, p?: unknown[]) => {
+          if (q.includes('FROM _substrat_source_upload_proofs')) return [proof] as T[];
+          if (q.includes('FROM _substrat_source_uploads')) return [session] as T[];
+          if (q.startsWith('UPDATE _substrat_source_upload_proofs')) return (spent.push(p), [{ id: proof.id }]) as T[];
+          return [] as T[];
+        },
+        exec: () => ({ changes: 1 }),
+      },
+      now,
+      queue: async (work) => work(),
+      writeOf: () => policy,
+      checkAs: async () => true,
+    };
+    return { deps, spent };
+  }
+  const expectFor = (step: 'parts' | 'abort') => ({ provider: 'acme.files', connectionId: 'conn-1', sessionId, step });
+  const secret = `sbsu_${'a'.repeat(43)}`;
+
+  it("refuses a later step proved by someone other than the session's minter, and spends nothing; an abort by them redeems", async () => {
+    const parts = world('parts');
+    const e = await refusalOf(redeemSourceUpload(parts.deps, secret, expectFor('parts')));
+    expect(errorCodeOf(e)).toBe('forbidden');
+    expect(reasonOf(e)).toBe('source_upload_refused');
+    expect(parts.spent).toEqual([]);
+
+    const abort = world('abort');
+    await expect(redeemSourceUpload(abort.deps, secret, expectFor('abort'))).resolves.toMatchObject({ step: 'abort', mintedBy: bob, sessionMintedBy: alice });
+    expect(abort.spent).toHaveLength(1);
   });
 });

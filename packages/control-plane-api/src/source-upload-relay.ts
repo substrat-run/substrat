@@ -306,7 +306,9 @@ async function parts(run: Run, record: SourceUploadRecord, asked: { number: numb
   }
   const sized = asked.map((p) => ({ ...p, size: plan.kind === 'single' ? record.size : sourceUploadPartSize(plan, record.size, p.number) }));
   const expiresInSeconds = SOURCE_LINK_MAX_TTL_SECONDS;
-  const signed = await run.prepared.call({ op: 'parts', key: record.key, uploadId: record.uploadId, contentType: record.contentType, parts: sized, expiresInSeconds });
+  // A single PUT is conditional only where the server takes the header (§5.4); a part never is.
+  const ifNoneMatch = record.uploadId === null && run.prepared.upload.conditionalCreate;
+  const signed = await run.prepared.call({ op: 'parts', key: record.key, uploadId: record.uploadId, contentType: record.contentType, parts: sized, expiresInSeconds, ifNoneMatch });
   if (!signed.ok) return run.refuse(SOURCE_READ_REASON.unreachable);
   if (!signed.answer.ok) return run.refuse(callReason(signed.answer.refused));
   const links = signed.answer.parts;
@@ -329,7 +331,7 @@ async function parts(run: Run, record: SourceUploadRecord, asked: { number: numb
     };
     const judged =
       record.uploadId === null
-        ? judgeSourceUploadLink(link.url, { ...base, kind: 'put' })
+        ? judgeSourceUploadLink(link.url, { ...base, kind: 'put', ifNoneMatch })
         : judgeSourceUploadLink(link.url, { ...base, kind: 'part', partNumber: link.number, uploadId: record.uploadId });
     if (!judged.ok) {
       run.options.linkRefused?.(run.connection, judged.why);
@@ -337,7 +339,7 @@ async function parts(run: Run, record: SourceUploadRecord, asked: { number: numb
     }
     const headers =
       record.uploadId === null
-        ? sourceUploadLinkHeaders({ kind: 'put', contentLength: part.size, contentType: record.contentType, ...(part.sha256 !== undefined ? { sha256: part.sha256 } : {}) })
+        ? sourceUploadLinkHeaders({ kind: 'put', contentLength: part.size, contentType: record.contentType, ifNoneMatch, ...(part.sha256 !== undefined ? { sha256: part.sha256 } : {}) })
         : sourceUploadLinkHeaders({ kind: 'part', contentLength: part.size, ...(part.sha256 !== undefined ? { sha256: part.sha256 } : {}) });
     answered.push({ number: link.number, url: link.url, expiresAt: judged.expiresAt, headers });
   }

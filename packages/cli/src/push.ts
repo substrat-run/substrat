@@ -19,6 +19,8 @@ import {
   ATTACHMENT_BLOB_BINDING,
   buildPermissionRegistry,
   unkeyedScopeStoreOffences,
+  sourceReadDeclarationOffences,
+  sourceWriteDeclarationOffences,
   declaredOwnerGrants,
   delegationOffences,
   OWN_KEYS,
@@ -688,6 +690,14 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
   // before anything uploads; the keys themselves were held to the modules when the surface loaded.
   const unkeyed = unkeyedScopeStoreOffences(readRuntimeNeeds(dir)?.scopeStores ?? [], mod.permissions.stores);
   if (unkeyed.length > 0) throw new Error(`${basename(resolve(dir))}: ${unkeyed.join('; ')}.`);
+  // #4315: which key reads a connector's items and which uploads to its storage. A provider declared
+  // twice, or a key no module declares, would leave the host refusing at registration or nobody able
+  // to be granted the door; refused here, before anything uploads.
+  const sourceOffences = [
+    ...sourceReadDeclarationOffences(mod.permissions.modules.flatMap((m) => m.manifest.sourceReads ?? []), mod.permissions.modules),
+    ...sourceWriteDeclarationOffences(mod.permissions.modules.flatMap((m) => m.manifest.sourceWrites ?? []), mod.permissions.modules),
+  ];
+  if (sourceOffences.length > 0) throw new Error(`${basename(resolve(dir))}: ${sourceOffences.join('; ')}.`);
   // #2430: a key a module declares `holder: 'system'` in a role a person can hold, an entity grant
   // shape or an owner grant (a module's, or this package's `substrat.ownerGrants`, which an install
   // grants its owner), refused before anything uploads, in `lint:permissions`' own words. The

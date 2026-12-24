@@ -109,7 +109,7 @@ class FixtureS3 {
           expiresAt: '2026-12-24T12:05:00.000Z',
           url:
             request.uploadId === null
-              ? this.link(request.key, { 'X-Amz-SignedHeaders': `content-length;content-type;host;if-none-match${checksum(p)}`, 'x-id': 'PutObject' })
+              ? this.link(request.key, { 'X-Amz-SignedHeaders': `content-length;content-type;host${request.ifNoneMatch ? ';if-none-match' : ''}${checksum(p)}`, 'x-id': 'PutObject' })
               : this.link(request.key, { partNumber: String(p.number), uploadId: request.uploadId, 'X-Amz-SignedHeaders': `content-length;host${checksum(p)}`, 'x-id': 'UploadPart' }),
         }));
         return { ok: true, answer: { ok: true, parts } };
@@ -366,6 +366,15 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     expect(ended(w)).toEqual([]);
     expect(w.record()).toMatchObject({ uploadId: 'up-1' });
     expect(w.s3.objects.get('team/clips/a.mov')!.size).toBe(5);
+  });
+
+  it('without conditional writes, a single PUT is signed and handed over with no If-None-Match, which such a server would answer 501', async () => {
+    const w = world({ s3: { conditionalCreate: false, uniformParts: true } });
+    await w.start();
+    const { links } = await w.step('parts', { parts: [{ number: 1 }] });
+    expect(w.s3.calls.find((c) => c.op === 'parts')).toMatchObject({ ifNoneMatch: false });
+    expect(links[0]!.url).toContain(`X-Amz-SignedHeaders=${encodeURIComponent('content-length;content-type;host')}&`);
+    expect(links[0]!.headers).toEqual({ 'content-length': String(10 * MiB), 'content-type': 'video/mp4' });
   });
 
   it('without conditional writes, a second HEAD refuses the completion before it is made', async () => {
