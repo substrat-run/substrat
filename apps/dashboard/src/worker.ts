@@ -6286,12 +6286,18 @@ async function askIn(ctx: TeamContext, input: { messages: Array<{ role: 'user' |
   const timed: AskRead[] = [];
   const asCaller = async (tool: string, read: () => Promise<unknown>): Promise<unknown> => {
     const started = Date.now();
-    const note = (output: unknown) => {
-      timed.push({ tool, rows: rowsOf(output), ms: Date.now() - started, ok: !readFailed(output) });
+    // The slot is taken when the read is asked, so reads that run side by side are numbered in the
+    // order they were asked, not the order they finished.
+    const slot = timed.length;
+    timed.push({ tool, rows: null, ms: 0, ok: false });
+    const note = (output: unknown, counted: unknown = output) => {
+      timed[slot] = { tool, rows: rowsOf(counted), ms: Date.now() - started, ok: !readFailed(output) };
       return output;
     };
     try {
-      return note(fitToolOutput(shapeForModel(await read())));
+      // Rows are counted as the read returned them, before the fit cuts the list for the model.
+      const shaped = shapeForModel(await read());
+      return note(fitToolOutput(shaped), shaped);
     } catch (e) {
       note({ error: 'failed' });
       if (errorCodeOf(e) === 'permission_denied' || (e instanceof HTTPException && e.status === 403)) return REFUSED;

@@ -383,6 +383,24 @@ describe('AI-written text in the dashboard (#1749)', () => {
       expect(JSON.stringify(hidden)).not.toContain('list_findings ·');
     });
 
+    it('#1749: rows are counted as the read returned them, not as the model was given them', async () => {
+      const spy = membersAnswer((real) => ({
+        ...(real as object),
+        entries: Array.from({ length: 400 }, (_, i) => ({ id: `m${i}`, email: `person${i}@acme.test`, role_key: 'viewer', status: 'active', principal: `p${i}`, invitation_id: `i${i}`, invited_by: 'o@acme.test', invited_at: 'x'.repeat(200), joined_at: 'y'.repeat(200) })),
+      }));
+      script({ response: '', tool_calls: [{ id: 'call_1', name: 'list_members', arguments: {} }] }, { response: 'Many.' });
+      const asRole = vi.spyOn(host, 'getScope');
+      const real = spy.getMockImplementation()!;
+      asRole.mockImplementation(async (...args: Parameters<typeof host.getScope>) => {
+        const stub = await real(...args);
+        return { ...stub, invoke: async (op: string, input?: unknown) => (op === 'dashboard/my-role' ? 'viewer' : stub.invoke(op, input)) } as typeof stub;
+      });
+      const evs = await events(ask('viewer', [{ role: 'user', text: 'Who?' }]));
+      const given = (evs.find((e) => e.t === 'tool-output')!.output as { entries: unknown[] }).entries.length;
+      expect(given).toBeLessThan(400);
+      expect(evs.find((e) => e.t === 'host-event')).toMatchObject({ text: expect.stringContaining('400 rows read') });
+    });
+
     it('every declared read is a tool, and nothing that writes is', async () => {
       script({ response: 'Ok.' });
       await events(ask('viewer', [{ role: 'user', text: 'What can you read?' }]));
