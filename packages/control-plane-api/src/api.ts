@@ -358,7 +358,7 @@ import { PersonInstallRefused, personInstallFor, personUpdateFor } from './perso
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
-import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -9414,11 +9414,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch {
       // The next reconcile tries again; the read-back still shows what is missing.
     }
-    const connectionGrants = connectionGrantsForScope(
-      await c.var.admin.listConnectionGrants(actor, tenantId),
-      scope.vertical,
-      scopeId,
-    );
+    const grantRecords = await c.var.admin.listConnectionGrants(actor, tenantId);
+    const connectionGrants = connectionGrantsForScope(grantRecords, scope.vertical, scopeId);
+    const connectionEntityGrants = connectionEntityGrantsForScope(grantRecords, scope.vertical, scopeId); // #4857
     // #687: connection sealing keys ride the same gather — the back-fill for a scope
     // provisioned before its connection existed, and the channel a connection made AFTER
     // provision rides. Minted on first ask, so this is also how a connection older than
@@ -9550,6 +9548,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               scopeId,
               entitlements,
               connectionGrants,
+              connectionEntityGrants,
               // D-83: this is how an environment's own sealing keys are delivered again by hand.
               ...(ownEnvironment ? { connectionKeys } : {}),
               peerCap,
@@ -9561,6 +9560,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               entitlements,
               identityLinks,
               connectionGrants,
+              connectionEntityGrants,
               connectionKeys,
               ...(entityGrants ? { entityGrants } : {}),
               // #2263: a vertical with no owner of record still seats what its version declares, and
@@ -14386,11 +14386,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch {
       // Best-effort, exactly as on the reconcile route.
     }
-    const connectionGrants = connectionGrantsForScope(
-      await c.var.admin.listConnectionGrants(c.get('actor'), input.tenantId),
-      slug,
-      input.scopeId,
-    );
+    const grantRecords = await c.var.admin.listConnectionGrants(c.get('actor'), input.tenantId);
+    const connectionGrants = connectionGrantsForScope(grantRecords, slug, input.scopeId);
+    const connectionEntityGrants = connectionEntityGrantsForScope(grantRecords, slug, input.scopeId); // #4857
     // #687: and the public sealing keys of this tenant's live connections for the same
     // vertical, so the new install can seal a value TO a connector from its first
     // operation — before this, a scope could only receive a connector's answer, never
@@ -14437,6 +14435,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           entitlements,
           identityLinks,
           connectionGrants,
+          connectionEntityGrants,
           connectionKeys,
           ...(tenantStores.length ? { tenantStores } : {}),
           ...switches,

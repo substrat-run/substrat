@@ -380,6 +380,8 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['_substrat_sweep_runs', 'platform_requests TEXT'],
   ['_substrat_connections', 'owner_scope_id TEXT'],
   ['_substrat_connections', 'release_digest TEXT'],
+  // #4857: a connection grant narrowed to one entity of its scope.
+  ['_substrat_connection_grants', 'entity TEXT'],
   ['verticals', 'owner_tenant TEXT'],
   ['verticals', 'env_spec TEXT'],
   ['verticals', 'install_spec TEXT'],

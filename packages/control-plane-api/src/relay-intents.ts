@@ -247,6 +247,7 @@ export function relayWriteIntentHandlers(deps: RelayWriteIntentDeps): Record<str
             scopeId: ctx.scopeId,
             connectionId: p.connectionId,
             ...(p.options ? { options: p.options } : {}),
+            ...(p.entity ? { entity: p.entity } : {}),
             boundBy: person!,
           });
           return {

@@ -861,6 +861,8 @@ export type ConnectionGrantInput = {
   tenantId: string;
   permission: string;
   scopeId: string | null;
+  /** #4857: the one entity of `scopeId` the key is held on, as `<entityType>:<entityId>`; absent, the whole target. */
+  entity?: string | null;
   expiresAt: string | null;
   grantedBy: string;
   grantedAt: string;
@@ -877,6 +879,8 @@ export interface ConnectionGrantDoRow {
   granted_by: string;
   granted_at: string;
   revoked_at: string | null;
+  /** #4857: null (or absent on a row read before the column) is the whole target. */
+  entity?: string | null;
 }
 
 /** The raw directory row; the coordinator maps it through the `scope` contract. */
@@ -3914,6 +3918,9 @@ export class ControlPlaneDO extends DurableObject {
     // #2614: the outside connector release a connection chose. Null on every existing row, which runs
     // the connector compiled into the platform.
     this.addColumn('_substrat_connections', 'release_digest TEXT');
+    // #4857: a connection grant narrowed to one entity of its scope, as the tuple's object
+    // (<entityType>:<entityId>). Null on every existing row, which is scope-wide (or tenant-wide).
+    this.addColumn('_substrat_connection_grants', 'entity TEXT');
     // builder-plane.md: which tenant owns a vertical (NULL = platform-owned).
     this.addColumn('verticals', 'owner_tenant TEXT');
     // The vertical's declared env-spec (moduleManifest.envSpec) as JSON, for config forms.
@@ -9925,6 +9932,7 @@ export class ControlPlaneDO extends DurableObject {
     vertical: string;
     permission: string;
     scopeId: string | null;
+    entity?: string | null;
     expiresAt: string | null;
     grantedBy: string;
     grantedAt: string;

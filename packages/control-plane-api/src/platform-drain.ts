@@ -89,7 +89,7 @@ import {
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
-import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
+import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
@@ -2614,11 +2614,9 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
       );
       // #592: every reconcile re-delivers the tenant's live connection grants, whoever
       // triggered it — this drain-side reconcile must not silently wipe or omit them.
-      const connectionGrants = connectionGrantsForScope(
-        await admin.listConnectionGrants(actor, tenantId),
-        scope.vertical,
-        scopeId,
-      );
+      const grantRecords = await admin.listConnectionGrants(actor, tenantId);
+      const connectionGrants = connectionGrantsForScope(grantRecords, scope.vertical, scopeId);
+      const connectionEntityGrants = connectionEntityGrantsForScope(grantRecords, scope.vertical, scopeId); // #4857
       // #687: sealing keys ride every reconcile too, for the same reason grants do — a
       // drain-side reconcile must not leave a scope unable to seal to a connector it could
       // seal to a moment ago.
@@ -2634,6 +2632,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
           entitlements,
           identityLinks,
           connectionGrants,
+          connectionEntityGrants,
           connectionKeys,
           ...carry,
         }),

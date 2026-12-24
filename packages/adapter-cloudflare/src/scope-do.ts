@@ -1066,6 +1066,8 @@ interface DeclaredGuard {
 interface ConnectionGrantTupleRow {
   subject: string;
   relation: string;
+  /** #4857: `scope:<id>`/`tenant:<id>`, or the one entity the key is held on. */
+  object: string;
   expires_at: string | null;
 }
 
@@ -4516,7 +4518,7 @@ function scopeClass(
         const rows = [
           ...(this.sql
             .exec(
-              `SELECT subject, relation, expires_at FROM _substrat_tuples
+              `SELECT subject, relation, object, expires_at FROM _substrat_tuples
                WHERE subject GLOB 'connection:*' AND relation GLOB 'granted:*'
                  AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
               now,
@@ -4524,7 +4526,7 @@ function scopeClass(
             .toArray() as unknown as ConnectionGrantTupleRow[]),
           ...(this.sql
             .exec(
-              `SELECT subject, relation, expires_at FROM _substrat_tenant_tuples
+              `SELECT subject, relation, object, expires_at FROM _substrat_tenant_tuples
                WHERE subject GLOB 'connection:*' AND relation GLOB 'granted:*'
                  AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
               now,
@@ -4868,6 +4870,51 @@ function scopeClass(
       const q = effectiveRoleGrantQuery(tenantId, new Date().toISOString(), subject);
       const row = this.sql.exec(q.sql, ...q.params).toArray()[0] as { effective: number } | undefined;
       return row?.effective === 1;
+    }
+
+    /**
+     * #4857: a connection's key in this scope, held on ONE target — `scope:<id>` or one entity of it.
+     * In one unit: the key comes off every other target it holds here, then the explicit grant is
+     * written (`INSERT OR REPLACE`, so a re-grant clears a tombstone). A re-grant on another entity
+     * therefore moves the key, and never leaves it on two.
+     */
+    async writeConnectionKey(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>> {
+      if (!subject.startsWith('connection:') || !relation.startsWith('granted:')) {
+        return replyOf(() => {
+          throw substratError('validation_failed', 'writeConnectionKey writes one connection\'s granted key');
+        });
+      }
+      return replyOf(() => this.queue.enqueue(() => this.inRoleUnit(() => {
+        this.sql.exec(
+          `UPDATE _substrat_tuples SET revoked_at = ?
+           WHERE subject = ? AND relation = ? AND object <> ? AND revoked_at IS NULL`,
+          new Date().toISOString(),
+          subject,
+          relation,
+          object,
+        );
+        writeExplicitTupleIn(this.switchSql(), subject, relation, object, { kind: 'replace', expiresAt });
+        return null;
+      })));
+    }
+
+    /**
+     * #4857: take a connection's key back in this scope from whichever target it is held on — the
+     * scope or one entity of it. `true` when one was live, so a repeat is a no-op nobody audits.
+     */
+    async revokeConnectionKey(subject: string, relation: string, at: string): Promise<boolean> {
+      if (!subject.startsWith('connection:') || !relation.startsWith('granted:')) {
+        throw substratError('validation_failed', 'revokeConnectionKey takes back one connection\'s granted key');
+      }
+      return this.queue.enqueue(() =>
+        this.sql.exec(
+          `UPDATE _substrat_tuples SET revoked_at = ?
+           WHERE subject = ? AND relation = ? AND revoked_at IS NULL`,
+          at,
+          subject,
+          relation,
+        ).rowsWritten > 0,
+      );
     }
 
     /** Tombstone a scope tuple (K-21) — the row stays, the walk skips it. Returns

@@ -117,6 +117,7 @@ import {
   verticalVersion,
   objectRef,
   entityObjectRef,
+  entityOfGrantObject,
   assertModuleEmittableType,
   assertKernelAuthoredType,
   grantRefFromProof,
@@ -2786,7 +2787,7 @@ const admitByDelivery = (
 };
 
 /** One grant tuple as `connectionGrantsInScope` reads it — either tuple store, same shape. */
-type TupleReadRow = { subject: string; relation: string; expires_at: string | null };
+type TupleReadRow = { subject: string; relation: string; object: string; expires_at: string | null };
 
 /**
  * #119: this thread's claim on each host directory it has open, by real path — the OS lock and
@@ -3813,6 +3814,8 @@ export class SqliteScopeHost implements ScopeHost {
       );
       -- One row per (connection, permission, target) — COALESCEd so the NULL
       -- (tenant-wide) target collides with itself and a re-grant upserts in place.
+      -- An entity (#4857, the \`entity\` column ALTERed in) narrows the target inside
+      -- its scope rather than adding one.
       CREATE UNIQUE INDEX IF NOT EXISTS _substrat_connection_grants_key
         ON _substrat_connection_grants (connection_id, permission, COALESCE(scope_id, ''));
       -- A connector's own durable state (#101 gap 3), keyed by connection. The
@@ -10459,26 +10462,29 @@ export class SqliteScopeHost implements ScopeHost {
     const rows = [
       ...(this.readDb(rt)
         .prepare(
-          `SELECT subject, relation, expires_at FROM _substrat_tuples
+          `SELECT subject, relation, object, expires_at FROM _substrat_tuples
            WHERE subject GLOB 'connection:*' AND relation GLOB 'granted:*'
              AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
         )
         .all(now) as TupleReadRow[]),
       ...(this.directory
         .prepare(
-          `SELECT subject, relation, expires_at FROM _substrat_tenant_tuples
+          `SELECT subject, relation, object, expires_at FROM _substrat_tenant_tuples
            WHERE tenant_id = ? AND subject GLOB 'connection:*' AND relation GLOB 'granted:*'
              AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
         )
         .all(tenantId, now) as TupleReadRow[]),
     ].sort((a, b) => a.subject.localeCompare(b.subject) || a.relation.localeCompare(b.relation));
-    return rows.map((r) =>
-      projectedConnectionGrant.parse({
+    return rows.map((r) => {
+      // #4857: a key held on one entity is reported with it, never as if it reached the scope.
+      const entity = entityOfGrantObject(r.object);
+      return projectedConnectionGrant.parse({
         connectionId: r.subject.slice('connection:'.length),
         permission: r.relation.slice('granted:'.length),
+        ...(entity ? { entity } : {}),
         ...(r.expires_at ? { expiresAt: r.expires_at } : {}),
-      }),
-    );
+      });
+    });
   }
 
   migrationFrontier(): MigrationFrontier {
@@ -12710,18 +12716,27 @@ export class SqliteScopeHost implements ScopeHost {
         // given a key reserved to a system principal — refused before the tuple and the directory
         // row, so a refused grant is gathered by no later provision. A grant recorded before stays.
         this.refuseReservedGrant([grant.permission]);
+        // #4857: refused before anything is written, so a malformed ref records nothing.
+        const entityObject = grant.entity ? entityObjectRef(grant.entity, 'grantToConnection') : null;
         // Once BEFORE the turn, so a refused grant never opens (and so creates) the scope's
         // file; then again inside it, in ONE body on the scope actor (#1678), so the tuple
         // cannot roll back with a stranger's transaction.
         check();
-        const tuple = () =>
-          writeGrant(
-            subjectRef({ kind: 'connection', id: grant.connectionId }),
-            grant.permission,
-            grant.node,
-            undefined,
-            grant.expiresAt,
-          );
+        const subject = subjectRef({ kind: 'connection', id: grant.connectionId });
+        const tuple = () => {
+          // #4857: a connection holds a key in a scope on ONE target, as its record does: a re-grant
+          // on another entity, or on the whole scope, takes the key off the target it held before.
+          // Taken off first, so an interrupted re-grant leaves the key narrower, never wider.
+          if (grant.node.scopeId) {
+            this.runtime(grant.node.tenantId, grant.node.scopeId).db
+              .prepare(
+                `UPDATE _substrat_tuples SET revoked_at = ?
+                 WHERE subject = ? AND relation = ? AND object <> ? AND revoked_at IS NULL`,
+              )
+              .run(new Date().toISOString(), subject, `granted:${grant.permission}`, entityObject ?? `scope:${grant.node.scopeId}`);
+          }
+          writeGrant(subject, grant.permission, grant.node, grant.entity, grant.expiresAt);
+        };
         await onNode(grant.node, () => {
           // #2526: the check, the directory record (#592) and the admin row are one directory unit,
           // with the tuple too at the tenant node, where it is a directory row. A scope tuple lives
@@ -12735,8 +12750,8 @@ export class SqliteScopeHost implements ScopeHost {
               .prepare(
                 `INSERT OR REPLACE INTO _substrat_connection_grants
                    (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-                    granted_by, granted_at, revoked_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+                    granted_by, granted_at, revoked_at, entity)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
               )
               .run(
                 grant.connectionId,
@@ -12747,6 +12762,7 @@ export class SqliteScopeHost implements ScopeHost {
                 grant.expiresAt ?? null,
                 grant.grantedBy,
                 new Date().toISOString(),
+                entityObject,
               );
             this.recordAdmin(
               actor,
@@ -12758,6 +12774,7 @@ export class SqliteScopeHost implements ScopeHost {
                 provider: conn.provider,
                 permission: grant.permission,
                 node: grant.node,
+                ...(grant.entity ? { entity: grant.entity } : {}),
               },
             );
           })();
@@ -12783,10 +12800,11 @@ export class SqliteScopeHost implements ScopeHost {
         const tupleChanged = await onNode(revoke.node, () =>
           this.runtime(revoke.node.tenantId, revoke.node.scopeId).db
             .prepare(
+              // #4857: whichever target the key is held on in this scope, the scope or one entity of it.
               `UPDATE _substrat_tuples SET revoked_at = ?
-               WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+               WHERE subject = ? AND relation = ? AND revoked_at IS NULL`,
             )
-            .run(at, subjectRef({ kind: 'connection', id: revoke.connectionId }), `granted:${revoke.permission}`, `scope:${revoke.node.scopeId}`)
+            .run(at, subjectRef({ kind: 'connection', id: revoke.connectionId }), `granted:${revoke.permission}`)
             .changes > 0,
         );
         this.directoryWriteAndAudit(
@@ -16888,21 +16906,24 @@ export class SqliteScopeHost implements ScopeHost {
           granted_by: string;
           granted_at: string;
           revoked_at: string | null;
+          entity: string | null;
         }[];
         this.recordAccess(actor, 'listConnectionGrants', { tenantId }, null, rows.length);
-        return rows.map((r) =>
-          connectionGrantRecord.parse({
+        return rows.map((r) => {
+          const entity = entityOfGrantObject(r.entity);
+          return connectionGrantRecord.parse({
             connectionId: r.connection_id,
             tenantId: r.tenant_id,
             vertical: r.vertical,
             permission: r.permission,
             scopeId: r.scope_id,
+            ...(entity ? { entity } : {}),
             expiresAt: r.expires_at,
             grantedBy: r.granted_by,
             grantedAt: r.granted_at,
             revokedAt: r.revoked_at,
-          }),
-        );
+          });
+        });
       },
 
       updateConnectionSecret: async (
@@ -18514,6 +18535,8 @@ export class SqliteScopeHost implements ScopeHost {
     // under several accounts. Existing data always satisfies the wider key.
     this.directory.exec('DROP INDEX IF EXISTS _substrat_connections_live');
     this.ensureColumn(this.directory, '_substrat_admin_log', 'caused_by', 'caused_by TEXT');
+    // #4857: a connection grant narrowed to one entity; NULL on every existing row, which is scope-wide.
+    this.ensureColumn(this.directory, '_substrat_connection_grants', 'entity', 'entity TEXT');
     // #977: after the rebuild above, like `caused_by`.
     this.ensureColumn(this.directory, '_substrat_admin_log', 'on_behalf_of', 'on_behalf_of TEXT');
     // #2860: the same person, on the access log's rows.

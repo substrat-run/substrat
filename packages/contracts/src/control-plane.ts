@@ -17,6 +17,7 @@ import {
 // none of these modules imports this one, so no cycle.
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
+import { entityRef } from './events.js';
 import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
@@ -1975,6 +1976,12 @@ export const connectionBindRequest = z.object({
   scopeId,
   connectionId,
   options: z.record(z.string().min(1), z.unknown()).optional(),
+  /**
+   * #4857: the one entity of the scope the landing key is granted on — the folder a connector files
+   * into, say — rather than the whole scope. Absent, the whole scope, as before. A rebind on another
+   * entity, or on none, moves the key.
+   */
+  entity: entityRef.optional(),
   /** The tenant principal whose permission-checked act authorized the bind. */
   boundBy: z.string().min(1).max(200),
 });

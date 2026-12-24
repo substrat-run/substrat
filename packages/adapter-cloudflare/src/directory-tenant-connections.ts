@@ -39,6 +39,8 @@ export interface ConnectionGrantRecord {
   vertical: string;
   permission: string;
   scopeId: string | null;
+  /** #4857: the one entity of `scopeId` the key is held on, as `<entityType>:<entityId>`; absent, the whole target. */
+  entity?: string | null;
   expiresAt: string | null;
   grantedBy: string;
   grantedAt: string;
@@ -319,8 +321,8 @@ export function recordConnectionGrantIn(store: ConnectionStore, row: ConnectionG
   store.sql.exec(
     `INSERT OR REPLACE INTO _substrat_connection_grants
        (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-        granted_by, granted_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        granted_by, granted_at, revoked_at, entity)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
     row.connectionId,
     row.tenantId,
     row.vertical,
@@ -329,6 +331,7 @@ export function recordConnectionGrantIn(store: ConnectionStore, row: ConnectionG
     row.expiresAt,
     row.grantedBy,
     row.grantedAt,
+    row.entity ?? null,
   );
   store.touched?.(CONNECTION_GRANTS, connectionGrantKeyOf(row.connectionId, row.permission, row.scopeId));
 }

@@ -210,11 +210,22 @@ export async function relayConnectionBind(
       throw refused(err);
     }
   }
+  // #4857: held means held on the target asked for — the scope, or the one entity named. Held on
+  // another, the grant below moves it there.
+  const keyTarget = (e: { entityType: string; entityId: string } | undefined) => (e ? `${e.entityType}:${e.entityId}` : '');
   const held = await host.connectionGrantsInScope(scope.tenantId, scope.id);
-  const granted = !held.some((g) => g.connectionId === connection.id && g.permission === landing.permission);
+  const granted = !held.some(
+    (g) => g.connectionId === connection.id && g.permission === landing.permission && keyTarget(g.entity) === keyTarget(input.entity),
+  );
   if (granted) {
     try {
-      await host.admin.grantToConnection(actor, { connectionId: connection.id, permission: landing.permission, node, grantedBy: actor });
+      await host.admin.grantToConnection(actor, {
+        connectionId: connection.id,
+        permission: landing.permission,
+        node,
+        ...(input.entity ? { entity: input.entity } : {}),
+        grantedBy: actor,
+      });
     } catch (err) {
       if (binder.bindBeforeGrant && !current) await binder.unbind?.(host, connection, scope.id);
       throw new ConnectionRelayError(`the landing key '${landing.permission}' cannot be granted to this connection: ${said(err)}`, 409);

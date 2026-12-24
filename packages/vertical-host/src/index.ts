@@ -173,6 +173,7 @@ import {
   type PrincipalId,
   type ConnectionId,
   type PermissionKey,
+  entityRef,
   type EntityRef,
   type Visibility,
   type RoleDefinition,
@@ -345,6 +346,7 @@ export interface VerticalScopeHost {
     entitlements?: EntitlementGrant[];
     identityLinks?: ProjectedIdentityLink[];
     connectionGrants?: ProjectedConnectionGrant[];
+    connectionEntityGrants?: ProjectedConnectionGrant[];
     connectionKeys?: ProjectedConnectionKey[];
     /**
      * #1742: the modules the platform's record holds switched OFF on this scope, switched off
@@ -412,6 +414,7 @@ export interface VerticalScopeHost {
     tenantId: TenantId;
     scopeId: ScopeId;
     connectionGrants?: ProjectedConnectionGrant[];
+    connectionEntityGrants?: ProjectedConnectionGrant[];
     switchedOff?: ModuleId[];
     tenantHeld?: ModuleId[];
     switchedOffPeers?: string[];
@@ -823,6 +826,8 @@ export interface VerticalScopeHost {
     /** The tenant the platform grants for, when it names one: a host refuses a scope it does not hold
      *  for that tenant before it writes anything, and never as a 404. */
     tenantId?: TenantId,
+    /** #4857: the key on this one entity of the scope, taken off any other target it held there. */
+    entity?: EntityRef,
   ): Promise<void>;
   /**
    * The far end of `revokeFromConnection` (#2732): tombstone the scope's `connection:<id>` grant
@@ -1089,6 +1094,8 @@ const provisionBody = z.object({
   entitlements: z.array(entitlementGrant).optional(),
   identityLinks: z.array(projectedIdentityLink).optional(),
   connectionGrants: z.array(projectedConnectionGrant).optional(),
+  // #4857: narrowed to one entity each, apart so a host built before it ignores them (never seats them scope-wide).
+  connectionEntityGrants: z.array(projectedConnectionGrant).optional(),
   connectionKeys: z.array(projectedConnectionKey).optional(),
   switchedOff: z.array(moduleIdOf).optional(),
   tenantHeld: z.array(moduleIdOf).optional(),
@@ -1131,6 +1138,8 @@ const reconcileBody = z.object({
   entitlements: z.array(entitlementGrant).optional(),
   identityLinks: z.array(projectedIdentityLink).optional(),
   connectionGrants: z.array(projectedConnectionGrant).optional(),
+  // #4857: narrowed to one entity each, apart so a host built before it ignores them (never seats them scope-wide).
+  connectionEntityGrants: z.array(projectedConnectionGrant).optional(),
   connectionKeys: z.array(projectedConnectionKey).optional(),
   /**
    * #1742: the modules the platform's record holds switched OFF on this scope. Module ids
@@ -1698,6 +1707,13 @@ const connectorGrantBody = z.object({
   // drops the field.
   tenantId: tenantIdOf.optional(),
 });
+
+/**
+ * `/internal/connector-entity-grant` body (#4857): `connectorGrantBody` on ONE entity of the scope.
+ * A route of its own and a strict body, so a deployment built before it answers 404 and seats
+ * nothing, where `/internal/connector-grant` would drop the entity and seat the key scope-wide.
+ */
+const connectorEntityGrantBody = connectorGrantBody.extend({ entity: entityRef }).strict();
 
 /** `/internal/connector-revoke` body (#2732) — the delivery half of `revokeFromConnection`. */
 const connectorRevokeBody = connectorGrantBody.omit({ expiresAt: true });
@@ -3279,6 +3295,15 @@ export function mountPlatformSurface<Env extends object>(
     return c.json({ granted: body.permission, scopeId: body.scopeId });
   });
 
+  // #4857: the key on one entity of the scope. The host takes it off any other target it held there.
+  app.post('/internal/connector-entity-grant', async (c) => {
+    const body = connectorEntityGrantBody.parse(await c.req.json());
+    await deps
+      .hostFor(c.env)
+      .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt, body.tenantId, body.entity);
+    return c.json({ granted: body.permission, scopeId: body.scopeId, entity: body.entity });
+  });
+
   // #2732: one key taken back from a live connection on one scope, the platform's
   // `revokeFromConnection` for a scope served HERE. Idempotent: `revoked: false` when nothing was
   // live. A deployment built before this route answers 404, which the platform reads as "cannot
@@ -3874,6 +3899,7 @@ export function mountPlatformSurface<Env extends object>(
       entitlements: body.entitlements,
       identityLinks: body.identityLinks,
       connectionGrants: body.connectionGrants,
+      connectionEntityGrants: body.connectionEntityGrants,
       connectionKeys: body.connectionKeys,
       switchedOff: body.switchedOff,
       tenantHeld: body.tenantHeld,
@@ -3941,6 +3967,7 @@ export function mountPlatformSurface<Env extends object>(
       tenantId: body.tenantId,
       scopeId: body.scopeId,
       connectionGrants: body.connectionGrants,
+      connectionEntityGrants: body.connectionEntityGrants,
       switchedOff: body.switchedOff,
       tenantHeld: body.tenantHeld,
       switchedOffPeers: body.switchedOffPeers,
@@ -3984,6 +4011,7 @@ export function mountPlatformSurface<Env extends object>(
           tenantId: body.tenantId,
           scopeId: body.scopeId,
           connectionGrants: body.connectionGrants,
+          connectionEntityGrants: body.connectionEntityGrants,
           switchedOff: body.switchedOff,
           tenantHeld: body.tenantHeld,
           switchedOffPeers: body.switchedOffPeers,
@@ -4022,6 +4050,7 @@ export function mountPlatformSurface<Env extends object>(
       entitlements: body.entitlements,
       identityLinks: body.identityLinks,
       connectionGrants: body.connectionGrants,
+      connectionEntityGrants: body.connectionEntityGrants,
       connectionKeys: body.connectionKeys,
       // #1742: back off inside the seat's unit — see `provisionScopeLocal`.
       switchedOff: body.switchedOff,
@@ -4067,6 +4096,7 @@ export function mountPlatformSurface<Env extends object>(
       ...(body.entitlements ? { entitlements: body.entitlements } : {}),
       ...(body.identityLinks ? { identityLinks: body.identityLinks } : {}),
       ...(body.connectionGrants ? { connectionGrants: body.connectionGrants } : {}),
+      ...(body.connectionEntityGrants ? { connectionEntityGrants: body.connectionEntityGrants } : {}),
       ...(body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
     });
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
