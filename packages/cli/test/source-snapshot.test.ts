@@ -80,16 +80,40 @@ describe('source submission', () => {
       return { dir, app: join(dir, 'extra/app') };
     };
 
-    it('is refused when the root does not declare what the app depends on, naming both ways out', () => {
-      const { app } = unlisted({ vite: '^5.0.0' });
-      expect(() => collectSourceSnapshot(app)).toThrow(/not a member of it[\s\S]*typescript[\s\S]*packages[\s\S]*pnpm-workspace\.yaml[\s\S]*its own/);
+    const quiet = () => vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    it('is refused when the root lacks a name in dependencies, naming both ways out', () => {
+      const { app } = unlisted({ typescript: '^5.0.0' });
+      expect(() => collectSourceSnapshot(app)).toThrow(/not a member of it[\s\S]*does not declare: vite\.[\s\S]*packages[\s\S]*pnpm-workspace\.yaml[\s\S]*its own/);
     });
 
-    it('still packs, with a note, when the root declares every dependency of the app', () => {
+    it('packs with a note naming them when only devDependencies are missing at the root', () => {
+      const { app } = unlisted({ vite: '^5.0.0' });
+      const warn = quiet();
+      expect(collectSourceSnapshot(app).directory).toBe('extra/app');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/not a member[\s\S]*declare typescript/));
+    });
+
+    it('packs with a note when a hoisting setting may bring the missing name from the root', () => {
+      const { dir, app } = unlisted({ typescript: '^5.0.0' });
+      writeFileSync(join(dir, '.npmrc'), 'node-linker=hoisted\n');
+      const warn = quiet();
+      expect(collectSourceSnapshot(app).directory).toBe('extra/app');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/declare vite[\s\S]*hoisting/));
+    });
+
+    it('packs with a note when the root declares every dependency of the app', () => {
       const { app } = unlisted({ vite: '^5.0.0', typescript: '^5.0.0' });
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const warn = quiet();
       expect(collectSourceSnapshot(app).directory).toBe('extra/app');
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('not a member'));
+    });
+
+    it('says what it needed when pnpm is not there', () => {
+      const { app } = unlisted({});
+      const path = process.env.PATH;
+      process.env.PATH = '';
+      try { expect(() => collectSourceSnapshot(app)).toThrow(/needs pnpm/); } finally { process.env.PATH = path; }
     });
 
     it('packs only itself when it has a pnpm-workspace.yaml of its own', () => {
