@@ -554,22 +554,25 @@ describe('a rollout canaries, then moves every vertical that declared the driver
     expect(await lastState()).toBe('failed');
   });
 
-  it('revokes as today with the switch off: the supervised canary is never read (D-70)', async () => {
+  it('with the switch off, a supervised canary left behind on the revoked release refuses the revoke until it is gone (D-70)', async () => {
     await run(fleet(), sha('2'));
-    // Today's canary moved on; the supervised one still runs 1, as after a canary that failed part way.
+    // Today's canary moved on; the supervised one, left from when the switch was on, still runs 1.
     const running = new Map([['substrat-store-graph--canary', sha('2')], ['substrat-store-graph--canary-loaded', sha('1')]]);
-    const read: string[] = [];
     const moved: string[] = [];
-    const result = await runStoreDriverRevoke({
+    const revoke = () => runStoreDriverRevoke({
       admin: host.admin, actor: staff, driver: 'graph', sha256: sha('1'), reason: 'withdrawn', emergency: false,
-      readScriptRelease: async (name) => {
-        read.push(name);
-        return running.has(name) ? { exists: true, release: running.get(name)! } : { exists: false };
-      },
+      readScriptRelease: async (name) => (running.has(name) ? { exists: true, release: running.get(name)! } : { exists: false }),
       ensureCanary: async (to) => void moved.push(to),
     });
-    expect(result).toMatchObject({ complete: true });
-    expect(read.filter((name) => name.includes('canary'))).toEqual(['substrat-store-graph--canary']);
+    expect(await refusal(revoke())).toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/'substrat-store-graph--canary-loaded' was left behind .* delete that script, or turn the switch on/),
+    });
+    expect(moved).toEqual([]);
+    expect(await host.admin.liveStoreDriverApproval(staff, 'graph', sha('1'))).toBeTruthy();
+    // Deleted (the way back's last step), the revoke goes through as today and moves nothing.
+    running.delete('substrat-store-graph--canary-loaded');
+    expect(await revoke()).toMatchObject({ complete: true });
     expect(moved).toEqual([]);
   });
 
@@ -1461,7 +1464,7 @@ describe('the release routes: a person stores, approves and rolls out a release 
     expect(await host.admin.storeDriverRevokeWalk(person, approval.approvalId)).toBeUndefined();
     expect(reads).toEqual([
       'substrat-store-graph-va', 'substrat-store-graph-va', 'substrat-store-graph-va',
-      'substrat-store-graph-vb', 'substrat-store-graph--canary',
+      'substrat-store-graph-vb', 'substrat-store-graph--canary', 'substrat-store-graph--canary-loaded',
     ]);
   });
 

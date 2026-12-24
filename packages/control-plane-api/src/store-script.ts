@@ -162,7 +162,8 @@ export interface ScopeStoreEnsurerOptions {
    * is rebuilt supervised whatever this says, since its objects' data lives in their driver facets and
    * the other entry could not reach it. On, a driver's release is also canaried under the supervised
    * entry, in `scopeStoreLoadedCanaryScriptName(driver)`, beside today's canary (part 3). Off, that
-   * script is neither read nor written: a rollout, a rebuild and a revoke are today's.
+   * script is never written, and a rollout and a rebuild never read it. A revoke reads it whatever
+   * the switch says, and refuses while one left behind still runs the release it revokes.
    */
   loadedIsolates?: boolean;
 }
