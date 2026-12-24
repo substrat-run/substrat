@@ -2688,6 +2688,8 @@ function storeReleasesFor(env: Env) {
     },
     ensureCanary: async ({ loadRelease, approvals, ...input }: StoreCanaryTarget & { loadRelease: ScopeStoreEnsurerOptions['loadRelease']; approvals: StoreDriverApprovals }) =>
       createStoreCanaryEnsurer({ ...(await options()), loadRelease, approvals })(input),
+    // D-70, part 3: the same switch keeps the supervised canary, which a guarded revoke then reads too.
+    ...(env.STORE_LOADED_ISOLATES === 'on' ? { loadedCanaries: true } : {}),
     readScriptRelease: async (scriptName: string) => readStoreScriptSettings(await options(), scriptName),
     // #2309: what every store script is built from now; the fleet rebuild converges on it.
     fingerprint: async () => storePlatformFingerprint(await options()),

@@ -696,11 +696,12 @@ record's read on every call, which a cache would have to bound without letting a
   so without that it could spend a proof it saw first on arguments of its own. A platform call names
   no app; the audience, which is the deployment's own, binds it to this one. Every refusal is made
   before the nonce is spent, in the supervisor's storage. A delete through a door view destroys the
-  scope before it wipes the app's declared stores, so a refused delete leaves both whole. With no signature, or only a version 1 one, a held
-  method is refused for now; one signed for another instance, route or body is refused finally. Both
+  scope before it wipes the app's declared stores, so a refused delete leaves both whole. With no signature, a held method is refused for now;
+  a version 1 envelope (`malformed` since version 2 became the only one, #4347), or one signed for
+  another instance, route or body, is refused finally. Both
   are a throw, which the control plane sees as its call failing: unlike a relay, nothing retries it.
-  So this switch is turned on for a deployment only once the control plane signs version 2 for it
-  (`WIRE_SIGN_VERSION`), or every export, restore and delete of its supervised scopes fails. A
+  So this switch is turned on for a deployment only once the control plane signs for it
+  (`WIRE_SIGN`, always version 2), or every export, restore and delete of its supervised scopes fails. A
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.

@@ -492,7 +492,15 @@ describe('a rollout canaries, then moves every vertical that declared the driver
   const run = (
     f: ReturnType<typeof fleet>,
     sha256: string,
-    extra: { canaryFails?: boolean; perRequest?: number; perRequestWalks?: number; admin?: typeof host.admin } = {},
+    extra: {
+      canaryFails?: boolean;
+      perRequest?: number;
+      perRequestWalks?: number;
+      admin?: typeof host.admin;
+      /** D-70: the switch is on, so the ensurer also answers the supervised canary script. */
+      supervisedCanary?: boolean;
+      callCanary?: CanaryCall;
+    } = {},
   ) =>
     runStoreDriverRollout({
       admin: extra.admin ?? host.admin,
@@ -504,9 +512,13 @@ describe('a rollout canaries, then moves every vertical that declared the driver
       ensureCanary: async (to) => {
         f.events.push(`canary:${to.slice(0, 1)}`);
         if (extra.canaryFails) throw new Error('canary upload refused');
-        return { scriptName: 'substrat-store-graph--canary', fixture: FIXTURE_BYTES };
+        return {
+          scriptName: 'substrat-store-graph--canary',
+          fixture: FIXTURE_BYTES,
+          ...(extra.supervisedCanary ? { supervisedScriptName: 'substrat-store-graph--canary-loaded' } : {}),
+        };
       },
-      callCanary: canaryStore().call,
+      callCanary: extra.callCanary ?? canaryStore().call,
       ...(extra.perRequest ? { perRequest: extra.perRequest } : {}),
       ...(extra.perRequestWalks ? { perRequestWalks: extra.perRequestWalks } : {}),
     });
@@ -522,6 +534,56 @@ describe('a rollout canaries, then moves every vertical that declared the driver
     expect(await current()).toBe(sha('1'));
     // The hold is released: a push may hold the driver again.
     expect(await host.admin.holdStoreDriver(staff, { driver: 'graph', holder: ulid(), mode: 'shared', ttlMs: 1000 })).toBe(true);
+  });
+
+  it('with the loaded-isolate switch on, canaries under both entries before any vertical, and moves none when the supervised one fails (D-70)', async () => {
+    const f = fleet();
+    const store = canaryStore();
+    const seen = (failing?: string): CanaryCall => async (target, operation, input) => {
+      if (!f.events.includes(`call:${target.scriptName}`)) f.events.push(`call:${target.scriptName}`);
+      if (target.scriptName === failing) throw new Error('the supervised entry refused');
+      return store.call(target, operation, input);
+    };
+    await run(f, sha('1'), { supervisedCanary: true, callCanary: seen() });
+    expect(f.events).toEqual(['canary:1', 'call:substrat-store-graph--canary', 'call:substrat-store-graph--canary-loaded', 'va:1', 'vb:1', 'vc:1']);
+
+    f.events.length = 0;
+    await expect(run(f, sha('2'), { supervisedCanary: true, callCanary: seen('substrat-store-graph--canary-loaded') })).rejects.toThrow(/supervised entry refused/);
+    expect(f.events).toEqual(['canary:2', 'call:substrat-store-graph--canary', 'call:substrat-store-graph--canary-loaded']);
+    expect(await current()).toBe(sha('1'));
+    expect(await lastState()).toBe('failed');
+  });
+
+  it('revokes as today with the switch off: the supervised canary is never read (D-70)', async () => {
+    await run(fleet(), sha('2'));
+    // Today's canary moved on; the supervised one still runs 1, as after a canary that failed part way.
+    const running = new Map([['substrat-store-graph--canary', sha('2')], ['substrat-store-graph--canary-loaded', sha('1')]]);
+    const read: string[] = [];
+    const moved: string[] = [];
+    const result = await runStoreDriverRevoke({
+      admin: host.admin, actor: staff, driver: 'graph', sha256: sha('1'), reason: 'withdrawn', emergency: false,
+      readScriptRelease: async (name) => {
+        read.push(name);
+        return running.has(name) ? { exists: true, release: running.get(name)! } : { exists: false };
+      },
+      ensureCanary: async (to) => void moved.push(to),
+    });
+    expect(result).toMatchObject({ complete: true });
+    expect(read.filter((name) => name.includes('canary'))).toEqual(['substrat-store-graph--canary']);
+    expect(moved).toEqual([]);
+  });
+
+  it('moves both canaries off a revoked release with the switch on (D-70)', async () => {
+    await run(fleet(), sha('2'));
+    const running = new Map([['substrat-store-graph--canary', sha('2')], ['substrat-store-graph--canary-loaded', sha('1')]]);
+    const moved: string[] = [];
+    const result = await runStoreDriverRevoke({
+      admin: host.admin, actor: staff, driver: 'graph', sha256: sha('1'), reason: 'withdrawn', emergency: false, loadedCanary: true,
+      readScriptRelease: async (name) => (running.has(name) ? { exists: true, release: running.get(name)! } : { exists: false }),
+      ensureCanary: async (to) => void moved.push(to),
+    });
+    expect(result).toMatchObject({ complete: true });
+    expect(moved).toEqual([sha('2')]);
   });
 
   it('moves no vertical when the canary fails, and the current release stays', async () => {

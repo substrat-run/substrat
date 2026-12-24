@@ -506,7 +506,7 @@ export {
   type StoreDriverRevokeResult,
   type StoreReleaseBytes,
 } from './store-releases.js';
-export type { ScopeStoreEnsurerOptions, StoreCanaryTarget, StoreDriverReleaseArtifact } from './store-script.js';
+export type { ScopeStoreEnsurerOptions, StoreCanaryEnsured, StoreCanaryTarget, StoreDriverReleaseArtifact } from './store-script.js';
 export {
   withPlatformEntry,
   platformEntrySkipReason,
