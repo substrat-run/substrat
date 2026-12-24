@@ -1,5 +1,12 @@
 # @substrat-run/ui
 
+## 0.5.2
+
+### Patch Changes
+
+- Updated dependencies [8b85ddc]
+  - @substrat-run/elements@0.12.0
+
 ## 0.5.1
 
 ### Patch Changes

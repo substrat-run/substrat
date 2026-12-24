@@ -276,6 +276,20 @@ export const signatureRequestParty = z.object({
    */
   authLevel: z.enum(['basic', 'strong']).optional(),
   /**
+   * In which STEP this party signs (#4703) — a positive integer, lowest first. Equal
+   * values are one step (invited together); gaps are allowed and mean nothing more than
+   * an order.
+   *
+   * Optional, and absent is today's behaviour exactly: every party invited at once, a
+   * NULL on the row and no field on the event. Stored and emitted AS GIVEN — the engine
+   * neither densifies nor fills in a default for a party that named none, because a
+   * resolved default on the event would change every event already emitted by a caller
+   * that never heard of it. How a provider reads a mixed set (some parties ordered,
+   * some not) is the connector's to say. Not part of the content hash: it says nothing
+   * about what is signed, only in which sequence signatures are collected.
+   */
+  signOrder: z.number().int().min(1).optional(),
+  /**
    * How this party is REACHED (#687) — the thing whose absence made every
    * external signature this platform ever sent fail at the provider.
    *

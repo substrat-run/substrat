@@ -55,6 +55,7 @@ import {
   introspectionReadsContractSuite,
   introspectionReadsOf,
   scheduleContractSuite,
+  scheduleOverlapContractSuite,
   scheduleEntitlementContractSuite,
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
@@ -594,6 +595,33 @@ scheduleContractSuite('adapter-sqlite', async () => {
   let opened = 0;
   target.openSystemScope = async (...args) => {
     if (++opened === 2) await suspend();
+    return original(...args);
+  };
+  return () => { target.openSystemScope = original; };
+});
+
+// Callers that overlap on one scope run a due schedule once: the host holds a claim per scope and
+// schedule while it runs, and the claim lapses after `scheduleClaimMs`.
+scheduleOverlapContractSuite('adapter-sqlite', async ({ scheduleClaimMs }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-sched-overlap-'));
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    ...(scheduleClaimMs !== undefined ? { scheduleClaimMs } : {}),
+  });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}, (host, hold) => {
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
+  target.openSystemScope = async (...args) => {
+    target.openSystemScope = original;
+    await hold();
     return original(...args);
   };
   return () => { target.openSystemScope = original; };

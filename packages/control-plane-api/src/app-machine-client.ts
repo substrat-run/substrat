@@ -85,7 +85,15 @@ async function declaredScopesOf(deps: AppMachineClientDeps, app: Scope): Promise
     throw unknown(`the manifest of version ${versionId} does not parse`);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw unknown(`the manifest of version ${versionId} is no object`);
-  return issuerScopesOfManifestJson(manifest);
+  const declared = issuerScopesOfManifestJson(manifest);
+  // #3134 part 4: a version pushed before the registry carried a copy of its issuer scopes was never
+  // held to the promote's acknowledgement for them, so its declaration is not trusted to widen a
+  // client. Unknown, like an unreadable manifest: the client stays as it is until it is pushed again.
+  const registry = (parsed as { registry?: { issuerScopes?: unknown } }).registry;
+  if (declared.length > 0 && !Array.isArray(registry?.issuerScopes)) {
+    throw unknown(`version ${versionId} declares issuer scopes with no copy in its permission registry, so no promote acknowledged them; push it again with a current CLI`);
+  }
+  return declared;
 }
 
 /**
@@ -203,4 +211,58 @@ async function clearDelivery(deps: AppMachineClientDeps, app: Scope): Promise<vo
   await client
     ?.configureInstance({ tenantId: app.tenantId, scopeId: app.id, entries: [{ key: MACHINE_CLIENT_CONFIG_KEY, value: '' }] })
     .catch(() => undefined);
+}
+
+/** One install a promote settled, and what the settle did. */
+export interface PromotedMachineClient {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  outcome: AppMachineClientOutcome;
+}
+
+/**
+ * After a promote, or a rollback (a promote of an earlier version), whose version moved the declared
+ * issuer scopes (#3134, part 4): settle the machine client of every install now running it, in the
+ * same request, so a narrowing is taken from the client at the promote itself rather than on the
+ * next Apps-list pass. A widening was acknowledged at the promote (the scopes are in the registry
+ * the permission digest covers), and is granted here within the issuer's ceiling.
+ *
+ * Nothing at any issuer is reached when the declaration did not move, or for an install that does
+ * not run `toVersionId` (another major's script, a scope pinned elsewhere). A version stored with
+ * issuer scopes and no registry copy (pushed before part 4) settles no install: each is reported,
+ * by `declaredScopesOf`'s refusal, and its client stays as it is. What the channel ran
+ * before that cannot be read is not taken to declare the same: the installs are settled. Each install
+ * is its own settle: one that fails is reported and the rest go on. A failure is quoted in this
+ * module's own words only, never an issuer's or an app's text.
+ */
+export async function settleMachineClientsAfterPromote(
+  deps: AppMachineClientDeps,
+  installs: readonly Scope[],
+  move: { slug: string; fromVersionId: string | null; toVersionId: string },
+): Promise<{ settled: PromotedMachineClient[]; failed: Array<{ tenantId: TenantId; scopeId: ScopeId; detail: string }> }> {
+  const settled: PromotedMachineClient[] = [];
+  const failed: Array<{ tenantId: TenantId; scopeId: ScopeId; detail: string }> = [];
+  const to = issuerScopesOfManifestJson(await deps.admin.versionManifest(deps.actor, move.slug, move.toVersionId));
+  const fromJson = move.fromVersionId ? await deps.admin.versionManifest(deps.actor, move.slug, move.fromVersionId) : null;
+  if (fromJson) {
+    const from = issuerScopesOfManifestJson(fromJson);
+    if (from.length === to.length && from.every((s) => to.includes(s))) return { settled, failed };
+  }
+  for (const install of installs) {
+    if (install.status !== 'active' || install.vertical !== move.slug) continue;
+    try {
+      const { versionId } = await runningVersionOf(deps.admin, deps.actor, install);
+      if (versionId !== move.toVersionId) continue;
+      settled.push({ tenantId: install.tenantId, scopeId: install.id, outcome: await settleAppMachineClient(deps, install.tenantId, install.id) });
+    } catch (e) {
+      failed.push({
+        tenantId: install.tenantId,
+        scopeId: install.id,
+        // A 503 is a declaration that cannot be known, which the Apps list cannot settle either.
+        detail: `the machine client of install ${install.id} could not be settled${e instanceof ControlPlaneError ? `: ${e.message}` : ''}` +
+          (e instanceof ControlPlaneError && e.status === 503 ? '' : '; the Apps list settles it again'),
+      });
+    }
+  }
+  return { settled, failed };
 }

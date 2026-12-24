@@ -2287,6 +2287,11 @@ export const permissionRegistry = z.object({
   // vertical has the one implicit `home` type, and its digest does not move. Present, a type's
   // change moves the digest, so it cannot be promoted unacknowledged.
   scopeTypes: z.array(permissionRegistryScopeType).optional(),
+  // #3134 part 4: the issuer scopes the app's machine client asks its team auth-server for, the
+  // copy of the manifest's `issuerScopes` the digest covers (`pushedIssuerScopeProblems` holds the
+  // two together). Optional and omitted when none, for the digest reason above; present, a scope
+  // gained cannot be promoted unacknowledged.
+  issuerScopes: issuerScopes.optional(),
 });
 export type PermissionRegistry = z.infer<typeof permissionRegistry>;
 

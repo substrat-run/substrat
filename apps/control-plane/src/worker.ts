@@ -451,6 +451,7 @@ import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './conne
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
+import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
 import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -2026,6 +2027,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * only: the environments share one Cloudflare account (wrangler.jsonc says why).
    */
   MODEL_RECONCILIATION?: string;
+  /**
+   * #3322: `on` makes the model reconciliation record each `gateway-only` key-day in the ledger from
+   * AI Gateway's count, priced from the rate card (`model-backstop.ts`), and makes the drain drop a
+   * vertical's line for a key-day already counted that way. It changes what a team is billed, so it
+   * is set in no environment: unset, a gap is only filed, as before. Needs `MODEL_RECONCILIATION=on`.
+   */
+  MODEL_USAGE_BACKSTOP?: string;
   /**
    * #3358: `on` makes the cost rollup also read each day's Workers observability volume — log lines
    * and spans per script, with the tenant and scope a line named, and their stored bytes — while the
@@ -6502,6 +6510,8 @@ async function drainOneScope(
       // #1054: a vertical's model host produced a usage line; the platform's ledger (meter 3).
       [MODEL_USAGE_KIND]: modelUsageHandler({
         host,
+        // #3322: a key-day the gateway backstop counted is not counted again. Off unless switched on.
+        ...(modelUsageBackstopOn(env) ? { backstop: { actor: SWEEP_ACTOR } } : {}),
         // D-88 (#3186): the line's team, against the serving ceiling. Off unless switched on.
         ...((ceiling) => (ceiling ? { afterUsage: (t) => ceiling.afterUsage(host.admin, SWEEP_ACTOR, t) } : {}))(
           servingCeilingOf(servingCeilingOptionsFor(env)),
@@ -7264,7 +7274,18 @@ export default {
       const modelCosts = env.MODEL_RECONCILIATION === 'on' ? modelCostReaderFor(env) : undefined;
       if (modelCosts) {
         try {
-          const recon = await runModelReconciliationPass({ admin: host.admin, actor: SWEEP_ACTOR, reader: modelCosts, gatewayProviders: GATEWAY_PROVIDERS });
+          // #3322: with the backstop on, a gap is recorded from the gateway's count as well as filed.
+          const ceiling = servingCeilingOf(servingCeilingOptionsFor(env));
+          const backstop = modelUsageBackstopOn(env)
+            ? { priceOf: backstopPriceOf, ...(ceiling ? { afterUsage: (t: TenantId) => ceiling.afterUsage(host.admin, SWEEP_ACTOR, t) } : {}) }
+            : undefined;
+          const recon = await runModelReconciliationPass({
+            admin: host.admin,
+            actor: SWEEP_ACTOR,
+            reader: modelCosts,
+            gatewayProviders: GATEWAY_PROVIDERS,
+            ...(backstop ? { backstop } : {}),
+          });
           if (recon.reconciled.length || recon.failed.length) console.log('model-reconcile', recon);
         } catch (err) {
           console.error('model-reconcile failed', err instanceof Error ? err.message : String(err));

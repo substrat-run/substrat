@@ -40,6 +40,7 @@ import {
   ownerTransferInput,
   memberInviteInput,
   memberRoleInput,
+  roleSeatTakeBackInput,
   type MemberChangeAudit,
   type PrincipalId,
   ASSET_PART_PREFIX,
@@ -229,6 +230,7 @@ import {
   admissionReview,
   offerDelegations,
   personUsesOf,
+  pushedIssuerScopeProblems,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -358,7 +360,7 @@ import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js'
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
-import { removeAppMachineClient, settleAppMachineClient, type AppMachineClientDeps } from './app-machine-client.js';
+import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
 import {
   COPY_JOB_MAX_MS, copyJobAt, copyJobHeld, copyJobId, copyJobLive, copyTagId, versionIdOfOrder, versionOrderOf,
@@ -2115,6 +2117,32 @@ function storeBackfillAnswer(
       minted: visible,
       ...(otherTenants ? { otherTenants } : {}),
       ...(backfill.error ? { error: backfill.error } : {}),
+    },
+  };
+}
+
+/** #3134 part 4: what a promote did to the machine clients of the installs it moved. */
+interface MachineClientsAfterPromote {
+  settled: PromotedMachineClient[];
+  failed: Array<{ tenantId: TenantId; scopeId: ScopeId; detail: string }>;
+  error?: string;
+}
+
+/** The machine-client step of a promote, narrowed to the caller as the store backfill is. Absent when it did nothing. */
+function machineClientsAnswer(
+  result: MachineClientsAfterPromote,
+  pin: string | null,
+): { machineClients?: { settled: PromotedMachineClient[]; failed: MachineClientsAfterPromote['failed']; otherTenants?: number; error?: string } } {
+  if (!result.settled.length && !result.failed.length && !result.error) return {};
+  const settled = narrowToCaller(result.settled, pin);
+  const failed = narrowToCaller(result.failed, pin);
+  const otherTenants = new Set([...result.settled, ...result.failed].filter((r) => pin !== null && r.tenantId !== pin).map((r) => r.tenantId)).size;
+  return {
+    machineClients: {
+      settled: settled.visible,
+      failed: failed.visible,
+      ...(otherTenants ? { otherTenants } : {}),
+      ...(result.error ? { error: result.error } : {}),
     },
   };
 }
@@ -10688,6 +10716,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return auditedAnswer(c, done, 'the removal', (removal, audit) => c.json({ ...removal, ...audit }));
   });
 
+  // -- role SEATS: staff read, and take back one (#3721) ---------------------
+  //
+  // A release may declare a role `holder: 'system'` only while nobody but a system principal holds
+  // a seat in it, and a seat made before holders were recorded (#2480) cannot be told from a
+  // person's (K-55). These two routes are how staff see who holds which role in an app's scope and
+  // take back ONE named seat, in the deployment that holds the scope; a host principal the app's own
+  // provision hook seats is seated again by that hook, under the release that is then admitted.
+  //
+  // - **One seat per call, named.** The body is a strict `{ principal, roleKey }`; there is no list
+  //   form, so nothing is taken in bulk, and the CLI reads the seats before it takes one.
+  // - **Never the owner of record's seat in the owner's role, nor their last seat**: the app
+  //   refuses both (409); the owner hand-over is how an owner leaves.
+  // - **A seat in a role stored holder: 'system'** only with the body's `systemHeld: true`, which
+  //   the audit rows carry; without it the app refuses (409).
+  // - An app pushed before the route answers 404, read as 501: audited `failed` (only a status
+  //   under 500 is a refusal), and nothing is taken.
+  // - **A deploy touches nothing here**: nothing but this route takes a seat back.
+  // - Audited as a member change (`manageScopeMember`, change `take-back`, no caller: the admin
+  //   row's actor is who asked), intent first, then the outcome, paired by `operationId`.
+  //
+  // **Staff and the platform service token ONLY.** A builder is refused by BUILDER_ROUTES
+  // (default-deny); a tenant-scoped credential is in no TENANT_ROUTES entry for these paths, and is
+  // refused again here by `confinedTenant`. Whether the workspace's owner gets a door is open (#3721).
+  const seatTarget = async (c: Context<{ Variables: Vars }>) => {
+    if (confinedTenant(c.get('principal')) !== null) {
+      return { refusal: refuse(c, 'forbidden', 'forbidden: reading or taking back a role seat is staff-only') } as const;
+    }
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    // K-3 first, so a scope of another tenant reads as absent before anything is reached.
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return { refusal: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return { refusal: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope)) } as const;
+    return { tenantId, scopeId, vertical } as const;
+  };
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/role-seats', async (c) => {
+    const target = await seatTarget(c);
+    if ('refusal' in target) return target.refusal;
+    try {
+      return c.json(await target.vertical.listRoleSeats(target.tenantId, target.scopeId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/role-seats/take-back', async (c) => {
+    const target = await seatTarget(c);
+    if ('refusal' in target) return target.refusal;
+    const body = roleSeatTakeBackInput.parse(await c.req.json());
+    const { tenantId, scopeId } = target;
+    const done = await auditedMemberChange(
+      c,
+      { tenantId, scopeId, change: 'take-back', principal: body.principal, roleKey: body.roleKey, ...(body.systemHeld ? { systemHeld: true as const } : {}) },
+      () => target.vertical.takeBackRoleSeat({ tenantId, scopeId, ...body }),
+      (taken) => ({ revoked: [taken.roleKey] }),
+    );
+    return auditedAnswer(c, done, 'the seat take-back', (taken, audit) => c.json({ ...taken, ...audit }));
+  });
+
   // The owner HAND-OVER (#1665). The move runs in the VERTICAL, behind `/internal/owner-transfer`
   // (vertical-host says in what order and why). This route decides who may ask, and audits every
   // attempt: an `intent` row before the vertical is reached, so a row the log cannot take means
@@ -14874,6 +14965,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (ownerGrants.length > 0) return refuseManifest({ path: ['ownerGrants'], message: ownerGrants.join('; ') });
       const connectorProblems = pushedConnectorProblems(checked.data);
       if (connectorProblems.length > 0) return refuseManifest({ path: ['connectors'], message: connectorProblems.join('; ') });
+      // #3134 part 4: the issuer scopes, and the copy of them the permission digest covers, agree.
+      const issuerScopeProblems = pushedIssuerScopeProblems(checked.data);
+      if (issuerScopeProblems.length > 0) return refuseManifest({ path: ['issuerScopes'], message: issuerScopeProblems.join('; ') });
       // Target §3, first slice: a recorded dependency names only what calls and people carry.
       const dependencyProblems = pushedDependencyProblems(checked.data);
       if (dependencyProblems.length > 0) return refuseManifest({ path: ['dependencies'], message: dependencyProblems.join('; ') });
@@ -16579,6 +16673,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * #3134 part 4: a promote, or a rollback, that moves the issuer scopes its version declares
+   * settles the machine client of each install it moved, so a narrowing reaches the client at the
+   * promote itself. Best-effort, like the store backfill: the new code is live whatever this says,
+   * and the Apps list settles what it could not.
+   */
+  const machineClientsAfterPromote = async (
+    c: Context<{ Variables: Vars }>,
+    slug: string,
+    fromVersionId: string | null,
+    toVersionId: string,
+  ): Promise<MachineClientsAfterPromote> => {
+    try {
+      const installs = await c.var.admin.listScopes(c.get('actor'), { vertical: slug, status: ['active'] });
+      return await settleMachineClientsAfterPromote(appMachineClientDeps(c), installs, { slug, fromVersionId, toVersionId });
+    } catch (e) {
+      const withheld = withheldFailure(c, { operation: 'promote.machine-clients', vertical: slug, message: messageOfThrow(e) }, e);
+      return {
+        settled: [],
+        failed: [],
+        error: `${withheld.detail ?? "the installs' machine clients could not be settled"} (reference ${withheld.reference})`,
+      };
+    }
+  };
+
+  /**
    * K-63: the people step of a promote. An install already running when its app is promoted onto a
    * release that takes its people from a master never ran the install's `people` step for it, so it
    * holds no binding that records the master, and an enforcing directory (`PEOPLE_MASTER_BINDING`)
@@ -17072,6 +17191,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
       }
     }
+    // #3134 part 4: what the channel (or the earlier major) ran before this promote, so the machine-client
+    // step after it knows whether the declared issuer scopes moved. Read before the host moves it.
+    const promotedFrom = earlierMajor !== undefined
+      ? ((await verticalOf(c.var.admin, c.get('actor'), slug))?.earlierMajors?.find((m) => m.major === earlierMajor)?.versionId ?? null)
+      : ((await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel)?.versionId ?? null);
     const refusedByHost = await askHost(false);
     if (refusedByHost) return refusedByHost;
     // The in-place serve (#286), prod only, AFTER every promote gate has passed —
@@ -17090,6 +17214,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
     let people: PeopleAfterPromote = { dryRun: true, settled: [] };
+    let machineClients: MachineClientsAfterPromote = { settled: [], failed: [] };
     if (channel === 'prod') {
       /** Whether the new code is live: what failed after it is not a failed serve, and is not said to be. */
       let served = false;
@@ -17103,6 +17228,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           const majorPeople = await peopleBindingsAfterPromote(c, slug, versionId);
+          const majorMachineClients = await machineClientsAfterPromote(c, slug, promotedFrom, versionId);
           await startWarmup();
           const promoted = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel);
           return c.json({
@@ -17111,6 +17237,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
             ...storeBackfillAnswer(majorBackfill, confinedTenant(c.get('principal'))),
             ...peopleBindingsAnswer(majorPeople, confinedTenant(c.get('principal'))),
+            ...machineClientsAnswer(majorMachineClients, confinedTenant(c.get('principal'))),
           });
         }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
@@ -17128,6 +17255,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         backfill = await backfillFleetStores(c, slug);
         // K-63: and bind the people master this version names, where the install step would have (dry unless switched on).
         people = await peopleBindingsAfterPromote(c, slug, versionId);
+        // #3134 part 4: and take a narrowed issuer scope from each moved install's machine client now.
+        machineClients = await machineClientsAfterPromote(c, slug, promotedFrom, versionId);
       } catch (e) {
         // The serve, the adopt and the backfill reach every install of the vertical, whoever's, so
         // what failed is withheld from a confined caller (#2540), and the tenant the backstop would
@@ -17185,6 +17314,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
           ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
           ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
+          ...machineClientsAnswer(machineClients, confinedTenant(c.get('principal'))),
         },
       );
     }
@@ -17213,6 +17343,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
       // K-63: the people bindings the promote wrote, and the installs whose tenant must choose a master.
       ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
+      // #3134 part 4: the machine clients settled on the version's issuer scopes, when they moved.
+      ...machineClientsAnswer(machineClients, confinedTenant(c.get('principal'))),
     });
   });
 
@@ -17411,6 +17543,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // vertical-connectors.md §7.1: a connector's standing grant is a declared, person-held key.
     const connectorProblems = pushedConnectorProblems(manifest);
     if (connectorProblems.length > 0) return refuse(c, 'validation_failed', `manifest connectors: ${connectorProblems.join('; ')}`);
+    // #3134 part 4: a scope the machine client asks for cannot widen without the permission digest moving.
+    const issuerScopeProblems = pushedIssuerScopeProblems(manifest);
+    if (issuerScopeProblems.length > 0) return refuse(c, 'validation_failed', `manifest issuerScopes: ${issuerScopeProblems.join('; ')}`);
     // Target §3, first slice: a recorded dependency names only what calls and people carry.
     const dependencyProblems = pushedDependencyProblems(manifest);
     if (dependencyProblems.length > 0) return refuse(c, 'validation_failed', `manifest dependencies: ${dependencyProblems.join('; ')}`);

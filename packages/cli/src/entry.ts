@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
+import { committedClientSource } from './client.js';
 import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
@@ -102,6 +103,7 @@ interface Pkg {
     dependencies?: unknown;
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
+    client?: unknown;
   };
 }
 
@@ -517,6 +519,9 @@ export async function emitEntry(
   const declaredStores = s.runtimeNeeds?.scopeStores;
   const storeCalls = Array.isArray(declaredStores) && declaredStores.length > 0 && routes !== undefined;
 
+  // #4395: the typed client the release holds, served at /api/client.ts behind the sign-in.
+  const client = committedClientSource(dir, s.client);
+
   const config = {
     name: s.name ?? (pkg as { name?: string }).name ?? '.',
     sources: ['package.json', ...models, s.permissions],
@@ -527,6 +532,7 @@ export async function emitEntry(
     ...(decl.join !== undefined ? { join: decl.join } : {}),
     ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
     ...(decl.document !== undefined && operationSurface === undefined ? { document: specifierFor(out, decl.document) } : {}),
+    ...(client !== undefined ? { client } : {}),
     ...(decl.attachments ? { attachments: true } : {}),
     ...(routes !== undefined ? { routes } : {}),
     ...(door !== undefined ? { door } : {}),

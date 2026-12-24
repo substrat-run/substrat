@@ -611,6 +611,16 @@ export const protocolMigrations = [
       CREATE INDEX protocol_signatures_by_instance ON protocol_signatures (instance_id);
     `,
   },
+  {
+    // #4703: in which step a party signs. Nullable, and stays nullable: NULL is "no order
+    // named", which is every row written before this migration and every request that
+    // names none — all parties invited together, as before. Not part of any hash.
+    version: '0007-party-sign-order',
+    sql: `
+      ALTER TABLE protocol_signature_requests
+        ADD COLUMN sign_order INTEGER CHECK (sign_order IS NULL OR sign_order >= 1);
+    `,
+  },
 ];
 
 export interface ProtocolTemplateRow {
@@ -665,6 +675,8 @@ export interface ProtocolSignatureRequestRow {
   method: string;
   /** #620: null on every row written before `0003-party-auth-level` — reads as `basic`. */
   auth_level: 'basic' | 'strong' | null;
+  /** The step this party signs in, as the caller gave it (#4703); null when none was named. */
+  sign_order: number | null;
   /**
    * #687: the sealed delivery address, or null for a party that needs none (the
    * issuer) and for every row written before `0005-party-contact`.
@@ -1434,8 +1446,8 @@ export async function requestSignatures(
       `INSERT INTO protocol_signature_requests
          (id, instance_id, party_label, party_kind, party_ref, signature_kind, method,
           auth_level, status, content_hash, external_ref, resolved_note, requested_by,
-          requested_at, resolved_at, contact_key_id, contact_ciphertext)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, ?, ?, NULL, ?, ?)`,
+          requested_at, resolved_at, contact_key_id, contact_ciphertext, sign_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, ?, ?, NULL, ?, ?, ?)`,
       [
         id,
         instance.id,
@@ -1453,6 +1465,7 @@ export async function requestSignatures(
         // one address is two things that can drift.
         sealed?.keyId ?? null,
         sealed?.ciphertext ?? null,
+        party.signOrder ?? null,
       ],
     );
   }
@@ -1514,6 +1527,8 @@ export async function requestSignatures(
         // the default. Additive and behaviour-preserving: a party that said nothing
         // reads `basic`, which is what the connector did for principals already.
         authLevel: r.auth_level ?? 'basic',
+        // #4703: as given, and only when given — see `signatureRequestParty.signOrder`.
+        ...(r.sign_order !== null ? { signOrder: r.sign_order } : {}),
         // #687: HOW to reach this party, sealed to the connection that will send
         // the document. Fat like everything else on this payload — the connector
         // needs no cross-module read to dispatch — with exactly one field opaque.

@@ -215,7 +215,10 @@ function definitionRefusal(
  */
 function seatedRefusal(key: string, stored: RoleShape | undefined): string {
   const head = `role '${key}' is held by a principal (${storedAs(stored)}), so it cannot be declared holder: 'system'`;
-  const takeBack = `Take that seat back first, wherever it is held (a scope, or the tenant; a host principal's seat can be given again after)`;
+  // #3721: a scope's seats are read and taken back one at a time by staff, so the refusal names how.
+  const takeBack =
+    `Take that seat back first, wherever it is held (a scope, or the tenant; a host principal's seat can be given again after): ` +
+    '`substrat scope seats <scopeId>` lists who holds which role in a scope, and `substrat scope unseat` takes one seat back';
   if (stored && stored.holder === undefined) {
     return (
       `${head}: its seats were made while the role recorded no holder, so a host principal the app seats itself and a ` +

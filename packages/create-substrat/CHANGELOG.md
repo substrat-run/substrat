@@ -1,5 +1,11 @@
 # create-substrat
 
+## 0.21.28
+
+### Patch Changes
+
+- 8e80dec: `substrat push` and `push --check` warn about a lockfile below the app's root (an `app/package-lock.json` makes `app/` a project the root `pnpm install` never installs); a later version refuses it, and the hint for an undeclared UI now shows `"build": "vite build app"` instead of an `npm --prefix app` build.
+
 ## 0.21.27
 
 ### Patch Changes

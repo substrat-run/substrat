@@ -169,7 +169,192 @@ export function applyTenantInstallsIn(sql: SqlStorage, input: TenantInstalls, no
      ON CONFLICT (tenant_id) DO UPDATE SET version = excluded.version, as_of = excluded.as_of, installs = excluded.installs, applied_at = excluded.applied_at`,
     input.tenantId, input.version, input.asOf, input.scopes.length, now,
   );
+  settleInstallIntentsIn(sql, input.tenantId, input.scopes.map((r) => String(r.scope_id)), input.asOf);
   return { applied: true };
+}
+
+// ── intents: an install registered before its row commits ───────────────────────────────────────
+
+/**
+ * Option A of the 2026-12-21 decision's follow-up: an install is registered in its app's index BEFORE
+ * the scope row that adds it to the app commits (a provision naming the app, or a move onto it from
+ * another app or none), so the index's rows and open intents together hold every install, whatever the
+ * feed's lag. An intent is never a row: no read of the index lists it as an install.
+ *
+ * An intent is settled, and removed, three ways:
+ * - by the writer, at once, when its write was refused (a `SubstratError`) or answered `false`: nothing
+ *   was committed;
+ * - by a projection of its tenant, read at or after the intent's registration, that holds the scope (the
+ *   row arrived);
+ * - by a projection of its tenant read at or after `settle_after` that does not hold it: the write never
+ *   committed (a stop between the intent and the row), or committed and left the app since. The index's
+ *   alarm asks the tenant object for that projection (`reprojectInstalls`) once `settle_after` passes,
+ *   so an intent left by a stop is settled even for a tenant that writes nothing more. For a tenant not
+ *   cut over, those rows are the mirror's, so a mirror more than the lease behind lets this settle an
+ *   install that did commit: the first of the two conditions docs/target-architecture.md sets before the
+ *   index may answer alone. While the directory's copy answers, it hides nothing.
+ *
+ * Behind `DIRECTORY_INSTALL_INTENTS=on`, which needs the feed (`DIRECTORY_INSTALL_INDEX=on`) to settle;
+ * off unless a deployment sets both. Its table is created by the first registration, so an index whose
+ * switch was never on holds no new table.
+ */
+export const DIRECTORY_INSTALL_INTENTS_SWITCH = 'DIRECTORY_INSTALL_INTENTS';
+
+/** The index's intents. Created by the first registration. */
+export const INSTALL_INTENTS_TABLE = '_substrat_install_index_intents';
+
+/**
+ * How long after its registration an intent waits before a projection lacking its scope settles it. Far
+ * above the one RPC between the intent and the row's commit (`scopeStep`), so a write still in flight is
+ * never taken for one that stopped.
+ */
+export const INSTALL_INTENT_LEASE_MS = 10 * 60_000;
+/** Between two asks of a tenant object for an overdue intent's projection; doubled per ask, up to the lease. */
+const INTENT_ASK_RETRY_MS = 60_000;
+/** Tenants asked per alarm: the alarm is bounded, and runs again while any intent is overdue. */
+const INTENT_ASKS_PER_ALARM = 25;
+
+const INTENT_DDL = [
+  `CREATE TABLE IF NOT EXISTS ${INSTALL_INTENTS_TABLE} (
+    intent_id     TEXT PRIMARY KEY,
+    tenant_id     TEXT NOT NULL,
+    scope_id      TEXT NOT NULL,
+    registered_at TEXT NOT NULL,
+    settle_after  TEXT NOT NULL,
+    asks          INTEGER NOT NULL DEFAULT 0,
+    asked_at      TEXT,
+    last_outcome  TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS ${INSTALL_INTENTS_TABLE}_tenant ON ${INSTALL_INTENTS_TABLE} (tenant_id, scope_id)`,
+  `CREATE INDEX IF NOT EXISTS ${INSTALL_INTENTS_TABLE}_settle ON ${INSTALL_INTENTS_TABLE} (settle_after)`,
+];
+
+const hasIntents = (sql: SqlStorage): boolean =>
+  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_INTENTS_TABLE).toArray().length > 0;
+
+/** What a registration names: one install about to enter this index's app. */
+export interface InstallIntent {
+  intentId: string;
+  tenantId: string;
+  scopeId: string;
+  vertical: string;
+}
+
+/** Register an install before its row commits. Refused for another app, as a send is. */
+export function registerInstallIntentIn(sql: SqlStorage, intent: InstallIntent, nowMs: number): { settleAfter: string } {
+  const [self] = sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
+  if (self && self.vertical !== intent.vertical) throw new Error(`install index of '${self.vertical}' refuses an intent for '${intent.vertical}'`);
+  for (const stmt of INTENT_DDL) sql.exec(stmt);
+  const now = new Date(nowMs).toISOString();
+  if (!self) sql.exec(`INSERT INTO ${INDEX_SELF_TABLE} (id, vertical, bound_at) VALUES (1, ?, ?)`, intent.vertical, now);
+  const settleAfter = new Date(nowMs + INSTALL_INTENT_LEASE_MS).toISOString();
+  sql.exec(
+    `INSERT OR IGNORE INTO ${INSTALL_INTENTS_TABLE} (intent_id, tenant_id, scope_id, registered_at, settle_after) VALUES (?, ?, ?, ?, ?)`,
+    intent.intentId, intent.tenantId, intent.scopeId, now, settleAfter,
+  );
+  return { settleAfter };
+}
+
+/** The writer's settle: its write was refused, so its intent names nothing. Only that intent goes. */
+export function abandonInstallIntentIn(sql: SqlStorage, intentId: string): { removed: boolean } {
+  if (!hasIntents(sql)) return { removed: false };
+  return { removed: sql.exec(`DELETE FROM ${INSTALL_INTENTS_TABLE} WHERE intent_id = ?`, intentId).rowsWritten > 0 };
+}
+
+/**
+ * A projection of `tenantId`, its rows read at `asOf`, settles that tenant's intents: every one registered
+ * by then whose scope it holds, and every one past `settle_after` whose scope it does not. Rows read before
+ * an intent was registered say nothing of the write behind it (the scope may since have left the app and be
+ * coming back), so they settle none.
+ */
+export function settleInstallIntentsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[], asOf: string): number {
+  if (!hasIntents(sql)) return 0;
+  return sql.exec(
+    `DELETE FROM ${INSTALL_INTENTS_TABLE} WHERE tenant_id = ?
+       AND ((scope_id IN (SELECT value FROM json_each(?)) AND registered_at <= ?) OR settle_after <= ?)`,
+    tenantId, JSON.stringify(scopeIds), asOf, asOf,
+  ).rowsWritten;
+}
+
+/** What an index holds of intents. */
+export interface InstallIntentStatus {
+  open: number;
+  /** Past `settle_after`, waiting for their tenant's projection. */
+  overdue: number;
+  oldestRegisteredAt: string | null;
+  /** The last answer a tenant object gave for an overdue intent, where it was not `due`. */
+  lastOutcome: string | null;
+}
+
+export function installIntentStatusIn(sql: SqlStorage, nowMs: number): InstallIntentStatus {
+  if (!hasIntents(sql)) return { open: 0, overdue: 0, oldestRegisteredAt: null, lastOutcome: null };
+  const r = sql.exec(
+    `SELECT COUNT(*) AS open, COUNT(*) FILTER (WHERE settle_after <= ?) AS overdue, MIN(registered_at) AS oldest,
+       (SELECT last_outcome FROM ${INSTALL_INTENTS_TABLE} WHERE last_outcome IS NOT NULL ORDER BY asked_at DESC LIMIT 1) AS outcome
+     FROM ${INSTALL_INTENTS_TABLE}`,
+    new Date(nowMs).toISOString(),
+  ).one() as { open: number; overdue: number; oldest: string | null; outcome: string | null };
+  return { open: Number(r.open), overdue: Number(r.overdue), oldestRegisteredAt: r.oldest, lastOutcome: r.outcome };
+}
+
+/**
+ * The tenants whose overdue intents are due an ask now: past `settle_after`, and not asked within the
+ * retry (doubled per ask, up to the lease). At most `INTENT_ASKS_PER_ALARM`.
+ */
+export function overdueIntentTenantsIn(sql: SqlStorage, nowMs: number): string[] {
+  if (!hasIntents(sql)) return [];
+  const rows = sql.exec(
+    `SELECT tenant_id, MAX(asks) AS asks, MAX(asked_at) AS asked_at FROM ${INSTALL_INTENTS_TABLE}
+     WHERE settle_after <= ? GROUP BY tenant_id ORDER BY MIN(settle_after)`,
+    new Date(nowMs).toISOString(),
+  ).toArray() as { tenant_id: string; asks: number; asked_at: string | null }[];
+  return rows
+    .filter((r) => r.asked_at === null || Date.parse(r.asked_at) + Math.min(INTENT_ASK_RETRY_MS * 2 ** Math.max(0, Number(r.asks) - 1), INSTALL_INTENT_LEASE_MS) <= nowMs)
+    .slice(0, INTENT_ASKS_PER_ALARM)
+    .map((r) => r.tenant_id);
+}
+
+/** Record an ask's answer on a tenant's overdue intents. */
+export function recordIntentAskIn(sql: SqlStorage, tenantId: string, outcome: string, nowMs: number): void {
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    `UPDATE ${INSTALL_INTENTS_TABLE} SET asks = asks + 1, asked_at = ?, last_outcome = ? WHERE tenant_id = ? AND settle_after <= ?`,
+    now, outcome.slice(0, 300), tenantId, now,
+  );
+}
+
+/** When the index's alarm should next run for its intents, or null when none is open. */
+export function nextIntentAlarmIn(sql: SqlStorage, nowMs: number): number | null {
+  if (!hasIntents(sql)) return null;
+  const { next } = sql.exec(`SELECT MIN(settle_after) AS next FROM ${INSTALL_INTENTS_TABLE}`).one() as { next: string | null };
+  if (next === null) return null;
+  return Math.max(Date.parse(next), nowMs + (Date.parse(next) <= nowMs ? INTENT_ASK_RETRY_MS : 0));
+}
+
+/** Ask a tenant object to send this app's rows again: what settles its overdue intents. */
+export type IntentSettleAsk = (tenantId: string, vertical: string) => Promise<string>;
+
+/** The deployment's ask, through the tenant objects' namespace; null where none is bound. */
+export function intentSettleAskOf(env: unknown): IntentSettleAsk | null {
+  const tenants = Reflect.get((env ?? {}) as object, 'TENANT_DIRECTORY');
+  if (!isNamespace(tenants)) return null;
+  return async (tenantId, vertical) => {
+    const ns = tenants as DurableObjectNamespace;
+    // `tenantDirectoryNameOf` (directory-objects.ts, which imports this module): a tenant's global object.
+    const stub = ns.get(ns.idFromName(`tenant:${tenantId}`)) as unknown as {
+      reprojectInstalls(apps: readonly string[]): Promise<{ outcome: string }>;
+    };
+    return (await stub.reprojectInstalls([vertical])).outcome;
+  };
+}
+
+/**
+ * Whether the directory registers intents: the switch on and the feed on. Whether the index is bound is
+ * not asked here: switched on and not bound, a write that would add an install is refused, as one whose
+ * index cannot be reached is, rather than committed with no intent.
+ */
+export function installIntentsOn(env: unknown): boolean {
+  return switchOn(env, DIRECTORY_INSTALL_INTENTS_SWITCH) && switchOn(env, DIRECTORY_INSTALL_INDEX_SWITCH);
 }
 
 /** One tenant the index has heard from. */
@@ -207,12 +392,63 @@ export class AppInstallIndexDO extends DurableObject {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     this.sql = ctx.storage.sql;
+    this.settleAsk = intentSettleAskOf(env);
     ctx.storage.transactionSync(() => ensureInstallIndexSchema(this.sql));
   }
 
-  /** Take one tenant's installs (`applyTenantInstallsIn`). */
+  /** Take one tenant's installs (`applyTenantInstallsIn`), settling that tenant's intents with them. */
   applyTenantInstalls(input: TenantInstalls): { applied: boolean } {
     return this.ctx.storage.transactionSync(() => applyTenantInstallsIn(this.sql, input, Date.now()));
+  }
+
+  /** Asks a tenant object to send this app's rows again; set from the deployment, replaced in tests. */
+  private settleAsk: IntentSettleAsk | null;
+
+  /** Register an install before its row commits (`registerInstallIntentIn`), and arm the alarm that settles it. */
+  async registerInstallIntent(intent: InstallIntent): Promise<{ settleAfter: string }> {
+    const out = this.ctx.storage.transactionSync(() => registerInstallIntentIn(this.sql, intent, Date.now()));
+    await this.armIntentAlarm();
+    return out;
+  }
+
+  /** The writer's settle of a refused write (`abandonInstallIntentIn`). */
+  abandonInstallIntent(intentId: string): { removed: boolean } {
+    return this.ctx.storage.transactionSync(() => abandonInstallIntentIn(this.sql, intentId));
+  }
+
+  intentStatus(): InstallIntentStatus {
+    return installIntentStatusIn(this.sql, Date.now());
+  }
+
+  private async armIntentAlarm(): Promise<void> {
+    const next = nextIntentAlarmIn(this.sql, Date.now());
+    if (next === null) return;
+    const set = await this.ctx.storage.getAlarm();
+    if (set === null || set > next) await this.ctx.storage.setAlarm(next);
+  }
+
+  /**
+   * The index's own alarm (K-69: work in the object that owns it): for each tenant with an overdue
+   * intent, ask its object to send this app's rows again; the send settles the intent. An answer other
+   * than `due` (the tenant's feed off, an object not projecting, or a failure) is recorded on the intent,
+   * read in `intentStatus`, and asked again after a backoff. Never throws.
+   */
+  async alarm(): Promise<void> {
+    const [self] = this.sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
+    const ask = this.settleAsk;
+    if (self && ask) {
+      for (const tenantId of overdueIntentTenantsIn(this.sql, Date.now())) {
+        let outcome: string;
+        try {
+          outcome = await ask(tenantId, self.vertical);
+        } catch (err) {
+          outcome = `failed: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        this.ctx.storage.transactionSync(() => recordIntentAskIn(this.sql, tenantId, outcome, Date.now()));
+      }
+    }
+    const next = nextIntentAlarmIn(this.sql, Date.now());
+    if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
   /** `listScopes` for this app, paged and filtered as the directory pages it. */

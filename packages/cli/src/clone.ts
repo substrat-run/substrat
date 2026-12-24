@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { projectRepositoryStatus, verticalSlug, z } from '@substrat-run/contracts';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
-const reply = z.object({
+/** What the dashboard's source-access route answers (`GET /api/clone/:teamId`). */
+export const cloneReply = z.object({
   slug: verticalSlug,
   status: projectRepositoryStatus,
   access: z.object({ remote: z.string().url(), authorization: z.string().regex(/^Bearer \S+$/) }).optional(),
@@ -18,6 +19,21 @@ export async function requestClone(login: { dashboardUrl: string; bearerToken: s
   return dashboard.request(`/api/clone/${encodeURIComponent(login.teamId)}?slug=${encodeURIComponent(slug)}`, {
     method: 'GET', redirect: 'error',
   });
+}
+
+/**
+ * The remote a hosted project answers, when it is one: `https` on the Artifacts host, with no
+ * credential, query or fragment in it and the token nowhere in the URL. Null otherwise.
+ */
+export function hostedRemote(access: { remote: string; authorization: string }): URL | null {
+  try {
+    const url = new URL(access.remote);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.artifacts.cloudflare.net') ||
+        url.username || url.password || url.search || url.hash || access.remote.includes(access.authorization.slice(7))) return null;
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 /** Use no ambient configuration, templates, trace files, credential helpers or filter drivers. */
@@ -60,13 +76,13 @@ export async function cloneProject(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { error: 'Cannot use the destination directory.', repository: none };
   }
 
-  let data: z.infer<typeof reply>;
+  let data: z.infer<typeof cloneReply>;
   try {
     const response = await request(slug);
     if (response.status === 403) return { error: 'Only people who can manage apps in this workspace may clone source.', repository: none };
     if (response.status === 404) return { error: 'No such app in this workspace.', repository: none };
     if (!response.ok) throw new Error();
-    data = reply.parse(await response.json());
+    data = cloneReply.parse(await response.json());
   } catch {
     return { error: 'Could not read the project. Check your login and workspace and try again.', repository: none };
   }
@@ -82,9 +98,7 @@ export async function cloneProject(
   const repository = { kind: status.state, branch: status.branch };
   try {
     if (!access) throw new Error();
-    const url = new URL(access.remote);
-    if (url.protocol !== 'https:' || !url.hostname.endsWith('.artifacts.cloudflare.net') ||
-        url.username || url.password || url.search || url.hash || access.remote.includes(access.authorization.slice(7))) throw new Error();
+    if (!hostedRemote(access)) throw new Error();
     const revision = cloneBranch(dir, status.branch, access.remote, access.authorization);
     if (!revision) return {
       error: `Git fetched the source but could not finish checkout in ${dir}. Inspect the partial clone before retrying in an empty directory.`,

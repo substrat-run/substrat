@@ -4,6 +4,7 @@ import { recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenan
 import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { appInstallIndexStub, INSTALL_INTENTS_TABLE } from '../src/app-install-index.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { mirrorOwnerRowsSql } from '../src/directory-mirror.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
@@ -1746,6 +1747,34 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await directory.recordScopeSignIn(t, scope, b, entry(t, 'recordScopeSignIn') as never, next)).toBe(true);
     expect(await recorded(tenantObject(t))).toEqual(none);
     expect(await recorded(directory)).toEqual(none);
+  });
+
+  it('judges a move onto an app on the object’s rows, so a move the copy has not applied yet still registers its install (K-68 step 3f, option A)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const [a, b] = [`app-${ulid().toLowerCase()}`, `app-${ulid().toLowerCase()}`];
+    expect(await directory.bindScopeVersion(world.scope, ulid(), a)).toBe(true);
+    await runInDurableObject(directory, async (instance, state) => {
+      const own = instance as unknown as {
+        env: Record<string, unknown>;
+        directoryCutover: { drain?(tenantId: string): Promise<boolean> };
+        bindScopeVersion(scopeId: string, versionId: string, vertical: string): Promise<boolean>;
+      };
+      // The object moves the scope to B and the copy's fallback is lost: the copy still says A.
+      own.directoryCutover.drain = () => Promise.reject(new Error('the fallback was lost'));
+      try {
+        expect(await own.bindScopeVersion(world.scope, ulid(), b)).toBe(true);
+      } finally {
+        delete own.directoryCutover.drain;
+      }
+      expect(state.storage.sql.exec('SELECT vertical FROM scopes WHERE scope_id = ?', world.scope).one()).toEqual({ vertical: a });
+      // Back onto A: the object's row is of B, so the move enters A and registers there first.
+      Object.assign(own, { env: { ...own.env, DIRECTORY_INSTALL_INDEX: 'on', DIRECTORY_INSTALL_INTENTS: 'on' } });
+      expect(await own.bindScopeVersion(world.scope, ulid(), a)).toBe(true);
+    });
+    expect(await runInDurableObject(appInstallIndexStub(env.APP_INSTALL_INDEX, a), (_i, state) =>
+      state.storage.sql.exec(`SELECT tenant_id, scope_id FROM ${INSTALL_INTENTS_TABLE}`).toArray())).toEqual([{ tenant_id: t, scope_id: world.scope }]);
   });
 
   it.each([

@@ -366,7 +366,7 @@ export const SCOPE_RPC_METHODS = [
   'mintBecomeCapabilityBoundedFor', 'mintBindLinkBoundedFor', 'unbindEntityHolderBoundedFor',
   'becomeLinkStatesFor', 'revokeBecomeCapabilityFor', 'mintBecomeCapability',
   'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
-  'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'freshnessByAlarm', 'recordScheduleRun', 'jobRunStartOrJoin',
+  'dueScheduleGate', 'scheduleLastRun', 'claimScheduleRun', 'releaseScheduleRun', 'freshnessProbe', 'freshnessByAlarm', 'recordScheduleRun', 'jobRunStartOrJoin',
   'jobRunById', 'processRunStatus', 'appProcessRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
   'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'jobPassOpen', 'jobPassList', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',

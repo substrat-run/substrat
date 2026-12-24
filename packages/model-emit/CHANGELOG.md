@@ -1,5 +1,39 @@
 # @substrat-run/model-emit
 
+## 0.36.0
+
+### Minor Changes
+
+- accc763: `defineAuthRoutes` declares routes an app serves that are not operations (a sign-up, the owner claim), and `substrat.client.authRoutes` gives the generated client a typed method for each.
+- 9ba20da: `renderEntry` refuses a config carrying a platform-only host option (`PLATFORM_ONLY_HOST_OPTIONS`, today `declaredEntitlements`), so a generated entry never lets an app declare itself entitled.
+- cb1182e: `mountSession` takes `unbound`: `/api/me` then answers `signed-out` and `no-access` (signed in, no seat here) instead of 401, and `substrat.client.session: { "unbound": true }` types both in `me()`.
+
+### Patch Changes
+
+- d8a2234: D-91: the platform's exits name the scope that calls (`x-substrat-egress-caller`, replacing whatever the app wrote), the uploader marks the egress gate binding `isolated` only for a release whose main module is a trusted platform host build, and the fence re-reads that build's state and asks the directory (`gatedCaller`) for the caller's app and kind before it passes a call or injects a credential: a revoked build is refused, an unknown one is inert. All behind `PLATFORM_HOST` and `GATED_FENCE`, off by default.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [d8a2234]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+
 ## 0.35.0
 
 ### Minor Changes

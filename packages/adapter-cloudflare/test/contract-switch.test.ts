@@ -44,6 +44,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   scheduleContractSuite,
+  scheduleOverlapContractSuite,
   scheduleEntitlementContractSuite,
   schedulePlatformRequestsContractSuite,
   scheduleMod,
@@ -110,6 +111,30 @@ scheduleContractSuite('adapter-cloudflare', async () => {
     return drained;
   };
   return () => { target.drainExecutors = original; };
+});
+
+// Callers that overlap on one scope run a due schedule once: the scope's own object holds a claim
+// per schedule while it runs, and the claim lapses after `scheduleClaimMs`. `runDueSchedules`
+// directly, never a sweep, so the shared directory is safe here.
+scheduleOverlapContractSuite('adapter-cloudflare', async ({ scheduleClaimMs }) => {
+  await warmControlPlane(env.SCHED_CONTROL_PLANE);
+  await warmSwitchHolds(env.SCHED_SCOPE);
+  const host = new CloudflareScopeHost({
+    scope: env.SCHED_SCOPE,
+    controlPlane: env.SCHED_CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    ...(scheduleClaimMs !== undefined ? { scheduleClaimMs } : {}),
+  });
+  return { host, cleanup: async () => host.close() };
+}, (host, hold) => {
+  const target = host as unknown as { openSystemDoor: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemDoor.bind(host);
+  target.openSystemDoor = async (...args) => {
+    target.openSystemDoor = original;
+    await hold();
+    return original(...args);
+  };
+  return () => { target.openSystemDoor = original; };
 });
 
 // #1654: a composed engine's own schedule runs without the engine's SKU, and nothing else

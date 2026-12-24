@@ -1,4 +1,4 @@
-import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
+import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, RoleSeatTakeBack, RoleSeatTakeBackInput, RoleSeats, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
   ConnectionScopeBindingInput,
@@ -323,6 +323,19 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   /** Asks the app too, within a short deadline; an app that cannot say is `known: false`. */
   getScopeMigrationStatus(tenantId: string, scopeId: string): Promise<ScopeMigrationStatus> {
     return this.read(`${this.scopePath(tenantId, scopeId)}/migration-status`);
+  }
+
+  /** #3721: who holds which scope role, with each role's stored holder. Staff only; asks the app. */
+  listRoleSeats(tenantId: string, scopeId: string): Promise<RoleSeats> {
+    return this.read(`${this.scopePath(tenantId, scopeId)}/role-seats`);
+  }
+
+  /**
+   * #3721: take back ONE named scope seat, audited. Staff only. The answer carries the roles the
+   * principal still holds there and the `operationId` its admin rows are paired by.
+   */
+  takeBackRoleSeat(tenantId: string, scopeId: string, seat: RoleSeatTakeBackInput): Promise<RoleSeatTakeBack & { operationId: string; auditWarning?: string }> {
+    return this.read(`${this.scopePath(tenantId, scopeId)}/role-seats/take-back`, this.write('POST', seat));
   }
 
   exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {

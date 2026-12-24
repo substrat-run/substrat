@@ -8,6 +8,7 @@ export {
   diffRegistries,
   grantShapeHolderNotes,
   hasRegistryChange,
+  issuerScopeNote,
   offerNote,
   registryDirection,
   RESERVED_KEY_MARK,

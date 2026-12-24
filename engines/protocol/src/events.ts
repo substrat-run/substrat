@@ -127,6 +127,11 @@ export interface ProtocolRequestedParty {
   signatureKind: 'primary' | 'counter';
   /** Resolved here rather than at the connector — a party that said nothing reads `basic` (#620). */
   authLevel: 'basic' | 'strong';
+  /**
+   * The step this party signs in, as the caller gave it (#4703). Present only when the
+   * caller named one: an event for a request that named none is exactly what it was.
+   */
+  signOrder?: number;
   /** How to reach this party, sealed to the connection that will send the document (#687). */
   contact: { keyId: string; ciphertext: string } | null;
 }
@@ -423,6 +428,7 @@ export const protocolEventPayloads = payloadSchemasFor<ProtocolEvents['events']>
         signatureKind: request.signature_kind,
         // Resolved at request time: a party that named no level reads `basic`.
         authLevel: request.auth_level.unwrap(),
+        signOrder: request.sign_order.unwrap().optional(),
         contact: sealedCell.nullable(),
       }),
     ),

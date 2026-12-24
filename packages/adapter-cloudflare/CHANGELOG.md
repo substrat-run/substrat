@@ -1,5 +1,51 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.287.0
+
+### Minor Changes
+
+- e2ca65c: D-90: a queued peer call can be delivered by the delivery broker instead of the platform's drain, behind a delivery mode with `peer` that no hosted scope is told yet. `peerIntentReceiver` and `PEER_RECEIVER` in the kernel, a `peer` subscription on both brokers, `brokerPeerContractSuite`, and `brokerPeerDelivery` / `runIntentStep` in the control-plane API. The drain stays the default path.
+- 1e4ce35: D-90 (§5): the hosted transport for a queued peer call the broker delivers itself. The platform broker's peer receiver asks the control plane to deliver one call (`peerIntent` on the drain door, `brokerPeerAsk` / `brokerPeerAnswer` in contracts), which runs the drain's own step for it, behind the control plane's `DELIVERY_BROKER_PEER`, off by default. A call the broker delivered records `deliveryPath: 'broker'` on its receipt, and the readiness read counts it.
+- d8a2234: D-91: the platform's exits name the scope that calls (`x-substrat-egress-caller`, replacing whatever the app wrote), the uploader marks the egress gate binding `isolated` only for a release whose main module is a trusted platform host build, and the fence re-reads that build's state and asks the directory (`gatedCaller`) for the caller's app and kind before it passes a call or injects a credential: a revoked build is refused, an unknown one is inert. All behind `PLATFORM_HOST` and `GATED_FENCE`, off by default.
+- 313a864: The directory's membership read answers each link's own scope (`linkScopeId`) when the caller asks for it, whether or not it holds a row for that scope; the published login entry is unchanged.
+- 9ba20da: A host can hold its entitlements as a constant of its code (`declaredEntitlements` on `CloudflareScopeHost`, `defineScopeDO` and `SqliteScopeHost`, with a switch read at every gate): while on, the entitlement gate answers from the declared keys alone, a key they do not name is refused though a grant is stored, and no stored grant is read. `declaredEntitlementsContractSuite` holds both hosts to it.
+- ac3657c: The directory can name a scope on an identity link that names none, in one write (`scopeIdentityLink`), in a cut-over tenant's object as well.
+- 9e30a6f: `ctx.search` takes `where: { sql, params }`, a bound condition on the source row (aliased `src`) applied before the limit, so rows a caller may not see never fill a ranked page.
+- 692ecdb: Staff can mark a team not billable (D-88, amended 2026-12-24). The platform-granted `not-billable` entitlement carries no plan and an optional end; the reason is kept only on the admin-log row, through the new audit-only `note` on `grantEntitlement`, which no grant stores and `GET /admin-log` shows only to staff. Ending a mark is a row of its own, so who ended it is recorded beside who set it. The staff routes `/tenants/:tenantId/billing/not-billable` set and end it, and so does `substrat billing not-billable`. Every place that judges a payer asks `readPayerStanding`; a mark is not a card for the second-team limit. The console shows the mark on the tenant page, the tenant list and Meters, and the dashboard's Billing tab says the team is not billed. The mark counts in no licensing meter (`foldMeterReading`). A card granted or a mark set releases the hold and pause of every tenant the payer pays for, even when the payer's own row already reads clear.
+
+### Patch Changes
+
+- 26fb7ea: D-83: a named environment's scope is seated as an environment's when its name is defined, on every serve and by `substrat scope provision` (no longer refused 409 for having no owner of record), so a clean-room environment's declared peers hold grants and a call from the same-named environment of a peer app is answered. Its peers are seated no further than the app's install holds them: `peerSeats` takes a cap (`peerSeatCapOf`), a peer status row carries the keys it holds (`held`), and the seat is a route of its own, `/internal/environment-seat`, which a host answers only when it can apply the cap (`appliesPeerCap`), so a deployment whose packages predate it is refused with nothing seated. The cap is stored in the scope and bounds what its peers hold, so the next seat takes back a key the install lost and gives back one it regained (`capPeerDeclarations`). A move into a facet and back carries the source's cap with the scope.
+- 8437662: A scope's move into a facet and its rollback can no longer stall unseen. A rollback that stopped between the facet's seal and the route is finished by the scope's own wake. A sealed store refuses a mark as a copy, so the mark is made where the scope is served instead of being lost. A copy continued three times from the same point without progress is given up readably, and its unserved copy is wiped.
+- e8bc0e6: K-68: where `DIRECTORY_INSTALL_INDEX_READS` is on, one app's reads (its scope list, the scope types its installs hold, and a promote's count of what they last reconciled) are answered by the directory's copy while it is kept, and the app's install index is read beside it in shadow. An install the index has not heard of yet is not hidden, and a stale index row (an install moved, removed or deleted) reaches no promote gate or walk. The difference is logged as counts only, at most once a minute per read.
+- 1c28bc4: A scope can end its own connection (#4828): `requestConnectionRevoke(ctx, { connectionId })` in `@substrat-run/kernel` asks for it after the operation's own check. The drain takes the binding's landing key back, drops the binding, takes back every other key the connection holds on the scope, and revokes it, which deletes the sealed credential and the connector's state; the row and its audit entry stay without the credential. The revoke's audit row names the person who asked (`revokedBy`, a new optional argument of `HostAdmin.revokeConnection`) beside the relay actor. A binder that cannot unbind does not hold the revoke back: its key is taken back and the binding left is recorded as a failed binding change. Only a connection the scope owns is reached: the tenant's, another scope's and an unknown one are refused alike. A repeat answers revoked again. The app hears `connection.revoked` only once the directory reads the connection revoked, and `connection.revoke-refused` otherwise. Both adapters now refuse a connector-state write for a revoked connection, so a sweep still running when it was revoked leaves no state behind.
+- Updated dependencies [b12ef4f]
+- Updated dependencies [e2ca65c]
+- Updated dependencies [1e4ce35]
+- Updated dependencies [544ca3a]
+- Updated dependencies [e033bb3]
+- Updated dependencies [42c252d]
+- Updated dependencies [accc763]
+- Updated dependencies [26fb7ea]
+- Updated dependencies [d8a2234]
+- Updated dependencies [a352869]
+- Updated dependencies [fbe3bb9]
+- Updated dependencies [e2a4ca1]
+- Updated dependencies [f52b6a2]
+- Updated dependencies [6376985]
+- Updated dependencies [1890afb]
+- Updated dependencies [70a4df5]
+- Updated dependencies [9ba20da]
+- Updated dependencies [1c28bc4]
+- Updated dependencies [9e30a6f]
+- Updated dependencies [b629a68]
+- Updated dependencies [692ecdb]
+- Updated dependencies [8b85ddc]
+- Updated dependencies [d99e9f2]
+- Updated dependencies [a7ba5b2]
+  - @substrat-run/contracts@0.278.0
+  - @substrat-run/kernel@0.287.0
+
 ## 0.286.0
 
 ### Minor Changes

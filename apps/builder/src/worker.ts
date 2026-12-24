@@ -101,7 +101,11 @@ import { deniedDetail, staffAccessOf, type StaffEnv } from './staff.js';
 
 export { BuilderAgent } from './agent.js';
 // The execution container's DO class (#626) — wrangler requires the export here.
-export { Sandbox } from '@cloudflare/sandbox';
+import { Sandbox } from '@cloudflare/sandbox';
+export { Sandbox };
+// Source builds' own container class (#2954): the same image and SDK, its own cap in wrangler.jsonc, so a
+// burst of builds cannot take a studio session's container and the reverse (build-capacity.ts).
+export class BuildSandbox extends Sandbox {}
 // The studio's kernel scope (#646): one CP-less ScopeDO bundling the metering
 // engine (src/metering.ts) and the assistant engine, which keeps each project's
 // conversation (src/record.ts). The module list is src/studio.ts's.

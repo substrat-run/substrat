@@ -68,6 +68,7 @@ export const protocolSignatureRequestRow = z.object({
   signature_kind: z.enum(['primary', 'counter']),
   method: z.string(),
   auth_level: z.enum(['basic', 'strong']).nullable(),
+  sign_order: z.number().int().min(1).nullable(),
   contact_key_id: z.string().nullable(),
   contact_ciphertext: z.string().nullable(),
   status: z.enum(['pending', 'signed', 'declined', 'expired', 'cancelled']),
