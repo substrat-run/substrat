@@ -61,6 +61,10 @@ const MAIL: OutboundMail = {
   attachments: [{ filename: 'minutes.pdf', contentType: 'application/pdf', content: new TextEncoder().encode('%PDF') }],
 };
 const SENT = { delivered: ['board@acme.example'], queued: [], bounced: [] };
+/** The credential's binding (D-81), carried in a send placed on the script, for the script to enforce. */
+const BINDING = { token: { hosts: ['graph.acme.example'] } };
+/** A deployed script that declares it enforces a binding carried in the call (B16). */
+const DECLARES = async (): Promise<ConnectorCallTransportResult> => ({ status: 200, body: { provider: PROVIDER, credentialBinding: true } });
 
 /** A spec whose registration declares a script serving `send`. Served in process, it says so. */
 function spec(): ConnectorScriptSpec & { inProcess: number } {
@@ -74,6 +78,7 @@ function spec(): ConnectorScriptSpec & { inProcess: number } {
     },
     config: () => ({}),
     hosts: () => ['graph.acme.example'],
+    bindings: () => BINDING,
   };
   return s;
 }
@@ -86,6 +91,7 @@ function hop(seen: { consumed: ConnectorSendNonceAnswer[]; bytes: string[]; nonc
   return async (target: unknown, request: unknown, _context?: unknown, attachments: readonly ReadableStream<Uint8Array>[] = []): Promise<ConnectorCallTransportResult> => {
     const call = connectorScriptCallRequest.parse(request);
     if (call.role !== 'send' || call.nonce === undefined) return { status: 400, body: { error: 'no nonce' } };
+    expect(call.credentialBinding).toEqual(BINDING);
     const caller = { script: (target as { script: string }).script, tenantId: call.connection.tenantId, connectionId: call.connection.id };
     const body = connectorScriptCallBody(call);
     const ask = { nonce: call.nonce, digest: await connectorSendNonceDigest(body), role: 'send' };
@@ -100,7 +106,7 @@ function hop(seen: { consumed: ConnectorSendNonceAnswer[]; bytes: string[]; nonc
 
 const placed = (calls: ConnectorScriptEnv['CONNECTOR_CALLS'], over: Partial<ConnectorScriptEnv> = {}) => {
   const s = spec();
-  const scriptEnv: ConnectorScriptEnv = { REMOTE_CONNECTORS: PROVIDER, CREDENTIAL_BINDING_OBSERVE: PROVIDER, ...(calls ? { CONNECTOR_CALLS: calls } : {}), ...over };
+  const scriptEnv: ConnectorScriptEnv = { REMOTE_CONNECTORS: PROVIDER, ...(calls ? { CONNECTOR_CALLS: { describeScript: DECLARES, ...calls } } : {}), ...over };
   return { s, send: placedSend(s, { env: scriptEnv }) };
 };
 const row = { id: conn, tenantId: t, vertical: 'acme-crm' };
@@ -176,11 +182,15 @@ describe('a send over a hop carries a nonce the script spends once (§5.2)', () 
     ]);
   });
 
-  it('stays in process unless REMOTE_CONNECTORS names the provider, or its credential binding is enforced', async () => {
+  it('stays in process unless REMOTE_CONNECTORS names the provider and the script declares it enforces a carried binding (D-81)', async () => {
     let scripted = 0;
     const callScript = async () => (scripted++, { status: 500, body: null });
-    for (const over of [{ REMOTE_CONNECTORS: '' }, { CREDENTIAL_BINDING_OBSERVE: '' }]) {
-      const { s, send } = placed({ callScript }, over);
+    const undeclared = async (): Promise<ConnectorCallTransportResult> => ({ status: 200, body: { provider: PROVIDER, credentialBinding: false } });
+    for (const [calls, over] of [
+      [{ callScript }, { REMOTE_CONNECTORS: '' }],
+      [{ callScript, describeScript: undeclared }, {}],
+    ] as const) {
+      const { s, send } = placed(calls, over);
       expect(await send(host(), row, MAIL)).toEqual(SENT);
       expect(s.inProcess).toBe(1);
     }

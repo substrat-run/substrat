@@ -84,10 +84,14 @@ function connector() {
 }
 
 type Hop = (target: unknown, request: unknown) => Promise<ConnectorCallTransportResult>;
-const placed = (callScript: Hop | undefined, over: Partial<ConnectorScriptEnv> = {}) => {
+/** The credential's binding (D-81), carried in a reconcile placed on the script, for the script to enforce. */
+const BINDING = { token: { hosts: ['api.scrive.example'] } };
+/** What the deployed script declares (B16): that it enforces a binding carried in the call, or not. */
+const describing = (credentialBinding: boolean) => async (): Promise<ConnectorCallTransportResult> => ({ status: 200, body: { provider: PROVIDER, credentialBinding } });
+const placed = (callScript: Hop | undefined, over: Partial<ConnectorScriptEnv> = {}, declares = true) => {
   const c = connector();
-  const scriptEnv: ConnectorScriptEnv = { REMOTE_CONNECTORS: PROVIDER, CREDENTIAL_BINDING_OBSERVE: PROVIDER, ...(callScript ? { CONNECTOR_CALLS: { callScript } } : {}), ...over };
-  const wrapped = placedReconcile(c, { provider: PROVIDER, script: { roles: ['reconcile'] }, hosts: () => ['api.scrive.example'] }, {
+  const scriptEnv: ConnectorScriptEnv = { REMOTE_CONNECTORS: PROVIDER, ...(callScript ? { CONNECTOR_CALLS: { callScript, describeScript: describing(declares) } } : {}), ...over };
+  const wrapped = placedReconcile(c, { provider: PROVIDER, script: { roles: ['reconcile'] }, hosts: () => ['api.scrive.example'], bindings: () => BINDING }, {
     env: scriptEnv,
     state: (id, tenant) => connectionStateOf(host().admin, connectionId.parse(id), { tenantId: tenantId.parse(tenant) }),
     landings: { operations: ['protocol/record-signature'], uploads: 1 },
@@ -123,7 +127,9 @@ describe('a reconcile over a hop lands through a door the call opened (§5.1)', 
     let ask = '';
     const answers: ConnectorLandingAnswer[] = [];
     const { c, serve } = placed(async (target, raw) => {
-      expect(connectorScriptCallRequest.parse(raw)).not.toHaveProperty('door'); // the router signs it in, never the platform
+      const sent = connectorScriptCallRequest.parse(raw);
+      expect(sent).not.toHaveProperty('door'); // the router signs it in, never the platform
+      expect(sent).toMatchObject({ credentialBinding: BINDING });
       ask = verifiedFor(target).door;
       const once = invoke(ask);
       answers.push(await land(verifiedFor(target), once), await land(verifiedFor(target), once));
@@ -175,11 +181,14 @@ describe('a reconcile over a hop lands through a door the call opened (§5.1)', 
     expect(landed).toHaveLength(0);
   });
 
-  it('stays in process unless REMOTE_CONNECTORS names the provider, or its credential binding is enforced', async () => {
+  it('stays in process unless REMOTE_CONNECTORS names the provider and the script declares it enforces a carried binding (D-81)', async () => {
     let scripted = 0;
     const hop: Hop = async () => (scripted++, { status: 500, body: null });
-    for (const over of [{ REMOTE_CONNECTORS: '' }, { CREDENTIAL_BINDING_OBSERVE: '' }]) {
-      const { c, serve } = placed(hop, over);
+    for (const [over, declares] of [
+      [{ REMOTE_CONNECTORS: '' }, true],
+      [{}, false],
+    ] as const) {
+      const { c, serve } = placed(hop, over, declares);
       expect(await serve()).toEqual({ ok: true, result: { served: 'here' }, state: [], uses: [] });
       expect(c.inProcess).toBe(1);
     }

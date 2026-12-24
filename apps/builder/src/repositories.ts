@@ -130,17 +130,52 @@ async function isAncestor(sb: SandboxLike, root: string, a: string, b: string): 
 }
 
 /**
+ * Whether a chat's stored work, read on commit `taken`, may be written over the checkout at `root`.
+ * A restore makes the tree the snapshot's, so it is right only where the snapshot is the newer
+ * tree: on the commit it was read on, or one before it. Over a later commit the checkout kept (a
+ * turn's commit whose push was refused) it would revert that commit's edits and delete its new
+ * files (#4693). A `taken` the checkout does not have went with a lost container, and the remote
+ * tip is the commit it was made on; a snapshot without one predates the record.
+ */
+export async function restorableOnto(sb: SandboxLike, root: string, taken: string | undefined): Promise<boolean> {
+  if (!taken) return true;
+  const head = await sb.exec('git rev-parse -q --verify HEAD', { cwd: root });
+  if (head.exitCode !== 0) return true;
+  if ((await sb.exec(`git cat-file -e ${shellQuote(`${taken}^{commit}`)}`, { cwd: root })).exitCode !== 0) return true;
+  return isAncestor(sb, root, head.stdout.trim(), taken);
+}
+
+/**
+ * Present in a checkout's `.git` from the first step that replaces its tree until the chat's own
+ * work is back on it. A process can stop at any step in between while the disk survives, and the
+ * branch it was switching to may already be selected, so being on the branch is not being
+ * prepared: while this is present, the next preparation starts the switch over (#4693).
+ */
+const PREPARING = '.git/substrat-preparing';
+
+/** What a chat's preparation does around the checkout. Each must throw when it could not. */
+export interface BranchPreparation {
+  /** Save the unsaved work of the chat branch the checkout is leaving: it is discarded next. */
+  park?: (from: string) => Promise<void>;
+  /** Put the chat's own saved work back on the tree the checkout just made. */
+  restore?: () => Promise<void>;
+}
+
+/**
  * Put the checkout at `root` on a chat's branch. A chat works on a branch of its own, never on
  * the project's base, so a turn cannot reach the branch a deploy reads. A branch not pushed yet
- * starts from the base's tip, or empty when the base has no commit either.
+ * starts from the base's tip, or empty when the base has no commit either. A local branch with a
+ * commit that start lacks (its push refused, or not made yet) is kept as it is.
  *
  * On the branch already, this is `checkoutRepository`: edits are kept and a moved remote is
  * fast-forwarded. Switching from another chat's branch with edits in the tree hands them to
- * `park` first, and then discards them, so one chat's unfinished work never lands in another's.
- * A tree on a branch no chat owns (a project from before chats, on its base) carries its edits
- * over: the new branch starts at the same commit, so nothing conflicts. Returns the branch the
- * checkout was on (null when it was fresh or already on `branch`), and whether `branch` was
- * started here from the base: a chat with no commit of its own yet.
+ * `park` first, and then discards them, so one chat's unfinished work never lands in another's;
+ * every switch ends with `restore`. A tree on a branch no chat owns (a project from before
+ * chats, on its base) carries its edits over: the new branch starts at the same commit, so
+ * nothing conflicts. Repeated after a stop at any step, the preparation gives the same tree as
+ * one that never stopped (`PREPARING`). Returns the branch the checkout was on (null when it was
+ * fresh or already on `branch`), and whether `branch` was started here from the base: a chat with
+ * no commit of its own yet.
  */
 export async function checkoutBranch(
   sb: SandboxLike,
@@ -148,30 +183,51 @@ export async function checkoutBranch(
   root: string,
   branch: string,
   base: string,
-  park?: (from: string) => Promise<void>,
+  prepare: BranchPreparation = {},
 ): Promise<{ fresh: boolean; from: string | null; fromBase: boolean }> {
   for (const name of [branch, base]) await checkedExec(sb, `git check-ref-format --branch ${shellQuote(name)}`);
+  const marker = shellQuote(`${root}/${PREPARING}`);
   const fresh = (await sb.exec(`test -d ${shellQuote(`${root}/.git`)}`)).exitCode !== 0;
-  if (fresh) await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, root]);
+  if (fresh) {
+    // Cloned aside and moved in already marked: a stop before the move leaves no repository at
+    // `root`, and one after it a marked one, never an unmarked clone with nothing checked out.
+    const staging = `${root}.clone`;
+    await checkedExec(sb, `rm -rf ${shellQuote(staging)}`);
+    await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, staging]);
+    await checkedExec(sb, `touch ${shellQuote(`${staging}/${PREPARING}`)} && { ! test -e ${shellQuote(root)} || rmdir ${shellQuote(root)}; } && mv ${shellQuote(staging)} ${shellQuote(root)}`);
+  }
+  const mark = fresh ? null : await sb.exec(`cat ${marker}`);
+  const resumed = mark?.exitCode === 0;
   const current = fresh ? null : (await sb.exec('git symbolic-ref --short -q HEAD', { cwd: root })).stdout.trim() || null;
-  if (current === branch) {
+  if (current === branch && !resumed) {
     await checkoutRepository(sb, access, root, branch);
     return { fresh: false, from: null, fromBase: false };
   }
-  if (current && (await checkedExec(sb, 'git status --porcelain', root)) && current.startsWith(CHAT_BRANCH_PREFIX)) {
-    await park?.(current);
-    await checkedExec(sb, 'git -c core.hooksPath=/dev/null reset -q --hard && git clean -fdq', root);
+  // A resumed switch parked whatever it was leaving before it marked the tree, so what the tree
+  // holds now is its own half-made work: discarded, never parked into the chat it was opening.
+  // Unless the marker says `carry`: edits from a branch no chat owns, which are nowhere else.
+  const dirty = !fresh && !resumed && !!(await checkedExec(sb, 'git status --porcelain', root));
+  const chatTree = current?.startsWith(CHAT_BRANCH_PREFIX) ?? false;
+  const carry = resumed ? mark!.stdout.trim() === 'carry' : dirty && !chatTree;
+  if (dirty && chatTree) await prepare.park?.(current!);
+  if (!fresh && !resumed) await checkedExec(sb, `printf %s ${carry ? 'carry' : 'switch'} > ${marker}`);
+  if (!fresh && !carry) {
+    await checkedExec(sb, 'if git rev-parse -q --verify HEAD >/dev/null; then git -c core.hooksPath=/dev/null reset -q --hard; else git read-tree --empty; fi && git clean -fdq', root);
   }
+  const local = (await sb.exec(`git rev-parse -q --verify ${shellQuote(`refs/heads/${branch}`)}`, { cwd: root })).stdout.trim() || null;
   const start = (await remoteTip(sb, access, root, branch)) ? branch : (await remoteTip(sb, access, root, base)) ? base : null;
-  if (start) {
-    await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
-    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+  if (start) await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
+  const keep = local !== null && (!start || !(await isAncestor(sb, root, local, 'FETCH_HEAD')));
+  if (keep || start) {
+    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
   } else {
-    await checkedExec(sb, `git checkout -q --orphan ${shellQuote(branch)}`, root);
-    // An orphan keeps the old branch's files staged; an empty base starts empty.
-    if (!fresh) await checkedExec(sb, 'git read-tree --empty && git clean -fdq', root);
+    // Named, not `checkout --orphan`: a resumed switch can be on this unborn branch already. An
+    // orphan keeps the old branch's files staged; an empty base starts empty.
+    await checkedExec(sb, `git symbolic-ref HEAD ${shellQuote(`refs/heads/${branch}`)} && git read-tree --empty && git clean -fdq`, root);
   }
-  return { fresh, from: current, fromBase: start !== branch };
+  await prepare.restore?.();
+  await checkedExec(sb, `rm -f ${marker}`);
+  return { fresh, from: current, fromBase: !keep && start !== branch };
 }
 
 /** Every chat branch starts with this; the base never does. */

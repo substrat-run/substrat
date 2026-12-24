@@ -59,6 +59,7 @@ import {
   studioInstallRequest,
   emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
+  SOCIAL_RELAY_SELF_PROVEN_HEADER,
   socialRelaySelfRequest,
   PROVISION_SIBLING_KIND,
   PROVISION_CHILD_KIND,
@@ -338,6 +339,7 @@ import {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  relayConnectionRevoke,
   ConnectionRelayError,
   relayConnectUrl,
   redeemConnectRequest,
@@ -1419,6 +1421,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * `DIRECTORY_CONNECTIONS_LAKE` feeds it.
    */
   DIRECTORY_FLEET_LISTS?: string;
+  /**
+   * D-89 (Q5): `on` refuses a push that still writes a spelling the one dependency replaces (`substrat.calls`,
+   * `substrat.people`, an import naming its sender), naming what replaces it. Unset or anything else (the
+   * default): such a push is warned and still publishes. Never turned on before 15 March 2027 and until
+   * `GET /old-spellings` lists no running version. Only a push is refused; no stored version stops.
+   */
+  REFUSE_OLD_SPELLINGS?: string;
   /**
    * K-68 step 3f, part B3: `on` makes each tenant directory object send the connections it changed, an
    * allow-listed projection with no label, error text or external account reference, into
@@ -3387,6 +3396,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
   return {
     bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     unbind: (input) => relayConnectionUnbind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
+    revoke: (input) => relayConnectionRevoke(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
     revokeLink: (input) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, input),
     mailIn: async ({ tenantId, scopeId, action, createdBy, allowlist }) => {
       const book = mailInAddressBook(host, tenantId);
@@ -7813,8 +7823,22 @@ export default {
     // dispatch, which the deployment does not hold — and an install built since sends none. A
     // call with no proven caller still needs the shared credential, which an install built before
     // presents; that half goes with step 7 of K-58's rollout.
+    //
+    // K-58 step 7: an install built since says it is made on the proof alone
+    // (`SOCIAL_RELAY_SELF_PROVEN_HEADER`). Such a call is refused unless the gateway proved it, whatever
+    // credential is beside it, which is what lets the upload count it as no credential up-call. Counted as
+    // the caller check's own refusal (`unproven`), naming the script that serves the named scope.
     app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
       const body: unknown = await c.req.json().catch(() => ({}));
+      if (c.req.raw.headers.has(SOCIAL_RELAY_SELF_PROVEN_HEADER) && !relayCallerOf(c.req.raw)) {
+        const line = writeRelayRefusedLine(c.req.raw, scopeNamedBy(body), deploymentValuesFor(c.env));
+        try {
+          c.executionCtx.waitUntil(line);
+        } catch {
+          // Served with no execution context (a test calling the handler directly): the line settles alone.
+        }
+        return refuse('forbidden', 'this call is made only on the proven caller the platform\'s egress attaches, and none was proved');
+      }
       const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
       const caller = await relayCallerFor(c, scopeNamedBy(body));
@@ -8867,6 +8891,7 @@ export default {
         lakeQuery: lakeQueryFor(env),
         // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
         ...directoryRegistryFor(env),
+        ...(env.REFUSE_OLD_SPELLINGS?.trim() === 'on' ? { refuseOldSpellings: true } : {}),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),

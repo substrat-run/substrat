@@ -3,7 +3,6 @@ import {
   connectionProbe,
   connectorBindResult,
   connectorCallResponse,
-  connectorConnectionSweepResult,
   CONNECTOR_SCRIPT_PREFIX,
   connectorScriptCallBody,
   connectorScriptDescription,
@@ -60,7 +59,6 @@ import {
   type CredentialGuard,
   type DeliveryConnection,
 } from '@substrat-run/control-plane-api';
-import { enforcesCredentialBinding, type CredentialGuardEnv } from './credential-guard.js';
 import { contractBindingOf, type PlatformBindings } from './platform-bindings.js';
 
 /**
@@ -78,11 +76,10 @@ import { contractBindingOf, type PlatformBindings } from './platform-bindings.js
  * dispatch is a scoped role, which phase 1 carries over no hop, so it runs in process wherever the
  * flag places the probes.
  *
- * D-81 (#3640): a provider whose credential binding this environment enforces (every one that
- * `CREDENTIAL_BINDING_OBSERVE` does not name) has its probes served in process, through its own guard, whatever
- * `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` say, unless (B16, owner decision 2026-12-08) it is
+ * D-81 (#3640): every provider's credential binding is enforced, so its probes are served in process,
+ * through its own guard, whatever `REMOTE_CONNECTORS` says, unless (B16, owner decision 2026-12-08) it is
  * placed on its script, the deployed script declares that it enforces a binding carried in the call,
- * and the call carries one ({@link enforcedProbes}). No other call of it reaches a script.
+ * and the call carries one ({@link placedProbes}). No other call of it reaches a script.
  */
 
 /** The router's `ConnectorCalls` entrypoint, the half of it this module calls. */
@@ -93,7 +90,7 @@ export interface ConnectorScriptCallsBinding {
   describeScript?(target: unknown): Promise<ConnectorCallTransportResult>;
 }
 
-export interface ConnectorScriptEnv extends CredentialGuardEnv {
+export interface ConnectorScriptEnv {
   /**
    * Providers whose calls go to their own script, comma-separated (`bolagsverket`). Unset or empty
    * runs every connector in-process. It selects a placement the registration declares and never adds
@@ -101,14 +98,6 @@ export interface ConnectorScriptEnv extends CredentialGuardEnv {
    * script does not serve, run in-process whatever it says.
    */
   REMOTE_CONNECTORS?: string;
-  /**
-   * The hop probe, opt-in and never part of a gate: providers whose probes are run BOTH ways, in a
-   * random order, with one `connector-hop-probe` log line per call comparing the two. The answer
-   * the person sees is still the one `REMOTE_CONNECTORS` places; the other is a shadow, which
-   * calls the provider but records no use. Set it in TEST only, for as long as a measurement takes.
-   * Like `REMOTE_CONNECTORS`, it names nothing for a provider whose spec declares no script.
-   */
-  PROBE_CONNECTOR_HOP?: string;
   /**
    * #3377 (D-73's state half): providers whose calls carry the connector state they need in the call and
    * answer their writes, which this process applies, instead of being handed the state live,
@@ -267,7 +256,7 @@ export interface ConnectorScriptSpec {
   readonly provider: string;
   /**
    * D-73: the script placement this connector's registration declares. Absent, it runs in this process
-   * only: `REMOTE_CONNECTORS` and `PROBE_CONNECTOR_HOP` select a declared placement and never add one,
+   * only: `REMOTE_CONNECTORS` selects a declared placement and never adds one,
    * so naming a provider with no script sends nothing to a script that does not exist.
    */
   readonly script?: ConnectorScriptPlacement;
@@ -341,15 +330,9 @@ const failure = (error: string, refused = false): ConnectionProbe => ({
   error: error.slice(0, ERROR_MAX),
 });
 
-/**
- * One call, timed and not yet persisted: the probe, the control plane's wall clock, the share the
- * provider's calls took, and the uses those calls made. Nothing is recorded while the clock runs:
- * persisting the uses is the caller's step, after it, so the hop probe compares the same work.
- */
-interface Timed {
+/** One script call's answer, not yet persisted: the probe, and the uses its provider calls made. */
+interface Answered {
   probe: ConnectionProbe;
-  totalMs: number;
-  providerMs: number;
   uses: ConnectionUseOutcomeWire[];
 }
 
@@ -366,15 +349,9 @@ async function openFor(host: ScopeHost, connection: Connection, provider: string
 }
 type Opened = Extract<Awaited<ReturnType<typeof openFor>>, { ok: true }>;
 
-/** One call into the script, timed. Records nothing. */
-async function callScript(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, tenantId: string | null, request: ConnectorScriptCallRequest): Promise<Timed> {
-  const started = Date.now();
-  const done = (probe: ConnectionProbe, uses: ConnectionUseOutcomeWire[] = []): Timed => ({
-    probe,
-    totalMs: Date.now() - started,
-    providerMs: uses.reduce((sum, u) => sum + (u.durationMs ?? 0), 0),
-    uses,
-  });
+/** One call into the script. Records nothing. */
+async function callScript(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, tenantId: string | null, request: ConnectorScriptCallRequest): Promise<Answered> {
+  const done = (probe: ConnectionProbe, uses: ConnectionUseOutcomeWire[] = []): Answered => ({ probe, uses });
   const calls = env.CONNECTOR_CALLS;
   // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
   if (!calls?.callScript) return done(failure(`${spec.provider} runs as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`));
@@ -466,27 +443,6 @@ function egressOf(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest
     : spec.guard(globalFetch, { provider: spec.provider, connectionId: request.connection.id, secret: request.connection.secret });
 }
 
-/** One probe served in this process, timed, as the script side is. Records nothing. */
-async function localCall(spec: ConnectorScriptSpec, request: ConnectorScriptCallRequest): Promise<Timed> {
-  const started = Date.now();
-  const done = (probe: ConnectionProbe, uses: ConnectionUseOutcomeWire[] = []): Timed => ({
-    probe,
-    totalMs: Date.now() - started,
-    providerMs: uses.reduce((sum, u) => sum + (u.durationMs ?? 0), 0),
-    uses,
-  });
-  let response: ConnectorCallResponse;
-  try {
-    response = await spec.serve(request, { fetch: egressOf(spec, request) });
-  } catch (e) {
-    return done(failure(`the ${spec.provider} connector refused the call: ${message(e)}`));
-  }
-  if (!response.ok) return done(failure(response.error, response.refused), response.uses);
-  if (response.state.length > 0) return done(failure(`the ${spec.provider} connector wrote connector state, which a probe never does`), response.uses);
-  // Handed on unparsed, as an in-process probe always was: the routes parse it.
-  return done(response.result as ConnectionProbe, response.uses);
-}
-
 /**
  * A probe served in this process, as the registration always ran it: a probe that cannot run
  * throws (the verify route's platform fault, not a verdict), and the uses are recorded against the
@@ -522,7 +478,7 @@ function inProcessProbes(spec: ConnectorScriptSpec): ConnectorProbes {
  * declaration naming this provider is no: no route, a router or a script that predates the question
  * (a 404 or 405), a script not deployed, an answer that does not parse.
  */
-async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Promise<boolean> {
+async function scriptEnforcesCarriedBinding(env: ConnectorScriptEnv, spec: Pick<ConnectorScriptSpec, 'provider'>): Promise<boolean> {
   const calls = env.CONNECTOR_CALLS;
   // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
   if (!calls?.describeScript) return false;
@@ -541,23 +497,25 @@ const secretOf = (request: ConnectorScriptCallRequest): Record<string, string> =
   request.role === 'probe-candidate' ? request.secret : 'connection' in request ? request.connection.secret : {};
 
 /**
- * D-81 (#3640): the probes of a provider whose credential binding this environment ENFORCES.
+ * The probes a registration hands over for `spec.provider`. D-81 (#3640): every provider's credential
+ * binding is enforced, with no setting.
  *
- * In this process, through the spec's own guard, whatever `PROBE_CONNECTOR_HOP` says. A spec with no
- * guard has no enforcement here either, and is refused before the credential is opened: an enforced
- * binding is never answered by an unguarded `fetch`.
+ * In this process, through the spec's own guard. A spec with no guard has no enforcement here either,
+ * and is refused before the credential is opened: an enforced binding is never answered by an
+ * unguarded `fetch`.
  *
  * B16 (owner decision 2026-12-08): through the connector's script instead, where `REMOTE_CONNECTORS`
- * places it there, the spec can read its binding ({@link ConnectorScriptSpec.bindings}), and the deployed
- * script declares, asked first and with no credential, that it enforces a binding carried in the call
- * ({@link scriptEnforcesCarriedBinding}). The call then carries the binding (`credentialBinding`) and the
- * script refuses a request off it before it is sent, as the guard here would. A script that does not
- * declare it, a rebuilt one included while the question cannot be put to it, is never sent the
- * credential: the probe runs here. One rolled back between the question and the call refuses the call
- * carrying the binding, unparsed, before it sends anything. A binding that cannot be read for the
- * credential is no probe at all, as the guard here refuses one.
+ * places the role there (the spec declares a script serving it), the spec can read its binding
+ * ({@link ConnectorScriptSpec.bindings}), and the deployed script declares, asked first and with no
+ * credential, that it enforces a binding carried in the call ({@link scriptEnforcesCarriedBinding}). The
+ * call then carries the binding (`credentialBinding`) and the script refuses a request off it before it
+ * is sent, as the guard here would. A script that does not declare it, a rebuilt one included while the
+ * question cannot be put to it, is never sent the credential: the probe runs here. One rolled back
+ * between the question and the call refuses the call carrying the binding, unparsed, before it sends
+ * anything. A binding that cannot be read for the credential is no probe at all, as the guard here
+ * refuses one.
  */
-function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
+export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
   if (!spec.guard) {
     const refusal = () =>
       new Error(`${spec.provider}'s credential binding is enforced here, and its connector has no credential guard in this process, so nothing is sent with the credential (D-81)`);
@@ -573,7 +531,7 @@ function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Con
   const local = inProcessProbes(spec);
   const bindingsOf = spec.bindings;
   if (!bindingsOf) return local;
-  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }), { unopenable: 'throws' });
+  const scripted = scriptProbes(env, spec, (request) => ({ ...request, credentialBinding: bindingsOf(secretOf(request)) }));
   const placed = async (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) && (await scriptEnforcesCarriedBinding(env, spec)) ? scripted : local);
   return {
     probe: async (host, connection) => (await placed('probe')).probe(host, connection),
@@ -585,27 +543,16 @@ function enforcedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): Con
  * The probes served by the connector's script. `carry` adds what an enforced call carries beside the
  * credential (its binding); it may throw, which is a probe that could not run, and nothing is sent.
  *
- * `unopenable: 'throws'` (the enforced path): a stored credential that cannot be opened (no live
- * connection, a value that is not a string) throws before anything is sent, as {@link inProcessProbes}
- * does for the same credential, so the verify route answers it as the platform's fault rather than as
- * a probe's verdict. Without it the script placement answers it as a failed probe, as it always has.
+ * A stored credential that cannot be opened (no live connection, a value that is not a string) throws
+ * before anything is sent, as {@link inProcessProbes} does for the same credential, so the verify route
+ * answers it as the platform's fault rather than as a probe's verdict.
  */
-function scriptProbes(
-  env: ConnectorScriptEnv,
-  spec: ConnectorScriptSpec,
-  carry: (request: ConnectorScriptCallRequest) => ConnectorScriptCallRequest = (request) => request,
-  opts: { unopenable?: 'throws' } = {},
-): ConnectorProbes {
+function scriptProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, carry: (request: ConnectorScriptCallRequest) => ConnectorScriptCallRequest): ConnectorProbes {
   return {
     probe: async (host, connection) => {
-      let opened: Awaited<ReturnType<typeof openFor>> | undefined;
-      if (opts.unopenable === 'throws') {
-        opened = await openFor(host, connection, spec.provider);
-        if (!opened.ok) throw new Error(opened.refused);
-      }
+      const opened = await openFor(host, connection, spec.provider);
+      if (!opened.ok) throw new Error(opened.refused);
       try {
-        opened ??= await openFor(host, connection, spec.provider);
-        if (!opened.ok) return failure(opened.refused);
         const { probe, uses } = await callScript(env, spec, connection.tenantId, carry(probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open))));
         for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use, { tenantId: tenantIdSchema.parse(connection.tenantId) });
         return probe;
@@ -621,152 +568,6 @@ function scriptProbes(
         return failure(`the probe could not run: ${message(e)}`);
       }
       return (await callScript(env, spec, null, request)).probe;
-    },
-  };
-}
-
-/**
- * The probes a registration hands over for `spec.provider`: in-process, or through its script,
- * as {@link runsAsScript} says, and both ways at once under the hop probe. Each probe is placed by
- * its own role, and only where the spec declares a script serving it. A provider whose credential
- * binding is enforced is the exception: {@link enforcedProbes}.
- */
-export function placedProbes(env: ConnectorScriptEnv, spec: ConnectorScriptSpec): ConnectorProbes {
-  if (enforcesCredentialBinding(env, spec.provider)) return enforcedProbes(env, spec);
-  const local = inProcessProbes(spec);
-  const viaScript = scriptProbes(env, spec);
-  const placed = (role: ConnectorScriptRole) => (runsAsScript(env, spec, role) ? viaScript : local);
-  const hop = (role: ConnectorScriptRole) => hasScriptFor(spec, role) && listed(env.PROBE_CONNECTOR_HOP, spec.provider);
-  if (!hop('probe') || !hop('probe-candidate')) {
-    // The hop probe compares both probes or neither; a spec serving one probe on its script is placed per role.
-    return { probe: (host, connection) => placed('probe').probe(host, connection), probeCandidate: (secret) => placed('probe-candidate').probeCandidate(secret) };
-  }
-  const remote = runsAsScript(env, spec, 'probe');
-
-  /**
-   * The hop probe. Both samples do the same work and only that work: one provider round over an
-   * already-opened credential, timed, with its uses collected and nothing persisted. Once both
-   * clocks have stopped, the placed side's uses are recorded against the connection, so health
-   * reads as one probe and its write latency is in neither sample.
-   */
-  const compare = async (
-    role: 'probe' | 'probe-candidate',
-    inProcess: () => Promise<Timed>,
-    viaScript: () => Promise<Timed>,
-    persist: (uses: ConnectionUseOutcomeWire[]) => Promise<void>,
-  ): Promise<ConnectionProbe> => {
-    const scriptFirst = Math.random() < 0.5;
-    const first = await (scriptFirst ? viaScript() : inProcess());
-    const second = await (scriptFirst ? inProcess() : viaScript());
-    const [script, local] = scriptFirst ? [first, second] : [second, first];
-    console.log(
-      JSON.stringify({
-        connector: 'connector-hop-probe',
-        provider: spec.provider,
-        role,
-        answeredBy: remote ? 'script' : 'in-process',
-        order: scriptFirst ? 'script-first' : 'in-process-first',
-        inProcess: { totalMs: local.totalMs, providerMs: local.providerMs, ok: local.probe.ok, refused: local.probe.refused },
-        script: { totalMs: script.totalMs, providerMs: script.providerMs, ok: script.probe.ok, refused: script.probe.refused },
-        // What the hop costs: the wall clock beyond the provider's own share, script minus in-process.
-        hopMs: script.totalMs - script.providerMs - (local.totalMs - local.providerMs),
-        agree: local.probe.ok === script.probe.ok && local.probe.refused === script.probe.refused,
-      }),
-    );
-    const placed = remote ? script : local;
-    await persist(placed.uses);
-    return placed.probe;
-  };
-  return {
-    probe: async (host, connection) => {
-      // Opened once, before either clock starts: both samples probe the same credential. One that cannot
-      // be opened is answered as the placed side answers it: the in-process placement throws (the verify
-      // route's platform fault), the script placement answers a failed probe.
-      let opened: Awaited<ReturnType<typeof openFor>>;
-      try {
-        opened = await openFor(host, connection, spec.provider);
-      } catch (e) {
-        if (!remote) throw e;
-        return failure(`the probe could not run: ${message(e)}`);
-      }
-      if (!opened.ok) {
-        if (!remote) throw new Error(opened.refused);
-        return failure(opened.refused);
-      }
-      try {
-        const request = probeRequest(spec, connection, opened, await probeStateOf(host, spec, opened.open));
-        return await compare(
-          'probe',
-          () => localCall(spec, request),
-          () => callScript(env, spec, connection.tenantId, request),
-          async (uses) => {
-            for (const use of uses) await host.admin.recordConnectionUse(opened.open.id, use, { tenantId: tenantIdSchema.parse(connection.tenantId) });
-          },
-        );
-      } catch (e) {
-        return failure(`the probe could not run: ${message(e)}`);
-      }
-    },
-    probeCandidate: (secret) =>
-      compare('probe-candidate', () => localCall(spec, candidateRequest(spec, secret)), () => callScript(env, spec, null, candidateRequest(spec, secret)), async () => {}),
-  };
-}
-
-/** How a first-party connection's `sweep-connection` calls are served: what `sweepFirstPartyConnection` is handed. */
-export interface PlacedConnectionSweep {
-  serve(request: ConnectorScriptCallRequest, io: { fetch: FetchLike; recorded?: true }): Promise<ConnectorCallResponse>;
-  /** Absent in process (as many as a call carries); 1 over a hop. */
-  bindingsPerCall?: number;
-}
-
-/**
- * Where a first-party connection's `sweep-connection` calls go (phase 2, Planima first, test environment
- * only): in this process, as the registration always served them, or to the connector's own script,
- * where its spec declares the role and `REMOTE_CONNECTORS` selects it.
- *
- * Over the hop a call carries ONE binding: the wire's result is strict and has no place for one scope's
- * failure beside another's landings, so a scope that fails is its call's failure, and one answer stays
- * under the wire's cap on landings. The answer is held to that strict result before anything of it is
- * landed. No provider call went through this process's recorded egress, so the uses the answer reports,
- * a failed one's too, are recorded against the call's connection here. A provider whose credential
- * binding this environment enforces (D-81) is swept in process, through its guard, whatever
- * `REMOTE_CONNECTORS` says: no script declares that it enforces a binding carried in a sweep.
- *
- * A call that could not be made, or that answered something else, throws, which fails every binding it
- * carried and lands none of them.
- */
-export function placedConnectionSweep(env: ConnectorScriptEnv, spec: ConnectorScriptSpec, host: ScopeHost): PlacedConnectionSweep {
-  if (!runsAsScript(env, spec, 'sweep-connection') || enforcesCredentialBinding(env, spec.provider)) {
-    return { serve: (request, io) => spec.serve(request, { fetch: io.fetch }) };
-  }
-  return {
-    bindingsPerCall: 1,
-    serve: async (request, io) => {
-      // D-93 Q4: the script would reach the provider, so a connection answered from a recording is served here.
-      if (io.recorded) return spec.serve(request, { fetch: io.fetch });
-      if (request.role !== 'sweep-connection') throw new Error(`only a sweep-connection call is placed here, not ${request.role}`);
-      const calls = env.CONNECTOR_CALLS;
-      // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
-      if (!calls?.callScript) throw new Error(`${spec.provider} runs as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
-      let answer: ConnectorCallTransportResult;
-      try {
-        answer = await calls.callScript({ script: connectorScriptName(spec.provider), tenantId: request.connection.tenantId, hosts: spec.hosts() }, request);
-      } catch (e) {
-        throw new Error(`the ${spec.provider} connector script did not answer: ${message(e)}`);
-      }
-      if (answer.status !== 200) {
-        const detail = (answer.body as { error?: unknown } | null)?.error;
-        throw new Error(`the ${spec.provider} connector script answered HTTP ${answer.status}${typeof detail === 'string' ? `: ${detail}` : ''}`);
-      }
-      const parsed = connectorCallResponse.safeParse(answer.body);
-      if (!parsed.success) throw new Error(`the ${spec.provider} connector script answered something that is not a connector-call response`);
-      const response = parsed.data;
-      const id = connectionIdSchema.parse(request.connection.id);
-      for (const use of response.uses) await host.admin.recordConnectionUse(id, use, { tenantId: tenantIdSchema.parse(request.connection.tenantId) });
-      if (response.ok && !connectorConnectionSweepResult.safeParse(response.result).success) {
-        throw new Error(`the ${spec.provider} connector script answered a sweep-connection result that does not read as the wire's`);
-      }
-      return response;
     },
   };
 }
@@ -1058,9 +859,11 @@ export function placedSend(
     }
     const { attachments, ...message } = mail;
     // §5.2: placed on the connector's script, where its registration declares one serving `send` and
-    // `REMOTE_CONNECTORS` selects it. A provider whose credential binding is enforced (D-81) is served
-    // here: no script declares that it enforces a binding carried in a send.
-    if (io.env && runsAsScript(io.env, spec, 'send') && !enforcesCredentialBinding(io.env, spec.provider)) {
+    // `REMOTE_CONNECTORS` selects it. D-81 holds there as it does for a probe (B16): only where the spec can
+    // read its binding and the deployed script declares that it enforces a binding carried in the call,
+    // which the send then carries. Otherwise it is served here, through the guard.
+    const bindingsOf = spec.bindings;
+    if (io.env && bindingsOf && runsAsScript(io.env, spec, 'send') && (await scriptEnforcesCarriedBinding(io.env, spec))) {
       const response = await scriptSend(io.env, spec, {
         state: conn.state,
         request: {
@@ -1078,6 +881,7 @@ export function placedSend(
           message: { ...message, attachments: attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, size: a.content.byteLength })) },
           state: [],
           ...(Object.keys(config).length > 0 ? { config } : {}),
+          credentialBinding: bindingsOf(secret),
         },
         attachments: attachments.map((a) => a.content),
       });
@@ -1187,12 +991,13 @@ export interface ConnectorLandingAllowance {
  * over: no registration declares that placement yet, and `REMOTE_CONNECTORS` is unset everywhere.
  *
  * Placed on the script only where the call carries its state (`carriedState`, `CONNECTOR_STATE_IN_CALL`),
- * since a hop carries no live state, and where the provider's credential binding is not enforced (D-81),
- * as a send's. Everything else is served here, as it was.
+ * since a hop carries no live state, and, as for a probe or a send (D-81, B16), only where the spec can read
+ * its credential binding and the deployed script declares that it enforces a binding carried in the call,
+ * which the reconcile then carries. Everything else is served here, through the guard, as it was.
  */
 export function placedReconcile<C extends { serve(request: ConnectorScriptCallRequest, io: never): Promise<ConnectorCallResponse>; carriedState?: unknown }>(
   connector: C,
-  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'hosts'>,
+  spec: Pick<ConnectorScriptSpec, 'provider' | 'script' | 'hosts' | 'bindings'>,
   io: {
     env: ConnectorScriptEnv;
     /** The state of the connection a call is made for, where its door is kept. */
@@ -1203,19 +1008,22 @@ export function placedReconcile<C extends { serve(request: ConnectorScriptCallRe
   },
 ): C {
   const serve = connector.serve.bind(connector) as (request: ConnectorScriptCallRequest, io: { state?: unknown }) => Promise<ConnectorCallResponse>;
+  const bindingsOf = spec.bindings;
   return {
     ...connector,
     serve: async (request: ConnectorScriptCallRequest, callIo: { state?: unknown }) => {
       const placed =
         request.role === 'reconcile' &&
+        bindingsOf !== undefined &&
         connector.carriedState !== undefined &&
         callIo.state === undefined &&
         runsAsScript(io.env, spec, 'reconcile') &&
-        !enforcesCredentialBinding(io.env, spec.provider);
+        (await scriptEnforcesCarriedBinding(io.env, spec));
       if (!placed) return serve(request, callIo);
       return scriptReconcile(io.env, spec, {
         state: io.state(request.connection.id, request.connection.tenantId),
-        request,
+        // D-81, B16: the credential's binding goes with it, for the script to enforce.
+        request: { ...request, credentialBinding: bindingsOf(request.connection.secret) },
         landings: io.landings,
         seconds: Math.min(io.seconds ?? 60, CONNECTOR_LANDING_DOOR_MAX_SECONDS),
       });
