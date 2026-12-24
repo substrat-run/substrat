@@ -24,6 +24,12 @@
  * - **A conflict is reported, never overwritten**: a link whose login another principal holds, a link
  *   held for another scope, an org whose slug or name differs, a write the shared side refuses.
  * - **A row only the shared side holds is reported, never deleted**: the builder plane writes some.
+ *   One exception (#5136 review): a shared link that names the team's dashboard scope, for a person local
+ *   holds no link of, is taken back. Only the dashboard names its own scope on a link, so that link is a
+ *   member the dashboard removed whose shared unlink did not land (the removal's unlink is best-effort
+ *   under `local`), and left there it would land the person once the shared side decides (phase 6). Local
+ *   is read again right before the take, and a person it holds again is left alone. The full sweep does it,
+ *   never a per-request copy.
  * - **A link is copied only into a pool that admits it**, by the rule the shared host applies: a
  *   registered pool, and a tenant-bound one only for its own tenant.
  * - **A removed member is never linked again** (#5086 review). Every link write reads the link locally
@@ -86,7 +92,9 @@ export type CopyWrite =
   | { kind: 'link'; link: CopiedLink }
   /** A shared link of the same person that names no scope, given the dashboard's in one write. */
   | { kind: 'scope-link'; link: CopiedLink & { scopeId: string } }
-  | { kind: 'create-org'; org: { id: string; slug: string; name: string } };
+  | { kind: 'create-org'; org: { id: string; slug: string; name: string } }
+  /** A shared link naming the dashboard scope, of a person local holds no link of: taken back. */
+  | { kind: 'take-back'; principal: string; provider: string };
 
 /** What the copy found and did not write. Each names the fact, never a login or a principal. */
 export type CopyFinding =
@@ -104,6 +112,8 @@ export type CopyFinding =
   | { kind: 'link-gone-locally'; provider: string }
   /** A person the local side no longer holds after the copy linked them: their shared links taken back. */
   | { kind: 'link-undone'; provider: string }
+  /** A shared link planned for taking back whose person local holds again: left alone. */
+  | { kind: 'link-held-again'; provider: string }
   /** The take-back above failed; the person may still be linked on the shared side. */
   | { kind: 'link-undo-failed'; provider: string; code: string }
   | { kind: 'org-conflicting'; orgId: string }
@@ -167,8 +177,15 @@ export function planTeamRecordCopy(
     else if (held.scopeId !== dashboardScope) findings.push({ kind: 'link-other-scope', provider: link.provider });
   }
   if (options.only === undefined) {
+    const localPeople = new Set(local.links.map((l) => l.principal));
+    const takenBack = new Set<string>();
     for (const held of shared?.links ?? []) {
-      if (!localByKey.has(linkKey(held))) findings.push({ kind: 'link-extra', provider: held.provider });
+      if (localByKey.has(linkKey(held))) continue;
+      // The dashboard's own link of a person it no longer holds: a removal whose shared half did not land.
+      if (held.scopeId === dashboardScope && !localPeople.has(held.principal)) {
+        if (!takenBack.has(held.principal)) writes.push({ kind: 'take-back', principal: held.principal, provider: held.provider });
+        takenBack.add(held.principal);
+      } else findings.push({ kind: 'link-extra', provider: held.provider });
     }
   }
 
@@ -269,6 +286,20 @@ export async function copyTeamRecord(
   };
   for (const w of writes) {
     if (!(await stillActive())) break;
+    if (w.kind === 'take-back') {
+      // Local is read again: a person it holds again (re-linked meanwhile) keeps their shared link.
+      if ((await options.local.links(tenantId)).some((l) => l.principal === w.principal)) {
+        findings.push({ kind: 'link-held-again', provider: w.provider });
+        continue;
+      }
+      try {
+        await shared.unlink(tenantId, w.principal);
+        written.push(w.kind);
+      } catch (e) {
+        findings.push({ kind: 'write-refused', write: w.kind, code: codeOf(e) });
+      }
+      continue;
+    }
     if (w.kind === 'link' || w.kind === 'scope-link') {
       const { principal, provider } = w.link;
       if (!(await stillHeld([w.link], principal))) {

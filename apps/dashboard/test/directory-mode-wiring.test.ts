@@ -62,4 +62,27 @@ describe('the directory each host is handed under shadow (#1343, phase 3)', () =
     expect(shared.options).toHaveLength(2);
     expect(shared.options.map((o) => o.controlPlane)).toEqual([local, local]);
   });
+
+  it('hands a request’s host the cut-over under shared, and the sweeper and the serving notices their own binding (#1343, phase 6)', async () => {
+    const local = namespace();
+    const env = {
+      SCOPE: namespace(),
+      CONTROL_PLANE: local,
+      SHARED_CONTROL_PLANE: namespace(),
+      DASHBOARD_DIRECTORY: 'shared',
+      DASHBOARD_TEAM_RECORD_COPY: 'on',
+      PROJECTION_RECONCILE_TOKEN: 't',
+    };
+    shared.options.length = 0;
+    await worker.default.request('/api/internal/projection-reconcile', { method: 'POST', headers: { authorization: 'Bearer t' } }, env);
+    expect(shared.options).toHaveLength(1);
+    expect(shared.options[0]!.controlPlane).not.toBe(local);
+
+    shared.options.length = 0;
+    shared.sweeper!.host(env);
+    const notices = new worker.BillingNotices();
+    notices.env = env;
+    await notices.notify({}).catch(() => undefined);
+    expect(shared.options.map((o) => o.controlPlane)).toEqual([local, local]);
+  });
 });

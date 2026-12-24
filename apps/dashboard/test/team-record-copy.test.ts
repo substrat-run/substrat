@@ -67,7 +67,7 @@ describe('planTeamRecordCopy', () => {
     [
       'links: another principal is a conflict, another scope is reported, a shared-only link is extra; none is written',
       record({}, [link('a', 'p1'), link('b', 'p2')]),
-      record({}, [link('a', 'p9', DASH), link('b', 'p2', 'other'), link('c', 'p3', DASH)]),
+      record({}, [link('a', 'p9', DASH), link('b', 'p2', 'other'), link('c', 'p3', 'builder-scope')]),
       {
         writes: [],
         findings: [
@@ -75,6 +75,16 @@ describe('planTeamRecordCopy', () => {
           { kind: 'link-other-scope', provider: 'platform' },
           { kind: 'link-extra', provider: 'platform' },
         ],
+      },
+    ],
+    [
+      // #5136 review: a removal whose shared unlink did not land would land the person once shared decides.
+      'a shared link naming the dashboard scope, of a person local no longer holds, is taken back once; one of a person local still holds is extra',
+      record({}, [link('a', 'p1', DASH)]),
+      record({}, [link('a', 'p1', DASH), link('gone', 'p7', DASH), link('gone-2', 'p7', DASH), link('other-login', 'p1', DASH)]),
+      {
+        writes: [{ kind: 'take-back', principal: 'p7', provider: 'platform' }],
+        findings: [{ kind: 'link-extra', provider: 'platform' }],
       },
     ],
     [
@@ -211,6 +221,29 @@ describe('copyTeamRecord between two directories', () => {
     const undone = await copyTeamRecord(await localRecord(), during, dash, { local: localDir() });
     expect(await shared.admin.resolveIdentity(team, 'platform', 'sub-2')).toBeUndefined();
     expect(undone.findings).toContainEqual({ kind: 'link-undone', provider: 'platform' });
+  });
+
+  // #5136 review: under `local` a removal's shared unlink is best-effort, and the link it leaves would land
+  // the person once the shared side decides. The sweep takes it back, reading local again right before.
+  it('takes back the shared link of a person removed locally whose shared unlink never landed, and not one held again', async () => {
+    await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
+    await local.admin.unlinkIdentity(staff, team, p2);
+    const taken = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir() });
+    expect(taken.written).toEqual(['take-back']);
+    expect(await shared.admin.resolveIdentity(team, 'platform', 'sub-2')).toBeUndefined();
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-1'))?.principal).toBe(p1);
+    // A per-request copy never takes anything back.
+    await shared.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-2', principal: p2, tenantId: team, scopeId: dash });
+    const mine = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: localDir(), only: { provider: 'platform', externalId: 'sub-1' } });
+    expect(mine.written).toEqual([]);
+    // The person is linked locally again between the plan and the take: their shared link stays.
+    const relinking = { ...localDir(), links: async (id: string) => {
+      await local.admin.linkIdentity(staff, { provider: 'platform', externalId: 'sub-2', principal: p2, tenantId: team, scopeId: dash });
+      return localDir().links(id);
+    } };
+    const kept = await copyTeamRecord(await localRecord(), sharedSide(), dash, { local: relinking });
+    expect(kept.findings).toContainEqual({ kind: 'link-held-again', provider: 'platform' });
+    expect((await shared.admin.resolveIdentity(team, 'platform', 'sub-2'))?.principal).toBe(p2);
   });
 
   // The copy a request makes (#5086 review): the caller's own link and the team, never another member's.
