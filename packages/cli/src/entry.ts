@@ -1177,16 +1177,26 @@ export interface EntryVerdict {
 export async function entryVerdict(
   dirArg: string,
   read: RevisionReader,
-  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean } = {},
+  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
+  // RFC §6.4: the platform's own host as the main module rides a switch of its own (`platformHost`), as a
+  // push asks the plane for it apart from the routes facet. First, since such an entry declares the facets too.
+  if (!options.platformHost && decl.platformHost !== undefined) {
+    return {
+      line: 'entry: refused\n  ✗ substrat.entry.platformHost is true, and this build is not told the platform uploads it',
+      refusal:
+        "the release runs on the platform's own host, and this build is not told the platform uploads one. " +
+        'Remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.',
+    };
+  }
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
   // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
   // switch, off by default). Told so, it is judged like any declared entry (#3466).
   // #3466: the broker's facet rides the same switch, so a build not told the plane ships facets refuses it too.
-  // 25d A: the routes facet rides a switch of its own (`routesFacets`), which no build is told yet.
+  // 25d A: the routes facet rides a switch of its own (`routesFacets`, the builder's `ROUTES_FACETS`, set in no environment).
   const routesFacet = options.routesFacets ? null : routesFacetRefusal(decl);
   if (routesFacet) {
     return {

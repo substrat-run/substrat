@@ -11,10 +11,23 @@
  *
  * The studio's default needs both: an app declared supervised by a builder that cannot build one would
  * be refused at its first build.
+ *
+ * Two more, for RFC §6.4 (scope-facets.md §9), each answering for what the platform can run as the control
+ * plane's switch of the same name does, and set in no environment:
+ *
+ * - `ROUTES_FACETS=on` lets this builder build a release whose routes run in their facet
+ *   (`substrat.entry.routesFacet`). Only with `SCOPE_FACETS`, since such an entry's scopes are supervised.
+ * - `PLATFORM_HOST=on` lets it build one that runs on the platform's own host
+ *   (`substrat.entry.platformHost`). Only with both, since the host serves only an app whose scopes and
+ *   routes run in their facets.
+ *
+ * Whatever a build says, the control plane judges the release again at upload behind its own switches.
  */
 export interface ScopeFacetSwitches {
 	SCOPE_FACETS?: string;
 	STUDIO_SUPERVISED_SCOPES?: string;
+	ROUTES_FACETS?: string;
+	PLATFORM_HOST?: string;
 }
 
 /** May this builder build a release whose entry declares supervised scopes? */
@@ -25,4 +38,14 @@ export function buildsScopeFacets(env: ScopeFacetSwitches): boolean {
 /** Does the studio declare a new app's scopes supervised (`new-supervised`)? */
 export function studioDeclaresSupervisedScopes(env: ScopeFacetSwitches): boolean {
 	return buildsScopeFacets(env) && env.STUDIO_SUPERVISED_SCOPES === 'on';
+}
+
+/** May this builder build a release whose routes run in their facet? */
+export function buildsRoutesFacets(env: ScopeFacetSwitches): boolean {
+	return buildsScopeFacets(env) && env.ROUTES_FACETS === 'on';
+}
+
+/** May this builder build a release that runs on the platform's own host? */
+export function buildsPlatformHost(env: ScopeFacetSwitches): boolean {
+	return buildsRoutesFacets(env) && env.PLATFORM_HOST === 'on';
 }
