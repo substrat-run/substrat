@@ -2587,7 +2587,7 @@ importers:
         specifier: workspace:^
         version: link:../control-plane-api
       esbuild:
-        specifier: ^0.28.2
+        specifier: 0.28.2
         version: 0.28.2
       miniflare:
         specifier: ^4.20260310.0
