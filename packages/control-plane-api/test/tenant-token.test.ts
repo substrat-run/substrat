@@ -277,6 +277,18 @@ describe('tenant tokens', () => {
       expect(own.status).toBe(200);
     });
 
+    it("REFUSES a foreign tenant on an app's machine client (#3134) — and lets its own reach the handler", async () => {
+      const del = (t: string, s: string) => app.request(`/tenants/${t}/scopes/${s}/machine-client`, {
+        method: 'DELETE', headers: asA, body: JSON.stringify({ issuerScopeId: scopeB }),
+      });
+      const settle = (t: string, s: string) => app.request(`/tenants/${t}/scopes/${s}/machine-client`, { method: 'POST', headers: asA, body: '{}' });
+      expect((await settle(tB, scopeB)).status).toBe(403);
+      expect((await del(tB, scopeB)).status).toBe(403);
+      // Its own path passes the pin; the handler then finds no active app (404), and B's issuer is no auth-server of A.
+      expect((await settle(tA, scopeA)).status).toBe(404);
+      expect((await del(tA, scopeA)).status).toBe(404);
+    });
+
     it('REFUSES a foreign tenant on a destructive write — and allows its own', async () => {
       // Retire (#1593) reaps a scope, which wipes storage. Its tenant narrowing lived
       // entirely in the dashboard worker; this is the plane refusing it.
