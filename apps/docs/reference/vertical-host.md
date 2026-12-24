@@ -756,7 +756,19 @@ connector) was under way, so nothing ran for it and nothing was recorded; ask ag
 provider.
 
 A binding polled for this scope in the last minute refuses the whole call with `429`; nothing is
-queued, so ask again later. A provider whose bindings cannot be polled on request answers `501`;
+queued, so ask again later.
+
+To sync one binding of several, name its connection (#4856), the `connectionId` `listBindings`
+answers for it:
+
+```ts
+const { bindings } = await syncConnections({ ...access, provider: 'fortnox', connectionId });
+```
+
+Only that binding is polled, and only its own last minute refuses the call, so a screen can show
+and sync each of two bindings of one provider apart. A connection that is not of `provider` and
+bound to the scope (unknown, revoked, unbound, another scope's) answers `404` in the same words for
+each. A provider whose bindings cannot be polled on request answers `501`;
 today that is every provider but Fortnox. A refusal of either call
 throws `ConnectionRequestError`.
 

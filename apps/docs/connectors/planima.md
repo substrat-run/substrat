@@ -253,12 +253,22 @@ lands the pages. The consumer sees one ordinary sync, spread over time: one `syn
 and `final` only on the last page, once every facility has landed. **Until `final` arrives, the plan
 in force is the previous one**, so a half-read plan never reads as "the rest was deleted".
 
-- **How long it takes.** About 160 facilities a pass. A plan of 250 facilities is read in two passes
-  and landed in two more, so its first sync takes some eight hours. A later check that finds nothing
-  changed is one read, two passes.
-- **An edit while it lands.** A facility that no longer matches its fingerprint ends that sync
-  before its `final`. The connector reads the facilities it had not landed yet again, and lands the plan from
-  page 0 under a new `syncId`. Expect a sync that never finishes, and drop its pages when a new one starts.
+- **How long it takes.** A pass makes some 480 requests. Each list Planima returns comes 50 rows to
+  a request, so a facility costs three requests, plus one for every further 50 components or actions
+  it has: a pass reads about 160 small facilities, and far fewer large ones (35 facilities of some 500
+  rows each). The plan is read once to fingerprint it and once to land it, two hours apart each pass,
+  so a plan of 120 such facilities takes about eight passes for its first sync.
+- **An edit while it lands.** The sync that started finishes, over the facilities it started with
+  and in the pages it announced. A facility edited since it was fingerprinted lands as it is when
+  its turn comes; a facility added waits for the next sync. The cursor records what actually landed,
+  so the next sync lands whatever changed after that, and a plan edited every day still lands.
+- **One `syncId`, one content.** A page sent again under a `syncId` carries the same rows, and no
+  later sync reuses one, so skipping a page or a sync you already hold is safe. A plan landed over
+  several passes is therefore sent under an id of that landing's own rather than its content hash.
+  A sync ends before its `final` only when it cannot finish under its id: a facility it holds was
+  removed, grew or shrank across a 500-action page, or was edited after a landing of it was refused
+  partway. The connector then lands the plan from page 0 under a new `syncId`. Drop the pages of a
+  sync that never finished when a new one starts.
 - **What you see.** Under the connection's activity, a scope whose plan is under way shows how many
   facilities are read and how many have landed.
 - **Several scopes on one token** take turns: the one that has waited longest goes first.

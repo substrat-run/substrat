@@ -44,6 +44,7 @@ import {
   CONNECTOR_CALL_FRAME_CONTENT_TYPE,
   connectorCallFrame,
   connectorCallTarget,
+  connectorScriptCallBody,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
   connectorScriptDescribeTarget,
@@ -1880,10 +1881,16 @@ export async function handleConnectorScriptCall(
   if (request.role === 'dispatch' && !opened) {
     return refused({ status: 400, body: { error: 'connector call refused: a connector script is handed no door, so a dispatch to one carries what was opened for it (opened)' } });
   }
-  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection' && request.role !== 'dispatch') {
+  // §5.2 (owner decision 2026-12-08): a send crosses only with the nonce the platform claimed for it, which
+  // the script's door consumes before anything is sent. Without one, a replayed call is a second message.
+  if (request.role === 'send' && request.nonce === undefined) {
+    return refused({ status: 400, body: { error: 'connector call refused: a send to a connector script carries the nonce the platform claimed for it (nonce)' } });
+  }
+  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection' && request.role !== 'dispatch' && request.role !== 'send') {
     return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls and a dispatch only, not ${request.role}` } });
   }
-  const declared = opened?.attachments ?? [];
+  // A send's attachments come beside it as a dispatch's opened ones do, one stream per attachment its message names.
+  const declared = request.role === 'send' ? request.message.attachments.map((a) => ({ length: a.size })) : (opened?.attachments ?? []);
   if (attachments.length !== declared.length) {
     return refused({ status: 400, body: { error: `connector call refused: the call declares ${declared.length} attachments and ${attachments.length} came beside it` } });
   }
@@ -1903,13 +1910,17 @@ export async function handleConnectorScriptCall(
     tenant: target.tenantId ?? '',
     hosts: target.hosts,
     scope: '',
+    // §5.2: the one connection a send is made for, which the egress worker hands the platform as the
+    // caller of the script's nonce consume, so the script cannot name another connection's nonce.
+    ...(request.role === 'send' ? { connection: request.connection.id } : {}),
     calls: [],
     stores: null,
     depth: 0,
     primary: true,
   };
   const script = env.DISPATCH.get(target.script, {}, { outbound: { OUTBOUND_POLICY: policy } });
-  const body = JSON.stringify(request);
+  // The exact bytes a send's nonce is bound to (§5.2): the parsed call, serialized as the control plane digested it.
+  const body = connectorScriptCallBody(request);
   const framed = attachments.length > 0;
   const headers = {
     'content-type': framed ? CONNECTOR_CALL_FRAME_CONTENT_TYPE : 'application/json',

@@ -35,6 +35,8 @@ import {
   BrokerStore,
   LAKE_RECEIVER,
   LIVE_RECEIVER,
+  PEER_DELIVERY_POLICY,
+  PEER_RECEIVER,
   ShadowLeftovers,
   type HandOffOptions,
   BrokerTelemetry,
@@ -108,6 +110,13 @@ export interface InProcessDeliveryBrokerOptions {
   /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`). */
   live?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
   /**
+   * D-90 (§5): the broker's own delivery of a queued peer call (`PEER_RECEIVER`, the kernel's
+   * `peerIntentReceiver`), owed each `peer-invoke` intent a scope hands off live with `peer`, under
+   * `PEER_DELIVERY_POLICY` unless `policy` says otherwise. Omitted: such an intent is owed the live
+   * receiver, and the drain runs it.
+   */
+  peer?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
+  /**
    * A6 (#3472): the lake receiver (`LAKE_RECEIVER`), owed each event handed off live with the lake on,
    * and its policy. Omitted: no event is owed the lake here, and the lake stays the drain's.
    */
@@ -172,6 +181,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         : [];
       const subscriptions: InProcessSubscription[] = [
         ...(options.live ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver, ...(options.live.policy ? { policy: options.live.policy } : {}) }] : []),
+        ...(options.peer ? [{ name: PEER_RECEIVER, receiver: options.peer.receiver, policy: options.peer.policy ?? PEER_DELIVERY_POLICY, explicit: true }] : []),
         ...(options.lakeEvents
           ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver, ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
           : []),

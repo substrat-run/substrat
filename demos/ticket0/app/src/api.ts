@@ -71,18 +71,8 @@ export async function me(): Promise<Identity> {
  * Throws with the status so the screen can tell "sign in first" (401) from a dead link (400).
  */
 export async function claimOwner(token: string): Promise<void> {
-  // boundary-lint-allow R14 the owner claim is the host's door (#925), not a declared operation
-  const res = await fetch('/api/claim-owner', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ token }),
-  });
-  // boundary-lint-end R14
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null;
-    throw Object.assign(new Error(body?.detail ?? body?.error ?? `${res.status}`), { status: res.status });
-  }
+  // A declared auth route (spec/model.ts, #4651): the generated client's ApiError carries the status.
+  await api.claimOwner({ token });
 }
 
 /**

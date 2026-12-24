@@ -102,7 +102,12 @@ export class SubAvatar extends SubstratElement {
     const box = `--size: ${this.size}; width: ${this.size}; height: ${this.size}`;
     if (state.phase === 'loading') return html`<span class="placeholder" style=${box} aria-hidden="true"></span>`;
     if (state.phase === 'signed-out') return nothing;
-    const s = state.session;
+    // Someone signed in with no seat here is still a person: drawn by their own name, coloured by
+    // their address since they have no principal here.
+    const s =
+      state.phase === 'signed-in'
+        ? state.session
+        : { ...state.visitor, principal: state.visitor.email ?? state.visitor.display };
     const beside = this.show === 'email' ? (s.email ?? s.display) : this.show === 'name' ? s.display : '';
     // Named when it stands alone; when the name is written beside it, the picture is
     // decoration and the text is what is read.

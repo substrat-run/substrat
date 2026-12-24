@@ -2064,8 +2064,13 @@ export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
  * provider's cadence: the tenant's connections bound to the scope and the scope's own. The poll is
  * the sweep's own, so it lands nothing an unchanged book would not have skipped anyway. A binding
  * polled in the last minute refuses the whole call (429); nothing is queued.
+ *
+ * `connectionId` (#4856) polls that one binding alone, so a scope with two bindings of one provider
+ * syncs one, and only that binding's own last minute refuses it. It must be a connection of
+ * `provider` bound to the scope that the scope may use; any other (unknown, revoked, unbound, another
+ * scope's) is refused 404 in the same words.
  */
-export const connectionSyncRequest = z.object({ tenantId, scopeId, provider: connectionProvider });
+export const connectionSyncRequest = z.object({ tenantId, scopeId, provider: connectionProvider, connectionId: connectionId.optional() });
 export type ConnectionSyncRequest = z.infer<typeof connectionSyncRequest>;
 
 /** What one binding's poll did. An allow-list, as {@link connectionBindingStatus}. */

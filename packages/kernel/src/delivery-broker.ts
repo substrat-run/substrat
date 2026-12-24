@@ -66,7 +66,7 @@ import {
   type FailureClass,
 } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
-import { RELAYED_MODE_PREFIX, receiversFor, storedHandoffMode, type HandOffOptions } from './broker-modes.js';
+import { LIVE_RECEIVER, PEER_RECEIVER, RELAYED_MODE_PREFIX, receiversFor, storedHandoffMode, type HandOffOptions } from './broker-modes.js';
 
 /** What a scope hands off: an event it emitted, or a platform intent it raised. */
 export type BrokerMessageKind = 'event' | 'intent';
@@ -719,7 +719,7 @@ export class BrokerStore {
         );
         // A5: only the receivers its handoff's mode named, so a message handed off in shadow (by a scope
         // from before) never reaches one.
-        for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.tenant_id, m.received_at, receiversFor(m.handoff_mode, m.kind));
+        for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.tenant_id, m.received_at, receiversFor(m.handoff_mode, m.kind, m.type));
       });
     }
   }
@@ -738,6 +738,9 @@ export class BrokerStore {
     at: number,
     only?: readonly string[],
   ): void {
+    // D-90: an intent owed the broker's own peer delivery, at a broker built without it (a bundle whose
+    // broker predates it, a harness that gives none), is owed the live receiver instead: the drain's.
+    if (kind === 'intent' && only?.length === 1 && only[0] === PEER_RECEIVER && !this.policies.has(PEER_RECEIVER)) only = [LIVE_RECEIVER];
     for (const receiver of this.policies.keys()) {
       if (only && !only.includes(receiver)) continue;
       if (this.explicit.has(receiver) && !only) continue;
@@ -770,7 +773,10 @@ export class BrokerStore {
    * caller's transaction (the relay's `accept`), so the receipt and the custody are one write.
    */
   acceptRelayed(m: BrokerMessage, receiver: string, now: number): void {
-    if (!this.explicit.has(receiver)) throw new Error(`BrokerStore: '${receiver}' is not a subscription a relayed event can be owed`);
+    // D-90: the peer receiver is explicit so that only a mode naming it reaches it, and no relay names it.
+    if (!this.explicit.has(receiver) || receiver === PEER_RECEIVER) {
+      throw new Error(`BrokerStore: '${receiver}' is not a subscription a relayed event can be owed`);
+    }
     if (this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0) return;
     this.sql.run(
       `INSERT INTO broker_messages
@@ -829,7 +835,7 @@ export class BrokerStore {
             typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
             m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
           );
-          this.owe(m.id, m.kind, m.type, m.key ?? null, m.tenantId, now, receiversFor(mode, m.kind));
+          this.owe(m.id, m.kind, m.type, m.key ?? null, m.tenantId, now, receiversFor(mode, m.kind, m.type));
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
         }
         this.sql.run(

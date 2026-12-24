@@ -105,6 +105,13 @@ export interface ClientConfig {
    * \`me()\` also answers \`SignedOut\` and \`NoAccess\` (signed in, no seat here) in place of \`null\`.
    */
   readonly session?: true | { readonly unbound: true };
+  /**
+   * The export(s) holding the app's declared auth routes (\`defineAuthRoutes\` in
+   * \`@substrat-run/contracts\`, #4651): routes that are not operations, such as a sign-up for a
+   * caller who has no principal yet, or the owner claim. Each gets a typed method beside the
+   * operations'. None is batched with the reads, since \`/reads\` runs operations only.
+   */
+  readonly authRoutes?: string | readonly string[];
 }
 
 
@@ -608,6 +615,7 @@ export function renderClient(
   entities: Record<string, unknown>,
   operations: Record<string, unknown>,
   extras: Record<string, unknown>,
+  authRoutes: Record<string, unknown> = {},
 ): string {
   const named = new Map<unknown, string>();
   const claimedBy = new Map<string, string>();
@@ -706,19 +714,27 @@ export function renderClient(
   let anyHeaders = false;
   let anyWaits = false;
 
-  for (const [operation, op] of declared) {
-    const method = methodName(operation, ownPrefix);
+  // Each call the client makes: the operations first, then the declared auth routes, which are
+  // emitted the same way under their own name and never batched with the reads.
+  const calls = [
+    ...declared.map(([operation, op]) => ({ operation, label: operation, method: methodName(operation, ownPrefix), op, route: false })),
+    ...Object.entries(authRoutes)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, op]) => ({ operation: `auth/${name}`, label: `auth route ${name}`, method: camel(name), op: op as HttpOp & { http: NonNullable<HttpOp['http']> }, route: true })),
+  ];
+
+  for (const { operation, label, method, op, route } of calls) {
     const clash = seen.get(method);
     if (clash) {
       fail(
-        `${vertical}: '${clash}' and '${operation}' both name the client method \`${method}\`.\n` +
+        `${vertical}: '${clash}' and '${label}' both name the client method \`${method}\`.\n` +
           `  Two methods with one name is a call site that silently reaches the wrong\n` +
           `  endpoint. A composed module's prefix is kept precisely to avoid this, so a\n` +
           `  collision here means two operations of the SAME module share a name.\n` +
           `  Remedy: rename one of them.`,
       );
     }
-    seen.set(method, operation);
+    seen.set(method, label);
 
     const where = `${vertical}.${operation}`;
     const params = pathParams(op.http.path);
@@ -761,7 +777,7 @@ export function renderClient(
       '  /**',
       `   * ${op.summary ?? operation}`,
       '   *',
-      `   * \`${op.http.method} ${op.http.path}\` — \`${operation}\``,
+      route ? `   * \`${op.http.method} ${op.http.path}\` — ${label.replace(/(\S+)$/, '`$1`')}` : `   * \`${op.http.method} ${op.http.path}\` — \`${operation}\``,
       ...(op.paged ? ['   *', '   * Paged: walk it with `follow(page.next)` until `next` is `null`.'] : []),
       ...(op.paged?.over?.sortable?.length
         ? [`   * Sorted by \`${op.paged.over.sortable[0]}\` unless \`sort\` names another declared column.`]
@@ -787,7 +803,7 @@ export function renderClient(
 
     methods.push(`${doc}\n  ${method}(${signature}): Promise<${returnType}>;`);
 
-    if (op.http.method === 'GET') {
+    if (op.http.method === 'GET' && !route) {
       // A read the client does more with than hand over its body is never batched: the entity tag of a
       // concurrency-checked one arms the next write, and a batched answer has no headers.
       const alone = op.concurrency !== undefined || headers.length > 0;

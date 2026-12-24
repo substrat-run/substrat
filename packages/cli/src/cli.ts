@@ -851,8 +851,8 @@ async function cmdPush(): Promise<void> {
   const jsonCheck = argv.includes('--check') && argv.includes('--json');
   const linted = assertLayerRules(dir, argv.includes('--skip-lint'), pushLog);
   // A vertical is one pnpm package (#4656): a lockfile below its root is a project its own
-  // `pnpm install` never installs. Refused on `--check` too, before anything is built.
-  assertNoNestedLockfile(dir);
+  // `pnpm install` never installs. Warned about for now (refused in a later release), on `--check` too, before anything is built.
+  assertNoNestedLockfile(dir, console.error);
   // A declared generated entry (substrat.entry) is held to its declarations before anything is
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
