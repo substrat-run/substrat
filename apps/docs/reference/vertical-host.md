@@ -43,6 +43,7 @@ mountPlatformSurface(app, {
   abandonOwnerTransfer,  // close an open hand-over without finishing it (omit ⇒ an abandon 501s)
   members,         // let the dashboard manage this app's members — vertical-auth's membersHook (omit ⇒ 501)
   onDeleteScope,   // (env, scopeId, tenantId?) — e.g. drop a scope from a registry (optional)
+  staffReads,      // reads you serve to platform staff, by name (optional, see below)
 });
 
 export default app;
@@ -51,6 +52,33 @@ export default app;
 `onDeleteScope(env, scopeId, tenantId?)` receives the tenant ID from current control planes,
 so an app can remove the scope from a tenant-specific registry. Older delete requests
 omit the tenant ID; handle `undefined` if the hook must support them.
+
+### Reads you serve to staff
+
+An app can serve a read that only platform staff use, such as a report for support. Platform staff
+reach it through the control plane, so they need no SQL console and no secret of yours. Declare each
+read by name. A name uses lower-case letters, digits and hyphens.
+
+```ts
+mountPlatformSurface(app, {
+  // …
+  staffReads: {
+    'agent-feedback': async (env, { tenantId, scopeId, query }) => listFeedback(env, scopeId, query.since),
+  },
+});
+```
+
+Staff call `GET /tenants/:tenantId/scopes/:scopeId/staff-reads/agent-feedback?since=…` on the
+control plane. The control plane checks that the scope belongs to that tenant. It then asks your
+deployment at `GET /internal/staff-read/agent-feedback`, with the tenant, the scope and the query
+staff gave. Each call writes an access-log row that names the staff member.
+
+The control plane asks at that one route and no other. So staff can reach only the reads you
+declare here. They cannot reach the platform's own `/internal/*` routes or your other routes.
+
+A read must not write anything. It answers JSON of at most 1 MiB within 30 seconds. If an answer
+contains the platform's credential, staff are not shown it. `GET /internal/staff-reads` lists the
+names you declare.
 
 ### What it owns vs. what you supply
 

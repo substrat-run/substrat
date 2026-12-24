@@ -186,6 +186,10 @@ import {
   surfaceName,
   modelUsageLine,
   tenantId as tenantIdSchema,
+  STAFF_READ_QUERY_MAX,
+  STAFF_READ_QUERY_VALUE_MAX,
+  STAFF_READ_RESERVED_QUERY,
+  staffReadName,
   tenantStatus,
   versionOrigin,
   z,
@@ -10434,6 +10438,50 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       resultCount: page.deliveries.length,
     });
     return c.json(page);
+  });
+
+  // #4737: a read an app declares it serves to staff (`staffReads` on its platform surface), for one
+  // scope. Staff only: on neither allowlist, so a builder or a tenant credential is refused. GET only,
+  // and the deployment is asked at the one route that takes a NAME, so no other `/internal/*` route,
+  // the platform's own or the app's, is reachable through it. The pair is checked first (K-3), and the
+  // read leaves an access row naming the staff member (K-24), written before the answer is handed on.
+  // The client bounds the time and the size, and withholds an answer carrying the platform's credential.
+  const staffReadQueryKey = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+  app.get('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const name = staffReadName.safeParse(c.req.param('name'));
+    if (!name.success) return refuse(c, 'validation_failed', 'a staff read is named in lower-case letters, digits and hyphens');
+    const query = c.req.query();
+    const keys = Object.keys(query);
+    if (keys.length > STAFF_READ_QUERY_MAX) return refuse(c, 'validation_failed', `a staff read takes at most ${STAFF_READ_QUERY_MAX} query parameters`);
+    for (const k of keys) {
+      if ((STAFF_READ_RESERVED_QUERY as readonly string[]).includes(k)) {
+        return refuse(c, 'validation_failed', `a staff read's ${k} is the path's, not the query's`);
+      }
+      if (!staffReadQueryKey.test(k) || query[k]!.length > STAFF_READ_QUERY_VALUE_MAX) {
+        return refuse(c, 'validation_failed', `a staff read's query names are letters, digits, '_', '.' and '-', and each value is at most ${STAFF_READ_QUERY_VALUE_MAX} characters`);
+      }
+    }
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+    let answer: unknown;
+    try {
+      answer = await vertical.staffRead({ tenantId, scopeId, name: name.data, query });
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'appStaffRead',
+      tenantId,
+      scopeId,
+      params: { read: name.data, app: scope.vertical, query },
+      resultCount: Array.isArray(answer) ? answer.length : answer === null ? 0 : 1,
+    });
+    return c.json(answer);
   });
 
   // #3877: the queue's two moves: end a receiver's pause now (its first send is still the one probe),

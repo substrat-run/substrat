@@ -68,6 +68,8 @@ import {
   scopeId as scopeIdOf,
   scopeDumpSample,
   tenantId as tenantIdOf,
+  STAFF_READ_PATH,
+  STAFF_READS_LIST_PATH,
   principalId as principalIdOf,
   connectionId as connectionIdOf,
   permissionKey as permissionKeyOf,
@@ -1922,6 +1924,15 @@ export interface PlatformSurfaceDeps<Env> {
   seedWorld?: SeedWorldHook<Env>;
 
   /**
+   * #4737: the reads this app serves to staff, by name (`staffReadName`). The control plane asks
+   * for one at `GET /internal/staff-read/<name>` for one scope, as a staff member, and records the
+   * read in the access log under them; `GET /internal/staff-reads` lists the names. Nothing else
+   * under `/internal/*` is reachable that way, so a read an app does not name here is not a staff
+   * read, whatever route it also serves. Omit ⇒ the app serves none.
+   */
+  staffReads?: Readonly<Record<string, StaffRead<Env>>>;
+
+  /**
    * The app's service accounts, for a preview of it (#4322): `/internal/service-accounts` reads the
    * ones recorded for a scope and `/internal/service-accounts/carry` records them in a copy.
    * `workerDoor`'s `platform` supplies it when the worker names its `services`. Omit ⇒ the app has none.
@@ -2013,6 +2024,17 @@ async function signedCallerMismatch(
   const bound = body.onBehalf === undefined ? 'app' : await wirePersonActor(body.onBehalf.token);
   return signed.actor === bound ? null : 'actor';
 }
+
+/**
+ * #4737: one read an app serves to staff. It is handed the scope the control plane checked and the
+ * query staff gave (never `tenantId` or `scopeId`, which are the platform's), and answers JSON. It
+ * is a read: it must not write. The control plane withholds an answer over 1 MiB, or one that
+ * carries the platform's credential, so an answer holds no secret.
+ */
+export type StaffRead<Env> = (
+  env: Env,
+  read: { tenantId: TenantId; scopeId: ScopeId; query: Record<string, string> },
+) => Promise<unknown>;
 
 /** A deployment's sample world, as `/internal/seed-world` and `/internal/personas` serve it (#3108). */
 export interface SeedWorldHook<Env> {
@@ -2189,6 +2211,20 @@ export function mountPlatformSurface<Env extends object>(
 
   // #3232: how many rows a copy of the scope would move, read before a fork starts, so a fork too
   // costly to copy is refused before it writes anything. `sample=<rows>` counts that sample instead.
+  // #4737: the reads the app declares it serves to staff. Only a declared name, as the record's
+  // own key, is answered; an inherited one (`constructor`) is not a declaration.
+  app.get(STAFF_READS_LIST_PATH, (c) => c.json({ reads: Object.keys(deps.staffReads ?? {}) }));
+  app.get(`${STAFF_READ_PATH}:name`, async (c) => {
+    const name = c.req.param('name');
+    const reads = deps.staffReads ?? {};
+    const read = Object.hasOwn(reads, name) ? reads[name] : undefined;
+    if (!read) return refuse(c, 'not_found', `this app serves no staff read named ${name}`);
+    const { tenantId, scopeId, ...query } = c.req.query();
+    const node = z.object({ tenantId: tenantIdOf, scopeId: scopeIdOf }).safeParse({ tenantId, scopeId });
+    if (!node.success) return refuse(c, 'validation_failed', 'a staff read names its tenantId and scopeId');
+    return c.json((await read(c.env, { ...node.data, query })) ?? null);
+  });
+
   app.get('/internal/copy-estimate', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const host = deps.hostFor(c.env);

@@ -1051,6 +1051,16 @@ cannot be sharded. That argues for the marker, not against the DO.
 directory metadata and never tenant business data. The exposure being closed is the
 directory — adding logging must not be the moment that limit quietly widens.
 
+**A read an app serves to staff (#4737).** An app can declare reads that only staff use, by name
+(`staffReads` on `mountPlatformSurface`). Staff ask for one, for one scope, at
+`GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Builder and tenant credentials
+cannot. The control plane checks the (tenant, scope) pair (K-3). It then asks the deployment at
+the one route that takes a name (`/internal/staff-read/<name>`), so a name cannot lead to any other
+`/internal/*` route. It sends the platform's credential and nothing of the staff member's. The call
+is limited to 30 s and the answer to 1 MiB. An answer that contains the platform's credential is
+held back. The read writes an `appStaffRead` row in this log, with the read's name, the app and the
+query. The lake keeps only the name and the app.
+
 ### 4.7 The router and the hostname map (K-26)
 
 > **Target architecture — the target replaces two things here.** The router reads routes from an
