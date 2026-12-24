@@ -459,7 +459,9 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   `_substrat_connection_entity_grants`, a table of its own, never in `_substrat_connection_grants`:
   code from before the entity reads that table alone and delivers every live row there as a
   scope-wide grant, so a narrowed row in it would widen on a rollback. A (connection, permission,
-  scope) is live in at most one of the two tables. The reconcile delivers the narrowed grants apart
+  scope) is live in at most one of the two tables. A revoke by code from before the entity (a rolled-back
+  control plane) finds no record in the table it reads and changes nothing: the key stays live on
+  its one entity, never wider, until a revoke by current code takes it back. The reconcile delivers the narrowed grants apart
   (`connectionEntityGrants`); a deployment whose vertical-host predates them drops them, so the
   grant itself fails closed through `/internal/connector-entity-grant`, which such a deployment
   answers 404. When the list is delivered, the scope's connection keys on entities converge on it:
