@@ -383,6 +383,7 @@ import {
   installIndexReadsOf,
   installIntentsOn,
   installIndexWalksOn,
+  INSTALL_INDEX_CLOSED,
   DIRECTORY_INSTALL_INTENTS_SWITCH,
   DIRECTORY_INSTALL_INDEX_WALKS_SWITCH,
   type InstallIntent,
@@ -2587,6 +2588,9 @@ export function scopeAccessRefusalOf(tenantId: string, scopeId: string, scope: S
 }
 
 
+/** An install refused because its app's index is closed for a delete (`INSTALL_INDEX_CLOSED`), across the RPC hop. */
+const closedForDelete = (err: unknown): boolean => err instanceof Error && err.message.includes(INSTALL_INDEX_CLOSED);
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
@@ -3261,6 +3265,9 @@ export class ControlPlaneDO extends DurableObject {
         if (!ns) throw new Error(`${DIRECTORY_INSTALL_INTENTS_SWITCH} is on and no install index is bound`);
         await appInstallIndexStub(ns, vertical).registerInstallIntents(intents);
       } catch (err) {
+        if (closedForDelete(err)) {
+          return { refused: `app '${vertical}' is being deleted, so tenant ${tenantId}'s object was not ${what === 'rewind' ? 'rewound' : 'restored'} and nothing was written. Try again in a minute.` };
+        }
         console.error(`install index: the installs of '${vertical}' could not be registered before a ${what}, which was refused`, err);
         return { refused: `the install index of app '${vertical}' could not be reached, so tenant ${tenantId}'s object was not ${what === 'rewind' ? 'rewound' : 'restored'} and nothing was written. Try again.` };
       }
@@ -7431,22 +7438,43 @@ export class ControlPlaneDO extends DurableObject {
       }, audit && (() => ({ ...audit, before })));
     };
     if (!installIndexWalksOn(this.env)) return deleteNow();
-    return this.installsHeldByIndex(slug).then(deleteNow);
+    // The index is closed to new installs in the unit that reads it, so none is registered between that read
+    // and this delete. Reopened when the delete ends, whatever its outcome; one that never ends lapses with the lease.
+    const closureId = ulid();
+    return this.closeIndexForDelete(slug, closureId).then(async (held) => {
+      try {
+        deleteNow(held);
+      } finally {
+        await this.reopenIndexAfterDelete(slug, closureId);
+      }
+    });
   }
 
   /**
-   * The app's installs as its index holds them, for its delete. An index that cannot be read, or none bound
-   * with the switch on, refuses the delete: it is never decided on the copy alone once the index is asked.
+   * Close the app's index to new installs and read what it holds, in one unit there (`closeForDelete`). An
+   * index that cannot be reached, or none bound with the switch on, refuses the delete: it is never decided on
+   * the copy alone once the index is asked. A close that did land and whose answer was lost lapses with its lease.
    */
-  private async installsHeldByIndex(slug: string): Promise<InstallsHeld> {
+  private async closeIndexForDelete(slug: string, closureId: string): Promise<InstallsHeld> {
     const ns = appInstallIndexNamespaceOf(this.env);
     try {
       if (!ns) throw new Error(`${DIRECTORY_INSTALL_INDEX_WALKS_SWITCH} is on and no install index is bound`);
-      return await appInstallIndexStub(ns, slug).installsHeld();
+      return await appInstallIndexStub(ns, slug).closeForDelete(closureId);
     } catch (err) {
       console.error(`install index: the installs of '${slug}' could not be read for its delete, which was refused`, err);
       throw substratError('unavailable',
         `the install index of app '${slug}' could not be read, so the app was not deleted and nothing was written. Try again.`);
+    }
+  }
+
+  /** Lift this delete's own close, once it has ended. A failure is logged: the close lapses with its lease. */
+  private async reopenIndexAfterDelete(slug: string, closureId: string): Promise<void> {
+    const ns = appInstallIndexNamespaceOf(this.env);
+    if (!ns) return;
+    try {
+      await appInstallIndexStub(ns, slug).reopenAfterDelete(closureId);
+    } catch (err) {
+      console.error(`install index: '${slug}' was not reopened after a delete that did not go through; it reopens when its close lapses`, err);
     }
   }
 
@@ -8171,6 +8199,11 @@ export class ControlPlaneDO extends DurableObject {
         if (!index) throw new Error(`${DIRECTORY_INSTALL_INTENTS_SWITCH} is on and no install index is bound`);
         await index.registerInstallIntent({ intentId, tenantId, scopeId, vertical });
       } catch (err) {
+        if (closedForDelete(err)) {
+          throw substratError('unavailable',
+            `app '${vertical}' is being deleted, so scope ${scopeId} was not added to it and nothing was written. ` +
+              'Try again in a minute: the app is open again if its delete was refused, and gone if it went through.');
+        }
         console.error(`install index: an install of '${vertical}' could not be registered, and was refused`, err);
         throw substratError('unavailable',
           `the install index of app '${vertical}' could not be reached, so scope ${scopeId} was not added to the app and nothing was written; ` +
