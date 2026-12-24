@@ -819,6 +819,8 @@ export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTa
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
 export { readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { relaySourceItemPresign, sourceReadRefusal, type SourceItemPresignRelayOptions } from './source-item-presign.js';
 export {

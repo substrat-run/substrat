@@ -8,8 +8,8 @@ import { instant } from './ids.js';
  * runs, and hands the app only what it verified. The same verification serves a first-party connector
  * whose provider signs the same way (#3565), so there is one mechanism, not two.
  *
- * - `github`: `X-Hub-Signature-256: sha256=<hex>`, an HMAC-SHA256 of the raw body. GitHub signs no time,
- *   so a delivery's age is bounded by the replay window alone ({@link CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS}).
+ * - `github`: `X-Hub-Signature-256: sha256=<hex>`, an HMAC-SHA256 of the raw body. GitHub signs no time
+ *   and no delivery id, so a delivery is remembered by its signature, and its age is bounded by the replay window alone ({@link CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS}).
  * - `slack-v0`: `X-Slack-Signature: v0=<hex>` over `v0:<X-Slack-Request-Timestamp>:<body>`, a timestamp
  *   at most {@link CONNECTOR_WEBHOOK_MAX_AGE_SECONDS} from the platform's clock. Slack's `url_verification`
  *   challenge is answered by the platform, after the signature, and never reaches the app.
@@ -36,10 +36,11 @@ export const CONNECTOR_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
 /** How far a signed timestamp may be from the platform's clock, either way (Slack's own rule). */
 export const CONNECTOR_WEBHOOK_MAX_AGE_SECONDS = 300;
 /**
- * How long a verified delivery's id is remembered, so the same delivery again is answered without running
- * anything. A scheme that signs a time needs no longer than the age bound plus skew; one that signs none
- * (GitHub) is held a day, and a delivery replayed after that runs again, as a duplicate the connector's
- * idempotent landing already absorbs (delivery is at least once).
+ * How long a verified delivery is remembered, so the same delivery again is answered without running
+ * anything. A delivery is remembered by its signature, so by the signed bytes, never by an unsigned header.
+ * A scheme that signs a time needs no longer than the age bound plus skew. One that signs none (GitHub) is
+ * held a day: the same signed body after that runs again, as a duplicate the connector's idempotent
+ * landing already absorbs (delivery is at least once).
  */
 export const CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS: Readonly<Record<ConnectorWebhookScheme, number>> = {
   github: 24 * 60 * 60,

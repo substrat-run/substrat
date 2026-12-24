@@ -12,6 +12,7 @@ import {
   type Connection,
   type ConnectorWebhookScheme,
 } from '@substrat-run/contracts';
+import type { WebhookAdmission } from './connector-webhook-admission.js';
 import { openVerticalConnection, runVerticalConnectorWebhook, type VerticalConnectorDeps, type WebhookRunReport } from './vertical-connectors.js';
 
 /**
@@ -30,7 +31,10 @@ import { openVerticalConnection, runVerticalConnectorWebhook, type VerticalConne
 
 type Headers = { get(name: string): string | null };
 
-/** A verified call: the id it is remembered by, and Slack's `url_verification` challenge when it is one. */
+/**
+ * A verified call: the id it is remembered by, which is always derived from the signature (so from the
+ * signed bytes), and Slack's `url_verification` challenge when it is one.
+ */
 export type WebhookVerdict = { ok: true; id: string; challenge?: string } | { ok: false; reason: string };
 
 const enc = new TextEncoder();
@@ -72,9 +76,9 @@ export async function verifyConnectorWebhook(input: { scheme: ConnectorWebhookSc
     const sig = /^sha256=([0-9a-f]{64})$/i.exec(headers.get('x-hub-signature-256') ?? '');
     if (!sig) return { ok: false, reason: 'no X-Hub-Signature-256 signature' };
     if (!(await hmacMatches(secret, body, sig[1]!))) return { ok: false, reason: 'the signature does not match the body' };
-    const id = headers.get('x-github-delivery') ?? '';
-    if (!/^[A-Za-z0-9-]{1,200}$/.test(id)) return { ok: false, reason: 'no X-GitHub-Delivery delivery id' };
-    return { ok: true, id };
+    // Remembered by what the signature covers, never by an unsigned header: the same signed body is the
+    // same delivery whatever `X-GitHub-Delivery` it arrives with.
+    return { ok: true, id: `sha256=${sig[1]!.toLowerCase()}` };
   }
   const ts = headers.get('x-slack-request-timestamp') ?? '';
   const sig = /^v0=([0-9a-f]{64})$/i.exec(headers.get('x-slack-signature') ?? '');
@@ -138,7 +142,7 @@ async function rememberDelivery(deps: Pick<VerticalConnectorDeps, 'host'>, conne
 
 /** What the route answers the provider, and the delivery to run after the answer, when there is one. */
 export interface ConnectorWebhookIngress {
-  status: 200 | 404 | 503;
+  status: 200 | 404 | 429 | 503;
   body: Record<string, unknown>;
   /** Why, for the log; never sent. */
   log: string;
@@ -147,6 +151,7 @@ export interface ConnectorWebhookIngress {
 }
 
 const refused = (log: string): ConnectorWebhookIngress => ({ status: 404, body: { error: 'not found' }, log });
+const limited = (log: string): ConnectorWebhookIngress => ({ status: 429, body: { error: 'too many requests' }, log });
 
 /** The headers the app is handed: the scheme's forwarded ones, never the signature. */
 function forwardedHeaders(scheme: ConnectorWebhookScheme, headers: Headers): Record<string, string> {
@@ -159,18 +164,27 @@ function forwardedHeaders(scheme: ConnectorWebhookScheme, headers: Headers): Rec
 }
 
 /**
- * One call to `/connectors/webhooks/:connectionId`, judged: the connection must be a live app-defined
+ * One call to `/connectors/webhooks/:connectionId`, judged: under `admission`'s limits, the connection id
+ * is first held to its own limit and to the ids the directory recently did not know (the caller holds the
+ * source to its limit before the body is read); then the connection must be a live app-defined
  * one, owned by no named environment, whose serving version declares a webhook, and the call must verify
  * against the secret its credential holds. A delivery already remembered is answered and runs nothing.
  */
 export async function receiveConnectorWebhook(
   deps: VerticalConnectorDeps,
-  input: { connectionId: string | undefined; body: Uint8Array; headers: Headers },
+  input: { connectionId: string | undefined; body: Uint8Array; headers: Headers; admission?: WebhookAdmission },
 ): Promise<ConnectorWebhookIngress> {
   const id = connectionIdSchema.safeParse(input.connectionId ?? '');
   if (!id.success) return refused('malformed connection id');
+  // Before the directory is asked anything: an id it recently did not know, and an id over its limit.
+  const at = Date.parse(deps.now());
+  if (input.admission?.isUnknown(id.data, at)) return refused('unknown connection (remembered)');
+  if (input.admission && !input.admission.admitConnection(id.data, at)) return limited(`connection ${id.data} is over its call limit`);
   const tenantId = await deps.host.admin.connectionTenant({ connectionId: id.data });
-  if (tenantId === null) return refused('unknown connection');
+  if (tenantId === null) {
+    input.admission?.rememberUnknown(id.data, at);
+    return refused('unknown connection');
+  }
   const connection = (await deps.host.admin.listConnections(deps.actor, { tenantId })).find((c) => c.id === id.data);
   if (!connection || !isVerticalConnectorProvider(connection.provider)) return refused('not an app-defined connection');
   // A named environment's own connection serves one scope on its own version, which no connection-level call reaches.

@@ -455,7 +455,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { readConnectorWebhookBody, receiveConnectorWebhook } from '@substrat-run/control-plane-api';
+import { readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
@@ -3468,6 +3468,12 @@ const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN')
 // reads land in the access log and its reaps in the admin log under this id. Shared with the
 // parity reading, which files the batched pass's receipts by it (K-69).
 const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
+/**
+ * #4806: one per isolate, at module scope because the app is built per request. Each source and each
+ * connection id is held to a per-minute limit, and an id the directory did not know is answered from
+ * memory, before anything is read or asked.
+ */
+const WEBHOOK_ADMISSION = new WebhookAdmission();
 // The actor the connection relay effects as (connections.md §3.5.2). Distinct from the
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
@@ -8741,11 +8747,12 @@ export default {
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
+      if (!WEBHOOK_ADMISSION.admitSource(c.req.header('cf-connecting-ip') ?? 'unknown', Date.now())) return refuseStatus(429, 'too many requests');
       const body = await readConnectorWebhookBody(c.req.raw);
       if (body === 'too-large') return refuseStatus(413, 'the body is larger than a webhook may be');
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
           c.executionCtx.waitUntil(
@@ -8756,6 +8763,7 @@ export default {
           );
         }
         if (ingress.status === 404) return refuse('not_found', 'not found');
+        if (ingress.status === 429) return refuseStatus(429, 'too many requests');
         if (ingress.status === 503) return refuseStatus(503, 'busy');
         return c.json(ingress.body);
       } catch (err) {

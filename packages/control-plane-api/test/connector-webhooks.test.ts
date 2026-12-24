@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,7 @@ import {
   readConnectorWebhookBody,
   receiveConnectorWebhook,
   verifyConnectorWebhook,
+  WebhookAdmission,
   type VerticalConnectorDeps,
 } from '../src/index.js';
 
@@ -53,7 +54,8 @@ describe('verifyConnectorWebhook (#4806)', () => {
   const body = enc.encode('{"a":1}');
 
   it('admits a GitHub delivery signed over its exact body, by its delivery id', async () => {
-    expect(await verifyConnectorWebhook({ scheme: 'github', secret: SECRET, body, headers: await github('{"a":1}'), now })).toEqual({ ok: true, id: 'd-1' });
+    const headers = await github('{"a":1}');
+    expect(await verifyConnectorWebhook({ scheme: 'github', secret: SECRET, body, headers, now })).toEqual({ ok: true, id: headers.get('x-hub-signature-256') });
   });
 
   it('admits a Slack call signed with a fresh timestamp, and reads its url_verification challenge', async () => {
@@ -65,7 +67,6 @@ describe('verifyConnectorWebhook (#4806)', () => {
   it.each([
     ['a GitHub body changed after signing', 'github', async () => github('{"a":2}'), /signature/],
     ['a GitHub signature by another secret', 'github', async () => headersOf({ 'x-hub-signature-256': `sha256=${await hmac('other', '{"a":1}')}`, 'x-github-delivery': 'd-1' }), /signature/],
-    ['a GitHub delivery with no id', 'github', async () => github('{"a":1}', { 'x-github-delivery': '' }), /delivery id/],
     ['a Slack timestamp over five minutes old', 'slack-v0', async () => slack('{"a":1}', NOW_S - 301), /age/],
     ['a Slack call with no signature', 'slack-v0', async () => headersOf({ 'x-slack-request-timestamp': String(NOW_S) }), /signature/],
   ] as const)('refuses %s', async (_what, scheme, headers, reason) => {
@@ -79,6 +80,17 @@ describe('verifyConnectorWebhook (#4806)', () => {
     const declared = new Request('https://cp.example/x', { method: 'POST', body: 'x', headers: { 'content-length': String(CONNECTOR_WEBHOOK_MAX_BODY_BYTES + 1) } });
     expect(await readConnectorWebhookBody(declared)).toBe('too-large');
     expect(await readConnectorWebhookBody(new Request('https://cp.example/x', { method: 'POST', body: 'hi' }))).toEqual(enc.encode('hi'));
+  });
+});
+
+describe('WebhookAdmission (#4806)', () => {
+  it('holds a source and a connection id each to its own per-minute limit, and opens a new window after a minute', () => {
+    const admission = new WebhookAdmission({ perSourcePerMinute: 2, perConnectionPerMinute: 3 });
+    const now = Date.parse(NOW);
+    expect([1, 2, 3].map(() => admission.admitSource('a', now))).toEqual([true, true, false]);
+    expect(admission.admitSource('b', now)).toBe(true);
+    expect([1, 2, 3, 4].map(() => admission.admitConnection('c', now))).toEqual([true, true, true, false]);
+    expect(admission.admitSource('a', now + 60_000)).toBe(true);
   });
 });
 
@@ -184,16 +196,18 @@ describe('receiveConnectorWebhook (#4806)', () => {
     expect(calls[0]).toMatchObject({
       role: 'webhook',
       bindings: [{ scopeId: a }],
-      delivery: { id: 'd-1', scheme: 'github', receivedAt: NOW, body: '{"ref":"main"}', headers: { 'x-github-event': 'push' } },
+      delivery: { id: expect.stringMatching(/^sha256=[0-9a-f]{64}$/), scheme: 'github', receivedAt: NOW, body: '{"ref":"main"}', headers: { 'x-github-event': 'push' } },
     });
     expect(calls[0]!.role === 'webhook' && calls[0]!.connection.secret).toEqual({ token: 't0k' });
     expect(JSON.stringify(calls[0])).not.toContain('x-hub-signature');
     expect(landed).toEqual([{ event: 'push' }]);
   });
 
-  it('answers the same delivery again without running anything', async () => {
-    expect((await receive('{}')).run).toBeDefined();
-    const again = await receive('{}');
+  it('answers the same signed body again without running anything, whatever delivery header it carries, and when two arrive at once', async () => {
+    const both = await Promise.all([receive('{}'), receive('{}', await github('{}', { 'x-github-delivery': 'd-2' }))]);
+    expect(both.map((i) => i.status)).toEqual([200, 200]);
+    expect(both.filter((i) => i.run !== undefined)).toHaveLength(1);
+    const again = await receive('{}', await github('{}', { 'x-github-delivery': 'd-3' }));
     expect(again).toMatchObject({ status: 200 });
     expect(again.run).toBeUndefined();
   });
@@ -209,6 +223,19 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const ingress = await go();
     expect(ingress).toMatchObject({ status: 404 });
     expect(ingress.run).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it('answers an id the directory did not know from memory, and holds a known id to its limit, before the directory is asked', async () => {
+    const admission = new WebhookAdmission({ perConnectionPerMinute: 1 });
+    const lookups = vi.spyOn(host.admin, 'connectionTenant');
+    const stranger = connectionId.parse(ulid());
+    const go = async (id: string) => receiveConnectorWebhook(deps(), { connectionId: id, body: enc.encode('{}'), headers: await github('{}'), admission });
+    expect((await go(stranger)).status).toBe(404);
+    expect((await go(stranger)).status).toBe(404);
+    expect((await go(row.id)).status).toBe(200);
+    expect((await go(row.id)).status).toBe(429);
+    expect(lookups).toHaveBeenCalledTimes(2);
     expect(calls).toEqual([]);
   });
 

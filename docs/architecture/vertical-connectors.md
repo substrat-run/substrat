@@ -364,12 +364,15 @@ credential, and verifies the call (control-plane-api's `receiveConnectorWebhook`
 
 | scheme | signature | age | remembered by |
 |---|---|---|---|
-| `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | `X-GitHub-Delivery`, for a day |
+| `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | the signature, for a day |
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for ten minutes |
 
-The comparison is Web Crypto's `verify`, in constant time. A delivery already remembered is answered
-and runs nothing; the remembered ids are one row per connection (`vc:webhook:seen`, at most 500), so
-they never grow with time. Every refusal is one 404. Slack's `url_verification` challenge is answered
+Before any of it, each source and each connection id is held to a per-minute limit, and an id the
+directory did not know is answered from memory for ten minutes (`WebhookAdmission`, per isolate).
+
+The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
+never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row
+per connection (`vc:webhook:seen`, at most 500), so it never grows with time. Every refusal is one 404. Slack's `url_verification` challenge is answered
 here, after the signature, and the app never sees it.
 
 Only after the answer does the platform call the app: one `webhook` call on the probe path, carrying
@@ -378,6 +381,9 @@ binding on the serving script, and the connection's state read only. `handle` an
 lands, as `sweepConnection` does, and the platform lands it. A delivery writes no state, since
 deliveries run side by side under no lease; the sweep keeps the cursors and stays the floor for what a
 delivery misses.
+
+The signing secret is withheld only from a version that declares the webhook. A version of the same
+connector that does not (an install on an earlier major) is handed the field like any other secret field.
 
 ## 7. The door and the gates
 

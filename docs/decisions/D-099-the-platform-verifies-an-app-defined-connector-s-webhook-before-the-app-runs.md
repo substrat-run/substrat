@@ -39,9 +39,16 @@ only what it verified, after the provider has been answered.** [vertical-connect
   cursors stay the sweep's.
 - **Push collapses the sweep's latency, never replaces it.** A delivery that fails after the answer, an
   oversized one, and a scope on other code are the sweep's to land. Work starts from the event (K-69).
-- **Bounded memory.** The ids of recent deliveries are one row per connection, at most 500, each kept a
-  day for `github` (which signs no time) and ten minutes for `slack-v0`. A `github` delivery replayed
-  after its day runs again, as a duplicate; landings are already required to be safe to repeat.
+- **Remembered by what is signed.** A delivery is remembered by its signature, so by the signed bytes and
+  never by an unsigned header: for `github` the signature over the body, for `slack-v0` the timestamp and
+  signature. The memory is one row per connection, at most 500 entries, each kept a day for `github`
+  (which signs no time) and ten minutes for `slack-v0`. The same signed `github` body after its day, or
+  after 500 later deliveries pushed it out, runs again as a duplicate; landings are already required to
+  be safe to repeat.
+- **Bounded before verification.** Each source and each connection id is held to a per-minute limit,
+  and an id the directory did not know is answered from memory for ten minutes, before the body is read
+  or the directory is asked. The limit is held per isolate.
+- **Switching it on is a person's act**, after the limits have been confirmed against a run in TEST.
 
 ## Why
 
@@ -57,6 +64,9 @@ first-party connectors can share (#3565).
 - The scheme is not in the permission registry, so declaring a webhook does not move the permission
   digest a promote acknowledges. What a delivery may land is still the binding's operation under the
   connection's standing grants, which are in it.
+- A version of the same connector that declares no webhook (an install on an earlier major) is handed
+  the field like any other secret field. Its code could make up data through its own sweep anyway, so
+  this changes nothing about what a provider's call is trusted for.
 - A named environment's own connection takes no webhook: it serves one scope on its own version, which a
   connection-level call does not reach.
 - A connection with more than 100 bindings takes no webhook call; its sweep lands its deliveries.
