@@ -21,7 +21,7 @@ const STEPS = [
 export const SAVED = { a: 'saved', extra: 'local' };
 export const COMMITTED = { a: 'committed here', deleted: 'original', late: 'late' };
 
-export type World = 'dirty switch' | 'reopen' | 'fresh sandbox' | 'carried' | 'unpushed' | 'rejected push' | 'pushed apart' | 'clean';
+export type World = 'dirty switch' | 'reopen' | 'fresh sandbox' | 'carried' | 'unpushed' | 'rejected push' | 'pushed apart' | 'clean' | 'base moved';
 
 export function world(name: World) {
 	const dir = mkdtempSync(join(tmpdir(), 'studio-interrupted-'));
@@ -35,13 +35,14 @@ export function world(name: World) {
 		git('-C', at, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', file);
 	};
 	git('init', '-q', '--bare', '--initial-branch=main', remote);
-	// The base stays empty; each chat already pushed is seeded with two files.
-	for (const id of name === 'dirty switch' ? ['a'] : ['a', 'b']) {
+	// The base stays empty; each chat already pushed is seeded with two files. With 'base moved',
+	// only the base is, and neither chat has a branch of its own yet.
+	for (const id of name === 'dirty switch' || name === 'base moved' ? ['a'] : ['a', 'b']) {
 		const seed = join(dir, id);
 		git('init', '-q', '--initial-branch=builder/' + id, seed);
 		writeFileSync(join(seed, 'deleted'), 'original');
 		commit(seed, id, 'original');
-		git('-C', seed, 'push', '-q', remote, 'HEAD');
+		git('-C', seed, 'push', '-q', remote, name === 'base moved' ? 'HEAD:main' : 'HEAD');
 	}
 	const kept = new Map<string, unknown>();
 	const project = { id: 'p', dir: 'projects/p', directory: '.', name: 'Demo', slug: 'team/app',
@@ -57,6 +58,8 @@ export function world(name: World) {
 		kept.set('snapshot:a', JSON.stringify({ work: true, files: { a: 'older' } }));
 	} else if (name === 'clean') {
 		git('clone', '-q', '-b', 'builder/a', remote, root);
+	} else if (name === 'base moved') {
+		// Nothing on disk and nothing stored: the chats start from the base when opened.
 	} else if (name === 'unpushed' || name === 'rejected push' || name === 'pushed apart') {
 		git('clone', '-q', '-b', 'builder/a', remote, root);
 		// The turn's last mid-turn read, on the commit before its own and older than it.
@@ -145,7 +148,13 @@ export function world(name: World) {
 			restoring = 0;
 			return await agent.fetch(new Request('https://agent/api/files', { headers })).then((r) => r.status, (e: Error) => e.message);
 		};
-		return { open, reached: () => reached };
+		/** The current chat's whole tree as the editor loads it. */
+		const snapshot = async (): Promise<Record<string, string>> => {
+			const headers = { 'x-substrat-tenant': 'team', 'x-substrat-actor': 'login' };
+			const r = await agent.fetch(new Request('https://agent/api/snapshot', { headers }));
+			return ((await r.json()) as { files: Record<string, string> }).files;
+		};
+		return { open, snapshot, reached: () => reached };
 	};
 
 	const tree = () => ({

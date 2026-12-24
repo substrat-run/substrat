@@ -617,6 +617,9 @@ export class BuilderAgent extends DurableObject<Env> {
 			},
 			workHead: async () => workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)))?.head ?? null,
 			carried: async () => { await this.ctx.storage.delete(this.#snapshotKey(chat)); },
+			// The editor and the file pane read this copy without the sandbox. A tree held only here
+			// is stored as work, so a lost container puts it back; a failed save keeps the old copy.
+			replaced: async (only) => { await this.#saveSnapshot(pair.sb, entry, chat, only ? 'work' : 'commit'); },
 			restore: async (readOn) => {
 				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
 				const fits = work && (readOn ? work.head === readOn : await restorableOnto(pair.sb, root, work.head));

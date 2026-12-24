@@ -180,6 +180,12 @@ export interface BranchPreparation {
   workHead?: () => Promise<string | null>;
   /** The stored work went into a commit: drop the stored copy. */
   carried?: () => Promise<void>;
+  /**
+   * A combine settled, and the tree now holds what it was settled into: the chat's stored copy,
+   * read on the commit before, is replaced with this tree. `only` when no remote branch holds the
+   * tree's commit yet (its push failed), so the copy is what a lost container comes back from.
+   */
+  replaced?: (only: boolean) => Promise<void>;
 }
 
 /**
@@ -251,7 +257,13 @@ export async function checkoutBranch(
   const chatTree = current?.startsWith(CHAT_BRANCH_PREFIX) ?? false;
   const carry = resumed ? mark!.stdout.trim() === 'carry' : dirty && !chatTree;
   // A combine stopped between recording its result and publishing it: finished first.
-  if (resumed && mark!.stdout.startsWith('{')) await publishPending(JSON.parse(mark!.stdout) as Pending, prepare);
+  let settled: { outcome: Settled; published: boolean } | null = null;
+  if (resumed && mark!.stdout.startsWith('{')) {
+    const pending = JSON.parse(mark!.stdout) as Pending;
+    const published = await publishPending(pending, prepare);
+    // A set-aside not published is made again below; a merge is the tree's either way.
+    if (published || pending.outcome.how === 'merged') settled = { outcome: pending.outcome, published };
+  }
   if (dirty && chatTree) await prepare.park?.(current!);
   if (!fresh && !resumed) await checkedExec(sb, `printf %s ${carry ? 'carry' : 'switch'} > ${marker}`);
   if (!fresh && !carry) {
@@ -261,7 +273,6 @@ export async function checkoutBranch(
   const start = (await remoteTip(sb, access, root, branch)) ? branch : (await remoteTip(sb, access, root, base)) ? base : null;
   if (start) await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
   const keep = local !== null && (!start || !(await isAncestor(sb, root, local, 'FETCH_HEAD')));
-  let outcome: Settled | null = null;
   if (keep || start) {
     // A commit of the chat's that the checkout must combine with FETCH_HEAD, not just leave:
     // - kept, but the chat's own remote branch moved too (a push refused);
@@ -280,7 +291,7 @@ export async function checkoutBranch(
       }
     }
     if (combine) {
-      outcome = await combineWithStart(sb, root, branch, combine, marker, prepare);
+      settled = await combineWithStart(sb, root, branch, combine, marker, prepare);
     } else {
       await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
     }
@@ -289,10 +300,16 @@ export async function checkoutBranch(
     // orphan keeps the old branch's files staged; an empty base starts empty.
     await checkedExec(sb, `git symbolic-ref HEAD ${shellQuote(`refs/heads/${branch}`)} && git read-tree --empty && git clean -fdq`, root);
   }
-  // Settled, the chat's work went into what was settled: restored again it would revert that.
+  // Settled, the chat's work went into what was settled: restored again it would revert that, and
+  // the stored copy, read before, is replaced with the tree, so no reader is served the old files.
+  const outcome = settled?.outcome ?? null;
   if (!outcome || outcome.how === 'held') await prepare.restore?.();
+  else await prepare.replaced?.(!settled!.published);
   await checkedExec(sb, `rm -f ${marker}`);
-  return { fresh, from: current, fromBase: !keep && start !== branch };
+  // Started from the base, unless a commit of the chat's went into the tree: its work merged with
+  // the base, or kept on its own commit because it could not be set aside.
+  const ownCommit = outcome?.how === 'merged' || (outcome?.how === 'held' && outcome.why === 'set-aside');
+  return { fresh, from: current, fromBase: !keep && start !== branch && !ownCommit };
 }
 
 /** A combine that still has to be made durable and told, recorded in the marker first. */
@@ -326,9 +343,9 @@ async function publishPending(pending: Pending, prepare: BranchPreparation): Pro
  * stays on its commit and opens as it is, and a later request tries again. Runs inside the marked
  * switch, so a stop anywhere is undone and repeated, and a recorded `Pending` finished.
  */
-async function combineWithStart(sb: SandboxLike, root: string, branch: string, from: string, marker: string, prepare: BranchPreparation): Promise<Settled | null> {
+async function combineWithStart(sb: SandboxLike, root: string, branch: string, from: string, marker: string, prepare: BranchPreparation): Promise<{ outcome: Settled; published: boolean } | null> {
   const git = 'git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid';
-  const held = async (outcome: Settled): Promise<Settled> => { await prepare.settled?.(outcome); return outcome; };
+  const held = async (outcome: Settled) => { await prepare.settled?.(outcome); return { outcome, published: false }; };
   await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${shellQuote(from)}`, root);
   let tip = from;
   // A stop after the work was committed: it went with the commit already.
@@ -354,9 +371,10 @@ async function combineWithStart(sb: SandboxLike, root: string, branch: string, f
   if (merged.exitCode === 0) {
     const pending: Pending = { commit: await checkedExec(sb, 'git rev-parse HEAD', root), ref: branch, outcome: { how: 'merged', carried } };
     await record(pending);
-    // Unpushed, the merge holds the work here and the stored copy stays: told all the same.
-    if (!(await publishPending(pending, prepare))) await prepare.settled?.(pending.outcome);
-    return pending.outcome;
+    // Unpushed, the merge holds the work here only: told all the same.
+    const published = await publishPending(pending, prepare);
+    if (!published) await prepare.settled?.(pending.outcome);
+    return { outcome: pending.outcome, published };
   }
   await checkedExec(sb, 'git merge --abort', root);
   const pending: Pending = { commit: tip, ref: setAsideBranch(branch, tip), outcome: { how: 'set-aside', branch: setAsideBranch(branch, tip), carried } };
@@ -367,7 +385,7 @@ async function combineWithStart(sb: SandboxLike, root: string, branch: string, f
     return held({ how: 'held', why: 'set-aside' });
   }
   await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
-  return pending.outcome;
+  return { outcome: pending.outcome, published: true };
 }
 
 /** Every chat branch starts with this; the base never does. */

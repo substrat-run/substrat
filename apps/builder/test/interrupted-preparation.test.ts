@@ -144,12 +144,39 @@ it.each(['rejected push', 'pushed apart'] as const)('carries edits parked on a %
 	expect(history(w).at(-1)?.text).toContain('Your unsaved edits were saved with it.');
 	expect(w.tree().staged).toBe('');
 	expect(await p.open('a')).toBe(200);
-	// The stored copy went only once a remote branch held the edits: a sandbox that comes back
-	// empty still finds them there, and a merged chat has them in its tree again.
-	expect(w.kept.has('snapshot:a')).toBe(false);
+	// The stored copy is the settled tree, not work, once a remote branch holds the edits: a
+	// sandbox that comes back empty still finds them there, and a merged chat has them in its tree again.
+	expect(JSON.parse(w.kept.get('snapshot:a') as string)).toMatchObject({ work: false, head: w.git('-C', w.root, 'rev-parse', 'HEAD').trim() });
 	rmSync(w.root, { recursive: true, force: true });
 	expect(await w.process().open('a')).toBe(200);
 	const remoteAt = name === 'pushed apart' ? 'builder/a^1' : at;
 	expect(w.git('--git-dir', w.remote, 'show', `${remoteAt}:unsaved`)).toBe('edit');
 	if (name === 'pushed apart') expect(w.tree().files).toMatchObject({ unsaved: 'edit' });
+}, 15_000);
+
+it.each(['rejected push', 'pushed apart'] as const)('serves the tree a %s local commit is settled into, not the copy stored before its push', async (name) => {
+	const w = world(name);
+	// The turn's copy, read on its own commit before the push that was refused: no unsaved edits.
+	w.kept.set('snapshot:a', JSON.stringify({ work: true, head: w.git('-C', w.root, 'rev-parse', 'HEAD').trim(), files: COMMITTED }));
+	const p = w.process();
+	expect(await p.open('a')).toBe(200);
+	expect(w.tree().files).not.toEqual(COMMITTED);
+	expect(await p.snapshot()).toEqual(w.tree().files);
+}, 15_000);
+
+it('keeps a chat started from the base whose edits were merged with the moved base a chat with a commit', async () => {
+	const w = world('base moved');
+	const p = w.process();
+	expect(await p.open('a')).toBe(200);
+	writeFileSync(join(w.root, 'notes'), 'mine');
+	expect(await p.open('b')).toBe(200);
+	// Another writer moves the base on, so a's parked edits are merged with it when it is opened.
+	w.commit(join(w.dir, 'a'), 'other', 'on the base');
+	w.git('-C', join(w.dir, 'a'), 'push', '-q', w.remote, 'HEAD:main');
+	expect(await p.open('a')).toBe(200);
+	expect(w.git('--git-dir', w.remote, 'show', 'builder/a:notes')).toBe('mine');
+	const registry = w.kept.get('source-registry') as { projects: { chats: { id: string; revision?: string; startRevision?: string }[] }[] };
+	const chat = registry.projects[0]!.chats.find((c) => c.id === 'a')!;
+	expect(chat.revision).toBe(w.git('--git-dir', w.remote, 'rev-parse', 'builder/a').trim());
+	expect(chat.startRevision).not.toBe(chat.revision);
 }, 15_000);
