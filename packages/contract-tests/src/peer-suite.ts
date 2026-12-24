@@ -582,7 +582,15 @@ export function peerContractSuite(adapterName: string, makeFixture: () => Promis
 export function verticalResolutionContractSuite(
   adapterName: string,
   makeFixture: () => Promise<ScopeHostFixture>,
+  /**
+   * D-83 with D-89: whether this host binds a named environment from production's contract bindings. The
+   * hosted directory does only where the tenant's reconciles run from its alarm (`RECONCILE_OWNER`), and
+   * otherwise binds an environment for no contract (`ENVIRONMENT_CONTRACT_BINDINGS_WAIT`): `false` holds it
+   * to that fail-closed answer, production's own bindings unchanged.
+   */
+  options: { environmentContractBindings?: boolean } = {},
 ): void {
+  const environmentBound = options.environmentContractBindings ?? true;
   describe(`vertical instance resolution (#1706): ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
@@ -1041,8 +1049,8 @@ export function verticalResolutionContractSuite(
         expect(await callers(ends.crmStaging)).toEqual([]);
         await host.admin.setPeerBinding(staff, e, ends.deskProd, crm, ends.crmProd, [CONTRACT]);
         expect(await callers(ends.crmProd)).toEqual([[ends.deskProd, desk, [CONTRACT]]]);
-        expect(await callers(ends.crmStaging)).toEqual([[ends.deskStaging, desk, [CONTRACT]]]);
-        expect(await callers(ends.crmQa)).toEqual([[ends.deskQa, desk, [CONTRACT]]]);
+        expect(await callers(ends.crmStaging)).toEqual(environmentBound ? [[ends.deskStaging, desk, [CONTRACT]]] : []);
+        expect(await callers(ends.crmQa)).toEqual(environmentBound ? [[ends.deskQa, desk, [CONTRACT]]] : []);
         // The caller's side is no target of its own binding in any environment.
         expect(await callers(ends.deskStaging)).toEqual([]);
         // Production's binding taken away takes every environment's with it.
@@ -1083,7 +1091,7 @@ export function verticalResolutionContractSuite(
         const flags = async (target: ScopeId) =>
           (await host.admin.contractBindingsTo(staff, e, target)).map((b) => [b.callerScopeId, b.personal ?? [], b.person ?? []]);
         expect(await flags(toProd)).toEqual([[fromProd, [B], [B]]]);
-        expect(await flags(toEnv)).toEqual([[fromEnv, [B], [B]]]);
+        expect(await flags(toEnv)).toEqual(environmentBound ? [[fromEnv, [B], [B]]] : []);
         await host.admin.setPeerBinding(staff, e, fromProd, to, null);
       });
 
