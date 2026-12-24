@@ -813,8 +813,12 @@ export {
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
   verticalConnectorPresigner,
+  runVerticalConnectorWebhook,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, WebhookRunReport } from './vertical-connectors.js';
+// #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
+export { readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
+export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
 // #4315: a read link for one item at the customer's own storage.
 export { relaySourceItemPresign, sourceReadRefusal, type SourceItemPresignRelayOptions } from './source-item-presign.js';
 export {

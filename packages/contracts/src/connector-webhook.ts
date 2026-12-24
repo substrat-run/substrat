@@ -1,0 +1,89 @@
+import { z } from 'zod';
+import { instant } from './ids.js';
+
+/**
+ * #4806: the webhook an app-defined connector's provider calls (docs/architecture/vertical-connectors.md
+ * §6.5). The app declares which scheme its provider signs with and which of its credential fields holds
+ * the signing secret; the platform holds that secret, verifies every call before anything of the app's
+ * runs, and hands the app only what it verified. The same verification serves a first-party connector
+ * whose provider signs the same way (#3565), so there is one mechanism, not two.
+ *
+ * - `github`: `X-Hub-Signature-256: sha256=<hex>`, an HMAC-SHA256 of the raw body. GitHub signs no time,
+ *   so a delivery's age is bounded by the replay window alone ({@link CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS}).
+ * - `slack-v0`: `X-Slack-Signature: v0=<hex>` over `v0:<X-Slack-Request-Timestamp>:<body>`, a timestamp
+ *   at most {@link CONNECTOR_WEBHOOK_MAX_AGE_SECONDS} from the platform's clock. Slack's `url_verification`
+ *   challenge is answered by the platform, after the signature, and never reaches the app.
+ */
+export const CONNECTOR_WEBHOOK_SCHEMES = ['github', 'slack-v0'] as const;
+export const connectorWebhookScheme = z.enum(CONNECTOR_WEBHOOK_SCHEMES);
+export type ConnectorWebhookScheme = z.infer<typeof connectorWebhookScheme>;
+
+/**
+ * What a connector declares: the scheme, and the credential field the signing secret is typed into. That
+ * field is secret, required, sent nowhere (`sentTo: { hosts: [] }`) and never injected, and the platform
+ * withholds it from the connector's code on every call (`credentialForCode`), so only the platform reads it.
+ */
+export const connectorWebhookDeclaration = z
+  .object({
+    scheme: connectorWebhookScheme,
+    secretField: z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier'),
+  })
+  .strict();
+export type ConnectorWebhookDeclaration = z.infer<typeof connectorWebhookDeclaration>;
+
+/** The largest body the platform reads; a larger call is refused before it is read, and the sweep covers it. */
+export const CONNECTOR_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
+/** How far a signed timestamp may be from the platform's clock, either way (Slack's own rule). */
+export const CONNECTOR_WEBHOOK_MAX_AGE_SECONDS = 300;
+/**
+ * How long a verified delivery's id is remembered, so the same delivery again is answered without running
+ * anything. A scheme that signs a time needs no longer than the age bound plus skew; one that signs none
+ * (GitHub) is held a day, and a delivery replayed after that runs again, as a duplicate the connector's
+ * idempotent landing already absorbs (delivery is at least once).
+ */
+export const CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS: Readonly<Record<ConnectorWebhookScheme, number>> = {
+  github: 24 * 60 * 60,
+  'slack-v0': 2 * CONNECTOR_WEBHOOK_MAX_AGE_SECONDS,
+};
+/**
+ * Ids one connection remembers. One row holds them all (`VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY`), so the
+ * memory never grows with time; past the cap the oldest is forgotten first.
+ */
+export const CONNECTOR_WEBHOOK_SEEN_MAX = 500;
+/** The connector-state row of remembered delivery ids: the platform's alone; no call carries it. */
+export const VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY = 'vc:webhook:seen';
+export const connectorWebhookSeen = z
+  .object({ ids: z.array(z.object({ id: z.string().min(1).max(200), until: instant }).strict()).max(CONNECTOR_WEBHOOK_SEEN_MAX) })
+  .strict();
+export type ConnectorWebhookSeen = z.infer<typeof connectorWebhookSeen>;
+
+/** The request headers handed to the app, by scheme: what says which event it is, never the signature. */
+export const CONNECTOR_WEBHOOK_FORWARDED_HEADERS: Readonly<Record<ConnectorWebhookScheme, readonly string[]>> = {
+  github: ['content-type', 'x-github-event', 'x-github-delivery', 'x-github-hook-id', 'x-github-hook-installation-target-type', 'x-github-hook-installation-target-id'],
+  'slack-v0': ['content-type', 'x-slack-request-timestamp', 'x-slack-retry-num', 'x-slack-retry-reason'],
+};
+
+/** The route a provider is pointed at, one per connection: `/connectors/webhooks/<connectionId>`. */
+export const CONNECTOR_WEBHOOK_ROUTE = '/connectors/webhooks/:connectionId';
+export function connectorWebhookPath(connectionId: string): string {
+  return `/connectors/webhooks/${encodeURIComponent(connectionId)}`;
+}
+
+/**
+ * One verified delivery, as the `webhook` call carries it to the app: the id the platform remembered it
+ * by, when it arrived, the forwarded headers and the raw body, which the app parses itself.
+ */
+export const connectorWebhookDelivery = z
+  .object({
+    id: z.string().min(1).max(200),
+    scheme: connectorWebhookScheme,
+    receivedAt: instant,
+    headers: z.record(z.string().max(100), z.string().max(1024)),
+    body: z
+      .string()
+      .refine((b) => new TextEncoder().encode(b).byteLength <= CONNECTOR_WEBHOOK_MAX_BODY_BYTES, {
+        message: `a webhook body is at most ${CONNECTOR_WEBHOOK_MAX_BODY_BYTES} bytes`,
+      }),
+  })
+  .strict();
+export type ConnectorWebhookDelivery = z.infer<typeof connectorWebhookDelivery>;

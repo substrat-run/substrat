@@ -34,6 +34,7 @@ import {
   type ConnectorCallFailure,
   type ConnectorCallResponse,
   type ConnectorCallState,
+  type ConnectorWebhookDelivery,
   type ManifestConnectors,
   type PlatformActorId,
   type Scope,
@@ -752,6 +753,114 @@ async function sweepWholeConnection(
     return { found, failed, landed, rest };
   } finally {
     await releaseStateLease(deps, connection, CONNECTION_LEASE, lease);
+  }
+}
+
+/** What running one verified webhook delivery came to (#4806): the inputs landed, and what failed, by scope (`*` for the call). */
+export interface WebhookRunReport {
+  landed: number;
+  failed: { scopeId: string; error: string }[];
+}
+
+/** #4806: the live credential of a vertical-defined connection, opened as a call carries it. The ingress reads the signing secret from it. */
+export async function openVerticalConnection(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connection): Promise<ConnectorCallConnection> {
+  return openFor(deps, row);
+}
+
+/**
+ * #4806: hand one verified webhook delivery to the app and land what it answers. Run after the provider
+ * was answered, so nothing here decides what the provider was told.
+ *
+ * The call goes where a connection-level call goes (the serving version), carrying every binding whose
+ * scope runs on the serving script, judged as a whole connection's sweep judges them; a scope on other
+ * code (an install on an earlier major) is left to its sweep, which is the floor for anything a delivery
+ * misses. The connection's state is carried read only: deliveries run side by side under no lease, so an
+ * answer that writes state, or holds, swaps or lands by a reconcile's rules, lands nothing. What it answers
+ * per scope is landed by the platform, in that scope's own deployment, as the connection, through the
+ * binding's operation, in order; a scope the call did not carry is refused.
+ */
+export async function runVerticalConnectorWebhook(
+  deps: VerticalConnectorDeps,
+  connection: Connection,
+  delivery: ConnectorWebhookDelivery,
+): Promise<WebhookRunReport> {
+  const failed: WebhookRunReport['failed'] = [];
+  let landed = 0;
+  const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
+  if ('refused' in level) return { landed, failed: [{ scopeId: '*', error: level.refused }] };
+  if (!level.declaration.webhook) return { landed, failed: [{ scopeId: '*', error: `the serving version declares no webhook for '${connection.provider}'` }] };
+  const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter((r) => r.value !== null);
+  if (rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) {
+    return { landed, failed: [{ scopeId: '*', error: `the connection has more than ${CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} bindings, which one webhook call does not carry; its sweep lands them` }] };
+  }
+  const carried: VerticalConnectorBinding[] = [];
+  for (const row of rows) {
+    const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
+    const binding = verticalConnectorBinding.safeParse(row.value);
+    if (!binding.success || binding.data.scopeId !== scopeId) {
+      failed.push({ scopeId, error: 'its stored binding does not read as one' });
+      continue;
+    }
+    try {
+      const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
+      if ('refused' in resolved) {
+        failed.push({ scopeId, error: resolved.refused });
+        continue;
+      }
+      // Another script runs other code, whose landing input this answer is not: the scope's sweep reads it.
+      if (resolved.target.deploymentRef !== level.target.deploymentRef) continue;
+    } catch (e) {
+      failed.push({ scopeId, error: message(e) });
+      continue;
+    }
+    carried.push(binding.data);
+  }
+  if (carried.length === 0) return { landed, failed };
+  try {
+    const open = await openFor(deps, connection);
+    const through = await callThrough(deps, level, open);
+    const answered = await answerOf(deps, connection, through.target, {
+      role: 'webhook',
+      provider: connection.provider,
+      connection: through.connection,
+      bindings: carried,
+      state: await stateOf(deps.host, connection, null),
+      delivery,
+    });
+    if (!answered.ok) return { landed, failed: [...failed, { scopeId: '*', error: answered.error }] };
+    const result = connectorConnectionSweepResult.safeParse(answered.response.result);
+    const { state, swaps, land, holds } = answered.response;
+    const writes = state.length > 0 || (swaps?.length ?? 0) > 0 || (land?.length ?? 0) > 0 || (holds?.length ?? 0) > 0 || (result.success && result.data.scopes.some((s) => s.state.length > 0));
+    if (!result.success || writes) {
+      await answered.recordUses();
+      const error = !result.success
+        ? 'the connector answered a webhook result that does not read as one'
+        : 'a webhook answer writes no state and lands only per scope: deliveries run side by side under no lease, so the cursor stays the sweep\'s; nothing was landed';
+      return { landed, failed: [...failed, { scopeId: '*', error }] };
+    }
+    const byScope = new Map(carried.map((b) => [b.scopeId, b]));
+    for (const scoped of result.data.scopes) {
+      const binding = byScope.get(scoped.scopeId);
+      if (!binding) {
+        failed.push({ scopeId: scoped.scopeId, error: 'the connector answered for a scope this call did not carry; none of it was landed' });
+        continue;
+      }
+      try {
+        if (scoped.land.length > 0) {
+          const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId, { tenantId: connection.tenantId });
+          for (const input of scoped.land) {
+            await scope.invoke(binding.operation, input);
+            landed += 1;
+          }
+        }
+      } catch (e) {
+        failed.push({ scopeId: scoped.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}` });
+      }
+    }
+    await answered.recordUses();
+    return { landed, failed };
+  } catch (e) {
+    return { landed, failed: [...failed, { scopeId: '*', error: message(e) }] };
   }
 }
 

@@ -338,6 +338,47 @@ connector stops it at the next call. A connection whose provider the running ver
 declares fails its call with a reason naming that, and its bindings are left in place for a later
 version that declares it again.
 
+### 6.5 Webhook ingress (#4806, D-99)
+
+A connector whose provider calls back declares it, and the platform verifies the call:
+
+```ts
+'acme.hub': {
+  fields: [
+    { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['api.hub.example'] } },
+    { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+  ],
+  webhook: {
+    scheme: 'github',               // or 'slack-v0'
+    secretField: 'signingSecret',   // secret, required, sent nowhere, never injected
+    async handle(ctx, delivery) { … return { scopes: [{ scopeId, land: [ … ] }] }; },
+  },
+  …
+}
+```
+
+The provider is pointed at `POST /connectors/webhooks/<connectionId>` on the control plane, served only
+while `CONNECTOR_WEBHOOKS=on`, which no environment sets. The route reads the body up to 1 MiB, finds
+the connection and the serving version's declaration, reads the signing secret from the connection's
+credential, and verifies the call (control-plane-api's `receiveConnectorWebhook`):
+
+| scheme | signature | age | remembered by |
+|---|---|---|---|
+| `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | `X-GitHub-Delivery`, for a day |
+| `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for ten minutes |
+
+The comparison is Web Crypto's `verify`, in constant time. A delivery already remembered is answered
+and runs nothing; the remembered ids are one row per connection (`vc:webhook:seen`, at most 500), so
+they never grow with time. Every refusal is one 404. Slack's `url_verification` challenge is answered
+here, after the signature, and the app never sees it.
+
+Only after the answer does the platform call the app: one `webhook` call on the probe path, carrying
+the delivery (its id, the scheme's forwarded headers, never the signature, and the raw body), every
+binding on the serving script, and the connection's state read only. `handle` answers what each scope
+lands, as `sweepConnection` does, and the platform lands it. A delivery writes no state, since
+deliveries run side by side under no lease; the sweep keeps the cursors and stays the floor for what a
+delivery misses.
+
 ## 7. The door and the gates
 
 ### 7.1 Push
@@ -398,7 +439,7 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 
 - **OAuth consent rounds.** The platform owns those `redirect_uri`s. A namespaced OAuth provider
   needs its own client and a token-refresh hook. Pasted credentials first.
-- **Webhook ingress.** Poll first, as connections.md §5 did.
+- **Webhook ingress** was here until D-99 (#4806), which built it behind a switch (§6.5).
 - **Mail senders** (#2098) and **certificates.**
 - **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its
   grants from the door that created it; healing them is a follow-up.

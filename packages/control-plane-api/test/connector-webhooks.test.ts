@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { assertAllowed, ulid, undeclaredOperations, webCryptoSecretBox, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
+import {
+  CONNECTOR_WEBHOOK_MAX_BODY_BYTES,
+  connectionId,
+  moduleManifest,
+  permissionKey,
+  platformActorId,
+  scopeId,
+  tenantId,
+  verticalConnectorBindingKey,
+  verticalConnectorDeclaration,
+  type Connection,
+  type ConnectorCallRequest,
+  type ScopeId,
+  type VerticalConnectorDeclaration,
+} from '@substrat-run/contracts';
+import {
+  readConnectorWebhookBody,
+  receiveConnectorWebhook,
+  verifyConnectorWebhook,
+  type VerticalConnectorDeps,
+} from '../src/index.js';
+
+/**
+ * #4806: the platform verifies an app-defined connector's webhook before anything of the app's runs,
+ * answers the provider, and only then hands the verified delivery to the app, landing what it answers.
+ */
+const enc = new TextEncoder();
+const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+async function hmac(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
+}
+const headersOf = (h: Record<string, string>) => new Headers(h);
+const NOW = '2026-12-24T12:00:00.000Z';
+const NOW_S = Date.parse(NOW) / 1000;
+const SECRET = 'whsec-test';
+
+async function github(body: string, over: Record<string, string> = {}) {
+  return headersOf({ 'x-hub-signature-256': `sha256=${await hmac(SECRET, body)}`, 'x-github-delivery': 'd-1', 'x-github-event': 'push', ...over });
+}
+async function slack(body: string, ts = NOW_S) {
+  return headersOf({ 'x-slack-request-timestamp': String(ts), 'x-slack-signature': `v0=${await hmac(SECRET, `v0:${ts}:${body}`)}` });
+}
+
+describe('verifyConnectorWebhook (#4806)', () => {
+  const now = Date.parse(NOW);
+  const body = enc.encode('{"a":1}');
+
+  it('admits a GitHub delivery signed over its exact body, by its delivery id', async () => {
+    expect(await verifyConnectorWebhook({ scheme: 'github', secret: SECRET, body, headers: await github('{"a":1}'), now })).toEqual({ ok: true, id: 'd-1' });
+  });
+
+  it('admits a Slack call signed with a fresh timestamp, and reads its url_verification challenge', async () => {
+    const challenge = enc.encode('{"type":"url_verification","challenge":"c-9"}');
+    expect(await verifyConnectorWebhook({ scheme: 'slack-v0', secret: SECRET, body: challenge, headers: await slack(new TextDecoder().decode(challenge)), now }))
+      .toEqual({ ok: true, id: expect.stringContaining(String(NOW_S)), challenge: 'c-9' });
+  });
+
+  it.each([
+    ['a GitHub body changed after signing', 'github', async () => github('{"a":2}'), /signature/],
+    ['a GitHub signature by another secret', 'github', async () => headersOf({ 'x-hub-signature-256': `sha256=${await hmac('other', '{"a":1}')}`, 'x-github-delivery': 'd-1' }), /signature/],
+    ['a GitHub delivery with no id', 'github', async () => github('{"a":1}', { 'x-github-delivery': '' }), /delivery id/],
+    ['a Slack timestamp over five minutes old', 'slack-v0', async () => slack('{"a":1}', NOW_S - 301), /age/],
+    ['a Slack call with no signature', 'slack-v0', async () => headersOf({ 'x-slack-request-timestamp': String(NOW_S) }), /signature/],
+  ] as const)('refuses %s', async (_what, scheme, headers, reason) => {
+    const verdict = await verifyConnectorWebhook({ scheme, secret: SECRET, body, headers: await headers(), now });
+    expect(verdict).toEqual({ ok: false, reason: expect.stringMatching(reason) });
+  });
+
+  it('reads no body past the size bound, by its declared length or by what arrives', async () => {
+    const big = new Uint8Array(CONNECTOR_WEBHOOK_MAX_BODY_BYTES + 1);
+    expect(await readConnectorWebhookBody(new Request('https://cp.example/x', { method: 'POST', body: big }))).toBe('too-large');
+    const declared = new Request('https://cp.example/x', { method: 'POST', body: 'x', headers: { 'content-length': String(CONNECTOR_WEBHOOK_MAX_BODY_BYTES + 1) } });
+    expect(await readConnectorWebhookBody(declared)).toBe('too-large');
+    expect(await readConnectorWebhookBody(new Request('https://cp.example/x', { method: 'POST', body: 'hi' }))).toEqual(enc.encode('hi'));
+  });
+});
+
+describe('receiveConnectorWebhook (#4806)', () => {
+  const PROVIDER = 'acme.hub';
+  const SLUG = 'acme-code';
+  const LAND = permissionKey.parse('hub:land');
+  let dir: string;
+  let host: SqliteScopeHost;
+  let staff = platformActorId.parse(ulid());
+  let t = tenantId.parse(ulid());
+  let a: ScopeId;
+  let row: Connection;
+  let declaration: VerticalConnectorDeclaration;
+  let calls: ConnectorCallRequest[];
+  let answer: (request: ConnectorCallRequest) => unknown;
+  let landed: unknown[];
+
+  const hub: ModuleRegistration = {
+    manifest: moduleManifest.parse({
+      id: '@acme/hub',
+      version: '1.0.0',
+      kernelContract: '^0.0.1',
+      permissions: [{ key: 'hub:land', description: 'land an event' }],
+      events: { emits: [], consumes: [] },
+      migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+      attachmentTargets: [],
+      entitlementKey: 'hub',
+    }),
+    ...undeclaredOperations('a test fixture standing in for the landing operation', {
+      'hub/land': (async (ctx, input) => {
+        assertAllowed(await ctx.check(LAND));
+        landed.push(input);
+        return { ok: true };
+      }) as OperationHandler<never, unknown>,
+    }),
+  };
+  const declare = (over: Record<string, unknown> = {}) =>
+    verticalConnectorDeclaration.parse({
+      provider: PROVIDER,
+      label: 'Hub',
+      description: 'A code host.',
+      fields: [
+        { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['api.hub.example'] } },
+        { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+      ],
+      grants: [],
+      events: [],
+      sweeps: true,
+      binds: false,
+      dispatches: false,
+      webhook: { scheme: 'github', secretField: 'signingSecret' },
+      ...over,
+    });
+  const deps = (): VerticalConnectorDeps => ({
+    host,
+    actor: staff,
+    now: () => NOW,
+    resolve: async ({ scopeId: scope }) => ({ declaration, target: { deploymentRef: 'ref-serving', slug: SLUG, tenantId: t, scopeId: scope, hosts: ['api.hub.example'] } }),
+    call: async (_target, request) => {
+      calls.push(request);
+      return { status: 200, body: answer(request) };
+    },
+  });
+  const receive = async (body: string, headers?: Headers, id: string = row.id) =>
+    receiveConnectorWebhook(deps(), { connectionId: id, body: enc.encode(body), headers: headers ?? (await github(body)) });
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'connector-webhooks-'));
+    staff = platformActorId.parse(ulid());
+    t = tenantId.parse(ulid());
+    a = scopeId.parse(ulid());
+    calls = [];
+    landed = [];
+    declaration = declare();
+    answer = (request) => ({ ok: true, result: { scopes: request.role === 'webhook' ? [{ scopeId: a, land: [{ event: 'push' }] }] : [], more: false }, state: [], uses: [] });
+    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
+    host.registerModule(hub);
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.admin.grantEntitlement(staff, t, 'hub');
+    await host.admin.registerVertical(staff, { slug: SLUG, name: 'Acme Code', source: 'builtin' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: a, jurisdiction: 'eu', vertical: SLUG });
+    await host.admin.activateScope(staff, t, a);
+    const id = connectionId.parse(ulid());
+    await host.admin.createConnection(staff, { id, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Hub', scopes: [], secret: { token: 't0k', signingSecret: SECRET } });
+    await host.admin.grantToConnection(staff, { connectionId: id, permission: LAND, node: { tenantId: t, scopeId: a }, grantedBy: staff });
+    await host.admin.putConnectorState(id, verticalConnectorBindingKey(a), { scopeId: a, operation: 'hub/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
+    row = (await host.admin.listConnections(staff, { tenantId: t }))[0]!;
+  });
+
+  afterEach(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("answers the provider before the app runs, then hands it the verified delivery without the signing secret and lands its answer", async () => {
+    const ingress = await receive('{"ref":"main"}');
+    expect(ingress).toMatchObject({ status: 200, run: expect.any(Function) });
+    expect(calls).toEqual([]);
+
+    expect(await ingress.run!()).toEqual({ landed: 1, failed: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      role: 'webhook',
+      bindings: [{ scopeId: a }],
+      delivery: { id: 'd-1', scheme: 'github', receivedAt: NOW, body: '{"ref":"main"}', headers: { 'x-github-event': 'push' } },
+    });
+    expect(calls[0]!.role === 'webhook' && calls[0]!.connection.secret).toEqual({ token: 't0k' });
+    expect(JSON.stringify(calls[0])).not.toContain('x-hub-signature');
+    expect(landed).toEqual([{ event: 'push' }]);
+  });
+
+  it('answers the same delivery again without running anything', async () => {
+    expect((await receive('{}')).run).toBeDefined();
+    const again = await receive('{}');
+    expect(again).toMatchObject({ status: 200 });
+    expect(again.run).toBeUndefined();
+  });
+
+  it.each([
+    ['a wrong signature', async () => receive('{}', await github('{"x":1}'))],
+    ['an unknown connection', async () => receive('{}', undefined, connectionId.parse(ulid()))],
+    ['a version that declares no webhook', async () => {
+      declaration = declare({ webhook: undefined });
+      return receive('{}');
+    }],
+  ])('refuses %s with one uniform 404, calling nothing', async (_what, go) => {
+    const ingress = await go();
+    expect(ingress).toMatchObject({ status: 404 });
+    expect(ingress.run).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it('lands nothing from an answer that writes state: deliveries run under no lease, so the cursor stays the sweep\'s', async () => {
+    answer = () => ({ ok: true, result: { scopes: [{ scopeId: a, land: [{ event: 'push' }] }], more: false }, state: [{ key: 'cursor', value: 'x' }], uses: [] });
+    const report = await (await receive('{}')).run!();
+    expect(report).toEqual({ landed: 0, failed: [{ scopeId: '*', error: expect.stringMatching(/writes no state/) }] });
+    expect(landed).toEqual([]);
+  });
+});

@@ -39,6 +39,8 @@ import {
   type ConnectionUseOutcomeWire,
   type ConnectorCallRequest,
   type ConnectorCallResponse,
+  type ConnectorWebhookDelivery,
+  type ConnectorWebhookScheme,
   type DomainEvent,
   type VerticalConnectorDeclaration,
   type VerticalConnectorField,
@@ -120,6 +122,23 @@ export interface ConnectorDefinition {
   credential?: 'injected';
   /** @deprecated Accepted and without effect: a field with `injectAs` is never handed to any hook. */
   injectsConnectionCalls?: true;
+  /**
+   * #4806: the provider calls back, and the platform verifies it. `scheme` is how the provider signs,
+   * `secretField` the credential field the signing secret is typed into: secret, required and sent
+   * nowhere (`sentTo: { hosts: [] }`). The platform reads that field, verifies the call, refuses a stale
+   * or repeated one and answers the provider; `handle` is then called with the verified delivery and
+   * every binding on the serving script, and answers what each scope lands, as `sweepConnection` does.
+   * Its code never sees the signing secret, and it writes no state (`ctx.state.put` refuses): the sweep
+   * stays the poll floor and keeps the cursors.
+   */
+  webhook?: ConnectorWebhookDefinition;
+}
+
+/** #4806: how a connector's provider calls back, declared (`scheme`, `secretField`) and run (`handle`). */
+export interface ConnectorWebhookDefinition {
+  scheme: ConnectorWebhookScheme;
+  secretField: string;
+  handle(ctx: ConnectionSweepContext, delivery: ConnectorWebhookDelivery): Promise<ConnectionSweepOutput | void>;
 }
 
 /** #4315: what a connector's `presign.sign` is handed: no `fetch`, no landing, no invoke. */
@@ -158,7 +177,10 @@ export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'sec
  * its `secret` carries the fields that declare no `injectAs`.
  */
 export interface InjectedConnectorDefinition
-  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential' | 'presign'> {
+  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential' | 'presign' | 'webhook'> {
+  webhook?: Omit<ConnectorWebhookDefinition, 'handle'> & {
+    handle(ctx: Omit<ConnectionSweepContext, 'secret'>, delivery: ConnectorWebhookDelivery): Promise<ConnectionSweepOutput | void>;
+  };
   probe(ctx: Omit<ConnectionContext, 'secret'>): Promise<ConnectionProbeInput>;
   bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
@@ -181,9 +203,12 @@ function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 
  * `injectAs`.
  */
 export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
-  const { bind, sweep, sweepConnection, dispatch, ...rest } = def;
+  const { bind, sweep, sweepConnection, dispatch, webhook, ...rest } = def;
   return {
     ...rest,
+    ...(webhook
+      ? { webhook: { scheme: webhook.scheme, secretField: webhook.secretField, handle: (ctx: ConnectionSweepContext, delivery: ConnectorWebhookDelivery) => webhook.handle(withoutSecret(ctx), delivery) } }
+      : {}),
     credential: 'injected',
     probe: (ctx) => def.probe(withoutSecret(ctx)),
     ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
@@ -226,6 +251,9 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (!routed && def.dispatch) {
       throw new Error(`defineConnectors: ${provider} defines dispatch but routes no events to it`);
     }
+    if (def.webhook && typeof def.webhook.handle !== 'function') {
+      throw new Error(`defineConnectors: ${provider} declares a webhook but no handle for its deliveries`);
+    }
     // #4315: a link is signed with the credential, so a connector that holds none cannot sign one.
     if (def.presign && def.credential === 'injected') {
       throw new Error(`defineConnectors: ${provider} holds no credential (injected), so it cannot sign read links`);
@@ -255,6 +283,8 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
           // #4315: present only when the connector signs read links.
           ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle } } : {}),
+          // #4806: present only when the provider calls back.
+          ...(d.webhook ? { webhook: { scheme: d.webhook.scheme, secretField: d.webhook.secretField } } : {}),
         })),
       );
     },
@@ -493,6 +523,27 @@ async function runRole(
       scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
     });
     return sourcePresignSampleAnswer.parse({ itemId });
+  }
+  if (req.role === 'webhook') {
+    if (!def.webhook) throw new ConnectorRefusal(`${req.provider}: this connector takes no webhook`);
+    // Read only: deliveries run side by side under no lease, so the platform lands nothing an answer writing state carries.
+    const readOnly = {
+      ...base.state,
+      put: async () => {
+        throw new ConnectorRefusal(`${req.provider}: a webhook delivery writes no connector state; the sweep keeps the cursors`);
+      },
+    };
+    const out = await def.webhook.handle(
+      { ...base, state: readOnly, bindings: req.bindings.map((b) => ({ scopeId: b.scopeId, operation: b.operation, options: b.options })) },
+      req.delivery,
+    );
+    return connectorConnectionSweepResult.parse({
+      scopes: (out?.scopes ?? []).map((s) => {
+        if (s.state && Object.keys(s.state).length > 0) throw new ConnectorRefusal(`${req.provider}: a webhook delivery writes no connector state; the sweep keeps the cursors`);
+        return { scopeId: s.scopeId, land: s.land, state: [] };
+      }),
+      more: out?.more ?? false,
+    });
   }
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
