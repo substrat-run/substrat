@@ -17,6 +17,7 @@ import { PREVIEW_LABEL, fileMatchesWorkflowPaths, z, type PreviewMode } from '@s
 
 export {
   PREVIEW_COMMENT_MARKER,
+  previewCommentMarker,
   previewTag,
   buildPreviewTag,
   buildPreviewTagPrefix,

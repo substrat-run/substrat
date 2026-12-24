@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { deployWorkflowYaml } from '../src/github.js';
+import { workflowPathFor } from '../src/repo-links.js';
 import { linkKeepingConsent, storedConsent, type PushBuildConsent } from '../src/push-build-consent.js';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
@@ -223,6 +224,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
             afterLinkRead = null;
             return read;
           },
+          // As the DO does, with no claim in flight: the file the stored links give the app.
+          claimWorkflowPath: async (_team: string, slug: string) => workflowPathFor([...(storedLink ? [storedLink] : []), ...otherLinks] as Array<{ tenantId: string; slug: string; repo: string; workflowPath?: string }>, slug),
           // As the DO does: one link per vertical, the consent stored at the write is kept, never one the writer carries.
           setLink: async (link: { tenantId: string; slug: string; repo: string }) => {
             links.push(link);
@@ -312,7 +315,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       links = [];
       const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
       expect(card.status, await card.clone().text()).toBe(200);
-      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: false, pushBuildsFrom: link ? { branch: 'main', reason: null } : { branch: null, reason: 'no-project' } });
+      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, apps: link ? [{ slug: 'helpdesk', path: null }] : [], previews: mode, pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: false, pushBuildsFrom: link ? { branch: 'main', reason: null } : { branch: null, reason: 'no-project' } });
       const setup = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
       expect(await setup.json()).toMatchObject({ ok: true, previews: mode });
       expect(links).toEqual([expect.objectContaining({ previews: mode })]);
@@ -498,14 +501,20 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(otherLinks).toEqual([]);
   });
 
-  it('with two apps linked, a read or a change without a name is a 409 listing them, and one with a name reaches only that app’s link', async () => {
+  it('with two apps linked, the card’s read without a name lists them for a picker, a change without one is a 409, and a name reaches only that app’s link', async () => {
     await seedRoster();
     projectStatus = { state: 'github', projectId: 'P1', owner: 'acme', repo: 'mono', branch: 'main', directory: 'apps/inventory' };
     storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/mono', previews: 'on-request', path: 'apps/helpdesk' };
     otherLinks = [{ tenantId: teamA, slug: 'inventory', repo: 'acme/mono', previews: 'every-pr', path: 'apps/inventory' }];
     const unnamed = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/mono`);
-    expect(unnamed.status).toBe(409);
-    expect(await unnamed.json()).toMatchObject({ detail: expect.stringContaining('helpdesk, inventory') });
+    expect(unnamed.status).toBe(200);
+    expect(await unnamed.json()).toMatchObject({
+      linked: false, slug: null,
+      apps: [{ slug: 'helpdesk', path: 'apps/helpdesk' }, { slug: 'inventory', path: 'apps/inventory' }],
+    });
+    const change = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/mono', on: true, branch: 'main' });
+    expect(change.status).toBe(409);
+    expect(await change.json()).toMatchObject({ detail: expect.stringContaining('helpdesk, inventory') });
     const named = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/mono&slug=inventory`);
     expect(await named.json()).toMatchObject({ linked: true, slug: 'inventory', previews: 'every-pr' });
     // Consent is given on the named app's link and on no other.

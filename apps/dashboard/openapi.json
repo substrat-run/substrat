@@ -20543,6 +20543,32 @@
                         }
                       ]
                     },
+                    "apps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "slug": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "slug",
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "previews": {
                       "type": "string",
                       "enum": [
@@ -20622,6 +20648,7 @@
                   "required": [
                     "linked",
                     "slug",
+                    "apps",
                     "previews",
                     "pushBuilds",
                     "pushBuildsOn",

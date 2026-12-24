@@ -12,9 +12,11 @@ const mono = { fontFamily: 'var(--font-mono)' } as const;
  * (#2953): an app that had a project before the repository was connected still builds from the one
  * Substrat hosts. Only the team owner moves it, and only after reading what moves and what does not.
  */
-export function HostedProject({ teamId, repo, branch, project, onMoved }: {
+export function HostedProject({ teamId, repo, slug, branch, project, onMoved }: {
   teamId: string;
   repo: string;
+  /** Which of the repository's apps, when this team deploys more than one from it. */
+  slug?: string;
   /** The branch the card is set to, which the app builds from afterwards. */
   branch: string;
   project: LinkedProject;
@@ -31,7 +33,7 @@ export function HostedProject({ teamId, repo, branch, project, onMoved }: {
     setBusy(true);
     setError(undefined);
     try {
-      const answer = await teamApi(teamId).repointGithubProject({ repo, branch, projectId: projectId! });
+      const answer = await teamApi(teamId).repointGithubProject({ repo, ...(slug ? { slug } : {}), branch, projectId: projectId! });
       if (answer.outcome === 'repointed' || answer.outcome === 'unchanged') onMoved();
       else setError(`Nothing was changed: ${(answer.reason ?? 'no reason was given').replace(/\.$/, '')}.`);
     } catch (e) {
