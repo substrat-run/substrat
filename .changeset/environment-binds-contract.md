@@ -1,0 +1,9 @@
+---
+'@substrat-run/kernel': minor
+'@substrat-run/adapter-sqlite': patch
+'@substrat-run/adapter-cloudflare': patch
+'@substrat-run/contract-tests': patch
+'@substrat-run/control-plane': patch
+---
+
+A named environment is bound for a contract as its app's install is, to its pair and never to production (D-83, D-89). `scopeContractBindingsIn` answers a scope's contract bindings: an install's are the tenant's own rows, and a named environment's scope is bound, for the same contracts, from every environment of a bound app whose pair it is, read by the edge rule its calls already follow. Both hosts' `contractBindingsTo`, a cut-over tenant's object and the event relay read it, so a call, a queued write and an event taken through a use reach an environment's pair by the contract, and nothing is stored for it.

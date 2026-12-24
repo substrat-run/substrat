@@ -1029,6 +1029,28 @@ export function verticalResolutionContractSuite(
         await expect(resolve(ends.deskQa)).resolves.toEqual(resolved(ends.crmQa));
       });
 
+      // D-83 with D-89: a contract binding is between installs, and an environment binds as its install
+      // does, to its pair of the target app. What a named environment's scope is seated with
+      // (`contractBindingsTo`) names the caller's environment of the same pair, and production's
+      // install never names an environment's scope, nor an environment's scope production's.
+      it('an environment is bound for a contract where its install is, to its pair and never to production', async () => {
+        const CONTRACT = '@env/edge@1';
+        const callers = async (target: ScopeId) =>
+          (await host.admin.contractBindingsTo(staff, e, target)).map((b) => [b.callerScopeId, b.vertical, b.contracts]);
+        // Unbound in production: no environment is bound either.
+        expect(await callers(ends.crmStaging)).toEqual([]);
+        await host.admin.setPeerBinding(staff, e, ends.deskProd, crm, ends.crmProd, [CONTRACT]);
+        expect(await callers(ends.crmProd)).toEqual([[ends.deskProd, desk, [CONTRACT]]]);
+        expect(await callers(ends.crmStaging)).toEqual([[ends.deskStaging, desk, [CONTRACT]]]);
+        expect(await callers(ends.crmQa)).toEqual([[ends.deskQa, desk, [CONTRACT]]]);
+        // The caller's side is no target of its own binding in any environment.
+        expect(await callers(ends.deskStaging)).toEqual([]);
+        // Production's binding taken away takes every environment's with it.
+        await host.admin.setPeerBinding(staff, e, ends.deskProd, crm, null);
+        expect(await callers(ends.crmStaging)).toEqual([]);
+        expect(await callers(ends.crmQa)).toEqual([]);
+      });
+
       it('an environment with no pair is answered by nothing: never production, never a preview no environment names', async () => {
         // `crm` has a preview tagged `demo`, but no environment of that name.
         await preview(crm, 'demo', ends.crmProd);

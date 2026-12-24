@@ -1,11 +1,11 @@
 import {
   connectionReachIn,
-  contractBindingsToIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
   isPrimaryScopeRow,
   namedEnvironmentScopeIn,
   samePeerVertical,
+  scopeContractBindingsIn,
   SCRIPT_SERVING_VERSION_SQL,
   type PeerTenant,
   type SwitchSql,
@@ -56,7 +56,9 @@ import { readPeerCallTarget, type PeerCallerState } from './peer-call-target.js'
  * (a use declares none yet), and `offered` beside the list says which of its types it takes that way:
  * the producer releases those to a bound app without the export's key (`ExportReadInput.offered`).
  * A member the offer maps to a type another member already took is left out: a type is offered as one
- * member. A named environment's caller is answered by imports alone, since a binding is between installs.
+ * member. A named environment's caller is bound as its app's install is, to the same-paired environments
+ * of the apps bound to that install (`scopeContractBindingsIn`), so a use reaches it from its pair and
+ * never from production.
  *
  * The relay forwards by app. Only the install that forward resolves to can subscribe through a use.
  * For production, resolve each bound app once. Two JSON paths of each manifest leave
@@ -136,9 +138,10 @@ export function readRelaySubscribers(
   const status = caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status;
   if (state !== 'ok' || !caller?.vertical) return { caller: { state, status }, subscribers: [], types: {} };
   const producer = caller.vertical;
-  // D-89: the installs bound to the caller's for a contract. A binding is between two installs, so a
-  // named environment's caller has none.
-  const bound = environment === null ? contractBindingsToIn(readSql(sql), tenantId, callerScopeId) : [];
+  // D-89: the scopes bound to the caller's for a contract: an install's by the tenant's rows, a named
+  // environment's as its app's install is, from its pair (D-83, `scopeContractBindingsIn`), so an
+  // environment's use takes its events from its pair alone.
+  const bound = scopeContractBindingsIn(readSql(sql), tenantId, callerScopeId);
 
   const installs = sql
     .exec(

@@ -1,12 +1,13 @@
 /**
- * The answering end. `edge-ask` is admitted as a peer for two operations: `answer/give`, which it
- * queues, and `answer/peek`, a query it calls directly (D-90). It holds the key that releases
- * `answer.given` to it. Nothing here knows of environments: which scope answers is the
- * platform's decision (D-83), and the fixture only reports it.
+ * The answering end. It names no app: it offers `@edge-answer/answers@1` (D-89), and the install a
+ * tenant binds here for it is admitted to `answer/give`, which it queues, and `answer/peek`, a query it
+ * calls directly (D-90), and receives `answer.given` as the contract's member. Nothing here knows of
+ * environments: which scope answers, and which scope is bound, is the platform's decision (D-83), and
+ * the fixture only reports it.
  */
-import { eventsEmittedBy, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, peersDeclaredBy, permissionKey, substratError } from '@substrat-run/contracts';
+import { eventsEmittedBy, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, offersDeclaredBy, permissionKey, substratError } from '@substrat-run/contracts';
 import { assertAllowed, operationsFor, ulid, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
-import { answerEntities, answerExports, answerOperations } from '../spec/model.js';
+import { answerContracts, answerEntities, answerExports, answerOperations } from '../spec/model.js';
 
 export const ANSWER_PERM = {
   give: permissionKey.parse('answer:give'),
@@ -43,7 +44,8 @@ const manifest = moduleManifest.parse({
   events: { emits: eventsEmittedBy(answerOperations), consumes: [], exports: answerExports },
   ...manifestEntities(answerEntities, {}),
   lists: listsDeclaredBy(answerOperations, answerEntities),
-  ...peersDeclaredBy(answerOperations, { 'edge-ask': { operations: ['answer/give', 'answer/peek'], permissions: ['answer:give', 'answer:read'] } }),
+  // D-89: what it offers, in place of naming its caller in `peers`.
+  ...offersDeclaredBy(answerOperations, answerContracts),
   entitlementKey: 'edge-answer',
 });
 

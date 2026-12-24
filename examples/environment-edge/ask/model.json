@@ -46,5 +46,96 @@
         "additionalProperties": false
       }
     }
+  },
+  "uses": {
+    "@edge-answer/answers@1": {
+      "operations": {
+        "give": {
+          "input": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "scope_id": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "text",
+              "scope_id",
+              "created_at"
+            ]
+          }
+        },
+        "peek": {
+          "input": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "scope_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "scope_id"
+            ]
+          }
+        }
+      },
+      "events": {
+        "given": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "scope_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "scope_id"
+            ]
+          }
+        }
+      }
+    }
   }
 }

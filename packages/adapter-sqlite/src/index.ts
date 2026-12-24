@@ -762,7 +762,7 @@ import {
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
-  contractBindingsToIn,
+  scopeContractBindingsIn,
   withPersonalUses,
   withPersonalUsesOfTargets,
   contractsColumnAfter,
@@ -13212,7 +13212,7 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
       contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
-        const rows = withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId));
+        const rows = withPersonalUses(switchSqlOf(this.directory), scopeContractBindingsIn(switchSqlOf(this.directory), tenantId, targetScopeId));
         this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
         return rows;
       },
@@ -20024,7 +20024,7 @@ export class SqliteScopeHost implements ScopeHost {
     const typed = this.scopeTypePlan.declared ? this.modulesOf(scopeId) : null;
     applyContractBindings(switchSqlOf(rt.db), {
       scopeId,
-      bindings: withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId)),
+      bindings: withPersonalUses(switchSqlOf(this.directory), scopeContractBindingsIn(switchSqlOf(this.directory), tenantId, scopeId)),
       peers: typed ? collectPeers(typed) : this.peerDeclarations(),
       offers: typed ? collectOffers(typed) : this.offerDeclarations(),
       at: new Date().toISOString(),

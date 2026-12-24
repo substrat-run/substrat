@@ -1660,6 +1660,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scheduleStateHasKind',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
+  // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
+  'scopeContractBindingsIn',
   'scopeMembershipFence',
   'scopeMembershipStateIn',
   'scopeMembershipTakenIn',

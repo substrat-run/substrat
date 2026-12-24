@@ -179,7 +179,7 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
-  contractBindingsToIn,
+  scopeContractBindingsIn,
   withPersonalUses,
   withPersonalUsesOfTargets,
   type ContractBindingTo,
@@ -6525,7 +6525,7 @@ export class ControlPlaneDO extends DurableObject {
     if (this.peersCutOver(tenantId)) {
       return this.peerRead<ContractBindingTo[]>(tenantId, { kind: 'contractsTo', targetScopeId }).then((rows) => withPersonalUses(this.kernelSql, rows));
     }
-    return this.whenLevel(tenantId, () => withPersonalUses(this.kernelSql, contractBindingsToIn(this.kernelSql, tenantId, targetScopeId)));
+    return this.whenLevel(tenantId, () => withPersonalUses(this.kernelSql, scopeContractBindingsIn(this.kernelSql, tenantId, targetScopeId)));
   }
 
   /** The same for every install that holds one: what the provision reconcile compares each receipt with. */

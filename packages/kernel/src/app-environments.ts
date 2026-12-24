@@ -94,7 +94,7 @@ import {
 import { ConnectorRefusal } from './connection-context.js';
 import type { ConnectorResponse, FetchLike } from './connector-transport.js';
 import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
-import { peerVerticalSpellings, samePeerVertical, type PeerTenant } from './peer.js';
+import { contractBindingsToIn, peerVerticalSpellings, samePeerVertical, type ContractBindingTo, type PeerTenant } from './peer.js';
 import type { SealedSecret, SecretBox } from './secret-box.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -995,6 +995,52 @@ export function environmentPeerResolutionIn(
     }
   }
   return notInstalled;
+}
+
+/**
+ * The contract bindings pointing at a scope (D-89), as every directory read of them asks: an install's
+ * are the tenant's own rows (`contractBindingsToIn`), and a named environment's scope is bound as its
+ * app's installs are, from its pair (D-83's edge rule). A binding is a row between two installs, made
+ * by the tenant at install; an environment has none of its own, so this derives it and stores nothing.
+ *
+ * For a named environment's scope of app T: each production binding of an install of A to an install of
+ * T, for contracts C, binds every named environment's scope of A whose pair of T is this scope
+ * (`environmentPeerResolutionIn`, the rule its calls are resolved by: the environment of the same name,
+ * or the one a person paired it with) for C. So an environment binds a contract only where its app's
+ * install is bound for it, never wider, and only ever to its pair: the rule never answers production's
+ * install for an environment's caller, and production's install is never listed as bound from an
+ * environment's scope, since its rows are the tenant's alone. A use production has not bound yet cannot
+ * be tried in an environment until it is, as a peer production has not declared cannot (the peer cap).
+ *
+ * Any other scope that is no install (a preview no environment names, a fork, a snapshot) has none.
+ * What the scope holds moves at its next seat (a define, a serve, a `scope provision`), as its peer cap does.
+ */
+export function scopeContractBindingsIn(sql: SwitchSql, tenantId: TenantId | string, targetScopeId: ScopeId | string): ContractBindingTo[] {
+  const target = namedEnvironmentScopeIn(sql, tenantId, targetScopeId);
+  if (target === null) return contractBindingsToIn(sql, tenantId, targetScopeId);
+  const slug = sql.all('SELECT slug FROM tenants WHERE tenant_id = ?', tenantId)[0]?.slug;
+  const tenant: PeerTenant = { id: tenantId as TenantId, slug: typeof slug === 'string' ? slug : null };
+  const scopesOf = (vertical: string) =>
+    sql.all(
+      "SELECT scope_id, kind, forked_from FROM scopes WHERE tenant_id = ? AND vertical = ? AND status = 'active' ORDER BY scope_id",
+      tenantId, vertical,
+    ) as unknown as { scope_id: string; kind: string | null; forked_from: string | null }[];
+  const byCaller = new Map<string, { vertical: string; tenantSlug?: string; contracts: Set<string> }>();
+  for (const install of scopesOf(target.vertical).filter(isPrimaryScopeRow)) {
+    for (const b of contractBindingsToIn(sql, tenantId, install.scope_id)) {
+      for (const s of scopesOf(b.vertical)) {
+        if (isPrimaryScopeRow(s)) continue;
+        const pair = environmentPeerResolutionIn(sql, tenant, s.scope_id, target.vertical);
+        if (pair?.outcome !== 'resolved' || pair.instance.scopeId !== targetScopeId) continue;
+        const entry = byCaller.get(s.scope_id) ?? { vertical: b.vertical, ...(b.tenantSlug ? { tenantSlug: b.tenantSlug } : {}), contracts: new Set<string>() };
+        for (const c of b.contracts) entry.contracts.add(c);
+        byCaller.set(s.scope_id, entry);
+      }
+    }
+  }
+  return [...byCaller].map(([callerScopeId, e]) => ({
+    callerScopeId, vertical: e.vertical, ...(e.tenantSlug ? { tenantSlug: e.tenantSlug } : {}), contracts: [...e.contracts].sort(),
+  }));
 }
 
 /**

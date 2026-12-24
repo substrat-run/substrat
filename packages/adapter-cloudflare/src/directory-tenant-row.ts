@@ -11,7 +11,7 @@
  */
 import type { PeerInstanceResolution, ScopeId, ScopeStatus, TenantId, TenantStatus, VerticalResolution } from '@substrat-run/contracts';
 import {
-  contractBindingsToIn,
+  scopeContractBindingsIn,
   contractListOf,
   contractsColumnAfter,
   peopleColumnAfter,
@@ -317,7 +317,7 @@ export function runPeerRead(sql: SqlStorage, kernelSql: SwitchSql, tenantId: str
       return resolveVerticalInstanceFrom(peerCandidatesIn(sql, tenant, q.vertical), tenant, q.vertical);
     }
     case 'contractsTo':
-      return contractBindingsToIn(kernelSql, tenantId, q.targetScopeId);
+      return scopeContractBindingsIn(kernelSql, tenantId, q.targetScopeId);
     default:
       throw new Error(`unknown peer read ${(q as { kind: string }).kind}`);
   }
