@@ -1,8 +1,8 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Badge, Button, IconButton } from '@substrat-run/ui/wa';
-import { api, type AppEnvironmentRow, type AppHealthRow, type AppRow } from '../lib/api';
+import type { AppEnvironmentRow, AppHealthRow, AppRow } from '../lib/api';
 import { PRODUCTION_ENVIRONMENT, environmentLabel } from '../lib/app-objects';
-import { DEV_MOCK, MOCK_FLEET_HEALTH } from '../lib/mock';
+import { reads, refreshLive, settledOf, useLive } from '../lib/live';
 import { VERDICTS, appVerdict } from '../lib/fleet-rows';
 import { compareNamed } from '../lib/name-order';
 import { appPagePath, navigate, obsPath, teamPath, isPlainClick } from '../lib/router';
@@ -47,34 +47,24 @@ export function AppHeader({
   actions?: ReactNode;
 }) {
   // `undefined` while asking, `null` when the read failed — which the verdict rule reads
-  // as "unknown", the same word the Apps table prints for it. The answer is kept with the
-  // scope it was read for: this header stays mounted across app navigation, and the last
-  // app's rows would otherwise be judged against the next app for one render ("Unknown").
-  const [read, setRead] = useState<{ scopeId: string; rows: AppHealthRow[] | null } | undefined>(undefined);
+  // as "unknown", the same word the Apps table prints for it. There is no one-app health read; the fleet
+  // read is one row per app, the one the Apps table makes, so it is asked for once between them. An app
+  // that is not running is judged by its install state alone, so no fleet read.
+  const fleetLive = useLive(app.status === 'active' ? reads.fleetHealth() : undefined);
+  const fleet = settledOf(fleetLive);
+  // The read may be older than the app: one that has just become active has no row in it yet. It is asked
+  // for again once, and until that answer is in the verdict is not called Unknown. A row the answer still
+  // lacks is what Unknown says.
+  const scopeId = app.app_scope_id;
+  const missing = !!fleet && !fleet.rows.some((r) => r.scopeId === scopeId);
+  const [askedFor, setAskedFor] = useState<string | null>(null);
   useEffect(() => {
-    // An app that is not running is judged by its install state alone, so no fleet read.
-    if (app.status !== 'active') {
-      setRead(undefined);
-      return;
-    }
-    const scopeId = app.app_scope_id;
-    if (DEV_MOCK) {
-      setRead({ scopeId, rows: MOCK_FLEET_HEALTH });
-      return;
-    }
-    let live = true;
-    setRead(undefined);
-    // There is no one-app health read; the fleet read is one row per app and the
-    // same one the Apps table makes.
-    api
-      .fleetHealth(teamId)
-      .then((r) => live && setRead({ scopeId, rows: r.rows }))
-      .catch(() => live && setRead({ scopeId, rows: null }));
-    return () => {
-      live = false;
-    };
-  }, [teamId, app.app_scope_id, app.status]);
-  const health = read?.scopeId === app.app_scope_id ? read.rows : undefined;
+    if (!missing || askedFor === scopeId) return;
+    setAskedFor(scopeId);
+    refreshLive();
+  }, [missing, askedFor, scopeId]);
+  const refreshing = fleetLive.status === 'ready' && fleetLive.refreshing;
+  const health = app.status !== 'active' ? undefined : fleet && missing && (askedFor !== scopeId || refreshing) ? undefined : fleet ? fleet.rows : fleet;
 
   // An app that is not running is judged by its install state, which needs no read.
   const installing = app.status !== 'active';

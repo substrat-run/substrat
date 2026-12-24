@@ -248,8 +248,6 @@ export function App() {
   );
   const [membersCursor, setMembersCursor] = useState<string | null>(null);
   const [membersLoadingMore, setMembersLoadingMore] = useState(false);
-  const [catalogReq, setCatalogReq] = useState<RequestState<CatalogEntry[]>>(requestLoading);
-  const catalog = useMemo(() => valueOr(catalogReq, NO_CATALOG), [catalogReq]);
   const [promoting, setPromoting] = useState(false);
   const [route, setRoute] = useState<Route>(parsePath);
   const [dark, setDark] = useState(() => {
@@ -329,6 +327,10 @@ export function App() {
   const currentTeamId = me && !needsOnboarding(me) ? me.currentTeamId : null;
   // The team's own apps. `goLive` runs before `me` is set, so there is a team to ask from here on.
   const deploymentsLive = useLive(currentTeamId ? reads.listDeployments({}) : undefined);
+  // The catalog follows what is pushed to it (#4454): a vertical published elsewhere shows within half a minute.
+  const catalogLive = useLive(currentTeamId ? reads.listCatalog() : undefined);
+  const catalogReq = useMemo<RequestState<CatalogEntry[]>>(() => requestOf(catalogLive), [catalogLive]);
+  const catalog = useMemo(() => valueOr(catalogReq, NO_CATALOG), [catalogReq]);
   const deploymentsReq = useMemo<RequestState<Deployment[]>>(() => requestOf(deploymentsLive), [deploymentsLive]);
   const deployments = useMemo(() => valueOr(deploymentsReq, NO_DEPLOYMENTS), [deploymentsReq]);
   const teamClient = useCallback(() => {
@@ -431,12 +433,11 @@ export function App() {
       }
       // `?loading=1` pins every list in flight, so each view's skeleton is previewable.
       const pinned = new URLSearchParams(window.location.search).get('loading') === '1';
-      goLive(pinned ? { listDeployments: () => new Promise(() => {}) } : mockTeam);
+      goLive(pinned ? { listDeployments: () => new Promise(() => {}), listCatalog: () => new Promise(() => {}), fleetHealth: () => new Promise(() => {}), appMetrics: () => new Promise(() => {}) } : mockTeam);
       setMe(MOCK_ME);
       if (pinned) return;
       setApps(MOCK_APPS);
       setMembersReq(requestOk(MOCK_MEMBERS));
-      setCatalogReq(requestOk(MOCK_CATALOG));
       return;
     }
     let live = true;
@@ -538,7 +539,6 @@ export function App() {
           },
         );
         void settleInto(setMembersReq, readMembers(team, setMembersCursor), isLive);
-        void settleInto(setCatalogReq, team.listCatalog(), isLive);
         return;
       }
       setAppsLoading(false);
@@ -905,11 +905,11 @@ export function App() {
 
   // Keep the dashboard live without a manual browser reload: refetch when the tab
   // regains focus, plus a 30s poll while it stays visible (the provisioning poll
-  // above stays — 5s is the right cadence for an install in flight). Catalog rides
-  // along so a freshly pushed vertical version shows up too.
+  // above stays — 5s is the right cadence for an install in flight). The catalog, the
+  // deployments and the pages' own reads are `useLive` ones with a clock of their own.
   const refreshAll = useCallback(async () => {
     if (DEV_MOCK || !currentTeamId) return;
-    await Promise.all([reloadApps(), reloadMembers(), settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true)]);
+    await Promise.all([reloadApps(), reloadMembers()]);
   }, [reloadApps, reloadMembers, currentTeamId]);
   useAutoRefresh(refreshAll, { enabled: !DEV_MOCK && me != null && !needsOnboarding(me) && !inviteBlock });
 
@@ -1033,8 +1033,7 @@ export function App() {
   }, [reloadMembers]);
   const retryCatalog = useCallback(() => {
     if (!currentTeamId) return;
-    setCatalogReq(requestLoading());
-    void settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true);
+    refreshLive();
   }, [currentTeamId]);
   // The apps list as a request, for the views that take one. It stays the array + flag
   // App.tsx has always walked (paged, polled), with its first-read error beside it.

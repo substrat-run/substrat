@@ -194,7 +194,7 @@ export function Apps({
       ) : (
         // The search box and status filter narrow the table as they narrow the cards.
         <>
-          <FleetHealth teamId={teamId} apps={apps.filter((a) => filtered.some((c) => c.scopeId === a.app_scope_id))} onOpen={onOpen} onRetry={onRetry} />
+          <FleetHealth apps={apps.filter((a) => filtered.some((c) => c.scopeId === a.app_scope_id))} onOpen={onOpen} onRetry={onRetry} />
           {walking && (
             <span role="status" style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
               Loading the rest of the fleet — {apps.length} apps so far, ordered among themselves.

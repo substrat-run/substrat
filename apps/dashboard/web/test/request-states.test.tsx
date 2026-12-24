@@ -8,6 +8,9 @@ import { Team } from '../src/views/Team';
 import { CreateApp } from '../src/views/CreateApp';
 import { Observability } from '../src/views/Observability';
 import { Domains } from '../src/views/Domains';
+import { teamApi } from '../src/lib/api';
+import { goLive } from '../src/lib/live';
+import { settle as settled } from './settle';
 import { button } from './wa';
 
 /**
@@ -82,6 +85,7 @@ beforeEach(() => {
   root = createRoot(container);
   domainsRead.listDomains.mockReset();
   domainsRead.listApps.mockReset().mockReturnValue(new Promise(() => {}));
+  goLive(teamApi('T') as never, { retryAfterMs: 1 });
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -125,20 +129,23 @@ describe('Domains: its own read, through the same states (#3244)', () => {
     expect(container.querySelector(BUSY)).not.toBeNull();
     expect(container.textContent).not.toContain(EMPTY);
     await act(async () => answer({ entries: [], nextCursor: null }));
+    await settled();
     expect(container.textContent).toContain(EMPTY);
     expect(container.querySelector(BUSY)).toBeNull();
   });
 
   it('a rejected read is an error with a retry — not "Loading…" forever, not empty', async () => {
-    domainsRead.listDomains.mockRejectedValueOnce(new Error('plane unavailable')).mockReturnValueOnce(new Promise(() => {}));
+    domainsRead.listDomains.mockRejectedValue(new Error('plane unavailable'));
     await act(async () => root.render(<Domains teamId="T" canManage />));
-    await settle();
+    await settled();
     expect(error()?.textContent).toContain('plane unavailable');
     expect(container.textContent).not.toContain(EMPTY);
     expect(container.querySelector(BUSY)).toBeNull();
+    const asked = domainsRead.listDomains.mock.calls.length;
+    domainsRead.listDomains.mockReturnValue(new Promise(() => {}));
     await act(async () => button('Try again', container)!.click());
-    expect(domainsRead.listDomains).toHaveBeenCalledTimes(2);
-    expect(container.querySelector(BUSY)).not.toBeNull();
+    await settled();
+    expect(domainsRead.listDomains.mock.calls.length).toBeGreaterThan(asked);
   });
 
   it('a failed read of the picker’s apps is retried — on reopening the dialog, and from its own Try again', async () => {
