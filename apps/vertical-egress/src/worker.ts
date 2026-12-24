@@ -1079,6 +1079,34 @@ async function connectorPlatformLine(request: Request, env: Env): Promise<Respon
 }
 
 /**
+ * A body's bytes, counted as they are read, or null as soon as they pass `limit`: the read stops there and
+ * the rest is never buffered. An absent body is no bytes.
+ */
+async function readAtMost(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
  * connector-scripts.md §5.1: one landing a script's reconcile makes through its door. An invoke's landing is
  * the body; an upload's is the `x-substrat-landing` header and its bytes the body, read only up to the most
  * one buffered connector upload may carry. The token travels in the K-58 envelope headers, as the router
@@ -1090,15 +1118,20 @@ async function landingLine(request: Request, env: Env, caller: { script: string;
   let landing: unknown;
   let bytes: Uint8Array | undefined;
   if (upload) {
-    const declared = Number(request.headers.get('content-length'));
-    if (!Number.isSafeInteger(declared) || declared < 0 || declared > CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES) return refused('door', 413);
+    // A declared length is held to the limit before anything is read; with none, the read itself is.
+    const header = request.headers.get('content-length');
+    const declared = header === null ? null : Number(header);
+    if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0)) return refused('door', 400);
+    if (declared !== null && declared > CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES) return refused('door', 413);
     try {
       landing = JSON.parse(request.headers.get(CONNECTOR_LANDING_HEADER) ?? 'null');
     } catch {
       return refused('door', 400);
     }
-    bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength !== declared) return refused('door', 400);
+    const read = await readAtMost(request.body, CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES);
+    if (read === null) return refused('door', 413);
+    if (declared !== null && read.byteLength !== declared) return refused('door', 400);
+    bytes = read;
   } else {
     landing = await request.json().catch(() => null);
   }

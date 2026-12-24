@@ -101,4 +101,29 @@ describe('a landing through the door (§5.1)', () => {
     const targets = { invoke: async () => 'x', upload: async () => ({ id: 'x' }) };
     expect(await landThroughDoor(state, { ...verified, scopeId: OTHER_SCOPE }, invoke(), targets, { now: () => T0 })).toEqual({ outcome: 'refused', reason: 'scope' });
   });
+
+  it.each([
+    ['an invoke', 'invoke'],
+    ['an upload', 'upload'],
+  ] as const)('lands nothing for %s already past its read when the call answers', async (_, kind) => {
+    const { state, id, reached, verified, invoke, upload } = await world();
+    // The call answers (its door is closed) after the landing read the door open and claimed its nonce,
+    // before it reaches the scope: the fence on the door row sees it.
+    const racing: FirstPartyConnectionState = {
+      ...state,
+      swap: async (key, expected, value) => {
+        const swapped = await state.swap(key, expected, value);
+        if (swapped && expected === undefined && key.startsWith('substrat:landing-door:') && key.split(':').length === 4) await closeLandingDoor(state, id);
+        return swapped;
+      },
+    };
+    const targets: LandingDoorTargets = {
+      invoke: async (...args) => (reached.push(args), null),
+      upload: async (...args) => (reached.push(args), { id: 'att-1' }),
+    };
+    const landing = kind === 'invoke' ? invoke() : upload();
+    const answer = await landThroughDoor(racing, verified, landing, targets, { now: () => T0, ...(kind === 'upload' ? { bytes: PDF } : {}) });
+    expect(answer).toEqual({ outcome: 'refused', reason: 'closed' });
+    expect(reached).toEqual([]);
+  });
 });

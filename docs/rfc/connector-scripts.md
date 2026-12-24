@@ -254,8 +254,8 @@ here so it can be reversed by a later decision rather than discovered in code.
 3. *Answered in the build:* the sealed PDF goes through the door, buffered, with nothing staged. Staging
    would need storage of its own (an object, and a pass to remove what an answer never moved), which this
    change does not add. An upload is held to the most one buffered connector upload may carry
-   (`CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES`, 16 MiB), refused at the egress worker before it is read and
-   again by the router, and to exactly the length its landing declares. A door admits one upload, which
+   (`CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES`, 16 MiB), refused at the egress worker by its declared
+   length before it is read, or, with none declared, as soon as the read passes the limit, and again by the router, and to exactly the length its landing declares. A door admits one upload, which
    is what Scrive's reconcile makes. A larger file is a streamed upload, which no door takes yet.
 4. *Answered in the build:* answered landings are kept, as the owner suggested, for connectors that do not
    branch (Stripe's reconcile, `CONNECTOR_LANDING_IN_ANSWER`). They are the cheaper path: no door, no token
@@ -295,7 +295,12 @@ here so it can be reversed by a later decision rather than discovered in code.
   as the connection, through the same connector doors an in-process call is handed, so the connection's
   standing grants still decide what it may do there.
 - **The close.** When the call is over (answered, failed or thrown), the door is closed, and every later
-  landing through it is refused. Doors and landings are removed once expired, by the next door opened on
+  landing through it is refused. Every landing, an invoke as well as an upload, is fenced on the door row
+  before it reaches the scope: it moves the row over what it read, so a landing already past its read when
+  the call answers lands nothing (`closed`). A landing left `pending`, because the control plane stopped
+  between its claim and its answer, answers `unavailable` to every retry until the door expires. The
+  connector cannot then tell whether it landed. That fails closed: the record is reconciled again by a
+  later call, under a new door. Doors and landings are removed once expired, by the next door opened on
   the same connection, so no pass is needed.
 - **Refused, each with a test:** a replayed landing (answered the same, landed once), a token past its
   expiry, tampered, absent or signed by another key, or presented by a router that no longer signs

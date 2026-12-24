@@ -107,4 +107,30 @@ describe("a reconcile's landings on the line (§5.1)", () => {
     expect(await tooLarge.json()).toEqual({ outcome: 'refused', reason: 'door' });
     expect(asked).toBe(false);
   });
+
+  it('stops reading an upload with no declared length as soon as it passes the buffered limit, without asking the router', async () => {
+    let asked = false;
+    let pulled = 0;
+    const MiB = new Uint8Array(1024 * 1024);
+    // A body that never ends and declares no length: only counting while reading bounds it.
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(MiB);
+      },
+    });
+    const request = new Request(CONNECTOR_LANDING_UPLOAD_URL, {
+      method: 'POST',
+      headers: { ...token, [CONNECTOR_LANDING_HEADER]: JSON.stringify({ ...landing, kind: 'upload', length: 1 }) },
+      body: endless,
+      duplex: 'half',
+    } as RequestInit);
+    expect(request.headers.get('content-length')).toBeNull();
+    const res = await landingLine({}, request, async () => ((asked = true), { outcome: 'landed', result: null }));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ outcome: 'refused', reason: 'door' });
+    expect(asked).toBe(false);
+    // 16 MiB is the limit: one chunk past it is read, and no more beyond what the stream had queued.
+    expect(pulled).toBeLessThanOrEqual(19);
+  });
 });

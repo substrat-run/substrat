@@ -27,6 +27,8 @@ const door = z
     record: z.string(),
     operations: z.array(z.string()),
     uploads: z.number().int().nonnegative(),
+    /** How many landings passed the fence: each one moves the door row, so a close between read and fence is seen. */
+    landed: z.number().int().nonnegative().optional(),
     until: z.string(),
   })
   .strict();
@@ -111,11 +113,14 @@ export async function landThroughDoor(
     if (open.data.uploads < 1) return refused('uploads');
   }
   // Claimed before the scope is reached: of two requests with one nonce, one lands and the other is told to retry.
-  if (!(await state.swap(key, undefined, { status: 'pending', until: open.data.until }))) return refused('unavailable');
-  if (landing.kind === 'upload' && !(await state.swap(doorKey(landing.door), heldDoor, { ...open.data, uploads: open.data.uploads - 1 }))) {
-    // The door moved under this landing (closed, or its upload spent by another): nothing lands.
-    await state.swap(key, { status: 'pending', until: open.data.until }, null);
-    return refused('uploads');
+  const pending = { status: 'pending', until: open.data.until };
+  if (!(await state.swap(key, undefined, pending))) return refused('unavailable');
+  // Fenced on the door: the row is moved over what was read, so a door closed (the call answered) or an
+  // upload spent between the read above and here lands nothing. An invoke as well as an upload.
+  const fence = await fenceDoor(state, landing.door, landing.kind, heldDoor, now);
+  if (fence !== 'ok') {
+    await state.swap(key, pending, null);
+    return refused(fence);
   }
   let answer: ConnectorLandingAnswer;
   try {
@@ -142,6 +147,32 @@ export async function landThroughDoor(
   }
   await state.swap(key, { status: 'pending', until: open.data.until }, { status: 'answered', until: open.data.until, answer });
   return answer;
+}
+
+/**
+ * Move the door row over the one a landing read: an upload spends one of its uploads, an invoke counts itself.
+ * A swap that loses is re-read: a closed or expired door, or an upload with none left, is the landing's
+ * refusal; a door another landing moved first is fenced again, a few times, before the landing is told to retry.
+ */
+async function fenceDoor(
+  state: FirstPartyConnectionState,
+  id: string,
+  kind: 'invoke' | 'upload',
+  read: unknown,
+  now: number,
+): Promise<'ok' | 'closed' | 'expired' | 'uploads' | 'unavailable'> {
+  let held = read;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = door.safeParse(held);
+    if (!current.success || current.data.status === 'closed') return 'closed';
+    if (Date.parse(current.data.until) <= now) return 'expired';
+    if (kind === 'upload' && current.data.uploads < 1) return 'uploads';
+    const moved: Door =
+      kind === 'upload' ? { ...current.data, uploads: current.data.uploads - 1 } : { ...current.data, landed: (current.data.landed ?? 0) + 1 };
+    if (await state.swap(doorKey(id), held, moved)) return 'ok';
+    held = await state.get(doorKey(id));
+  }
+  return 'unavailable';
 }
 
 /** Remove this connection's doors and landings whose expiry has passed. */
