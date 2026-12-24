@@ -1300,6 +1300,9 @@ describe('fortnox connector — inbound sync', () => {
           upload: async (input) => {
             if (!(input.body instanceof Uint8Array)) {
               streamed += 1;
+              // As the platform client does: it takes the reader and reads before the route answers 501.
+              const reader = input.body.stream.getReader();
+              await reader.read();
               throw Object.assign(new Error('the deployment predates streamed connector uploads'), { status: 501 });
             }
             return attachments.upload(input);

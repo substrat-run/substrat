@@ -1972,7 +1972,11 @@ class InvoiceFiles {
         // A deployment that predates the streamed route stored nothing, and the stream may be spent:
         // fetch the file again for the buffered route, which every deployment has.
         this.streamRefused = true;
-        await read.body.stream.getReader().cancel().catch(() => undefined);
+        try {
+          await read.body.stream.getReader().cancel();
+        } catch {
+          // The upload took the reader already (a locked stream throws here) and has cancelled it.
+        }
         const again = await this.api.archiveFile(file.FileId, INVOICE_FILE_MAX_BYTES);
         if (again.tooLarge !== undefined) {
           this.skipped.push({ givenNumber: entry.givenNumber, reason: `${name} is ${again.tooLarge} bytes, over ${INVOICE_FILE_MAX_BYTES}` });
