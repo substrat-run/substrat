@@ -256,7 +256,9 @@ here so it can be reversed by a later decision rather than discovered in code.
    change does not add. An upload is held to the most one buffered connector upload may carry
    (`CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES`, 16 MiB), refused at the egress worker by its declared
    length before it is read, or, with none declared, as soon as the read passes the limit, and again by the router, and to exactly the length its landing declares. A door admits one upload, which
-   is what Scrive's reconcile makes. A larger file is a streamed upload, which no door takes yet.
+   is what Scrive's reconcile makes. A larger file is a streamed upload, which no door takes yet. An invoke's
+   body is bounded the same way, at `CONNECTOR_LANDING_INVOKE_MAX_BYTES` (256 KiB): it carries a record's
+   fields, never a file.
 4. *Answered in the build:* answered landings are kept, as the owner suggested, for connectors that do not
    branch (Stripe's reconcile, `CONNECTOR_LANDING_IN_ANSWER`). They are the cheaper path: no door, no token
    and no round trip per landing. A connector takes the door only when what it lands next depends on what
@@ -297,7 +299,9 @@ here so it can be reversed by a later decision rather than discovered in code.
 - **The close.** When the call is over (answered, failed or thrown), the door is closed, and every later
   landing through it is refused. Every landing, an invoke as well as an upload, is fenced on the door row
   before it reaches the scope: it moves the row over what it read, so a landing already past its read when
-  the call answers lands nothing (`closed`). A landing left `pending`, because the control plane stopped
+  the call answers lands nothing (`closed`). The close always wins: it writes `closed` over whatever the
+  row holds rather than swapping over what it read, so a burst of landings moving the row cannot make it
+  lose, and a landing fenced after it loses its own swap, re-reads a closed door and is refused. A landing left `pending`, because the control plane stopped
   between its claim and its answer, answers `unavailable` to every retry until the door expires. The
   connector cannot then tell whether it landed. That fails closed: the record is reconciled again by a
   later call, under a new door. Doors and landings are removed once expired, by the next door opened on

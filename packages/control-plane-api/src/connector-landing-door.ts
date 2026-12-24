@@ -61,14 +61,17 @@ export async function openLandingDoor(
   if (!(await state.swap(doorKey(open.id), undefined, value))) throw new Error('a landing door could not be opened: its id is on record already; nothing was sent');
 }
 
-/** The call has answered (or failed, or thrown): the door is closed, and every later use of it is refused. Kept until its expiry. */
+/**
+ * The call has answered (or failed, or thrown): the door is closed, and every later use of it is refused. Kept until its expiry.
+ *
+ * Close always wins. It writes 'closed' over whatever the row holds rather than swapping, so no burst of landings
+ * moving the row can make it lose: a landing fences by swapping over the row it read, and once this has written,
+ * no landing's read matches, so its swap loses, it re-reads a closed door, and it is refused.
+ */
 export async function closeLandingDoor(state: FirstPartyConnectionState, id: string): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const held = await state.get(doorKey(id));
-    const current = door.safeParse(held);
-    if (!current.success || current.data.status === 'closed') return;
-    if (await state.swap(doorKey(id), held, { ...current.data, status: 'closed' })) return;
-  }
+  const current = door.safeParse(await state.get(doorKey(id)));
+  if (!current.success || current.data.status === 'closed') return;
+  await state.put(doorKey(id), { ...current.data, status: 'closed' });
 }
 
 /** What a landing reaches, as the connection, in the door's one scope. */

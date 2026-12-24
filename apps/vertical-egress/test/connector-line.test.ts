@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CONNECTOR_LANDING_HEADER,
+  CONNECTOR_LANDING_INVOKE_MAX_BYTES,
   CONNECTOR_LANDING_INVOKE_URL,
   CONNECTOR_LANDING_UPLOAD_URL,
   CONNECTOR_SEND_NONCE_CONSUME_URL,
@@ -132,5 +133,26 @@ describe("a reconcile's landings on the line (§5.1)", () => {
     expect(asked).toBe(false);
     // 16 MiB is the limit: one chunk past it is read, and no more beyond what the stream had queued.
     expect(pulled).toBeLessThanOrEqual(19);
+  });
+
+  it('bounds an invoke body as an upload is: a declared length past the limit, or a read past it, without asking the router', async () => {
+    let asked = false;
+    const land = async () => ((asked = true), { outcome: 'landed', result: null });
+    const declared = await landingLine({}, new Request(CONNECTOR_LANDING_INVOKE_URL, { method: 'POST', headers: { ...token, 'content-length': String(CONNECTOR_LANDING_INVOKE_MAX_BYTES + 1) }, body: '{}' }), land);
+    expect(declared.status).toBe(413);
+    let pulled = 0;
+    const KiB64 = new Uint8Array(64 * 1024).fill(0x20);
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(KiB64);
+      },
+    });
+    const undeclared = await landingLine({}, new Request(CONNECTOR_LANDING_INVOKE_URL, { method: 'POST', headers: token, body: endless, duplex: 'half' } as RequestInit), land);
+    expect(undeclared.status).toBe(413);
+    expect(await undeclared.json()).toEqual({ outcome: 'refused', reason: 'door' });
+    expect(asked).toBe(false);
+    // 256 KiB is the limit: the read stops one chunk past it.
+    expect(pulled).toBeLessThanOrEqual(8);
   });
 });

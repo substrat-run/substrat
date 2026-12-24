@@ -88,6 +88,7 @@ import {
   CONNECTOR_LANDING_INVOKE_PATH,
   CONNECTOR_LANDING_UPLOAD_PATH,
   CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES,
+  CONNECTOR_LANDING_INVOKE_MAX_BYTES,
   isConnectorPlatformHost,
   CREDENTIAL_REF_HEADER,
   errorCode,
@@ -1117,23 +1118,29 @@ async function landingLine(request: Request, env: Env, caller: { script: string;
   if (!env.CONNECTOR_LANDINGS) return refused('unavailable', 503);
   let landing: unknown;
   let bytes: Uint8Array | undefined;
+  // Either body is bounded: a declared length is held to the limit before anything is read; with none, the read itself is.
+  const limit = upload ? CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES : CONNECTOR_LANDING_INVOKE_MAX_BYTES;
+  const header = request.headers.get('content-length');
+  const declared = header === null ? null : Number(header);
+  if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0)) return refused('door', 400);
+  if (declared !== null && declared > limit) return refused('door', 413);
   if (upload) {
-    // A declared length is held to the limit before anything is read; with none, the read itself is.
-    const header = request.headers.get('content-length');
-    const declared = header === null ? null : Number(header);
-    if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0)) return refused('door', 400);
-    if (declared !== null && declared > CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES) return refused('door', 413);
     try {
       landing = JSON.parse(request.headers.get(CONNECTOR_LANDING_HEADER) ?? 'null');
     } catch {
       return refused('door', 400);
     }
-    const read = await readAtMost(request.body, CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES);
-    if (read === null) return refused('door', 413);
-    if (declared !== null && read.byteLength !== declared) return refused('door', 400);
-    bytes = read;
-  } else {
-    landing = await request.json().catch(() => null);
+  }
+  const read = await readAtMost(request.body, limit);
+  if (read === null) return refused('door', 413);
+  if (declared !== null && read.byteLength !== declared) return refused('door', 400);
+  if (upload) bytes = read;
+  else {
+    try {
+      landing = JSON.parse(new TextDecoder().decode(read));
+    } catch {
+      landing = null;
+    }
   }
   const token = { envelope: request.headers.get(WIRE_ENVELOPE_HEADER), signature: request.headers.get(WIRE_SIGNATURE_HEADER) };
   try {

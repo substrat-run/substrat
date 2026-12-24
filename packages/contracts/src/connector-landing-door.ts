@@ -30,6 +30,13 @@ export const CONNECTOR_LANDING_DOOR_PREFIX = 'substrat:landing-door:';
 /** The longest a door lives: the longest envelope K-58 signs. A call's own timeout shortens it. */
 export const CONNECTOR_LANDING_DOOR_MAX_SECONDS = WIRE_ENVELOPE_MAX_LIFETIME_SECONDS;
 
+/**
+ * The largest invoke body the line reads: the landing and its operation input, as JSON. An operation's input is
+ * a record's fields, not a file (a file is an upload, bounded by the attachment limit), so a body past this is
+ * refused before it is parsed, whether or not it declares its length.
+ */
+export const CONNECTOR_LANDING_INVOKE_MAX_BYTES = 256 * 1024;
+
 /** The paths the line answers for a door. */
 export const CONNECTOR_LANDING_INVOKE_PATH = '/landing/invoke';
 export const CONNECTOR_LANDING_UPLOAD_PATH = '/landing/upload';

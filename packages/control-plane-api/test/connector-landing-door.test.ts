@@ -102,6 +102,28 @@ describe('a landing through the door (§5.1)', () => {
     expect(await landThroughDoor(state, { ...verified, scopeId: OTHER_SCOPE }, invoke(), targets, { now: () => T0 })).toEqual({ outcome: 'refused', reason: 'scope' });
   });
 
+  it('closes the door even when a burst of landings moves its row inside every read of the close', async () => {
+    const { state, id, reached, land, invoke } = await world();
+    // Each time the close reads the door, three landings fence on it before the close writes: a close that
+    // swapped over what it read would lose every time and leave the door open after the call answered.
+    let bursting = false;
+    const busy: FirstPartyConnectionState = {
+      ...state,
+      get: async (key) => {
+        const read = await state.get(key);
+        if (key === `substrat:landing-door:${id}` && !bursting) {
+          bursting = true;
+          for (let i = 0; i < 3; i++) expect(await land(invoke())).toMatchObject({ outcome: 'landed' });
+          bursting = false;
+        }
+        return read;
+      },
+    };
+    await closeLandingDoor(busy, id);
+    expect(reached.length).toBeGreaterThan(0);
+    expect(await land(invoke())).toEqual({ outcome: 'refused', reason: 'closed' });
+  });
+
   it.each([
     ['an invoke', 'invoke'],
     ['an upload', 'upload'],
