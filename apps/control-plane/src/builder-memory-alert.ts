@@ -6,13 +6,17 @@ import type { HostAdmin } from '@substrat-run/kernel';
  * it ended; `exceededMemory` is an object the runtime stopped for holding more than it may, and a build running in it is
  * interrupted. The issue found a steady run of them by reading the analytics by hand. Now the pass that reads a closed day into
  * the cost rollup asks for yesterday's statuses of the builder's script, and files one `builder.memory` ops-failure row for a day
- * that holds any, which the staff failure digest mails (`failure-alerts.ts`) the way a cost jump is (`cost-alerts.ts`).
+ * that holds any, at most one a week while they go on, which the staff failure digest mails (`failure-alerts.ts`) the way a cost jump is (`cost-alerts.ts`).
  *
  * One GraphQL read a day, so a month is about 30 reads of Cloudflare's analytics, which is not billed, and about 30 reads of
  * the platform's own failure ledger. The script is named by `BUILDER_SCRIPT`, stated in each environment and defaulted nowhere
  * (a TEST plane would otherwise read production's builder): unset, nothing is asked. Counts only.
  */
 export const BUILDER_MEMORY_OPERATION = 'builder.memory';
+/** A read that failed, filed where staff see it: a read that fails every day would otherwise look like a builder with no resets. */
+export const BUILDER_MEMORY_READ_OPERATION = 'builder.memory-read';
+/** While resets go on, one row a week: the digest mails a row, and a steady run is not news every day. */
+export const BUILDER_MEMORY_REMIND_DAYS = 7;
 
 const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 
@@ -70,15 +74,31 @@ export interface BuilderMemoryAlertOptions {
 }
 
 export type BuilderMemoryAlertOutcome =
-  | { status: 'skipped'; reason: 'not-configured' | 'already-filed' | 'none' }
+  | { status: 'skipped'; reason: 'not-configured' | 'steady' | 'none' | 'no-invocations' }
+  | { status: 'unread'; message: string }
   | { status: 'filed'; message: string };
 
-/** Files one `builder.memory` row for `day` when the builder's objects were stopped for memory in it. Throws only what its read throws. */
+const dayBefore = (day: string, days: number): string => new Date(Date.parse(`${day}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * Files one `builder.memory` row for `day` when the builder's objects were stopped for memory in it, and not while a row from the
+ * last {@link BUILDER_MEMORY_REMIND_DAYS} days stands. An answer holding no invocation at all is not "no resets": the builder
+ * has traffic every day it is used, so it is most likely a script name that matches nothing, and it is returned as its own outcome
+ * for the caller to log. A read that fails is filed as `builder.memory-read`, and never thrown.
+ */
 export async function fileBuilderMemoryAlert(opts: BuilderMemoryAlertOptions): Promise<BuilderMemoryAlertOutcome> {
   if (!opts.read) return { status: 'skipped', reason: 'not-configured' };
-  const filed = await opts.admin.listOpsFailures(opts.actor, { operation: BUILDER_MEMORY_OPERATION, since: `${opts.day}T00:00:00.000Z`, limit: 100 });
-  if (filed.some((f) => f.message.startsWith(`${opts.day}:`))) return { status: 'skipped', reason: 'already-filed' };
-  const statuses = await opts.read();
+  const filed = await opts.admin.listOpsFailures(opts.actor, { operation: BUILDER_MEMORY_OPERATION, since: `${dayBefore(opts.day, BUILDER_MEMORY_REMIND_DAYS - 1)}T00:00:00.000Z`, limit: 100 });
+  if (filed.length > 0) return { status: 'skipped', reason: 'steady' };
+  let statuses: BuilderStatuses;
+  try {
+    statuses = await opts.read();
+  } catch (err) {
+    const message = `${opts.day}: the builder's memory resets could not be read: ${err instanceof Error ? err.message : String(err)}`.slice(0, 1500);
+    await opts.admin.recordOpsFailure({ actor: opts.actor, operation: BUILDER_MEMORY_READ_OPERATION, code: null, message });
+    return { status: 'unread', message };
+  }
+  if (Object.keys(statuses).length === 0) return { status: 'skipped', reason: 'no-invocations' };
   if ((statuses['exceededMemory'] ?? 0) === 0) return { status: 'skipped', reason: 'none' };
   const message = builderMemoryMessageOf(statuses, opts.day).slice(0, 1500);
   await opts.admin.recordOpsFailure({ actor: opts.actor, operation: BUILDER_MEMORY_OPERATION, code: null, message });

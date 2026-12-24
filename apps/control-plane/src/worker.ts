@@ -7351,6 +7351,8 @@ export default {
               : null,
           });
           if (outcome.status === 'filed') console.log('builder-memory', outcome.message);
+          else if (outcome.status === 'unread') console.error('builder-memory: not read', outcome.message);
+          else if (outcome.reason === 'no-invocations') console.error(`builder-memory: Cloudflare counted no invocation of ${script} on ${day}; BUILDER_SCRIPT may name no script`);
         } catch (err) {
           console.error('builder-memory: not read', err instanceof Error ? err.message : String(err));
         }

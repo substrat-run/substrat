@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { platformActorId } from '@substrat-run/contracts';
 import {
   BUILDER_MEMORY_OPERATION,
+  BUILDER_MEMORY_READ_OPERATION,
   builderMemoryMessageOf,
   fileBuilderMemoryAlert,
   readBuilderStatuses,
@@ -18,7 +19,9 @@ function admin() {
   return {
     rows,
     admin: {
-      listOpsFailures: async () => rows.map((r) => ({ ...r })) as never,
+      // A row's text starts with the day it is about, which stands in for the time it was filed.
+      listOpsFailures: async (_: unknown, q: { operation: string; since: string }) =>
+        rows.filter((r) => r.operation === q.operation && r.message.slice(0, 10) >= q.since.slice(0, 10)).map((r) => ({ ...r })) as never,
       recordOpsFailure: async (e: { operation: string; message: string }) => void rows.push({ operation: e.operation, message: e.message }),
     },
   };
@@ -60,24 +63,50 @@ describe('the daily read of the builder\'s invocation statuses', () => {
 
 describe('the daily alert', () => {
   const read = (s: Record<string, number>) => async () => s;
+  const DAY = '2026-12-23';
 
   it('files one row, in counts only, when the builder was stopped for memory, and not again that day', async () => {
     const { rows, admin: a } = admin();
-    const opts = { admin: a, actor: ACTOR, day: '2026-12-23', read: read({ success: 900, exceededMemory: 5, scriptThrewException: 2 }) };
+    const opts = { admin: a, actor: ACTOR, day: DAY, read: read({ success: 900, exceededMemory: 5, scriptThrewException: 2 }) };
     const first = await fileBuilderMemoryAlert(opts);
     expect(first).toMatchObject({ status: 'filed' });
-    expect(rows).toEqual([{ operation: BUILDER_MEMORY_OPERATION, message: builderMemoryMessageOf({ success: 900, exceededMemory: 5, scriptThrewException: 2 }, '2026-12-23') }]);
+    expect(rows).toEqual([{ operation: BUILDER_MEMORY_OPERATION, message: builderMemoryMessageOf({ success: 900, exceededMemory: 5, scriptThrewException: 2 }, DAY) }]);
     expect(rows[0]!.message).toBe(
       '2026-12-23: the builder\'s Durable Objects were stopped for memory 5 times of 907 invocations; 2 more threw before answering. A build that held one was interrupted. See Operations → Failures for the builds that stopped.',
     );
-    expect(await fileBuilderMemoryAlert(opts)).toEqual({ status: 'skipped', reason: 'already-filed' });
+    expect(await fileBuilderMemoryAlert(opts)).toEqual({ status: 'skipped', reason: 'steady' });
     expect(rows).toHaveLength(1);
+  });
+
+  it('does not file again for a run of resets until a week has passed since the last row, so the digest is not mailed daily', async () => {
+    const { rows, admin: a } = admin();
+    const resets = read({ success: 900, exceededMemory: 5 });
+    await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: '2026-12-16', read: resets });
+    for (const day of ['2026-12-17', '2026-12-18', '2026-12-22']) {
+      expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day, read: resets })).toEqual({ status: 'skipped', reason: 'steady' });
+    }
+    expect(rows).toHaveLength(1);
+    expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: '2026-12-23', read: resets })).toMatchObject({ status: 'filed' });
+    expect(rows).toHaveLength(2);
   });
 
   it('files nothing on a day with no memory reset, and asks Cloudflare nothing when no script is named', async () => {
     const { rows, admin: a } = admin();
-    expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: '2026-12-23', read: read({ success: 900, scriptThrewException: 9 }) })).toEqual({ status: 'skipped', reason: 'none' });
-    expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: '2026-12-23', read: null })).toEqual({ status: 'skipped', reason: 'not-configured' });
+    expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: DAY, read: read({ success: 900, scriptThrewException: 9 }) })).toEqual({ status: 'skipped', reason: 'none' });
+    expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: DAY, read: null })).toEqual({ status: 'skipped', reason: 'not-configured' });
     expect(rows).toHaveLength(0);
+  });
+
+  it('names an answer with no invocations at all, which a wrong script name gives, instead of reading it as no resets', async () => {
+    const { rows, admin: a } = admin();
+    expect(await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: DAY, read: read({}) })).toEqual({ status: 'skipped', reason: 'no-invocations' });
+    expect(rows).toHaveLength(0);
+  });
+
+  it('files a failed read where staff see it, rather than leaving it in a log line', async () => {
+    const { rows, admin: a } = admin();
+    const outcome = await fileBuilderMemoryAlert({ admin: a, actor: ACTOR, day: DAY, read: async () => { throw new Error('Cloudflare GraphQL Analytics refused the read: unknown field status'); } });
+    expect(outcome).toMatchObject({ status: 'unread' });
+    expect(rows).toEqual([{ operation: BUILDER_MEMORY_READ_OPERATION, message: `${DAY}: the builder's memory resets could not be read: Cloudflare GraphQL Analytics refused the read: unknown field status` }]);
   });
 });
