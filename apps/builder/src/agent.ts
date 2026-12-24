@@ -100,7 +100,7 @@ import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
 import { MemoryTurns, stageSnapshot } from './submitted-source.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, restorableOnto, saveRepository, shellQuote } from './repositories.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, repositoryGit, restorableOnto, saveRepository, shellQuote } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
@@ -572,7 +572,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * this is the one place that sees the loss: the next caller finds a repository. Returns how
 	 * many files that work changed.
 	 */
-	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<number> {
+	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry, told?: (text: string) => void): Promise<number> {
 		const root = this.#repoRoot(entry);
 		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
 		// unfinished work in its own snapshot, put back by `restore` when that chat is next opened.
@@ -585,6 +585,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (left && !(await this.#saveSnapshot(pair.sb, entry, left, 'work'))) {
 					throw new Error(`the unsaved work of chat "${left.title}" could not be saved, so it stays open`);
 				}
+			},
+			setAside: async (commit, name) => {
+				const access = await this.#access(entry, 'write', this.#tenant);
+				await repositoryGit(pair.sb, access, ['push', access.remote, `${commit}:refs/heads/${name}`], root);
+				const text = `Your last saved change in this chat could not be combined with a change made to the same chat elsewhere. Nothing was deleted: your change is kept on the branch "${name}", and this chat now goes on from the other version.`;
+				// In the conversation, where the person reads it on any route; once, though a stopped switch repeats this.
+				const state = await this.#state(chat.id);
+				if (state.history.at(-1)?.text !== text) {
+					state.history.push({ role: 'assistant', text });
+					await this.ctx.storage.put(`state:${chat.id}`, state);
+				}
+				told?.(text);
 			},
 			restore: async () => {
 				const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
@@ -1100,7 +1112,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		const prepare = async () => {
 			await checkpoint();
 			try {
-				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat);
+				// The turn writes its history back at the end, so it keeps the notice in its own copy too.
+				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat, (text) => {
+					if (state.history.at(-1)?.text !== text) state.history.push({ role: 'assistant', text });
+					record?.note('work-set-aside', text);
+					emit({ type: 'error', message: text, fatal: false });
+				});
 			} finally {
 				await checkpoint();
 			}

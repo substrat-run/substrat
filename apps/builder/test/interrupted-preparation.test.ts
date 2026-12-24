@@ -22,6 +22,7 @@ vi.mock('../src/record.js', () => ({ TurnRecord: { open: async () => null } }));
 const STEPS = [
 	["'clone'", 'clone'], ["'ls-remote'", 'lookup'], ["'fetch'", 'fetch'], ['reset -q', 'reset'],
 	['checkout -B', 'checkout'], ['symbolic-ref HEAD', 'orphan'], ['read-tree --empty', 'clean'], ["rm -f -- 'deleted'", 'deletion'],
+	['Merge the remote', 'merge'], ['-kept-', 'set-aside'],
 ] as const;
 
 const scenarios = {
@@ -40,7 +41,7 @@ const cases = Object.entries(scenarios).flatMap(([name, steps]) => steps.map((st
 
 const SAVED = { a: 'saved', extra: 'local' };
 
-function world(name: Scenario | 'unpushed' | 'rejected push') {
+function world(name: Scenario | 'unpushed' | 'rejected push' | 'pushed apart') {
 	const dir = mkdtempSync(join(tmpdir(), 'studio-interrupted-'));
 	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
 	const remote = join(dir, 'remote.git');
@@ -72,15 +73,16 @@ function world(name: Scenario | 'unpushed' | 'rejected push') {
 		rmSync(join(root, 'deleted'));
 		// An older park of a, which the unsaved edits on disk are newer than.
 		kept.set('snapshot:a', JSON.stringify({ work: true, files: { a: 'older' } }));
-	} else if (name === 'unpushed' || name === 'rejected push') {
+	} else if (name === 'unpushed' || name === 'rejected push' || name === 'pushed apart') {
 		git('clone', '-q', '-b', 'builder/a', remote, root);
 		// The turn's last mid-turn read, on the commit before its own and older than it.
 		kept.set('snapshot:a', JSON.stringify({ work: true, head: git('-C', root, 'rev-parse', 'HEAD').trim(), files: { a: 'mid-turn', deleted: 'original' } }));
 		writeFileSync(join(root, 'late'), 'late');
 		commit(root, 'a', 'committed here');
-		if (name === 'rejected push') {
-			// Another writer moved the branch, so this commit's push was refused.
-			commit(join(dir, 'a'), 'a', 'pushed elsewhere');
+		if (name !== 'unpushed') {
+			// Another writer moved the branch, so this commit's push was refused: on the same
+			// file, or apart from it.
+			commit(join(dir, 'a'), name === 'rejected push' ? 'a' : 'other', 'pushed elsewhere');
 			git('-C', join(dir, 'a'), 'push', '-q', remote, 'HEAD');
 		}
 	} else {
@@ -185,17 +187,53 @@ it.each(cases)('a process stopped at $step of $name leaves a preparation the nex
 
 const COMMITTED = { a: 'committed here', deleted: 'original', late: 'late' };
 
-it.each(['unpushed', 'rejected push'] as const)('keeps a chat’s %s local commit, and its older mid-turn work off it, when the chat is opened again', async (name) => {
-	const w = world(name);
+it('keeps a chat’s unpushed local commit, and its older mid-turn work off it, when the chat is opened again', async () => {
+	const w = world('unpushed');
 	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
 	const p = w.process();
 	expect(await p.open('b')).toBe(200);
 	expect(await p.open('a')).toBe(200);
 	expect(w.git('-C', w.root, 'rev-parse', 'HEAD').trim()).toBe(local);
 	expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
-	if (name === 'rejected push') return; // the next request on a diverged branch: not settled here
 	expect(await p.open('a')).toBe(200);
 	expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
+}, 15_000);
+
+// A local commit whose push was refused because the chat's remote branch moved: merged when it
+// can be, otherwise kept on a pushed branch of its own, the person told where, and the chat goes on
+// from the remote's. Either way every later request on the chat still opens it.
+const diverged = [
+	...(['rejected push', 'pushed apart'] as const).flatMap((name) => (['switch', 'same chat'] as const).map((route) => ({ name, route, stop: 'none', step: undefined as string | undefined }))),
+	...['merge', 'set-aside', 'checkout'].map((step) => ({ name: 'rejected push' as const, route: 'same chat' as const, stop: step, step })),
+];
+it.each(diverged)('settles a $name local commit opened from $route (stopped at: $stop)', async ({ name, route, step }) => {
+	const w = world(name);
+	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	const remoteTip = () => w.git('--git-dir', w.remote, 'rev-parse', 'builder/a').trim();
+	const elsewhere = remoteTip();
+	if (route === 'switch') expect(await w.process().open('b')).toBe(200);
+	if (step) {
+		const first = w.process(step);
+		expect(await first.open('a')).not.toBe(200);
+		expect(first.reached()).toBe(true);
+	}
+	const p = w.process();
+	for (let i = 0; i < 2; i++) {
+		expect(await p.open('a')).toBe(200);
+		const head = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+		if (name === 'pushed apart') {
+			expect(w.git('-C', w.root, 'rev-parse', 'HEAD^1', 'HEAD^2').trim().split('\n')).toEqual([local, elsewhere]);
+			expect(w.tree()).toEqual({ branch: 'builder/a', files: { ...COMMITTED, other: 'pushed elsewhere' }, staged: '' });
+			continue;
+		}
+		const kept = `builder/a-kept-${local.slice(0, 12)}`;
+		expect(head).toBe(elsewhere);
+		expect(w.git('--git-dir', w.remote, 'rev-parse', kept).trim()).toBe(local);
+		expect(w.tree()).toEqual({ branch: 'builder/a', files: { a: 'pushed elsewhere', deleted: 'original' }, staged: '' });
+		const history = (w.kept.get('state:a') as { history: { role: string; text: string }[] }).history;
+		expect(history.filter((t) => t.text.includes(kept))).toEqual([{ role: 'assistant', text: expect.stringContaining('Nothing was deleted') }]);
+	}
+	expect(remoteTip()).toBe(elsewhere);
 }, 15_000);
 
 it('puts a commit that went with a lost container back as work, from the snapshot saved before its push', async () => {

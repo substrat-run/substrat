@@ -80,7 +80,12 @@ export async function assertPnpmLockfile(sb: SandboxLike, root: string): Promise
   if (r.exitCode !== 0) throw new SourceBuildError(PNPM_LOCKFILE_REQUIRED);
 }
 
-export async function checkoutRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string): Promise<void> {
+/**
+ * Open `branch` at `root`, refreshing a clean checkout from the remote. A local commit the remote
+ * branch moved away from fails the refresh, unless `diverged` is `report`: then the checkout is
+ * left as it is and this answers `diverged`, for the caller to settle (`checkoutBranch`).
+ */
+export async function checkoutRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string, opts: { diverged?: 'fail' | 'report' } = {}): Promise<'diverged' | void> {
   await checkedExec(sb, `git check-ref-format --branch ${shellQuote(branch)}`);
   const probe = await sb.exec(`test -d ${shellQuote(`${root}/.git`)}`);
   if (probe.exitCode === 0) {
@@ -98,6 +103,7 @@ export async function checkoutRepository(sb: SandboxLike, access: RepositoryAcce
       return;
     }
     await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
+    if (opts.diverged === 'report' && !(await isAncestor(sb, root, 'HEAD', 'FETCH_HEAD')) && !(await isAncestor(sb, root, 'FETCH_HEAD', 'HEAD'))) return 'diverged';
     await checkedExec(sb, 'git -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD', root);
     return;
   }
@@ -159,13 +165,24 @@ export interface BranchPreparation {
   park?: (from: string) => Promise<void>;
   /** Put the chat's own saved work back on the tree the checkout just made. */
   restore?: () => Promise<void>;
+  /**
+   * Keep `commit`, a local commit of the chat that cannot be merged with its remote branch, on a
+   * branch of its own named `name` (push it), and tell the person where it is. The chat then goes
+   * on from the remote branch. Without it, the local commit stays checked out as it is.
+   */
+  setAside?: (commit: string, name: string) => Promise<void>;
 }
+
+/** Where a chat's local commit goes when its remote branch moved away from it and they conflict. */
+export const setAsideBranch = (branch: string, commit: string): string => `${branch}-kept-${commit.slice(0, 12)}`;
 
 /**
  * Put the checkout at `root` on a chat's branch. A chat works on a branch of its own, never on
  * the project's base, so a turn cannot reach the branch a deploy reads. A branch not pushed yet
  * starts from the base's tip, or empty when the base has no commit either. A local branch with a
- * commit that start lacks (its push refused, or not made yet) is kept as it is.
+ * commit that start lacks (its push refused, or not made yet) is kept. When the chat's own remote
+ * branch moved away from it too, the two are merged, or, if they conflict, the local commit is
+ * handed to `setAside` and the chat goes on from the remote branch: never discarded, never stuck.
  *
  * On the branch already, this is `checkoutRepository`: edits are kept and a moved remote is
  * fast-forwarded. Switching from another chat's branch with edits in the tree hands them to
@@ -199,8 +216,9 @@ export async function checkoutBranch(
   const mark = fresh ? null : await sb.exec(`cat ${marker}`);
   const resumed = mark?.exitCode === 0;
   const current = fresh ? null : (await sb.exec('git symbolic-ref --short -q HEAD', { cwd: root })).stdout.trim() || null;
-  if (current === branch && !resumed) {
-    await checkoutRepository(sb, access, root, branch);
+  // A local commit the remote branch moved away from is settled below, inside the marked switch,
+  // so a merge stopped midway is undone and tried again rather than kept as the chat's edits.
+  if (current === branch && !resumed && (await checkoutRepository(sb, access, root, branch, { diverged: 'report' })) !== 'diverged') {
     return { fresh: false, from: null, fromBase: false };
   }
   // A resumed switch parked whatever it was leaving before it marked the tree, so what the tree
@@ -220,6 +238,19 @@ export async function checkoutBranch(
   const keep = local !== null && (!start || !(await isAncestor(sb, root, local, 'FETCH_HEAD')));
   if (keep || start) {
     await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
+    // Kept, but the chat's own remote branch moved too (a push refused): an ordinary merge, and
+    // when that conflicts, the commit goes to a branch of its own and the chat takes the remote's.
+    if (keep && start === branch && !carry && !(await isAncestor(sb, root, 'FETCH_HEAD', local!)) && prepare.setAside) {
+      const merged = await sb.exec(
+        `git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid merge --no-ff --no-edit -m ${shellQuote(`Merge the remote ${branch}`)} FETCH_HEAD`,
+        { cwd: root },
+      );
+      if (merged.exitCode !== 0) {
+        await checkedExec(sb, 'git merge --abort', root);
+        await prepare.setAside(local!, setAsideBranch(branch, local!));
+        await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+      }
+    }
   } else {
     // Named, not `checkout --orphan`: a resumed switch can be on this unborn branch already. An
     // orphan keeps the old branch's files staged; an empty base starts empty.
