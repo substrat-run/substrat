@@ -83,6 +83,30 @@ export {
   type Spot,
   type Step,
 } from './kanban-model.js';
+export { DATE_INPUT_LABELS, SubDateInput, registerDateInputLabels, type DateInputLabels, type DateInputType } from './date-input.js';
+export {
+  addDays,
+  addMonths,
+  clamp,
+  dateOrder,
+  formatDate,
+  formatRange,
+  inRange,
+  instantOf,
+  isDate,
+  isDisabled,
+  monthGrid,
+  moveFocus,
+  parseDate,
+  parseRange,
+  parseTime,
+  pickInRange,
+  splitWall,
+  wallOf,
+  weekStartOf,
+  type IsoDate,
+  type Range,
+} from './date-input-model.js';
 export {
   REFERENCE_PICKER_LABELS,
   SubReferencePicker,
