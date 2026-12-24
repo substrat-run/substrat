@@ -188,3 +188,62 @@ export function pushedDependencyProblems(manifest: {
   }
   return problems;
 }
+
+/** What a stored manifest says of the spellings the one dependency replaces (D-89, Q5). */
+export interface OldSpellingInput {
+  readonly dependencies?: AppDependencies | undefined;
+  readonly calls?: readonly string[] | undefined;
+  readonly people?: PeopleDeclaration | undefined;
+  readonly registry?: { readonly imports?: readonly { readonly from: string; readonly type: string }[] | undefined } | undefined;
+}
+
+/** One spelling a version still writes. `detail` names what it carries, so a reader can find it. */
+export interface OldSpelling {
+  readonly spelling: 'calls' | 'people' | 'imports';
+  readonly detail: string;
+}
+
+/** How many imports a detail names before it counts the rest. */
+const OLD_SPELLING_NAMED = 5;
+
+/**
+ * Which of `substrat.calls`, `substrat.people` and an import that names its sender (`consumes[].from`) a
+ * stored manifest still writes: a call no dependency entry names, a people declaration none carries, and
+ * each import. It reads what a push records, never package.json, so a version pushed before the dependency
+ * existed, or by a client that folds nothing, answers the same way. The old spellings keep working: this
+ * names them and refuses nothing (D-89, Q5).
+ */
+export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
+  const entries = manifest.dependencies ?? [];
+  const found: OldSpelling[] = [];
+  const bare = (manifest.calls ?? []).filter((app) => !entries.some((d) => d.app === app));
+  if (bare.length > 0) found.push({ spelling: 'calls', detail: bare.map((a) => `'${a}'`).join(', ') });
+  const people = manifest.people;
+  if (people && !entries.some((d) => d.app === people.master && d.people)) found.push({ spelling: 'people', detail: `'${people.master}'` });
+  const imports = manifest.registry?.imports ?? [];
+  if (imports.length > 0) {
+    const named = imports.slice(0, OLD_SPELLING_NAMED).map((i) => `'${i.type}' from '${i.from}'`).join(', ');
+    found.push({ spelling: 'imports', detail: imports.length > OLD_SPELLING_NAMED ? `${named} and ${imports.length - OLD_SPELLING_NAMED} more` : named });
+  }
+  return found;
+}
+
+/**
+ * The `substrat.dependencies` that stands for a manifest's `calls` and `people`: the entries it wrote,
+ * and one for each call or people master they leave out. Pasting it and dropping the two fields pushes
+ * the same thing, which {@link foldDependencies} folds back.
+ */
+export function replacementDependenciesOf(manifest: Pick<OldSpellingInput, 'dependencies' | 'calls' | 'people'>): AppDependencies {
+  const entries = (manifest.dependencies ?? []).map((d) => ({ ...d }));
+  for (const app of manifest.calls ?? []) {
+    if (!entries.some((d) => d.app === app)) entries.push({ app });
+  }
+  const people = manifest.people;
+  if (people) {
+    const entry = entries.find((d) => d.app === people.master);
+    const written = people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {};
+    if (entry && !entry.people) entry.people = written;
+    else if (!entry) entries.push({ app: people.master, people: written });
+  }
+  return entries;
+}

@@ -1416,6 +1416,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_FLEET_LISTS?: string;
   /**
+   * D-89 (Q5): `on` refuses a push that still writes a spelling the one dependency replaces (`substrat.calls`,
+   * `substrat.people`, an import naming its sender), naming what replaces it. Unset or anything else (the
+   * default): such a push is warned and still publishes. Never turned on before 15 March 2027 and until
+   * `GET /old-spellings` lists no running version. Only a push is refused; no stored version stops.
+   */
+  REFUSE_OLD_SPELLINGS?: string;
+  /**
    * K-68 step 3f, part B3: `on` makes each tenant directory object send the connections it changed, an
    * allow-listed projection with no label, error text or external account reference, into
    * `DIRECTORY_LAKE_STREAM` as data set `connections`, from its alarm at most once every four minutes.
@@ -8807,6 +8814,7 @@ export default {
         lakeQuery: lakeQueryFor(env),
         // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
         ...directoryRegistryFor(env),
+        ...(env.REFUSE_OLD_SPELLINGS?.trim() === 'on' ? { refuseOldSpellings: true } : {}),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),
