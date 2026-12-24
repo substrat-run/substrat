@@ -6377,11 +6377,11 @@ async function askIn(ctx: TeamContext, input: { messages: Array<{ role: 'user' |
   });
   const budget = (await dash.invoke('dashboard/explanation-budget', {})) as ExplanationBudget;
   const exhausted = budget.person.used >= budget.person.limit || budget.team.used >= budget.team.limit;
-  // #1749: the "query it ran" is hidden from the team's owner and admin, and withheld here, so a
-  // page that never draws it is not the only thing keeping it from them. Fails closed: a caller
-  // with no roster row (null) is not known to be a member, and is not sent it.
+  // #1749: the "query it ran" is for everyone with a seat in the team, owners and admins included
+  // (the owner's decision). It is withheld here, in the host, from a caller with no roster row
+  // (null role), who is not known to hold a seat.
   const role = await dash.invoke<string | null>('dashboard/my-role', {});
-  const queryRan = role !== 'member' && role !== 'viewer' ? undefined : { reads: timed, elapsedMs: run.line.elapsedMs, listUsd: run.line.listUsd };
+  const queryRan = role === null ? undefined : { reads: timed, elapsedMs: run.line.elapsedMs, listUsd: run.line.listUsd };
   return { events: answeredTurn({ question, steps: run.steps, text, producedAt: writtenAt, model: run.label, budgetExhausted: exhausted, ...(queryRan ? { queryRan } : {}) }) };
 }
 

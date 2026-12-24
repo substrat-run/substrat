@@ -334,7 +334,7 @@ describe('AI-written text in the dashboard (#1749)', () => {
       expect((await ok(as('viewer', 'GET', '/explanations'))).budget!.person.used).toBe(1);
     });
 
-    it('#1749: the query it ran goes to a viewer and is withheld from the owner, in the host', async () => {
+    it('#1749: the query it ran goes to everyone with a seat, and is withheld from a caller with no roster row, in the host', async () => {
       const f = await myFinding();
       const reads = [
         { response: '', tool_calls: [{ id: 'call_1', name: 'list_findings', arguments: { status: 'open' } }] },
@@ -365,15 +365,22 @@ describe('AI-written text in the dashboard (#1749)', () => {
       // The model host reports no priced usage here, so there is no figure to show: no cost is said.
       expect(shown!.text).not.toContain('$');
 
-      // The owner (a real roster row) and an admin get nothing.
+      // The owner (a real roster row) and an admin get it too.
       for (const role of [null, 'admin'] as const) {
         const hide = role ? asRole(role) : null;
         script(...reads);
-        const hidden = await events(ask('owner', [{ role: 'user', text: 'Why?' }]));
+        const evs = await events(ask('owner', [{ role: 'user', text: 'Why?' }]));
         hide?.mockRestore();
-        expect(hidden.some((e) => e.t === 'host-event')).toBe(false);
-        expect(JSON.stringify(hidden)).not.toContain('list_findings ·');
+        expect(evs.some((e) => e.t === 'host-event')).toBe(true);
       }
+
+      // No roster row: nothing.
+      const none = asRole(null as never);
+      script(...reads);
+      const hidden = await events(ask('viewer', [{ role: 'user', text: 'Why?' }]));
+      none.mockRestore();
+      expect(hidden.some((e) => e.t === 'host-event')).toBe(false);
+      expect(JSON.stringify(hidden)).not.toContain('list_findings ·');
     });
 
     it('every declared read is a tool, and nothing that writes is', async () => {
