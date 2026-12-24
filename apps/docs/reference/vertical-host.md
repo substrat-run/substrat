@@ -1058,7 +1058,8 @@ decision.line;                                    // send it, as for run
   state is text or JSON, not images or audio.
 - **A reply with no token count is still billed.** Its line counts the bytes of the request the host
   sent (`unit: 'request-byte'`) and is priced as an estimate from the model's input rate, at four
-  bytes a token, as `transcribe` prices audio from its bytes.
+  bytes a token, as `transcribe` prices audio from its bytes. It is capped at the model's context
+  window at the same basis, since the provider reads no more than that.
 - **Testing without a model.** `scriptedDecisionBinding(script)`, from the separate
   `@substrat-run/vertical-host/model/testing` entry so a production entry cannot pick it up, stands
   in for `env.AI` and answers from a script, through the real host, so the guard runs and a line is

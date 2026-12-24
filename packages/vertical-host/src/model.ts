@@ -47,6 +47,7 @@ import {
   parseModelSpec,
   ProviderError,
   bindingGatewayFor,
+  DECISION_BYTES_PER_TOKEN,
   decisionModelFor,
   requestHeadersFor,
   type CredentialEnv,
@@ -609,7 +610,11 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     // A reply that reports no tokens is still a call the provider billed. Its line counts the bytes
     // of the request the host sent instead, as `transcribe` counts audio: an exact count, priced as
     // an estimate at the basis the decision models' table states. Never free, never invented tokens.
-    const bytes = reported ? 0 : new TextEncoder().encode(JSON.stringify(input)).byteLength;
+    // Capped at the context window at the same basis: the provider reads no more than that, so a
+    // longer request is never billed past what one call can cost.
+    const sent = reported ? 0 : new TextEncoder().encode(JSON.stringify(input)).byteLength;
+    const ceiling = decision.contextTokens * DECISION_BYTES_PER_TOKEN;
+    const bytes = Math.min(sent, ceiling);
     const line = modelUsageLine.parse({
       attribution,
       model,
@@ -637,7 +642,7 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     if ('problem' in read) throw new DecisionReplyError(read.problem, line);
     return {
       answers: read.answers,
-      mayBeTruncated: reported && inputTokens >= decision.contextTokens * TRUNCATION_SHARE,
+      mayBeTruncated: reported ? inputTokens >= decision.contextTokens * TRUNCATION_SHARE : sent >= ceiling,
       label: `${provider}/${modelId}`,
       line,
     };

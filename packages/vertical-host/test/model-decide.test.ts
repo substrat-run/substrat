@@ -135,6 +135,15 @@ describe('decide (#4821)', () => {
     expect(out.mayBeTruncated).toBe(false);
   });
 
+  it('caps the estimate at the context window, since the provider reads no more than that', async () => {
+    const flash = 'cloudflare:@cf/cloudflare/clef-flash';
+    const out = await hostWith(binding(() => clefReply(null))).decide({ spec: flash, attribution, state: 'x'.repeat(200_000), questions });
+    // 24 576 tokens × 4 bytes a token.
+    expect(out.line).toMatchObject({ unit: 'request-byte', quantity: 98_304 });
+    expect(out.line.listUsd).toBe(listCostOfUnits(flash, 'request-byte', 98_304));
+    expect(out.mayBeTruncated).toBe(true);
+  });
+
   it('says when the input filled the context window, where the provider cuts a text state', async () => {
     const full = await hostWith(binding(() => clefReply(65_000))).decide({ spec, attribution, state: 'long', questions });
     expect(full.mayBeTruncated).toBe(true);
