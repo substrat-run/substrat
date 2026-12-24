@@ -885,6 +885,8 @@ export {
   withCarriedState,
   type CarriedStateSelection,
 } from './carried-connector-state.js';
+// connector-scripts.md §5.2: a send's nonce over a hop, claimed, consumed and closed in the connection's own state.
+export { claimConnectorNonce, closeConnectorNonce, consumeConnectorNonce, purgeConnectorNonces } from './connector-send-nonce.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

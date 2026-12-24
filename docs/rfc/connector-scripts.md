@@ -268,17 +268,66 @@ isolate inside the window finds it spent. An in-memory set in the script is only
 table, column or permission key is needed: the record lives in a store that exists, under a reserved
 prefix like the lease's.
 
-**Open questions.**
+**Open questions**, with the answer this section's build takes. Each is the safer answer, written
+here so it can be reversed by a later decision rather than discovered in code.
 
 1. *Decided 2026-12-08, with the proposal:* the nonce lives in the connection's own state, under a
    platform-reserved key; no nonce store of its own and no new table.
-2. How long is the window, and is it the same for every connection-level role (`send`, `activity`,
-   `sweep-connection`) or only for those that cause an effect outside the platform?
-3. Should a send also carry an idempotency key the provider honours (where it has one), so a replay
-   that gets past the nonce is still deduplicated by the provider?
-4. Consuming the nonce is a call back from the script's door to the platform before every send: is
-   that round trip affordable, and who removes `spent` records once their window has passed (the
-   connection's own alarm, or a sweep of the reserved prefix)?
+2. *Answered in the build:* the window is the signature's, K-58's longest envelope lifetime plus the
+   clock skew a verifier allows (120 s + 30 s = 150 s, `CONNECTOR_SEND_NONCE_WINDOW_SECONDS`), so a
+   replay inside it finds the nonce spent and one after it finds the nonce expired or gone. A nonce is
+   spent only for `send` (`CONNECTOR_NONCE_ROLES`). `activity` and the probes read and change nothing, and
+   `sweep-connection` answers what the platform lands from its own call, so a replay of any of them
+   reaches no one but the replayer. A nonce on those would add a round trip for no effect it guards. A
+   role that gains an effect outside the platform joins the list.
+3. *Answered in the build:* yes, where the provider honours one. The nonce is what a connector passes as
+   the provider's idempotency key, so a replay that got past the platform is still deduplicated there.
+   Microsoft Graph's `sendMail`, the one send today, has no such key, so nothing is passed for it.
+4. *Answered in the build:* the consume is one call inside the platform (the script → the egress
+   worker's `connector.substrat.internal` line → the control plane's `ConnectorSendNonceCalls` → one
+   compare and swap on the connection's state). That is the path a credential injection resolve already
+   takes, set against a send that is itself a provider round trip of hundreds of milliseconds. It is not
+   measured: no send runs on a script anywhere, and the hop probe measures it once one does. Nobody runs
+   a pass to remove `spent` records. The next claim on the same connection removes every record of that
+   connection whose window has passed, so no alarm and no new phase in the scheduled pass is needed. A
+   connection that stops sending keeps at most the records of its last window.
 
-Until this is built, `send` stays in process, and the call contract's `send` role is served only
-where no wire is crossed.
+**Built, behind switches that are off everywhere.**
+
+- **The claim.** `placedSend` places a send on the connector's script only where the registration
+  declares a script serving `send` and `REMOTE_CONNECTORS` names the provider. Microsoft 365 declares none.
+  There, before anything leaves the control plane, it mints a nonce, builds the call carrying it, and
+  claims it in the connection's state (`substrat:send-nonce:<nonce>`, `claimConnectorNonce` in
+  control-plane-api). The claim is bound to the `send` role and to the SHA-256 of the call's canonical
+  body (`connectorScriptCallBody` in contracts: the call parsed, then serialized). The router sends
+  exactly those bytes, and a script rebuilds them from the call it read, framed or not.
+- **"Signed over its nonce", as built.** The script holds no key, so it could not verify a K-58 envelope
+  (§3.5: it declares no binding at all). The binding a signature would give is held by the platform
+  instead. The claim records the digest of the exact body, the consume must present the same digest, and
+  the platform is the one that compares them. A call whose message was changed under its nonce is refused
+  (`mismatch`) and sends nothing. If the script later carries the router's verification keys (the
+  stateful phase of §4 needs them for its door), the envelope can be added beside this without changing it.
+- **The router** admits a `send` to a script only with a nonce, sets the call's connection on the
+  dispatch policy (as a vertical's connection-level call already has it), and frames the message's
+  attachments into the body as it frames a dispatch's.
+- **The consume.** The script's door (`ConnectorSendNonceGate` in contracts) asks before it sends
+  anything, with the nonce and the digest of the body it received. The egress worker answers the
+  `connector.substrat.internal` line only for a dispatch into a `substrat-connector-*` script for one
+  connection. It hands the control plane that policy as the caller, never what the script says about
+  itself. The control plane's door (`consumeConnectorScriptNonce`) refuses a caller that names no live
+  connection of its tenant for the script's provider, and then compares and swaps `claimed` to `spent` in
+  that connection's state. The gate keeps what it consumed in memory as a fast path only.
+- **The close.** When the call is over (answered, failed or thrown), the control plane spends a nonce
+  still claimed, so a consume that arrives afterwards is refused.
+- **Refused, each with a test:** a replay (`spent`), a nonce past its window (`expired`), another body
+  or role under the nonce (`mismatch`), a nonce of another connection (`unknown`, since that connection's
+  state never held it), a caller naming a connection outside its tenant, another provider's script or a
+  vertical's dispatch (`caller`), and a consume after the call answered (`spent`). A connector's carried
+  state may not name a `substrat:` key, so no carried call reads or writes a nonce.
+- **Off:** the egress worker's door (`CONNECTOR_NONCES`, bound to the control plane's
+  `ConnectorSendNonceCalls`) is bound in no environment, so every consume is refused `unavailable` and a
+  script's door sends nothing. To turn a send on for one provider, it needs three things. The provider's
+  registration declares a script serving `send`. Its script consumes through the gate before it sends.
+  And the binding and `REMOTE_CONNECTORS` are set in a reviewed change for that environment.
+
+Until then, `send` is served in process, where no wire is crossed.

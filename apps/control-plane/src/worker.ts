@@ -50,6 +50,7 @@ import {
   personaIssuerUrl,
   platformActorId,
   tenantId,
+  connectionId as connectionIdSchema,
   scopeId,
   STUDIO_BUILDER_CONTRACT,
   STUDIO_BUILDER_MEMBER,
@@ -436,6 +437,8 @@ import {
   type ModelCostReader,
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
+import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
+import { consumeConnectorScriptNonce } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
@@ -3363,6 +3366,8 @@ const CONNECTION_RELAY_ACTOR = platformActorId.parse('01JZ00000000000000000000CR
 // The actor the credential resolver reads the directory and registry as (Track D, #3476): its
 // reads land in the access log under this id, apart from the connector calls it mirrors.
 const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ00000000000000000000CJ');
+// The actor a connector script's nonce consume reads the directory as (connector-scripts.md §5.2).
+const CONNECTOR_NONCE_ACTOR = platformActorId.parse('01JZ00000000000000000000CN');
 // The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
 // log under this id, apart from the drain's own seals.
 const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
@@ -5811,6 +5816,29 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
  * carries sealed, of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and the
  * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`; the egress worker binds it in every environment.
  */
+/**
+ * connector-scripts.md §5.2 (owner decision 2026-12-08): the door a connector script's `send` asks, through
+ * the egress worker's `connector.substrat.internal` line, to consume the nonce its call carried before it
+ * sends anything. The caller is the dispatch policy the router set (the script, its tenant, the one
+ * connection), which the script cannot change; the nonce is consumed in that connection's own state. Bound
+ * by no environment yet: until the egress worker binds it (`CONNECTOR_NONCES`), every consume is refused
+ * there, and no send is placed on a script anywhere.
+ */
+export class ConnectorSendNonceCalls extends WorkerEntrypoint<Env> {
+  async consume(caller: unknown, ask: unknown): Promise<unknown> {
+    const host = hostFor(this.env);
+    return consumeConnectorScriptNonce(
+      {
+        connection: async (t, provider, id) =>
+          (await host.admin.listConnections(CONNECTOR_NONCE_ACTOR, { tenantId: tenantId.parse(t), provider })).find((c) => c.id === id),
+        state: (id, t) => connectionStateOfHost(host.admin, connectionIdSchema.parse(id), { tenantId: tenantId.parse(t) }),
+      },
+      caller,
+      ask,
+    );
+  }
+}
+
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
     if (this.env.CREDENTIAL_RESOLVER !== 'on') {

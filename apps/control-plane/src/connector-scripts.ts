@@ -4,12 +4,18 @@ import {
   connectorBindResult,
   connectorCallResponse,
   connectorConnectionSweepResult,
+  CONNECTOR_SCRIPT_PREFIX,
+  connectorScriptCallBody,
   connectorScriptDescription,
   connectorScriptName,
+  connectorSendNonceDigest,
+  mintConnectorCallNonce,
+  type ConnectorSendNonceAnswer,
   connectorSendResult,
   instant,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
+  z,
   type Connection,
   type ConnectionActivity,
   type ConnectionActivitySource,
@@ -37,7 +43,11 @@ import {
 } from '@substrat-run/kernel';
 import {
   ConnectorCallFailed,
+  claimConnectorNonce,
+  closeConnectorNonce,
   connectionStateOf,
+  consumeConnectorNonce,
+  type FirstPartyConnectionState,
   openFirstPartyConnection,
   withCarriedState,
   type CarriedStateSelection,
@@ -71,7 +81,8 @@ import { contractBindingOf, type PlatformBindings } from './platform-bindings.js
 
 /** The router's `ConnectorCalls` entrypoint, the half of it this module calls. */
 export interface ConnectorScriptCallsBinding {
-  callScript?(target: unknown, request: unknown): Promise<ConnectorCallTransportResult>;
+  /** `attachments`: a call's bytes beside it, one stream per attachment it declares (a dispatch's opened ones, a send's). */
+  callScript?(target: unknown, request: unknown, context?: unknown, attachments?: readonly ReadableStream<Uint8Array>[]): Promise<ConnectorCallTransportResult>;
   /** B16: what a deployed script's version declares (`connectorScriptDescription`). A router that predates it has none. */
   describeScript?(target: unknown): Promise<ConnectorCallTransportResult>;
 }
@@ -234,7 +245,7 @@ export interface InProcessCall {
  * phase 2, Planima's, whose answer this process lands). A scoped role needs a door into a scope, which
  * no hop carries yet, so it is served in this process wherever its connector's other roles are placed.
  */
-export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection';
+export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'send';
 
 /**
  * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
@@ -1019,7 +1030,7 @@ export function placedBind(
  */
 export function placedSend(
   spec: ConnectorScriptSpec,
-  io: { timeoutMs?: number } = {},
+  io: { timeoutMs?: number; env?: ConnectorScriptEnv } = {},
 ): (
   host: ScopeHost,
   row: Pick<Connection, 'id' | 'tenantId' | 'vertical'> & { ownerScopeId?: string | null },
@@ -1040,6 +1051,39 @@ export function placedSend(
       secret[key] = value;
     }
     const { attachments, ...message } = mail;
+    // §5.2: placed on the connector's script, where its registration declares one serving `send` and
+    // `REMOTE_CONNECTORS` selects it. A provider whose credential binding is enforced (D-81) is served
+    // here: no script declares that it enforces a binding carried in a send.
+    if (io.env && runsAsScript(io.env, spec, 'send') && !enforcesCredentialBinding(io.env, spec.provider)) {
+      const response = await scriptSend(io.env, spec, {
+        state: conn.state,
+        request: {
+          role: 'send',
+          provider: spec.provider,
+          connection: {
+            id,
+            tenantId: tenantIdSchema.parse(row.tenantId),
+            vertical: row.vertical,
+            provider: spec.provider,
+            externalAccountRef: conn.connection.externalAccountRef,
+            expiresAt: conn.connection.expiresAt === null ? null : instant.parse(conn.connection.expiresAt),
+            secret,
+          },
+          message: { ...message, attachments: attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, size: a.content.byteLength })) },
+          state: [],
+          ...(Object.keys(config).length > 0 ? { config } : {}),
+        },
+        attachments: attachments.map((a) => a.content),
+      });
+      // No provider call went through this process's recorded egress: the uses the script reports are recorded here.
+      for (const use of response.uses) await host.admin.recordConnectionUse(id, use, { tenantId: tenantIdSchema.parse(row.tenantId) });
+      if (!response.ok) throw new ConnectorCallFailed(response);
+      if (response.state.length > 0) throw new Error(`the ${spec.provider} connector script answered state writes for a send, which a send over a hop never writes`);
+      const result = connectorSendResult.safeParse(response.result);
+      if (!result.success) throw new Error(`the ${spec.provider} connector script answered a send that does not read as one`);
+      const { messageId, ...outcome } = result.data;
+      return { ...outcome, ...(messageId !== undefined ? { messageId } : {}) };
+    }
     const response = await spec.serve(
       {
         role: 'send',
@@ -1075,6 +1119,87 @@ export function placedSend(
     const { messageId, ...outcome } = result.data;
     return { ...outcome, ...(messageId !== undefined ? { messageId } : {}) };
   };
+}
+
+/**
+ * One `send` over the hop to the connector's script (connector-scripts.md §5.2, owner decision 2026-12-08).
+ *
+ * A nonce is minted, the call is built carrying it, and the nonce is claimed in the connection's own state
+ * bound to the digest of the call's canonical body (`connectorScriptCallBody`, the bytes the router sends),
+ * before anything leaves this process. The script's door consumes it before it sends anything, through
+ * the egress worker's line ({@link consumeConnectorScriptNonce}). Whatever the call does (answers, fails,
+ * throws), the nonce is closed once it is over, so a consume that arrives afterwards is refused. A call
+ * that could not be made, or answered something else, throws: the relay retries a send it was not told
+ * was sent, and the retry carries a fresh nonce.
+ */
+async function scriptSend(
+  env: ConnectorScriptEnv,
+  spec: ConnectorScriptSpec,
+  call: { state: FirstPartyConnectionState; request: Extract<ConnectorScriptCallRequest, { role: 'send' }>; attachments: readonly Uint8Array[] },
+): Promise<ConnectorCallResponse> {
+  const calls = env.CONNECTOR_CALLS;
+  // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
+  if (!calls?.callScript) throw new Error(`${spec.provider} sends as a script here, and this control plane has no route to it (CONNECTOR_CALLS.callScript)`);
+  const nonce = mintConnectorCallNonce();
+  const request = { ...call.request, nonce };
+  await claimConnectorNonce(call.state, { nonce, digest: await connectorSendNonceDigest(connectorScriptCallBody(request)), role: 'send' });
+  try {
+    let answer: ConnectorCallTransportResult;
+    try {
+      answer = await calls.callScript(
+        { script: connectorScriptName(spec.provider), tenantId: request.connection.tenantId, hosts: spec.hosts() },
+        request,
+        undefined,
+        call.attachments.map((bytes) => new Response(bytes).body!),
+      );
+    } catch (e) {
+      throw new Error(`the ${spec.provider} connector script did not answer: ${message(e)}`);
+    }
+    if (answer.status !== 200) {
+      const detail = (answer.body as { error?: unknown } | null)?.error;
+      throw new Error(`the ${spec.provider} connector script answered HTTP ${answer.status}${typeof detail === 'string' ? `: ${detail}` : ''}`);
+    }
+    const parsed = connectorCallResponse.safeParse(answer.body);
+    if (!parsed.success) throw new Error(`the ${spec.provider} connector script answered something that is not a connector-call response`);
+    return parsed.data;
+  } finally {
+    // The call is over: a nonce it never consumed can no longer be. Best effort: it runs out with its window.
+    await closeConnectorNonce(call.state, nonce).catch(() => {});
+  }
+}
+
+/** Who asks the platform to consume a nonce: the dispatch policy the router set, as the egress worker hands it on. */
+const nonceCaller = z
+  .object({
+    script: z.string().startsWith(CONNECTOR_SCRIPT_PREFIX),
+    tenantId: tenantIdSchema,
+    connectionId: connectionIdSchema,
+  })
+  .strict();
+
+/**
+ * The platform's door for a connector script's nonce (§5.2), behind the egress worker's
+ * `connector.substrat.internal` line: consume the nonce in the state of the ONE connection the router
+ * dispatched the script for, never one the script names. The caller must name a live connection of its
+ * tenant whose provider the script serves; anything else is refused `caller`, before any state is read.
+ */
+export async function consumeConnectorScriptNonce(
+  deps: {
+    /** The live connection `id` of `tenantId` and `provider`, or none. */
+    connection(tenantId: string, provider: string, id: string): Promise<{ id: string } | undefined>;
+    state(id: string, tenantId: string): FirstPartyConnectionState;
+    now?: () => number;
+  },
+  rawCaller: unknown,
+  ask: unknown,
+): Promise<ConnectorSendNonceAnswer> {
+  const caller = nonceCaller.safeParse(rawCaller);
+  if (!caller.success) return { ok: false, reason: 'caller' };
+  const provider = caller.data.script.slice(CONNECTOR_SCRIPT_PREFIX.length);
+  if (connectorScriptName(provider) !== caller.data.script) return { ok: false, reason: 'caller' };
+  const live = await deps.connection(caller.data.tenantId, provider, caller.data.connectionId);
+  if (live?.id !== caller.data.connectionId) return { ok: false, reason: 'caller' };
+  return consumeConnectorNonce(deps.state(caller.data.connectionId, caller.data.tenantId), ask, deps.now ? { now: deps.now } : {});
 }
 
 /**

@@ -82,6 +82,9 @@
  */
 
 import {
+  CONNECTOR_SCRIPT_PREFIX,
+  CONNECTOR_SEND_NONCE_CONSUME_PATH,
+  isConnectorPlatformHost,
   CREDENTIAL_REF_HEADER,
   errorCode,
   isMcpLineHost,
@@ -234,6 +237,13 @@ export interface Env extends InjectionEnv {
    */
   /** #3368: `context` carries the call's `traceparent`; a router that predates it ignores it. */
   STORE_CALLS?: { invoke(caller: unknown, request: unknown, context?: unknown): Promise<StoreCallOutcome> };
+  /**
+   * connector-scripts.md §5.2: the control plane's `ConnectorSendNonceCalls` entrypoint, which consumes a
+   * send's nonce in the connection's own state. The caller is this dispatch's policy, which the router set
+   * and the script cannot change. Absent (it is bound in no environment yet): every consume is refused
+   * `unavailable`, so a script's door sends nothing.
+   */
+  CONNECTOR_NONCES?: { consume(caller: unknown, ask: unknown): Promise<unknown> };
   /**
    * The control plane's `RelayGateway` entrypoint — the relay, reached with the caller this
    * dispatch was made for (see `relay`). Absent (an environment deployed before it) ⇒ relay
@@ -889,7 +899,7 @@ type StoreCallOutcome =
  *  budget could count it (none bound, no app named, or the budget unreachable or answering no
  *  verdict), so a failure is never read as a spent budget. `connection` is a request to the address
  *  the customer of the call's one connection typed in (#4846). */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted' | 'connection';
+type Verdict = 'connector' | 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted' | 'connection';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
@@ -1036,6 +1046,32 @@ function traceContextOf(request: Request): { traceparent?: string } {
  * which parses it with `storeResponse` and answers anything else as `badEnvelope`. It reads the
  * envelope into a `StoreError`, which is the problem.
  */
+/**
+ * A connector script's line to the platform (connector-scripts.md §5.2): consume the nonce its `send` call
+ * carried, before anything is sent. Answered only for a dispatch the router made into a connector script
+ * for ONE connection (`slug` a `substrat-connector-*` name, a tenant and a connection on the policy), and
+ * the control plane is handed that policy as the caller, never anything the script says about itself.
+ * Every refusal is the contract's answer, so the script's door reads one shape.
+ */
+async function connectorPlatformLine(request: Request, env: Env): Promise<Response> {
+  const answer = (body: { ok: true } | { ok: false; reason: string }, status = 200) => Response.json(body, { status });
+  const policy = env.OUTBOUND_POLICY;
+  if (!policy?.slug?.startsWith(CONNECTOR_SCRIPT_PREFIX) || !policy.tenant || !policy.connection) {
+    return answer({ ok: false, reason: 'caller' }, 403);
+  }
+  if (request.method !== 'POST' || new URL(request.url).pathname !== CONNECTOR_SEND_NONCE_CONSUME_PATH) {
+    return answer({ ok: false, reason: 'unknown' }, 404);
+  }
+  if (!env.CONNECTOR_NONCES) return answer({ ok: false, reason: 'unavailable' }, 503);
+  const ask: unknown = await request.json().catch(() => null);
+  try {
+    const consumed = await env.CONNECTOR_NONCES.consume({ script: policy.slug, tenantId: policy.tenant, connectionId: policy.connection }, ask);
+    return Response.json(consumed);
+  } catch {
+    return answer({ ok: false, reason: 'unavailable' }, 503);
+  }
+}
+
 async function storeCall(request: Request, env: Env): Promise<Response> {
   const problem = (status: number, error: string, ruleCode?: string): Response => {
     const code = ruleCode ?? (status < 500 ? PLATFORM_STORE_CODE.refused : PLATFORM_STORE_CODE.unavailable);
@@ -1234,6 +1270,7 @@ async function trustedGatedCall(
     isPeerCallHost(hostname) ||
     isMcpLineHost(hostname) ||
     isStoreCallHost(hostname) ||
+    isConnectorPlatformHost(hostname) ||
     isPublicReadLineHost(hostname) ||
     isPlatformHost(hostname, baseDomains(env)) ||
     hostname.toLowerCase() === relayHost(env)
@@ -1261,6 +1298,7 @@ const fence = {
       (isPeerCallHost(hostname) ||
         isMcpLineHost(hostname) ||
         isStoreCallHost(hostname) ||
+        isConnectorPlatformHost(hostname) ||
         isPublicReadLineHost(hostname) ||
         isPlatformHost(hostname, baseDomains(env)) ||
         hostname.toLowerCase() === relayHost(env))
@@ -1288,6 +1326,12 @@ const fence = {
     if (isStoreCallHost(hostname)) {
       meter(env, hostname, 'store');
       return storeCall(request, env);
+    }
+    // connector-scripts.md §5.2: a connector script's line to the platform, beside the store line and for
+    // the same reason.
+    if (isConnectorPlatformHost(hostname)) {
+      meter(env, hostname, 'connector');
+      return connectorPlatformLine(request, env);
     }
     // #4880: the public-read line, beside the calls above and for the same reason.
     if (isPublicReadLineHost(hostname)) return publicReadLineCall(request, env, ctx);

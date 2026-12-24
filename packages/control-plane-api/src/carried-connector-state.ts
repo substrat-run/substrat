@@ -111,6 +111,10 @@ export async function withCarriedState(
   if (selection.lease !== undefined && (selection.prefix !== undefined || selection.project)) {
     throw new Error('a carried call that writes names its rows by key, and carries them whole');
   }
+  // The platform keeps its own rows in the same state (a call's lease, a send's nonce, §5.2) under `substrat:`.
+  // A connector names none of them, so none is carried, written or swapped from an answer.
+  const reserved = [...(selection.keys ?? []), ...(selection.prefix !== undefined ? [selection.prefix] : [])].find((k) => k.startsWith('substrat:') || 'substrat:'.startsWith(k));
+  if (reserved !== undefined) throw new Error(`a carried call names '${reserved}', which reaches the platform's own rows; nothing was read or sent`);
   const now = io.now ?? Date.now;
   const leaseKey = selection.lease === undefined ? undefined : `${CARRIED_STATE_LEASE_PREFIX}${selection.lease}`;
   let mine: z.infer<typeof lease> | undefined;

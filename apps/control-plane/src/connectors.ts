@@ -1578,7 +1578,7 @@ const MICROSOFT365: ConnectorRegistration = {
   mail: (env) => {
     const mail = microsoft365Mail();
     // Each provider call of a send is bounded, as it always was. Over the contract (#3377): a `send` call.
-    const send = placedSend(microsoft365Spec(env), { timeoutMs: 15_000 });
+    const send = placedSend(microsoft365Spec(env), { timeoutMs: 15_000, env });
     return {
       // An environment's own connection answers its own addresses (#3530 step 6): the relay asks only
       // that scope's own connections for that scope's mail, so the row's owner is the one to open as.
