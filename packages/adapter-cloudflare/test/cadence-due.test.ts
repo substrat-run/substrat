@@ -500,6 +500,23 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       expect(await armedIn(s)).toBeLessThanOrEqual(FIRST_DUE_GRACE_MS + 2_000);
     });
 
+    it('a newer event that fails during a back-off extends it, not the 60 s floor', async () => {
+      const { s } = await lost();
+      await lapse(s);
+      await fireFd(s);
+      await lapse(s);
+      await fireFd(s);
+      const held = (await fdState(s))!.firstBackoff!;
+      expect(held.misses).toBe(2);
+      // A newer first attempt falls due while the back-off holds: the run it wakes makes it, and it fails too.
+      await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      await fireFd(s);
+      const after = (await fdState(s))!.firstBackoff!;
+      expect(after.misses).toBe(3);
+      expect(after.newest > held.newest).toBe(true);
+      expect(await armedIn(s)).toBeGreaterThan(7 * 60_000); // 8 minutes, not the minute's floor
+    });
+
     it('a new intent is never made to wait: it clears the back-off and arms the grace after itself', async () => {
       const { s } = await lost();
       await lapse(s);

@@ -7176,6 +7176,18 @@ function scopeClass(
             const misses = (backoff?.misses ?? 0) + 1;
             backoff = { misses, until: after + executorFirstBackoffMs(misses), newest: dueSeen ?? '' };
           } else backoff = undefined;
+        } else if (backoff !== undefined && !('held' in answer)) {
+          // Woken during the back-off by a first attempt newer than it, which failed too: left as it was,
+          // that attempt would stay due and re-arm the floor's minute until `until`. It is a miss.
+          const newer = this.firstAttemptDueAt(firstNext, null, backoff.newest);
+          if (newer !== null && newer <= after) {
+            const misses = backoff.misses + 1;
+            backoff = {
+              misses,
+              until: after + executorFirstBackoffMs(misses),
+              newest: dueSeen !== null && dueSeen > backoff.newest ? dueSeen : backoff.newest,
+            };
+          }
         }
         const backingOffNext = backoff !== undefined && backoff.until > after;
         const nextEvent = this.dueAtNow(after, schedules, retries, freshness, firstNext, backingOffNext ? backoff!.newest : null);
