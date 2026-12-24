@@ -191,6 +191,48 @@ picker.addEventListener('sub-change', (e) => save(e.detail.value));
 
 `ReferencePickerModel` (`/reference-picker-model`) holds the reads and the highlight with no DOM.
 
+## `<sub-entity-form>`
+
+A form for one entity, built from a list of fields. It draws the control for each kind, checks what
+it can before sending, shows the server's refusals on the fields they name, and handles "someone else
+saved first". Every generated CRUD screen otherwise hand-rolls the same labels, errors,
+disabled-while-saving and conflict handling, a little differently each time.
+
+```html
+<sub-entity-form submit-label="Add"></sub-entity-form>
+```
+
+```ts
+form.fields = [
+  { key: 'name', label: 'Name', required: true },
+  { key: 'estimate', label: 'Estimate (h)', kind: 'number', nullable: true },
+  { key: 'status', label: 'Status', kind: 'choice', options: [{ value: 'open', label: 'Open' }] },
+  { key: 'list', label: 'List', kind: 'reference', required: true, source: lists },
+];
+form.values = task; // an edit; leave it unset to create
+form.save = (payload) => client.updateTask({ id: task.id, ...payload });
+form.load = () => client.getTask({ id: task.id }); // the latest, after a 412
+form.addEventListener('sub-saved', (e) => close(e.detail.values));
+```
+
+- **Kinds.** `text` (default), `longtext`, `number`, `money`, `boolean`, `choice`, `date`, `datetime`
+  and `reference`. Money stays a decimal string; a number is sent as a number.
+- **What it sends.** A create sends every field, and empties the form for the next one. An edit
+  (`values` set) sends only the fields that changed, so it never overwrites what the person did not
+  touch. A cleared `nullable` field is `null`; any other empty field that is not text is left out.
+- **Refusals.** An empty `required` field, a number that is not one and money that is not a decimal are
+  refused before `save` is called. A thrown error with `status: 400` or `422` and `errors` (or
+  `body.errors`) as `[{ path, message }]` puts each message on the field its path starts with, and the
+  rest above the button; a generated client's `ApiError` is one. A 403 reads "You may not do this", not
+  a failure.
+- **A conflict.** A 412 stops the form and says the row changed. "Bring in the latest, keep my edits"
+  calls `load`, takes the latest for every field the person did not touch, keeps their own, and marks a
+  field the other save also changed; "Discard my edits" takes the latest whole. The form never touches
+  `If-Match`: a generated client remembers the ETag it read and sends it on the next write.
+- **Words** are `labels` (`EntityFormLabels`), resolved by `lang` (`registerEntityFormLabels('sv', {…})`).
+
+`EntityFormModel` (`/entity-form-model`) holds the draft, the payload and the conflict round trip with no DOM.
+
 ## `<sub-entity-table>`
 
 <ElementDemo name="entity-table" />
@@ -606,6 +648,8 @@ import '@substrat-run/elements/user-menu';
 | `/date-input` | `<sub-date-input>` |
 | `/date-input-model` | The date input's calendar and date-reading helpers, with no element |
 | `/reference-picker` | `<sub-reference-picker>` |
+| `/entity-form` | `<sub-entity-form>`, and the date input and reference picker it draws |
+| `/entity-form-model` | `EntityFormModel` and the form's payload and error helpers, with no element |
 | `/reference-picker-model` | `ReferencePickerModel` and its source types, with no element |
 | `/session` | `sessionAt` and the session helpers, with no element |
 
