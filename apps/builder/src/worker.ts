@@ -32,7 +32,7 @@ import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
 import { agentListing, backfillAgents, backfillCandidates, backfillRemovedProjects, purgeRemovedRecords } from './record-retention.js';
-import { recordBackfillBody, recordBackfillPage } from './record-backfill-input.js';
+import { recordBackfillBody, recordBackfillPage, recordBackfillRefusal } from './record-backfill-input.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -257,7 +257,7 @@ app.all('/internal/*', async (c) => {
 		}
 		if (c.req.method === 'POST') {
 			const body = recordBackfillBody.safeParse(await c.req.json().catch(() => null));
-			if (!body.success) return refuse(400, `invalid backfill: ${body.error.issues.map((i) => i.path.join('.') || i.message).join(', ')}`);
+			if (!body.success) return refuse(400, recordBackfillRefusal(body.error));
 			return c.json(await backfillRemovedProjects(c.env, backfillAgents(c.env.BUILDER_AGENT), body.data));
 		}
 	}

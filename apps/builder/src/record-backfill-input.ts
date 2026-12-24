@@ -22,3 +22,8 @@ export const recordBackfillBody = z.object({
 		scopeIds: z.array(id).max(BACKFILL_SCOPES_MAX + 1).nullable(),
 	}).strict()).max(BACKFILL_PAGE_MAX),
 }).strict();
+
+/** What a refused backfill body says: the fields it got wrong, never their values. */
+export function recordBackfillRefusal(error: z.ZodError): string {
+	return `invalid backfill: ${error.issues.map((i) => i.path.join('.') || 'body').join(', ')}`;
+}
