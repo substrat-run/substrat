@@ -480,6 +480,7 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
+import { fileBuilderMemoryAlert, readBuilderStatuses } from './builder-memory-alert.js';
 import { drainedOrNotHeld, fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
@@ -1945,6 +1946,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
   DISPATCH_NAMESPACE?: string;
+  /**
+   * #2931: the name of the builder's own script in this environment, whose Durable Objects' memory resets the daily pass
+   * reads (`builder-memory-alert.ts`). NO default, for DISPATCH_NAMESPACE's reason (#962): a TEST plane would read production's
+   * builder. Unset ⇒ nothing is asked.
+   */
+  BUILDER_SCRIPT?: string;
   /**
    * The Analytics Engine dataset the ROUTER writes per-request datapoints into — the
    * only source of the tenant grain (observability.md §4.2). A checked-in `vars` entry
@@ -7349,6 +7356,26 @@ export default {
           else if (outcome.reason === 'not-configured') console.log('script-drift: not reconciled (no Cloudflare token or dispatch namespace)');
         } catch (err) {
           console.error('script-drift: not reconciled', err instanceof Error ? err.message : String(err));
+        }
+
+        // And the builder's own Durable Objects: yesterday's invocations by how they ended, one read, filed
+        // when any was stopped for memory (#2931). Needs a token, an account and BUILDER_SCRIPT. Contained: loud, never sunk.
+        try {
+          const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+          const script = env.BUILDER_SCRIPT;
+          const outcome = await fileBuilderMemoryAlert({
+            admin: host.admin,
+            actor: SWEEP_ACTOR,
+            day,
+            read: env.CF_API_TOKEN && env.CF_ACCOUNT_ID && script
+              ? () => readBuilderStatuses({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, script, day, fetch: globalFetch })
+              : null,
+          });
+          if (outcome.status === 'filed') console.log('builder-memory', outcome.message);
+          else if (outcome.status === 'unread') console.error('builder-memory: not read', outcome.message);
+          else if (outcome.reason === 'no-invocations') console.error(`builder-memory: Cloudflare counted no invocation of ${script} on ${day}; BUILDER_SCRIPT may name no script`);
+        } catch (err) {
+          console.error('builder-memory: not read', err instanceof Error ? err.message : String(err));
         }
       }
 

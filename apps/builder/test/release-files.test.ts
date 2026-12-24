@@ -41,10 +41,12 @@ describe('a release in transit', () => {
 		form.set('bundle', new Blob([bundle], { type: 'application/gzip' }), 'bundle');
 		await writeRelease(form, { tables: ['a'] }, dir, 47.5);
 
-		const { form: read, dataLoss, startupHeapMB } = await collectRelease(overRpc, dir);
+		const { form: read, dataLoss, startupHeapMB, releaseBytes } = await collectRelease(overRpc, dir);
 
 		expect(dataLoss).toEqual({ tables: ['a'] });
 		expect(startupHeapMB).toBe(47.5);
+		// #2931: the release's size, summed over its parts, is measured here for the control plane's finding on a growing one.
+		expect(releaseBytes).toBe(Buffer.byteLength('{"name":"→ åäö"}') + Buffer.byteLength(script) + bundle.byteLength);
 		expect(read.get('manifest')).toBe('{"name":"→ åäö"}');
 		expect(read.get('script') === script).toBe(true);
 		const file = read.get('bundle') as File;

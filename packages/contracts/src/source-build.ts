@@ -231,6 +231,14 @@ export const sourceDataLossCheck = z.discriminatedUnion('status', [
   }),
 ]);
 
+/**
+ * The most a hosted build's release may hold, as bytes summed over its parts (#2931). The builder refuses a larger one, and it
+ * decodes each release in memory several times over, so a release near it is the one a memory reset takes.
+ */
+export const RELEASE_BYTES_MAX = 24 * 1024 * 1024;
+/** The size from which the platform files a finding on a release, before the builder would refuse it: half of {@link RELEASE_BYTES_MAX}. */
+export const RELEASE_BYTES_WARN = RELEASE_BYTES_MAX / 2;
+
 export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
@@ -240,6 +248,8 @@ export const sourceBuildResult = z.object({
    * so a value that is no size is read as none and never refuses the release.
    */
   startupHeapMB: z.number().positive().optional().catch(undefined),
+  /** The release's bytes, summed over its parts (#2931). Feeds a staff finding only, so a value that is no size is read as none. */
+  releaseBytes: z.number().int().positive().optional().catch(undefined),
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -360,6 +370,7 @@ export interface BuiltSource {
   revision: string;
   dataLoss: z.infer<typeof sourceBuildResult>['dataLoss'];
   startupHeapMB?: z.infer<typeof sourceBuildResult>['startupHeapMB'];
+  releaseBytes?: z.infer<typeof sourceBuildResult>['releaseBytes'];
   usage?: z.infer<typeof sourceBuildResult>['usage'];
 }
 
