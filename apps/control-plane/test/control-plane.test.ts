@@ -787,6 +787,34 @@ describe('router kick — /internal/drain-scope', () => {
       expect(spy.asked).toEqual([]);
     });
 
+    it("D-90 (§5): a live receiver's drain ask names the peer call it delivers, and the scope's going-live kick holds none, only while switched on", async () => {
+      const asks: (readonly string[] | undefined)[] = [];
+      const ns = {
+        idFromName: (name: string) => ({ name }),
+        get: () => ({ kick: async (_t: string, _s: string, wants?: readonly string[]) => (asks.push(wants), 'ran') }),
+      };
+      const reads = { DISPATCH: {}, PLATFORM_DRAIN_KICK: ns };
+      const on = { ...reads, DELIVERY_BROKER_PEER: `${t}:${leavingApp}` };
+      const call = ulid();
+      const liveAsk = { tenantId: t, scopeId: leaving, platformRequests: true, events: false, broker: true, peerCall: call };
+      const goingLive = { tenantId: t, scopeId: leaving, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true };
+
+      // Off: the drain object is asked as before, whatever the ask names.
+      for (const body of [liveAsk, goingLive]) expect((await kickRoute(reads, body)).status).toBe(200);
+      expect(asks).toEqual([['intents', 'broker'], ['intents', 'broker', 'scope-wake']]);
+      asks.length = 0;
+      // On: the named call is the way back past the peer hold, and the going-live kick holds no peer call.
+      for (const body of [liveAsk, goingLive]) expect((await kickRoute(on, body)).status).toBe(200);
+      expect(asks).toEqual([
+        ['intents', 'broker', `broker-peer-returned:${call}`],
+        ['intents', 'broker', 'broker-seed', 'scope-wake'],
+      ]);
+      asks.length = 0;
+      // Only a broker's ask names a call, and only a well-formed id.
+      for (const body of [{ ...liveAsk, broker: false }, { ...liveAsk, peerCall: 'not-an-id' }]) expect((await kickRoute(on, body)).status).toBe(200);
+      expect(asks).toEqual([['intents'], ['intents', 'broker']]);
+    });
+
     it("A6: gives a named environment's lake to its broker only beside the environments switch, while the environment has connections of its own", async () => {
       const asks: { name: string; wants: readonly string[] | undefined }[] = [];
       const ns = {
@@ -906,13 +934,13 @@ describe('router kick — /internal/drain-scope', () => {
   });
 
   it('reads what the kick asks for: a legacy router means the intent drain, and only `true` runs edges', () => {
-    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
-    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({})).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: true, exports: false })).toEqual({ intents: true, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: false, exports: true })).toEqual({ intents: false, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: true, exports: true })).toEqual({ intents: true, exports: true, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
+    expect(drainKickOf({ platformRequests: false, exports: 'yes' })).toEqual({ intents: false, exports: false, events: false, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
     // K-69: a scope's own wake asking for its lake shipment alone is not a legacy kick.
-    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false, peerIntent: null });
+    expect(drainKickOf({ platformRequests: false, events: true })).toEqual({ intents: false, exports: false, events: true, broker: false, brokerEnvironments: false, lake: false, peerIntent: null, peerCall: null });
     // A5 (#3471): a delivery broker's ask, only on a literal `true`.
     expect(drainKickOf({ platformRequests: true, broker: true })).toMatchObject({ intents: true, broker: true });
     expect(drainKickOf({ platformRequests: true, broker: 'yes' })).toMatchObject({ broker: false, brokerEnvironments: false, lake: false });
@@ -924,6 +952,11 @@ describe('router kick — /internal/drain-scope', () => {
     expect(drainKickOf({ platformRequests: false, events: true, broker: true, lake: true })).toMatchObject({ intents: false, events: true, broker: true, lake: true });
     expect(drainKickOf({ platformRequests: false, events: true, lake: true })).toMatchObject({ broker: false, lake: false });
     expect(drainKickOf({ platformRequests: false, events: true, broker: true, lake: 'yes' })).toMatchObject({ lake: false });
+    // D-90 §5: a broker's ask may name the peer call it is retrying; nobody else's may.
+    const call = ulid();
+    expect(drainKickOf({ platformRequests: true, broker: true, peerCall: call })).toMatchObject({ peerCall: call });
+    expect(drainKickOf({ platformRequests: true, peerCall: call })).toMatchObject({ peerCall: null });
+    expect(drainKickOf({ platformRequests: true, broker: true, peerCall: 'not-an-id' })).toMatchObject({ peerCall: null });
   });
 
   it("tells a named environment's own scope its environment, only when its reach was read, and production none (#3639)", () => {

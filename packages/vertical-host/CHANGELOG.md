@@ -1,5 +1,30 @@
 # @substrat-run/vertical-host
 
+## 0.288.0
+
+### Minor Changes
+
+- 924d807: #4395: an app that declares `substrat.client` serves the client its release holds at `GET /api/client.ts`, behind the sign-in `openapi.json` is behind, with an `ETag`. `docs.client` in `mountOperations`, `client` in `renderEntry`, and `substrat client --from <url> --out <file> [--check]` writes it without the app's source, reading the token from `SUBSTRAT_APP_TOKEN`.
+- d61d865: An app can use the machine client the platform delivers as `substrat:machine` through `machineTokens({ config })`: `token(audience)` gets a `client_credentials` token for one of the team auth-server's machine APIs (`machineAudiences(issuer).scim` or `.management`). The secret is sent only to the recorded issuer's own token endpoint, read from its discovery document, and never through a redirect. An audience on another origin is refused before anything is sent. A token is kept until a minute before it expires, and neither the secret nor a token is logged or quoted in an error. `machineIssuerStandIn({ scopes })` stands in for the issuer in local development and tests.
+- aa2728c: The model host asks decision models with `decide`: typed questions about a state, a probability per allowed answer, under the same guard, usage line and price as `run` (#4821). `scriptedDecisionBinding` answers from a script for tests, and model-providers knows Cloudflare's Clef models and their input-only price.
+- 58ae1d0: Staff can read who holds which role in an app's scope and take back one named seat (#3721): `substrat scope seats <scopeId>` lists each seat with the holder its role records (`unrecorded` for a role stored before holders were recorded), and `substrat scope unseat <scopeId> --principal <id> --role <key>` prints the role's seats and takes back the one named, in the app's own deployment. It never takes the owner of record's seat in the owner's role, nor their last seat; a seat in a role stored `holder: 'system'` is taken only with `--system-held`; each take-back is audited as a member change (`take-back`). New staff-only routes: `GET /tenants/:tenantId/scopes/:scopeId/role-seats` and `POST …/role-seats/take-back`; on the app, `/internal/role-seats` and `/internal/role-seats/take-back` (an app pushed before them answers that it must be pushed again). The refusal of a system-held role whose seat predates recorded holders now names the two commands.
+- cf532aa: A scope can list its own live connections, bound or not (#4828): `listOwnConnections({ controlPlaneUrl, tenantId, scopeId })` in `@substrat-run/vertical-host` answers each one's `connectionId`, `provider`, `label`, `createdAt` and whether it is `bound`, so an app can find a credential an earlier disconnect left and revoke it. It is the bindings read asked with `connections: true` (`ownConnectionSummary` in `@substrat-run/contracts`), on the same route and with the same refusals. It never answers the credential, a revoked connection, the tenant's connections or another scope's.
+
+### Patch Changes
+
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [aa2728c]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+  - @substrat-run/model-providers@0.8.0
+
 ## 0.287.0
 
 ### Minor Changes

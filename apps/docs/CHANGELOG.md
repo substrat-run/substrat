@@ -1,5 +1,11 @@
 # @substrat-run/docs
 
+## 0.1.51
+
+### Patch Changes
+
+- fe5e8cf: Scope stores: a refusal decided before the unroute leaves a scope routed and whole, and a failure after it leaves the delete incomplete, to be retried.
+
 ## 0.1.50
 
 ### Patch Changes

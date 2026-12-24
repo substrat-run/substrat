@@ -17,6 +17,7 @@ import {
 // none of these modules imports this one, so no cycle.
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
+import { entityRef } from './events.js';
 import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
@@ -324,9 +325,20 @@ export const adminAction = z.enum([
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
   'sweepOrphanAttachments',
+  // #4379 — staff ran a page of the studio's one-off backfill of projects removed before removals were
+  // marked: a dry run, or a run that marked them. Studio-wide, so it names no tenant: the page's cursor,
+  // its counts and the ids of the projects listed as removed. Never anything of a project's record.
+  'backfillStudioRemovedProjects',
+  // #4379 — staff dropped a studio project's removal mark before the purge, deleting nothing: the way
+  // back for a project marked by mistake. Under the mark's team; names the project and whether a mark
+  // was there to drop.
+  'keepStudioRemovedProject',
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // #4379 — staff counted (a dry run) or erased one person's messages in the builder studio: its
+  // record and the team agents' copies. Counts only: never the person, their sender id or their words.
+  'eraseBuilderSender',
   // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
   // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
   // answered and the class serving it after. No data: the move copies within the app's deployment.
@@ -447,6 +459,29 @@ export const deliveryRedriveAudit = z
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
 
+const count = z.number().int().nonnegative();
+/**
+ * #4379: one staff run of the builder studio's sender erasure, as the admin log keeps it — the run's
+ * id (null for a dry run, which changes nothing), how much it found or erased, what nobody can be
+ * named for, the team agents it reached, and whether some is left. Counts only: the person, their
+ * sender id and their words are never on the log.
+ */
+export const builderSenderErasureAudit = z
+  .object({
+    runId: z.string().min(1).max(64).nullable(),
+    dryRun: z.boolean(),
+    projects: count,
+    threads: count,
+    messages: count,
+    historyEntries: count,
+    titles: count,
+    unattributed: z.object({ messages: count, historyEntries: count, titles: count }).strict(),
+    agents: z.object({ visited: count, busy: count, failed: count }).strict(),
+    more: z.boolean(),
+  })
+  .strict();
+export type BuilderSenderErasureAudit = z.infer<typeof builderSenderErasureAudit>;
+
 /**
  * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
  * after the scope's own answer. `outcome` is that answer (`registered`, `withdrawn`, `rolled-back`, or
@@ -478,6 +513,52 @@ export const orphanSweepAudit = z
   })
   .strict();
 export type OrphanSweepAudit = z.infer<typeof orphanSweepAudit>;
+
+/**
+ * One page of the studio's backfill of removed projects (#4379), as its admin-log row. Ids and counts.
+ * A run (not a dry run) writes two: one before the studio marks anything (`answered: false`, counts
+ * zero), naming every project it sends to be judged, and one from the studio's answer. A run whose
+ * answer was lost leaves the first alone, and it names every project the run may have marked.
+ */
+export const studioRecordBackfillAudit = z
+  .object({
+    dryRun: z.boolean(),
+    /** The page's start (`after`), and where the next one starts; null at either end. */
+    cursor: z.string().min(1).max(64).nullable(),
+    nextCursor: z.string().min(1).max(64).nullable(),
+    judged: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    listed: z.number().int().nonnegative(),
+    unreadable: z.number().int().nonnegative(),
+    already: z.number().int().nonnegative(),
+    /** The projects listed as removed: marked, or in a dry run what a run would mark. */
+    projectIds: z.array(z.string().min(1).max(64)).max(100),
+    /** The projects found marked already, by an earlier run or a removal, between the page read and the run. */
+    alreadyIds: z.array(z.string().min(1).max(64)).max(100),
+    /** Whether the row is the studio's answer, or written before it was asked. */
+    answered: z.boolean(),
+    /** The projects sent to the studio to be judged: every one this page may mark. */
+    askedIds: z.array(z.string().min(1).max(64)).max(100),
+  })
+  .strict();
+export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit>;
+
+/** A studio project's removal mark dropped by staff (#4379), as its admin-log row. */
+export const studioRemovalKeptAudit = z
+  .object({
+    projectId: z.string().min(1).max(64),
+    /** The mark's team; null when there was no mark to drop, and on the row written before asking. */
+    tenantId: tenantId.nullable(),
+    dropped: z.boolean(),
+    /**
+     * Whether the row is the studio's answer, or the attempt written before it was asked (`dropped`
+     * false, no team). A retry after a lost answer finds no mark, so the attempt row is what names the
+     * staff action that dropped it.
+     */
+    answered: z.boolean(),
+  })
+  .strict();
+export type StudioRemovalKeptAudit = z.infer<typeof studioRemovalKeptAudit>;
 
 /**
  * A scope's kind and lineage as the platform's directory records them (#2005) — what every
@@ -1206,7 +1287,7 @@ export const ACCESS_LOG_METHODS = [
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
   'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'studioAdmittedScopes', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
   'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
@@ -1975,10 +2056,32 @@ export const connectionBindRequest = z.object({
   scopeId,
   connectionId,
   options: z.record(z.string().min(1), z.unknown()).optional(),
+  /**
+   * #4857: refused here, never dropped. This route binds the whole scope; a bind on one entity goes to
+   * `/internal/connections/bind-entity` (`connectionEntityBindRequest`). A control plane from before the
+   * entity would strip it and bind on the whole scope, so the narrowed bind has a route such a control
+   * plane answers 404.
+   */
+  entity: z
+    .never({ error: 'a bind on one entity goes to /internal/connections/bind-entity: this route binds the whole scope' })
+    .optional(),
   /** The tenant principal whose permission-checked act authorized the bind. */
   boundBy: z.string().min(1).max(200),
 });
 export type ConnectionBindRequest = z.infer<typeof connectionBindRequest>;
+
+/**
+ * The body a hosted vertical POSTs to `/internal/connections/bind-entity` (#4857): the bind above, with
+ * the landing key granted on ONE entity of the scope (the folder a connector files into, say) instead of
+ * the whole scope. A rebind on another entity, or a scope-wide bind, moves the key. The entity's
+ * existence is not checked: the key is held on the reference as given, and reaches what the scope's
+ * entity graph puts under it, now or later.
+ *
+ * A control plane from before this route answers 404 and grants nothing: read that as "this platform
+ * cannot bind on one entity yet", never as a scope-wide bind.
+ */
+export const connectionEntityBindRequest = connectionBindRequest.omit({ entity: true }).extend({ entity: entityRef });
+export type ConnectionEntityBindRequest = z.infer<typeof connectionEntityBindRequest>;
 
 /** What the bind relay answers: the binding as the connector stored it. Never a secret. */
 export const connectionBindResult = z.object({

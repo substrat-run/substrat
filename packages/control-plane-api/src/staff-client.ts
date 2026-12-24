@@ -1,3 +1,4 @@
+import type { BuilderSenderErasure, BuilderSenderErasureInput } from './builder-turns.js';
 import type { OldSpellingsReading } from './old-spellings.js';
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
@@ -804,6 +805,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   listBuilderTurns = (q: BuilderTurnsListQuery = {}): Promise<BuilderTurnsPage> =>
     this.call(`/builder-turns${query({ ...q, troubled: q.troubled ? 'true' : undefined })}`);
   getBuilderTurn = (turnId: string): Promise<BuilderTurnDetail> => this.call(`/builder-turns/${seg(turnId)}`);
+  // Count, then erase, one person's messages in the studio's record (#4379). A dry run unless `apply`;
+  // `more` says another run is needed.
+  eraseBuilderSender = (input: BuilderSenderErasureInput): Promise<BuilderSenderErasure> => this.post('/builder-erasures', input);
   getBuilderBuild = (tenantId: string, buildId: string): Promise<SourceBuildRecord> =>
     this.call(`/builder-builds/${seg(tenantId)}/${seg(buildId)}`);
   // The schedule kill-switch fleet read (#1674) — every (tenant, scope, module) the

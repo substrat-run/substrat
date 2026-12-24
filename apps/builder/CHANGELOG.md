@@ -1,5 +1,42 @@
 # @substrat-run/builder
 
+## 0.20.15
+
+### Patch Changes
+
+- a25951d: Source builds run in a container class of their own, apart from the studio's sessions: at most ten at once in all, three of one team's, and a build past either waits and says so on its record instead of failing.
+- 75a34a0: The control plane's daily pass reads yesterday's memory resets of the builder's Durable Objects and files one `builder.memory` finding for staff when there were any; the builder sends each release's size with its build (#2931).
+- 203937e: A removed studio project's conversation record and turn summaries are deleted 30 days after the removal, and each message records its sender, so erasing that person reaches what they wrote.
+- Updated dependencies [376fbee]
+- Updated dependencies [924d807]
+- Updated dependencies [a62439e]
+- Updated dependencies [379ca02]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [fe5e8cf]
+- Updated dependencies [79ba2a1]
+- Updated dependencies [c63ea58]
+- Updated dependencies [49395ca]
+- Updated dependencies [defc3e5]
+- Updated dependencies [aa2728c]
+- Updated dependencies [8683815]
+- Updated dependencies [5f74a5a]
+- Updated dependencies [fd57ead]
+- Updated dependencies [d55c4be]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/adapter-cloudflare@0.288.0
+  - @substrat-run/cli@0.105.0
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/engine-assistant@0.4.0
+  - @substrat-run/kernel@0.288.0
+  - @substrat-run/control-plane-api@0.288.0
+  - @substrat-run/model-providers@0.8.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.64
+  - @substrat-run/builder-generator@0.12.100
+
 ## 0.20.14
 
 ### Patch Changes

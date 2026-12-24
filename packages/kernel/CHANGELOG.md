@@ -1,5 +1,20 @@
 # @substrat-run/kernel
 
+## 0.288.0
+
+### Patch Changes
+
+- 5fe70ba: A delivery broker's wake reads rows for its pending work, not its history: the prune, the next wake, the state read and the relay's settled rows are each found by an index instead of a walk over every message and delivery it keeps for a day. A broker opened before stamps its rows once.
+- 58ae1d0: Staff can read who holds which role in an app's scope and take back one named seat (#3721): `substrat scope seats <scopeId>` lists each seat with the holder its role records (`unrecorded` for a role stored before holders were recorded), and `substrat scope unseat <scopeId> --principal <id> --role <key>` prints the role's seats and takes back the one named, in the app's own deployment. It never takes the owner of record's seat in the owner's role, nor their last seat; a seat in a role stored `holder: 'system'` is taken only with `--system-held`; each take-back is audited as a member change (`take-back`). New staff-only routes: `GET /tenants/:tenantId/scopes/:scopeId/role-seats` and `POST …/role-seats/take-back`; on the app, `/internal/role-seats` and `/internal/role-seats/take-back` (an app pushed before them answers that it must be pushed again). The refusal of a system-held role whose seat predates recorded holders now names the two commands.
+- d0f05f9: Callers that overlap on one scope (a pass, the scope's own alarm, a manual call) run a due schedule once rather than once each: a run takes an in-memory claim on its schedule where every caller meets (the scope's own object, or the SQLite host), and reads the last run again under it. The claim lapses after `scheduleClaimMs` (default 15 minutes), and a run is still recorded only after it has happened, so a run lost midway is run again.
+- Updated dependencies [a62439e]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+
 ## 0.287.0
 
 ### Minor Changes

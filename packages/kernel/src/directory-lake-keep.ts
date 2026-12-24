@@ -157,6 +157,11 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   provisionBlobStore: after('binding', 'kind', 'ref'),
   moveImportCursor: after(...PHASE, 'replayId', 'mode', 'from', 'source', 'cursor', 'previous', 'archived'),
   redriveDelivery: after('intentId', 'eventId', 'executorId', 'moved'),
+  eraseBuilderSender: after(
+    'runId', 'dryRun', 'projects', 'threads', 'messages', 'historyEntries', 'titles',
+    'unattributed.messages', 'unattributed.historyEntries', 'unattributed.titles',
+    'agents.visited', 'agents.busy', 'agents.failed', 'more',
+  ),
   requestScopeFacetMove: after('outcome', 'class'),
   withdrawScopeFacetMove: after('outcome', 'class'),
   rollBackScopeFacet: after('outcome', 'class'),
@@ -164,6 +169,9 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   resumeBrokerReceiver: after('receiver', 'moved'),
   sendBrokerMessageNow: after('messageId', 'receiver', 'moved'),
+  // #4379: ids and counts only; a project id is a ULID.
+  backfillStudioRemovedProjects: after('dryRun', 'cursor', 'nextCursor', 'judged', 'removed', 'listed', 'unreadable', 'already', 'projectIds', 'alreadyIds', 'answered', 'askedIds'),
+  keepStudioRemovedProject: after('projectId', 'dropped', 'answered'),
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.
   bindHostname: after('tenantId', 'scopeId', 'surface', 'region', 'canonical'),
@@ -451,6 +459,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
   studioAdmission: FILTER,
+  studioAdmittedScopes: FILTER,
   // K-70: a receipt's admin id names a row of the admin log, no one's data.
   passReceiptPrior: [...FILTER, 'receiptAdminId'],
   sumCostDays: FILTER,

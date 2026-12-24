@@ -1,5 +1,24 @@
 # @substrat-run/elements
 
+## 0.13.0
+
+### Minor Changes
+
+- b0c1535: `<sub-date-input>` (`@substrat-run/elements/date-input`): a date, a date and time, or a range, typed or picked from a calendar popover, on Web Awesome's free core. It reads a typed date in the page's language, offers `min` and `max`, follows the ARIA date-picker dialog pattern, and is form-associated. `/date-input-model` holds the calendar and date-reading helpers with no DOM.
+- 2b6d49c: `<sub-reference-picker>` (`@substrat-run/elements/reference-picker`): a searchable combobox for a reference field. It reads a table's source as the person types, pages on scroll, shows the referenced row's label, and is form-associated. `ReferencePickerModel` (`/reference-picker-model`) is its logic with no DOM.
+- 8ad8aa1: `<sub-auth-gate>` says what to do when the app's owner seat can only be claimed from the dashboard (`/api/me` answers `needs-setup` with no first sign-in open and no address reserved, #3723): "isn't set up yet — whoever installed it claims it by opening it from the dashboard". It no longer sends that visitor to the issuer, where a sign-in binds nobody. `SessionStore` marks that `signed-out` state `seatClosed`; the read itself is unchanged and tells an outsider nothing it did not.
+
+### Patch Changes
+
+- 48d6d6e: `<sub-assistant>` and `AssistantModel` are held to a gzipped size budget in the package's own suite.
+- Updated dependencies [a62439e]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+
 ## 0.12.0
 
 ### Minor Changes

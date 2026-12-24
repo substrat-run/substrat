@@ -115,4 +115,38 @@ describe('revokeFromConnection on the hosted adapter (#2732)', () => {
     await host.connectorGrantLocal(conn, s, USE);
     expect(await held()).toBe(true);
   });
+
+  // #4857: the directory's records of keys held on one entity are what a reconcile delivers. A record
+  // that went missing (a restore by code from before the entity, which never knew the table) or a revoke
+  // that code never saw leaves a narrow key live in the scope; the next reconcile from a platform that
+  // delivers the list takes it off, and one from a platform that predates the list leaves it alone.
+  it('a reconcile delivering the narrowed grants takes off a key on an entity the records no longer hold', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, secretBox: box() });
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const [kept, stale] = [connectionIdOf.parse(ulid()), connectionIdOf.parse(ulid())];
+    const on = (id: string) => ({ entityType: 'box', entityId: id });
+    const held = async () =>
+      (await host.introspectScopeQuery(s, {
+        sql: `SELECT subject, object FROM _substrat_tuples WHERE relation = 'granted:${USE}' AND revoked_at IS NULL ORDER BY subject`,
+      })).rows;
+    await host.provisionScopeLocal({
+      tenantId: t, scopeId: s, owner: principalId.parse(ulid()),
+      roles: [{ key: 'office-admin', permissions: [USE], source: 'vertical' }], ownerRoleKey: 'office-admin',
+      connectionEntityGrants: [
+        { connectionId: kept, permission: USE, entity: on('b1') },
+        { connectionId: stale, permission: USE, entity: on('b2') },
+      ],
+    });
+    const both = [[`connection:${kept}`, 'box:b1'], [`connection:${stale}`, 'box:b2']].sort((a, b) => a[0]!.localeCompare(b[0]!));
+    expect(await held()).toEqual(both);
+    // A platform from before the list sends none: nothing it cannot see is taken away.
+    await host.seatScopeLocal({ tenantId: t, scopeId: s, connectionGrants: [] });
+    expect(await held()).toEqual(both);
+    await host.seatScopeLocal({
+      tenantId: t, scopeId: s, connectionGrants: [],
+      connectionEntityGrants: [{ connectionId: kept, permission: USE, entity: on('b1') }],
+    });
+    expect(await held()).toEqual([[`connection:${kept}`, 'box:b1']]);
+  });
 });

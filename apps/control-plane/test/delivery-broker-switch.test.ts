@@ -6,9 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import {
   BROKER_LIVE_HOLD_MS,
+  BROKER_PEER_RETURNED_KICK,
   DRAIN_RETIRED_HOLD_FROM,
   brokerAskedFor,
   brokerHoldFrom,
+  brokerPeerHoldOf,
+  peerCallsReturnedIn,
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
@@ -19,6 +22,23 @@ import {
 
 describe('delivery broker switches (A5)', () => {
   const [a, b] = [ulid(), ulid()];
+
+  it('D-90 (§5): holds young peer calls for the broker only where they are its and the drain holds nothing else for it', () => {
+    const now = Date.parse('2026-12-24T12:00:00.000Z');
+    const from = new Date(now - BROKER_LIVE_HOLD_MS).toISOString();
+    const peer = { mode: 'live' as const, peer: true as const };
+    // A broker's kick or the drain object's return: the broker's peer receiver keeps its young calls.
+    expect(brokerPeerHoldOf(peer, undefined, now)).toEqual({ from, returned: new Set() });
+    expect(brokerPeerHoldOf(peer, undefined, now, { holdMs: 1_000, returned: ['a'] })).toEqual({ from: new Date(now - 1_000).toISOString(), returned: new Set(['a']) });
+    // Off, not live, or a drain already holding for the broker: no peer hold. The going-live kick holds none, and says so.
+    expect(brokerPeerHoldOf({ mode: 'live' }, undefined, now)).toBeUndefined();
+    expect(brokerPeerHoldOf({ mode: 'off', peer: true }, undefined, now)).toBeUndefined();
+    expect(brokerPeerHoldOf(peer, from, now)).toBeUndefined();
+    expect(brokerPeerHoldOf(peer, undefined, now, { seed: true })).toMatchObject({ seed: true });
+    // The calls a pass's wants hand back.
+    expect(peerCallsReturnedIn(new Set(['intents', 'broker', `${BROKER_PEER_RETURNED_KICK}x`, `${BROKER_PEER_RETURNED_KICK}y`]))).toEqual(['x', 'y']);
+    expect(peerCallsReturnedIn(null)).toEqual([]);
+  });
 
   it('lifts only the requested phase’s hold when a broker kick coalesces with a regular kick', () => {
     const forIntents = new Set(['intents', 'events', 'broker']);

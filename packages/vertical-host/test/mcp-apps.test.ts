@@ -11,7 +11,7 @@ import { MCP_LINE_RESOURCE_HEADER, MCP_LINE_URL, mcpResourceOf } from '@substrat
 import type { FetchLike } from '@substrat-run/kernel';
 import { mountOperations } from '../src/operations-routes.js';
 import { mcpScopeOptions, mountMcp, type McpDelegation } from '../src/mcp.js';
-import { appsSearch } from '../src/mcp-apps.js';
+import { appsSearch, MCP_APPS_LINE_CALLS_MAX } from '../src/mcp-apps.js';
 
 const HUB = 'https://hub.acme.example';
 const CRM = mcpResourceOf('https://crm.acme.example', '/api/mcp');
@@ -88,6 +88,17 @@ async function rpc(app: Hono, method: string, params: unknown) {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
   return (await res.json()) as any;
+}
+/** One request carrying a batch of `apps_call`s, as a client that still batches sends it. */
+async function batchOfCalls(app: Hono, count: number) {
+  const batch = Array.from({ length: count }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i,
+    method: 'tools/call',
+    params: { name: 'apps_call', arguments: { app: 'crm', tool: 'crm_list-customers' } },
+  }));
+  const res = await app.request(`${HUB}/api/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(batch) });
+  return (await res.json()) as any[];
 }
 const callTool = (app: Hono, name: string, args: unknown) => rpc(app, 'tools/call', { name, arguments: args });
 const answerOf = (body: any) => JSON.parse(body.result.content[0].text);
@@ -181,5 +192,39 @@ describe("the person's other apps on the master's MCP endpoint (#3360)", () => {
     // The name match in the SECOND app takes the one slot over the first app's summary match.
     expect(await search({ query: 'invoices', limit: 1 })).toMatchObject({ total: 2, results: [{ app: 'ledger', id: 'ledger_invoices' }] });
     expect((await search({ query: 'ping' })).results.map((r: { app: string; id: string }) => `${r.app}/${r.id}`)).toEqual(['billing/shared_ping', 'ledger/shared_ping']);
+  });
+
+  it('asks for one token per app in a request, whatever the batch, a refusal included', async () => {
+    const w = hub();
+    const replies = await batchOfCalls(w.app, 30);
+    expect(replies.every((r) => r.result.isError === undefined)).toBe(true);
+    expect(w.tokens).toEqual([CRM]);
+    const refused = hub({ refuse: 'invalid_target' });
+    await batchOfCalls(refused.app, 30);
+    expect(refused.tokens).toEqual([CRM]);
+  });
+
+  it('reaches other apps at most a set number of times in one request, and refuses a search wider than what is left', async () => {
+    const w = hub();
+    const replies = await batchOfCalls(w.app, MCP_APPS_LINE_CALLS_MAX + 2);
+    expect(w.sent).toHaveLength(MCP_APPS_LINE_CALLS_MAX);
+    expect(replies.slice(-2).map((r) => r.result)).toEqual([
+      expect.objectContaining({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/new request/) }] }),
+      expect.objectContaining({ isError: true }),
+    ]);
+    const wide = hub({ routes: Array.from({ length: MCP_APPS_LINE_CALLS_MAX + 1 }, (_, i) => ({ app: `app${i}`, resource: CRM })) });
+    const body = await callTool(wide.app, 'apps_search', { query: 'customers' });
+    expect(body.result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/"app"/) }] });
+    expect(wide.tokens).toEqual([]);
+  });
+
+  it('searches a register of more than a hundred apps in one request', async () => {
+    const routes = Array.from({ length: 120 }, (_, i) => ({ app: `app${i}`, resource: i === 0 ? CRM : `https://app${i}.acme.example/api/mcp` }));
+    const w = hub({ routes });
+    const answer = answerOf(await callTool(w.app, 'apps_search', { query: 'customers' }));
+    expect(answer.apps).toHaveLength(120);
+    expect(answer.results).toEqual([expect.objectContaining({ app: 'app0', id: 'crm_list-customers' })]);
+    expect(w.tokens).toHaveLength(120);
+    expect(w.sent).toHaveLength(120);
   });
 });

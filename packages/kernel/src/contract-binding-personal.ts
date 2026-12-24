@@ -14,6 +14,7 @@ import { ENVIRONMENT_SCRIPT_JOIN_SQL } from './app-environments.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { SwitchSql } from './system-switch.js';
 import { SCRIPT_SERVING_VERSION_SQL } from './release-within-major.js';
+import { isPrimaryScopeRow } from './scope-identity.js';
 
 const registryUses = z.array(permissionRegistryUse);
 
@@ -69,14 +70,50 @@ function usesIn(
 }
 
 /**
+ * The production installs each caller that is no install stands for (D-83): the install it was forked
+ * from when that is an active install of its app, else every active install of its app in its tenant.
+ * An install is not listed: it stands for itself.
+ */
+function installsOfIn(sql: SwitchSql, callerScopeIds: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (callerScopeIds.length === 0) return out;
+  const rows = sql.all(
+    `SELECT scope_id, tenant_id, vertical, kind, forked_from FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?))`,
+    JSON.stringify([...new Set(callerScopeIds)]),
+  ) as { scope_id: string; tenant_id: string; vertical: string | null; kind: string | null; forked_from: string | null }[];
+  for (const row of rows) {
+    if (isPrimaryScopeRow(row) || !row.vertical) continue;
+    const installs = (sql.all(
+      "SELECT scope_id, kind, forked_from FROM scopes WHERE tenant_id = ? AND vertical = ? AND status = 'active' ORDER BY scope_id",
+      row.tenant_id, row.vertical,
+    ) as { scope_id: string; kind: string | null; forked_from: string | null }[]).filter(isPrimaryScopeRow).map((r) => r.scope_id);
+    out.set(row.scope_id, row.forked_from && installs.includes(row.forked_from) ? [row.forked_from] : installs);
+  }
+  return out;
+}
+
+/**
  * `bindings`, each naming the contracts its caller's running version uses with personal data
  * (`personal`), and those it uses as the person signed in to it (`person`, D-89 part C).
+ *
+ * A caller that is a named environment's scope (its binding derived from its install's,
+ * `scopeContractBindingsIn`) is never given more than its app's production install: an environment may
+ * serve a version production has not promoted, past no checkpoint, and one forked from production holds
+ * its people. So its `personal` is its own use's AND production's, and its `person` is production's:
+ * a contract production uses as the person stays one the environment holds no key for as itself, and
+ * one production uses as the app is not made a person's in the environment, whose delegation through
+ * the binding production does not have. With several installs, a contract is personal only where every
+ * one takes it, and a person's where any one acts as the person. With none, nothing is personal.
  */
 export function withPersonalUses(sql: SwitchSql, bindings: readonly ContractBindingTo[]): ContractBindingTo[] {
-  const { personal, person } = usesIn(sql, bindings.map((b) => b.callerScopeId));
+  const installsOf = installsOfIn(sql, bindings.map((b) => b.callerScopeId));
+  const { personal, person } = usesIn(sql, [...bindings.map((b) => b.callerScopeId), ...[...installsOf.values()].flat()]);
   return bindings.map((b) => {
-    const named = b.contracts.filter((c) => personal.get(b.callerScopeId)?.has(c));
-    const asPerson = b.contracts.filter((c) => person.get(b.callerScopeId)?.has(c));
+    const installs = installsOf.get(b.callerScopeId);
+    const named = b.contracts.filter((c) =>
+      personal.get(b.callerScopeId)?.has(c) && (!installs || (installs.length > 0 && installs.every((i) => personal.get(i)?.has(c)))));
+    const asPerson = b.contracts.filter((c) =>
+      installs ? installs.some((i) => person.get(i)?.has(c)) : person.get(b.callerScopeId)?.has(c));
     return {
       ...b,
       ...(named.length > 0 ? { personal: named } : {}),

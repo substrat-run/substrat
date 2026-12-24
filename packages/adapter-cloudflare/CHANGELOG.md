@@ -1,5 +1,30 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.288.0
+
+### Minor Changes
+
+- 79ba2a1: adapter-cloudflare: the egress gate takes an optional `tenantPolicy` port that narrows the declared hosts for the tenant its props name, and refuses with nothing sent when that tenant is unproven or the policy cannot be read; no deployment passes it.
+  control-plane-api: the packaged egress gate carries the tenant policy port.
+- 5f74a5a: The router's `peer-read-model` line under `PEER_READ_MODEL=on` carries `durationMs`, the milliseconds the read-model lookup took (a Worker's clock only advances over I/O, so a memory hit reads `0`). `peerOnReadEvidence` and its report give the lookup time per source (count, p50, p95, max) and count lines from before the field apart.
+
+### Patch Changes
+
+- 376fbee: A scope's alarm checks its roster gate again after a run, so a carry, copy mark or reap that lands during the run leaves no record and no alarm behind (K-69).
+- c63ea58: K-68: behind `DIRECTORY_INSTALL_INTENTS` (off unless set, with `DIRECTORY_INSTALL_INDEX`), an install is registered in its app's install index before the scope row that adds it to the app commits. The index never lists an intent, settles it with its tenant's next projection, and asks for that projection from its own alarm once the intent's lease has passed. An index that cannot be reached refuses the new install with `unavailable` and writes nothing.
+- 49395ca: K-68: behind `DIRECTORY_INSTALL_INDEX_WALKS` (off unless set), an app's delete and the peer re-evaluation on a version or serving change also read the app's install index. A delete is refused while the index holds an install, has one being added, or cannot be read, and the directory's copy still refuses as before. The index's tenants are re-evaluated beside the copy's. Each difference between the two is logged as counts. An install intent is now settled by absence only when the directory confirms it, never because a projection lacks the scope. A rewind or restore of a tenant that is not cut over registers that tenant's installs first.
+- d0f05f9: Callers that overlap on one scope (a pass, the scope's own alarm, a manual call) run a due schedule once rather than once each: a run takes an in-memory claim on its schedule where every caller meets (the scope's own object, or the SQLite host), and reads the last run again under it. The claim lapses after `scheduleClaimMs` (default 15 minutes), and a run is still recorded only after it has happened, so a run lost midway is run again.
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+
 ## 0.287.0
 
 ### Minor Changes

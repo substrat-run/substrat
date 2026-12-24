@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  connectionId, errorCodeOf, moduleId, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId,
+  connectionId, entityRef, errorCodeOf, moduleId, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId,
   type AdminAction, type OrgId, type PlatformActorId, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
@@ -1300,6 +1300,39 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
           expect(await fixture.directoryRows(`SELECT 1 FROM _substrat_connection_grants WHERE connection_id = '${conn.id}'`)).toEqual([]);
           expect(await tenantTuples(fixture, t, `connection:${conn.id}`, `granted:${AUDIT_READ}`)).toBe(0);
           expect(await rowsSince(host, staff, 'grantToConnection', since)).toEqual([]);
+        });
+      });
+
+      // #4857: a key held on one entity lives in a table of its own. Code from before the entity
+      // existed reads `_substrat_connection_grants` alone and delivers every live row there as a
+      // scope-wide grant, so a narrowed key must never leave a live row in it — a control plane
+      // rolled back would otherwise seat it on the whole scope at its next reconcile.
+      it('a key on one entity leaves no live row where older code reads, and moving it flips the table', async () => {
+        await withFixture(async (fixture, host, staff) => {
+          const t = await newTenant(host, staff);
+          const vertical = await newVertical(host, staff);
+          const s = scopeId.parse(ulid());
+          await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+          const conn = await newConnection(host, staff, t, vertical);
+          const node = { tenantId: t, scopeId: s };
+          const live = async () => [
+            (await fixture.directoryRows(`SELECT 1 FROM _substrat_connection_grants
+              WHERE connection_id = '${conn.id}' AND revoked_at IS NULL`)).length,
+            (await fixture.directoryRows(`SELECT 1 FROM _substrat_connection_entity_grants
+              WHERE connection_id = '${conn.id}' AND revoked_at IS NULL`)).length,
+          ];
+          const grant = (box?: string) => host.admin.grantToConnection(staff,
+            { connectionId: conn.id, permission: AUDIT_READ, node, grantedBy: staff, ...(box ? { entity: entityRef.parse({ entityType: 'box', entityId: box }) } : {}) });
+          await grant('b1');
+          expect(await live()).toEqual([0, 1]);
+          await grant();
+          expect(await live()).toEqual([1, 0]);
+          await grant('b2');
+          expect(await live()).toEqual([0, 1]);
+          expect((await host.admin.listConnectionGrants(staff, t)).filter((g) => g.connectionId === conn.id)
+            .map((g) => g.entity)).toEqual([{ entityType: 'box', entityId: 'b2' }]);
+          await host.admin.revokeFromConnection(staff, { connectionId: conn.id, permission: AUDIT_READ, node });
+          expect(await live()).toEqual([0, 0]);
         });
       });
 
