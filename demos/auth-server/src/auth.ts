@@ -42,6 +42,7 @@ import {
   type SignInLogger,
 } from './sign-in-log.js';
 import { log } from './log.js';
+import { betterAuthRateLimit, type AuthRateLimits } from './rate-limits.js';
 
 /**
  * The Better Auth instance that IS this standalone OIDC provider. Runtime-agnostic: the
@@ -228,6 +229,12 @@ export interface AuthDeps {
    * runtimes opt in and the tests stay deterministic.
    */
   runInBackground?: (promise: Promise<unknown>) => void;
+  /**
+   * The rate limiting switch (K-83 Q9, `rate-limits.ts`). Absent, which is how every runtime
+   * builds it until `AUTH_RATE_LIMITS=on`, Better Auth keeps its own limiter exactly as before.
+   * Present, its limits are on and each asks this store, keyed on the address the runtime vouches for.
+   */
+  rateLimits?: AuthRateLimits;
   /**
    * Whether this runtime answers RFC 8693 token exchange at the token endpoint (#1824). The
    * plugin implements none of it: the worker routes the grant to the Durable Object's
@@ -1365,9 +1372,15 @@ function betterAuthFor(deps: AuthDeps) {
     },
     // See `runInBackground` above — the difference between a new user's first sign-in finishing
     // and a redirect that waits on an email.
-    ...(deps.runInBackground
-      ? { advanced: { backgroundTasks: { handler: deps.runInBackground } } }
+    ...(deps.runInBackground || deps.rateLimits
+      ? {
+          advanced: {
+            ...(deps.runInBackground ? { backgroundTasks: { handler: deps.runInBackground } } : {}),
+            ...(deps.rateLimits ? { ipAddress: { ipAddressHeaders: betterAuthRateLimit(deps.rateLimits).ipAddressHeaders } } : {}),
+          },
+        }
       : {}),
+    ...(deps.rateLimits ? { rateLimit: betterAuthRateLimit(deps.rateLimits).rateLimit } : {}),
     disabledPaths: ['/token'],
     secret: deps.secret,
     baseURL: deps.baseURL,

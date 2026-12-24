@@ -21,6 +21,7 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { fetchClientMetadataResource } from '@better-auth/cimd/node';
 import { buildAuth, DEMO_CLIENT, seedDemoClient, type Auth } from './auth.js';
+import { memoryStore, rateLimitsOn, RATE_LIMITS_SWITCH, routedStore } from './rate-limits.js';
 import { emailBrandOf, senderFor } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -169,10 +170,18 @@ const bankidFor = (cfg: BankIdConfig | undefined) =>
       }
     : undefined;
 
+/** K-83 Q9: with `AUTH_RATE_LIMITS=on` Better Auth's limits are counted here, exactly, in this
+ *  process — no binding exists off Cloudflare — keyed on the socket's address (`CLIENT_IP_HEADER`). */
+const exactLimits = memoryStore();
+const rateLimits = rateLimitsOn(process.env[RATE_LIMITS_SWITCH])
+  ? { store: routedStore({ exact: exactLimits, issuer: ORIGIN }), clientIpHeader: CLIENT_IP_HEADER }
+  : undefined;
+
 const authFor = (overrides?: { allowSignup?: boolean }): Auth => {
   const cfg = config();
   const providers = readProviders(sql);
   return buildAuth({
+    ...(rateLimits ? { rateLimits } : {}),
     database: drizzleAdapter(db, { provider: 'sqlite', schema }),
     secret: process.env.AUTH_SECRET ?? 'dev-secret-not-for-production-000000000000',
     baseURL: ORIGIN,

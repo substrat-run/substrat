@@ -26,6 +26,7 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
+import { bindingsOf, memoryStore, rateLimitsOn, routedStore, type LimitStore, type RateLimitBinding } from './rate-limits.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -213,11 +214,18 @@ export interface AuthServerDoEnv {
   [ISSUER_MAIL_BROKER_BINDING]?: IssuerMailBrokerCallsBinding;
   /** The app's name in its broker's (`brokerName`), as a kernel scope reads it. */
   SUBSTRAT_VERTICAL?: string;
+  /** K-83 Q9: `on` puts Better Auth's limits behind `rate-limits.ts`. Unset, nothing changes. */
+  AUTH_RATE_LIMITS?: string;
+  /** Cloudflare's rate limiting binding for plain traffic (`ratelimits` in wrangler.jsonc). Asked
+   *  only with the switch on; absent (a pushed issuer, local), the exact store answers. */
+  AUTH_RATE_LIMIT_TRAFFIC?: RateLimitBinding;
 }
 
 export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** This issuer's Better Auth signing secret — generated in this DO, never a worker binding. */
   private authSecret!: string;
+  /** The exact count for this issuer's credential limits (`rate-limits.ts`), kept for the object's life. */
+  readonly #exactLimits: LimitStore = memoryStore();
   constructor(ctx: DurableObjectState, env: AuthServerDoEnv) {
     super(ctx, env);
     // Before anything below can log: the DO may run in an isolate the worker's middleware
@@ -307,6 +315,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return buildAuth({
       // The worker routes the grant here (`routes.ts` → `/__token-exchange`), so discovery says so.
       servesTokenExchange: true,
+      ...(rateLimitsOn(this.env.AUTH_RATE_LIMITS)
+        ? {
+            rateLimits: {
+              store: routedStore({ exact: this.#exactLimits, bindings: bindingsOf(this.env), issuer: this.ctx.id.toString() }),
+              // The address Cloudflare's edge sets and a caller cannot choose, as BankID reads it.
+              clientIpHeader: 'cf-connecting-ip',
+            },
+          }
+        : {}),
       database: this.database(drizzleAdapter(db, { provider: 'sqlite', schema })),
       secret: this.authSecret,
       baseURL,
