@@ -287,9 +287,14 @@ export interface PlatformDrainReport {
   /**
    * D-90 (§5), with `PlatformDrainOptions.brokerPeerHold`: young queued peer calls a drain with no hold of
    * its own left to the broker's peer receiver, which owns their delivery and their retries. Counted in
-   * `pending` and `leftToBroker` as well. Absent when none were.
+   * `pending` and `leftToBroker` as well, each call once whichever round first held it. Absent when none were.
    */
   peerLeftToBroker?: number;
+  /**
+   * D-90 (§5), with `brokerPeerHold.seed`: the young peer calls the scope's going-live pass ran rather than
+   * left to the broker, so a return can follow one it started. Absent when none were.
+   */
+  peerSeeded?: string[];
   /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
@@ -491,9 +496,10 @@ export interface PlatformDrainOptions {
    * calls in `returned`: the live receiver's ask named them, which is the recorded way back (the peer
    * receiver handed the call back, or it was handed off before the scope was told `peer`). An older call
    * is run, as the hold every other drain keeps (`brokerHoldFrom`) runs it: the backstop. Yields at
-   * {@link PLATFORM_REQUEST_HOLD_CEILING}, as that hold does.
+   * {@link PLATFORM_REQUEST_HOLD_CEILING}, as that hold does. `seed`: the scope's own pass as it goes live,
+   * whose calls no broker owes yet. It holds none, and reports the ones it ran (`peerSeeded`).
    */
-  brokerPeerHold?: { from: string; returned?: ReadonlySet<string> };
+  brokerPeerHold?: { from: string; returned?: ReadonlySet<string>; seed?: true };
   /**
    * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
    * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
@@ -851,6 +857,8 @@ export async function drainScopePlatformRequests(
   // #3365: every intent this drain has dispatched, across its rounds — each is tried at most once
   // per drain, so a failing one cannot be retried in a loop by the re-list.
   const tried = new Set<string>(opts?.skip ?? []);
+  // D-90 (§5): a held peer call is counted once, in whichever round first lists it.
+  const peerCounted = new Set<string>();
   const primary = isPrimaryScope(ctx.scope);
   // #3530 step 6: an install reaches every connection; any other scope its own alone when the
   // directory says it is an environment given connections of its own, else none.
@@ -979,14 +987,20 @@ export async function drainScopePlatformRequests(
       const heldDue = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
       // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
       const peerHold = opts?.brokerPeerHold;
-      const peerHeld = peerHold && page.pending < PLATFORM_REQUEST_HOLD_CEILING
+      const owned = peerHold && page.pending < PLATFORM_REQUEST_HOLD_CEILING
         ? new Set(heldDue.filter((e) => brokerOwnsPeerCall(e, peerHold)))
         : null;
+      const peerHeld = peerHold?.seed ? null : owned;
+      if (peerHold?.seed && owned?.size) {
+        report.peerSeeded = [...new Set([...(report.peerSeeded ?? []), ...[...owned].map((e) => e.id!)])];
+      }
       const due = peerHeld?.size ? heldDue.filter((e) => !peerHeld.has(e)) : heldDue;
-      if (round === 0 && peerHeld?.size) {
-        report.pending += peerHeld.size;
-        report.leftToBroker = (report.leftToBroker ?? 0) + peerHeld.size;
-        report.peerLeftToBroker = (report.peerLeftToBroker ?? 0) + peerHeld.size;
+      const newlyHeld = peerHeld ? [...peerHeld].filter((e) => !peerCounted.has(e.id!)) : [];
+      if (newlyHeld.length > 0) {
+        for (const e of newlyHeld) peerCounted.add(e.id!);
+        report.pending += newlyHeld.length;
+        report.leftToBroker = (report.leftToBroker ?? 0) + newlyHeld.length;
+        report.peerLeftToBroker = (report.peerLeftToBroker ?? 0) + newlyHeld.length;
       }
       // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
       const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];

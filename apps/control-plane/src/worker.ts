@@ -632,6 +632,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     // is set for the pass's cadence, so a kick that asked for the lake alone must not run them too.
     const asked = (part: (typeof PLATFORM_DRAIN_PARTS)[number]) => wants === null || wants.has(part);
     const more: string[] = [];
+    const keep: string[] = [];
     let intentsLeft = true;
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
@@ -646,7 +647,17 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
       });
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
-      if (report.more === true) more.push('intents', ...(byBroker ? [BROKER_KICK] : []));
+      // D-90 (§5): and the calls handed back, and the seed's exemption, are still the rest's.
+      if (report.more === true) {
+        more.push(
+          'intents',
+          ...(byBroker ? [BROKER_KICK] : []),
+          ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`),
+          ...(wants?.has(BROKER_SEED_KICK) === true ? [BROKER_SEED_KICK] : []),
+        );
+      }
+      // D-90 (§5): a young call the going-live pass ran is no broker's; the return follows it as handed back.
+      keep.push(...(report.peerSeeded ?? []).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`));
       // A deployment out of reach was not asked, so nothing says its intents are settled.
       // D-90 (§5): a peer call left to the broker's peer receiver is its to retry, not this object's to come back for.
       const left = report.pending - (report.peerLeftToBroker ?? 0);
@@ -663,7 +674,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
       if (full) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    return { more, ...(intentsLeft ? {} : { later: false as const }) };
+    return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
   onError: (err) => console.error('platform drain kick: the drain failed; the sweep is the backstop', err),
 });

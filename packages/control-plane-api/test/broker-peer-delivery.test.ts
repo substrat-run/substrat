@@ -373,7 +373,7 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     expect(failCalls).toBe(0);
     expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
     // The drain object comes back for what a broker's ask left pending, before the broker's next attempt.
-    await brokerKick(w);
+    expect(await brokerKick(w)).toMatchObject({ drained: 0, pending: 1, peerLeftToBroker: 1 });
     expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
     // The broker's retry delivers it, once.
     await deliverDue(w.t);
@@ -381,6 +381,24 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     expect(await title(w)).toBe('B');
     expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
     expect((await paths(w))[id]).toBe('broker');
+    expect(asks).toEqual([]);
+  });
+
+  it('the going-live pass holds no peer call, and names those it ran so its return can follow them', async () => {
+    const w = await world();
+    asks.length = 0;
+    const id = await send(w, 'proc/rename-doc', { docId: 'd1', title: 'B' });
+    failCalls = 1;
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+    const seed = { brokerPeerHold: { from: new Date(Date.now() - BROKER_LIVE_HOLD_MS).toISOString(), seed: true as const } };
+    const report = await drain(w, 'broker-kick', seed);
+    expect(report).toMatchObject({ done: 1, peerSeeded: [id] });
+    expect(report.peerLeftToBroker).toBeUndefined();
+    // The broker's retry finds it settled, and delivers nothing twice.
+    await deliverDue(w.t);
+    expect(await title(w)).toBe('B');
+    expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
     expect(asks).toEqual([]);
   });
 

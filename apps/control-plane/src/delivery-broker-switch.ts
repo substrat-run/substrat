@@ -251,16 +251,21 @@ export function peerCallsReturnedIn(wants: ReadonlySet<string> | null): string[]
  * the broker (`brokerHold` undefined: the broker's kick, the drain object's return): every other drain
  * already leaves a young intent of any kind to the broker. A young `peer-invoke` intent is then the
  * broker's, retries included, unless the live receiver named it (`returned`) or this is the scope's own
- * kick as it goes live (`seed`). An older one is the drain's, as for every intent: the backstop.
+ * kick as it goes live (`seed`): that pass holds none, and names the ones it ran so its return follows
+ * them. An older one is the drain's, as for every intent: the backstop.
  */
 export function brokerPeerHoldOf(
   delivery: { mode: DeliveryBrokerMode; peer?: true },
   brokerHold: string | undefined,
   now: number,
   opts: { holdMs?: number; returned?: readonly string[]; seed?: boolean } = {},
-): { from: string; returned: ReadonlySet<string> } | undefined {
-  if (delivery.mode !== 'live' || delivery.peer !== true || brokerHold !== undefined || opts.seed === true) return undefined;
-  return { from: new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString(), returned: new Set(opts.returned ?? []) };
+): { from: string; returned: ReadonlySet<string>; seed?: true } | undefined {
+  if (delivery.mode !== 'live' || delivery.peer !== true || brokerHold !== undefined) return undefined;
+  return {
+    from: new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString(),
+    returned: new Set(opts.returned ?? []),
+    ...(opts.seed === true ? { seed: true as const } : {}),
+  };
 }
 
 /** The coalescer unions wants. A broker request can lift only its own phase's hold. */

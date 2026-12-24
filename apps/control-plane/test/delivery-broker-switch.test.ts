@@ -30,11 +30,11 @@ describe('delivery broker switches (A5)', () => {
     // A broker's kick or the drain object's return: the broker's peer receiver keeps its young calls.
     expect(brokerPeerHoldOf(peer, undefined, now)).toEqual({ from, returned: new Set() });
     expect(brokerPeerHoldOf(peer, undefined, now, { holdMs: 1_000, returned: ['a'] })).toEqual({ from: new Date(now - 1_000).toISOString(), returned: new Set(['a']) });
-    // Off, not live, a drain already holding for the broker, or the scope's going-live kick: no peer hold.
+    // Off, not live, or a drain already holding for the broker: no peer hold. The going-live kick holds none, and says so.
     expect(brokerPeerHoldOf({ mode: 'live' }, undefined, now)).toBeUndefined();
     expect(brokerPeerHoldOf({ mode: 'off', peer: true }, undefined, now)).toBeUndefined();
     expect(brokerPeerHoldOf(peer, from, now)).toBeUndefined();
-    expect(brokerPeerHoldOf(peer, undefined, now, { seed: true })).toBeUndefined();
+    expect(brokerPeerHoldOf(peer, undefined, now, { seed: true })).toMatchObject({ seed: true });
     // The calls a pass's wants hand back.
     expect(peerCallsReturnedIn(new Set(['intents', 'broker', `${BROKER_PEER_RETURNED_KICK}x`, `${BROKER_PEER_RETURNED_KICK}y`]))).toEqual(['x', 'y']);
     expect(peerCallsReturnedIn(null)).toEqual([]);
