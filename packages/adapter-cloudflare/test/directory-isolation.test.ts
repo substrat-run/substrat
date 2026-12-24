@@ -68,6 +68,8 @@ const SHARED_SCOPES = [
   'DECLARED_ROLES_SCOPE',
   // K-69: scopes whose ordinary schedules run from their own alarm (cadence-due.test.ts) — CP-less as well.
   'CADENCE_DUE_SCOPE',
+  // K-69, K-74: the same, with executor first attempts on the alarm too (cadence-due.test.ts) — CP-less as well.
+  'FIRST_DUE_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
   'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',

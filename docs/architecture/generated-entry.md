@@ -151,6 +151,18 @@ platform's version. The generated entry is the app's, at the version it pinned.
   door those declarations, and such a call reads as a person this app already knows and never writes.
   The door asks the caller which client it is, so that app must be in `substrat.calls`. An app that
   declares no such delegation gets the entry it had.
+  The same holds for the `mcp` channel, on the door's own `mcpDelegations` option (#4532): an app
+  without `people` whose registered modules delegate to another app on `mcp` (a delegation naming no
+  channel is `mcp` alone) is a target of the MCP chain. On its MCP endpoint only, a token the team
+  issuer minted for that endpoint, whose actor is the client of an app such an entry names, is taken
+  as the person this app's own directory binds the login to, never admitting, seating or joining
+  anyone, and its keys are capped to the ones this version declares for that app. Everywhere else
+  the token is refused as before. That app must be in `substrat.calls`, since the door asks it which
+  client it is. The master's half is still open (#4532): the entry cannot yet list `apps_search` and
+  `apps_call` with `mcp.apps`, so a master of the chain is still an app that writes its own entry.
+  For a target to be reached, its install must also be marked as signing in at the team's shared
+  issuer (`substrat:auth:shared-issuer`), and its delegation must name `peer` beside `mcp`, or the
+  team auth server's person exchange mints no token for it.
 - `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open
   sign-up (#3378).
   Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
@@ -213,7 +225,7 @@ declared or takes input, a `signUp` setting its `envSpec` does not declare or de
 `signUp` beside `people`, `people` without a
 `substrat.people` to take the master from, a master `substrat.calls` does not name, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, a delegation on the
-`peer` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
+`peer` or `mcp` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
 
 ## Routes of an app's own
 

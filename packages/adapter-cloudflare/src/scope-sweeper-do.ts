@@ -83,7 +83,14 @@ export type ScopePurgeAnswer =
    * `progressed` (D-85): a job pass committed with its run still going, so the scope has work due at
    * once and its alarm re-arms without the minimum gap, as for a purge lap left open.
    */
-  | { ran: number; failed: number; skipped: number; progressed?: boolean }
+  | {
+      ran: number;
+      failed: number;
+      skipped: number;
+      progressed?: boolean;
+      /** K-69, K-74: the scope's executor drain ran through, so the deliveries it asked about are its host's. */
+      drained?: true;
+    }
   | { held: string };
 
 /** One settled pass: the report, or the error that sank the whole pass. */
@@ -98,7 +105,11 @@ export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
  */
 export interface ScopeSweepHost {
   /** K-69: `alarmRunsRetries`, the pass leaves the scope's executor retries to its alarm where it agrees. A host older than it ignores it. */
-  drainDue(tenantId: TenantId, scopeId: ScopeId, options?: { readonly alarmRunsRetries?: true }): Promise<ExecutorDrainReport>;
+  drainDue(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    options?: { readonly alarmRunsRetries?: true; readonly alarmFirstAttempts?: true },
+  ): Promise<ExecutorDrainReport>;
   /**
    * #1713: whether the scope's lifecycle holds its work — the ONE gate a pass asks before any
    * phase, so a held scope is skipped whole rather than refused phase by phase. Optional so a
@@ -638,15 +649,18 @@ export async function runScopeDueWork(
   options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean; retries?: boolean; freshness?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
-  const answer = { ran: 0, failed: 0, skipped: 0 };
+  const answer: { ran: number; failed: number; skipped: number; drained?: true } = { ran: 0, failed: 0, skipped: 0 };
   let heldBy: string | null = null;
   let purgeRequests = 0;
   let needsPlatformDrain = false;
   // K-69: the executor retries now due, drained as a pass drains them, with every due first attempt
   // beside them. A delivery routed to the platform, or one waiting for room, asks for its drain.
+  // K-69, K-74: told it is the scope's alarm, so where the scope makes its first attempts too
+  // (`SUBSTRAT_EXECUTOR_FIRST_DUE`) it is handed only those past the grace an operation's tail has.
   if (options.retries) {
     try {
-      const r = await host.drainDue(t, s);
+      const r = await host.drainDue(t, s, { alarmFirstAttempts: true });
+      answer.drained = true;
       answer.ran += r.delivered;
       answer.failed += r.retrying + r.deadLettered;
       if ((r.routedToPlatform ?? 0) > 0 || (r.awaitingRoom ?? 0) > 0) needsPlatformDrain = true;

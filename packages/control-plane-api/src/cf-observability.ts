@@ -1192,26 +1192,32 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       ...extra,
     ];
     const once = async (from: number, to: number, offsetBy?: number) => {
-      const calcs = await queryCalculations(
-        filters,
-        { from, to },
-        {
-          groupBys,
-          granularity: Math.max(1, Math.round((to - from) / q.grainMs)),
-          chartType: 'timeseries',
-          limit: GROUP_PAGE,
-          ...(offsetBy ? { offsetBy } : {}),
-        },
-        [
-          { operator: 'count', alias: 'requests' },
-          ...(sumOf ? [{ operator: 'sum', alias: 'sum', key: sumOf, keyType: 'number' as const }] : []),
-        ],
-      );
-      // Matched by alias; an answer naming none is read by position, the order they were asked in.
+      const ask = (calculations: Array<{ operator: string; alias: string; key?: string; keyType?: 'number' }>) =>
+        queryCalculations(
+          filters,
+          { from, to },
+          {
+            groupBys,
+            granularity: Math.max(1, Math.round((to - from) / q.grainMs)),
+            chartType: 'timeseries',
+            limit: GROUP_PAGE,
+            ...(offsetBy ? { offsetBy } : {}),
+          },
+          calculations,
+        );
+      // The count and the sum are asked in TWO queries: the provider drops, from every calculation of a
+      // query, the lines that lack the summed key, so beside a sum the count would leave out the lines
+      // that carry no such field (a `budget` refusal has no bytes) and read 0 where there are some.
+      const [calcs, sumCalcs] = await Promise.all([
+        ask([{ operator: 'count', alias: 'requests' }]),
+        sumOf ? ask([{ operator: 'sum', alias: 'sum', key: sumOf, keyType: 'number' }]) : Promise.resolve(undefined),
+      ]);
+      // Matched by alias; an answer naming none is read by position.
       const calc = calcs.find((c) => c.alias === 'requests') ?? calcs[0] ?? {};
-      const sumCalc = sumOf ? (calcs.find((c) => c.alias === 'sum') ?? calcs[1]) : undefined;
+      const sumCalc = sumCalcs ? (sumCalcs.find((c) => c.alias === 'sum') ?? sumCalcs[0]) : undefined;
       const pointKey = (bucket: number, groups: Map<string, unknown>) =>
         JSON.stringify([bucket, [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+      // Summed per (bucket, group): one bucket's lines can arrive as several points.
       const sums = new Map<string, number>();
       for (const point of sumCalc?.series ?? []) {
         const at = point.time ? Date.parse(point.time) : NaN;
@@ -1238,7 +1244,10 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           estimated ||= sampled(d);
           const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
           groupsSeen.add(JSON.stringify([...groups.entries()]));
-          rows.push({ bucket, groups, count, sum: sums.get(pointKey(bucket, groups)) ?? 0 });
+          // The bucket's sum goes on the first row of its group only: its other points carry reads, not bytes again.
+          const key = pointKey(bucket, groups);
+          rows.push({ bucket, groups, count, sum: sums.get(key) ?? 0 });
+          sums.delete(key);
         }
       }
       return { rows, estimated, full: groupsSeen.size >= GROUP_PAGE };

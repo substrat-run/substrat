@@ -207,6 +207,8 @@ export interface ScopePlatformSwitches {
   readonly purgeDue?: string;
   /** `SUBSTRAT_CADENCE_DUE` (K-69, #3540). */
   readonly cadenceDue?: string;
+  /** `SUBSTRAT_EXECUTOR_FIRST_DUE` (K-69, K-74). A facet runs no alarm of its own, so it never carries it. */
+  readonly executorFirstDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
   /** `SUBSTRAT_INTENT_CAPS` (B18). */

@@ -1,4 +1,5 @@
 import {
+  connectionReachIn,
   contractBindingsToIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
@@ -37,8 +38,9 @@ import { readPeerCallTarget, type PeerCallerState } from './peer-call-target.js'
  * cross-app events per environment, behind the same switch as the relay between two environments'
  * brokers): then its subscribers are the apps whose PAIR of it (the environment of the caller's name,
  * or the one a person paired it with, `environmentPeerPairIn`) is live and runs a version that imports
- * the type, and never an app's production install. Otherwise it is answered `not-primary`, as a preview
- * is. Only a caller in state `ok` is answered with subscribers.
+ * the type, and never an app's production install. The caller's environment must have connections of
+ * its own (`connectionReachIn` `own`, #3491), the rule that gives its scope a broker. Otherwise it is
+ * answered `not-primary`, as a preview is. Only a caller in state `ok` is answered with subscribers.
  *
  * Which installs count: every live primary scope of the tenant whose app is not the caller's, on the
  * version its script runs (the serving version where it has one, its bound version otherwise, the
@@ -115,8 +117,12 @@ export function readRelaySubscribers(
     | undefined;
   const slug = caller?.tenant_id === tenantId ? caller.tenant_slug : null;
   const known = !!caller && caller.tenant_id === tenantId && samePeerVertical(caller.vertical, callerVertical, slug);
-  // D-83 (#3530): the named environment the caller is the live scope of, for a router that asked.
-  const environment = known && opts?.environments === true && !isPrimaryScopeRow(caller)
+  // D-83 (#3530): the named environment the caller is the live scope of, for a router that asked, and
+  // only one given connections of its own (`connectionReachIn` `own`, #3491): the one rule that tells a
+  // scope to hand off to a broker at all, so an environment given none, or taken back to none, is
+  // answered as a preview is.
+  const environment = known && opts?.environments === true && !isPrimaryScopeRow(caller) &&
+      connectionReachIn(readSql(sql), tenantId, callerScopeId) === 'own'
     ? namedEnvironmentScopeIn(readSql(sql), tenantId, callerScopeId)
     : null;
   const state: PeerCallerState =

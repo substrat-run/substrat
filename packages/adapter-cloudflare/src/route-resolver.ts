@@ -397,6 +397,11 @@ export interface PeerCallTargetRowLike {
     environment?: string;
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
+    /**
+     * #3491: the caller's connection reach (`connectionReachIn`), beside `environment`. A directory from
+     * before never says it, and then an environment's relay is refused.
+     */
+    reach?: 'all' | 'own' | 'none';
   };
   /** `master-unbound` (K-63): the target is the caller's people master, not bound as one (`readPeerCallTarget`). */
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
@@ -463,6 +468,12 @@ export type PeerCallDecision =
        * is the one it always was, in a log line and a read-model comparison alike.
        */
       targetEnvironment?: string;
+      /**
+       * #3491 (D-83): the calling environment's connection reach, as the directory decided it
+       * (`connectionReachIn`). Present exactly when `environment` is not null. A peer call does not read
+       * it; the broker relay carries an environment's message only from `own`.
+       */
+      callerReach?: 'all' | 'own' | 'none';
       /**
        * D-96 (#3436): the target is the install whose call the caller is serving, reached for that
        * alone, so its door admits the person contract's questions and nothing more. The router hands
@@ -960,7 +971,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     calls: jsonList(row.target.calls_json),
     depth: caller.depth + 1,
     environment,
-    ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
+    ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment, callerReach: row.caller.reach ?? 'none' }),
     // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
     ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
     ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
