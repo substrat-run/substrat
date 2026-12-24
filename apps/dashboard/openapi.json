@@ -32065,7 +32065,7 @@
     "/api/teams/{teamId}/apps/{id}": {
       "delete": {
         "operationId": "dashboard-remove-app",
-        "summary": "Delete one of this team's apps: deprovision its scope and take its hostname offline",
+        "summary": "Delete one of this team's apps: deprovision its scope and take its hostname offline. A plugin's is refused (412, `plugin_export_not_offered`) unless `exportOffered` says the export was offered first",
         "parameters": [
           {
             "name": "teamId",
@@ -32082,6 +32082,18 @@
             "schema": {
               "type": "string",
               "minLength": 1
+            }
+          },
+          {
+            "name": "exportOffered",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
             }
           }
         ],
