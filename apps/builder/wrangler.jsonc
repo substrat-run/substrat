@@ -13,6 +13,10 @@
 	// while the page waits, as it did before.
 	"vars": { "STUDIO_ASYNC_BUILD": "on" },
 
+	// #4379: once a day, delete what removed projects left in the studio's record once their 30
+	// days are over (record-retention.ts). Repeated in the "test" env, which does not inherit it.
+	"triggers": { "crons": ["23 4 * * *"] },
+
 	// Staff-only (builder-studio.md §1.1): builder.substrat.net, same
 	// custom-domain shape as console.substrat.net. Deliberately on the
 	// substrat.net (brand) zone — the router's `*/*` claim is on substrat.run,
@@ -102,6 +106,8 @@
 			// start in facets. It needs the builder's SCOPE_FACETS too, a secret here as in production, where it
 			// is on for the Todo pilot alone and this default stays unset (owner decision 2026-12-21).
 			"vars": { "STUDIO_ASYNC_BUILD": "on", "STUDIO_TENANT_SIGN_IN": "on", "STUDIO_SUPERVISED_SCOPES": "on" },
+			// Not inherited from the top level (#444): the record's daily purge (#4379).
+			"triggers": { "crons": ["23 4 * * *"] },
 			"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane-test" }, { "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" }],
 			"durable_objects": { "bindings": [
 				{ "name": "BUILDER_AGENT", "class_name": "BuilderAgent" },

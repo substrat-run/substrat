@@ -31,6 +31,7 @@ import { Hono, type Context } from 'hono';
 import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
+import { purgeRemovedRecords } from './record-retention.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -730,4 +731,19 @@ app.all('/api/*', async (c) => {
 /** Everything else is the SPA — already behind the gate above. */
 app.all('*', async (c) => await c.env.ASSETS.fetch(c.req.raw));
 
-export default app;
+/**
+ * The app above, and once a day the purge of what removed projects left in the studio's record
+ * (#4379, record-retention.ts): one bounded pass, the rest the next day. A pass that throws is
+ * logged and changes nothing it did not finish; the next one repeats it.
+ */
+export default {
+	fetch: app.fetch,
+	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(
+			purgeRemovedRecords(env).then(
+				(pass) => console.log(JSON.stringify({ msg: 'studio.record.purged', ...pass })),
+				(e: unknown) => console.error(JSON.stringify({ msg: 'studio.record.purge-failed', reason: reasonOf(e) })),
+			),
+		);
+	},
+};

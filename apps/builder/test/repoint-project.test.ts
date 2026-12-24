@@ -121,7 +121,12 @@ it('deleting a moved project deletes the hosted repository it came from, never t
 	const deleted: string[] = [];
 	await deleteProject(
 		{ id: 'P1', repository: { kind: 'github', ...wanted }, hostedBefore: { name: 'project-p1' } },
-		{ repositories: { delete: async (name) => deleted.push(name) }, destroySandbox: async () => undefined, forget: async () => undefined },
+		{
+			repositories: { delete: async (name) => deleted.push(name) },
+			destroySandbox: async () => undefined,
+			markRemoved: async () => undefined,
+			forget: async () => undefined,
+		},
 	);
 	expect(deleted).toEqual(['project-p1', 'snapshots-p1']);
 });

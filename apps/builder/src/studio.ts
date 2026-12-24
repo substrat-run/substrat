@@ -94,6 +94,8 @@ export async function ensureStudio(env: StudioEnv): Promise<void> {
 					ASSISTANT_PERM.use,
 					TURNS_PERM.record,
 					TURNS_PERM.read,
+					// #4379: marks a removed project and deletes its record 30 days later.
+					TURNS_PERM.purge,
 				].map((p) => permissionKey.parse(p)),
 				source: 'vertical',
 			},

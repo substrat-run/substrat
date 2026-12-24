@@ -93,6 +93,7 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
+import { markProjectRemoved } from './record-retention.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
 import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
@@ -388,6 +389,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		return {
 			repositories: this.env.ARTIFACTS,
 			destroySandbox: (entry) => this.#sandboxPair(entry).raw.destroy(),
+			// The record threads its chats point at; a project from before chats keeps its under its own id.
+			markRemoved: async (entry) => {
+				const keys = [...new Set([entry.id, ...(entry.chats?.map((c) => c.id) ?? [])])].map((id) => `record:${id}`);
+				const threads = [...(await this.ctx.storage.get<string>(keys)).values()];
+				await markProjectRemoved(this.env, { projectId: entry.id, tenantId: this.#tenant, threadIds: threads });
+			},
 			forget: async (entry) => {
 				await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
 				// Read again: a build of another vertical may have written its entry meanwhile.
