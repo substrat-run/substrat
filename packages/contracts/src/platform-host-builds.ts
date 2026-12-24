@@ -1,0 +1,61 @@
+/**
+ * The platform host builds the platform trusts (RFC §6.4, scope-facets.md §9). Imports nothing.
+ *
+ * A release whose script runs the platform's host (`@substrat-run/platform-host`'s `dist/platform-host.js`)
+ * in place of an app's entry runs no code the app wrote in the script's isolate, so what a platform exit
+ * there writes on a call can be believed. The platform knows such a release by the sha256 of that one
+ * module's bytes: the module is a published, prebuilt file, so a digest names exactly one build.
+ *
+ * Each row is a build the platform published, recorded when its version was cut
+ * (`tools/platform-host-builds.mts --record`, run by `pnpm version-packages`) and checked against what npm
+ * serves after the release (`--registry`). A row is never removed or changed, except that a trusted build
+ * may be **revoked**, with the date and the reason, when a hole is found in it; a revoked build is never
+ * trusted again. `pnpm lint:platform-host-builds --base <ref>` holds all of that against the base branch.
+ *
+ * Read where the trust is used, not only where it is given: the uploader marks a release `isolated` only
+ * for a trusted digest, and the fence reads the digest the mark carries and refuses a call when it is not
+ * trusted HERE, in the fence's own deployment. A digest this table does not know is never trusted, so a
+ * build newer than the running code, or one nobody published, carries no mark.
+ *
+ * Not generated: rows are appended by the tool and revoked by hand, and the gate is what refuses a change.
+ */
+
+/** The host module's name in a release, beside the platform entry. */
+export const PLATFORM_HOST_MODULE = 'substrat-platform-host.js';
+
+/** The app's data module, a text module the host imports (`platformHostData`, as JSON). */
+export const PLATFORM_HOST_DATA_MODULE = 'substrat-platform-host-data.txt';
+
+/** The package and the file inside it whose bytes a row's digest is of. */
+export const PLATFORM_HOST_PACKAGE = '@substrat-run/platform-host';
+export const PLATFORM_HOST_FILE = 'dist/platform-host.js';
+
+export type PlatformHostBuildState = 'trusted' | 'revoked';
+
+export interface PlatformHostBuild {
+  /** sha256 of the module's bytes, lowercase hex. */
+  readonly digest: string;
+  /** The `@substrat-run/platform-host` version it was published as. */
+  readonly version: string;
+  readonly state: PlatformHostBuildState;
+  /** Only on a revoked build: when (YYYY-MM-DD) and why. */
+  readonly revoked?: { readonly on: string; readonly reason: string };
+}
+
+/** Every platform host build the platform has published, oldest first. */
+export const PLATFORM_HOST_BUILDS: readonly PlatformHostBuild[] = [
+  // platform-host-builds: rows
+  // platform-host-builds: end
+];
+
+const DIGEST = /^[0-9a-f]{64}$/;
+
+/**
+ * What this deployment says of a host build: `trusted`, `revoked`, or `unknown` for a digest it has no row
+ * for (and for anything that is not a digest). Only `trusted` may carry the mark.
+ */
+export function platformHostBuildState(digest: unknown, builds: readonly PlatformHostBuild[] = PLATFORM_HOST_BUILDS): PlatformHostBuildState | 'unknown' {
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) return 'unknown';
+  const row = builds.find((b) => b.digest === digest);
+  return row === undefined ? 'unknown' : row.state;
+}
