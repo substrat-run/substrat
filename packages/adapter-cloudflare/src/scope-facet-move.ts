@@ -352,6 +352,12 @@ export interface FacetMoveCheck {
    */
   scopeType: string;
   parentScope: string | null;
+  /**
+   * D-83: the peer cap a named environment's seat stored, as stored (null: none). Store-local like
+   * the type, so no dump carries it: the move hands the source's to the load as its own state
+   * (`movedPeerCap`), and the check holds the two sides to the same.
+   */
+  peerCap?: string | null;
 }
 
 /** A load's answer, as the scope class gives it (refusals as values, #1722). */
@@ -395,6 +401,7 @@ export interface FacetMoveSide {
       provisionedFor?: TenantId;
       expect?: LoadMarker;
       transitionFence?: number;
+      movedPeerCap?: { value: string | null };
     },
   ): Promise<CheckedLoadAnswer>;
   /** A forward move's load, one bounded step a call (the facet's `loadStagedStep`): `done` on the last. */
@@ -408,6 +415,7 @@ export interface FacetMoveSide {
       provisionedFor?: TenantId;
       expect?: LoadMarker;
       transitionFence?: number;
+      movedPeerCap?: { value: string | null };
       pieceRows?: number;
     },
   ): Promise<CheckedLoadAnswer & { done?: true }>;
@@ -518,6 +526,7 @@ const MAX_BATCHES = 1_000;
 export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.newestOutbox !== b.newestOutbox) return false;
   if (a.scopeType !== b.scopeType || a.parentScope !== b.parentScope) return false;
+  if ((a.peerCap ?? null) !== (b.peerCap ?? null)) return false;
   const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
   const y = rows(b);
@@ -534,7 +543,8 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const outbox = a.newestOutbox !== b.newestOutbox ? [`newest outbox ${a.newestOutbox}→${b.newestOutbox}`] : [];
   const type = a.scopeType !== b.scopeType ? [`scope type ${a.scopeType}→${b.scopeType}`] : [];
   const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
-  return [...tables, ...outbox, ...type, ...parent].join(', ');
+  const cap = (a.peerCap ?? null) !== (b.peerCap ?? null) ? ['peer cap'] : [];
+  return [...tables, ...outbox, ...type, ...parent, ...cap].join(', ');
 }
 
 /** Does a dump page hold a tombstone: the source was sealed by a carry or a move, and serves nothing. */
@@ -713,7 +723,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             await boundary();
           }
           // And again once the copy is read: a source sealed while its batches were read is not loaded.
-          if (!sourceSealed && unwrapReply(await from.moveCheck()).carriedAwayTo !== null) sourceSealed = true;
+          // D-83: the same read gives the peer cap the source holds now, after the last batch: the load
+          // takes it as the move's own state, and a seat after this read moves the source's write
+          // revision, so the check or the fenced tombstone below copies again rather than seal a stale cap.
+          const sourceRead = sourceSealed ? null : unwrapReply(await from.moveCheck());
+          if (sourceRead && sourceRead.carriedAwayTo !== null) sourceSealed = true;
           if (sourceSealed) throw new SourceSealed();
           if (input.beforeLoad) await input.beforeLoad();
           // Before anything lands in the facet: a copy it does not serve is one the object form can find
@@ -725,6 +739,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             markCopy: false,
             provisionedFor: tenantId,
             expect: target,
+            movedPeerCap: { value: sourceRead?.peerCap ?? null },
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
           };
           // Into a facet the load runs in bounded steps, each recorded by the target and followed by a

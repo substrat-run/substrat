@@ -1658,10 +1658,17 @@ type ImportDumpOptions = {
   /** #2820: told what the load did with the dump's own indexes and triggers, so its answer can say.
    *  Set by the methods in this object, never sent over the wire. */
   onObjects?: (plan: DumpObjectsPlan) => void;
+  /**
+   * D-83: a scope class move only (`copyAndSeal`). The peer cap the source held when the move read
+   * it, as the move's own state and never a dump's row: the load writes it in place of this store's
+   * own, since a move is the same scope changing where it lives. `value: null` leaves none, so a
+   * store marked a copy reads as capped to nothing. Absent (every other load) ⇒ the store keeps its own.
+   */
+  movedPeerCap?: { value: string | null };
 };
 
 /** What a load in pieces takes (`loadStagedStep`): a move's own, and the size of a piece. */
-type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence'> & {
+type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence' | 'movedPeerCap'> & {
   /** At most this many rows a step (`STAGED_LOAD_PIECE_ROWS`). */
   pieceRows?: number;
 };
@@ -13257,6 +13264,7 @@ function scopeClass(
         projection,
         keepPermissionFlags,
         onObjects,
+        movedPeerCap,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -13310,7 +13318,7 @@ function scopeClass(
       const directory = projection && !reaped ? projection : undefined;
       const switched = await this.revision.transaction(async () => {
         try {
-          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags }, stageId);
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }, stageId);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
@@ -13338,7 +13346,7 @@ function scopeClass(
      */
     private loadOpen(
       replayable: LoadTable[],
-      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags }: ImportDumpOptions,
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }: ImportDumpOptions,
       stageId: string | undefined,
     ): LoadOpened {
       // #1722: first, before any read: a store a reap has since emptied must refuse the late load
@@ -13379,8 +13387,10 @@ function scopeClass(
       const parentBefore = this.metaValue(PARENT_SCOPE_META_KEY);
       // D-83: and the peer cap an environment's seat stored, which a load never changes: no dump
       // carries one, so an install loaded from an environment's data stays uncapped, and an
-      // environment loaded into keeps its own until its next seat.
-      const capBefore = this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY);
+      // environment loaded into keeps its own until its next seat. A class move is the one
+      // exception: the scope itself moves, so it takes the cap its source holds (`movedPeerCap`),
+      // never this store's stale one. Read here, the staged load keeps it in `STAGED_LOAD_KEY`.
+      const capBefore = movedPeerCap !== undefined ? movedPeerCap.value : this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY);
       // #2555: this store's own permission flags, read before the drops take them.
       const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
       if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
@@ -13973,7 +13983,7 @@ function scopeClass(
     private async stagedStep(
       stageId: string,
       destScopeId: ScopeId,
-      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
       onObjects: (plan: DumpObjectsPlan) => void,
     ): Promise<boolean> {
       if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
@@ -13992,7 +14002,7 @@ function scopeClass(
         this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
         await this.revision.transaction(async () => {
           try {
-            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor }, stageId);
+            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor, movedPeerCap }, stageId);
             // Indexes before the rows, so each piece keeps them. The dump's triggers are guards over its
             // rows and the kernel's state triggers refuse a row inserted archived: those wait for the
             // last step, after the rows, as a whole load puts them back.
@@ -14434,6 +14444,7 @@ function scopeClass(
           revision: this.metaValue(WRITE_REVISION_KEY),
           scopeType: this.scopeType(),
           parentScope: this.scopeParent(),
+          peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
         };
       });
     }
