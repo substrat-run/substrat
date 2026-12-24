@@ -326,9 +326,12 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'exportDumpStamped',
       'estimateDump',
       'endDumpCapture',
-      // The object form's doors for a move's leftover copy: a facet refuses both, so nothing comes in.
+      // The object form's doors for a move's or a rollback's leftover copy: a facet refuses each, so nothing comes in.
       'noteFacetCopy',
       'wipeFacetCopy',
+      'noteObjectCopy',
+      'facetRollbackCopy',
+      'wipeObjectCopy',
       'isCopy',
       'isCleanRoomCopy',
       'keptCopy',

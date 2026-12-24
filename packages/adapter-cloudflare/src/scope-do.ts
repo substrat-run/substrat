@@ -435,7 +435,7 @@ import {
   type LiveSubscription,
   type LiveWithin,
 } from './live-reads.js';
-import { replyOf, type DoReply } from './do-reply.js';
+import { replyOf, unwrapReply, type DoReply } from './do-reply.js';
 import { listedScopeObject } from './scope-object.js';
 import {
   assertNotSupervised,
@@ -466,6 +466,10 @@ import { argsWithSignedTables } from './signed-dump.js';
 import {
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
+  FACET_ROLLBACK_KEY,
+  OBJECT_COPY_KEY,
+  type FacetMoveCopyProgress,
+  type FacetRollbackProgress,
   SCOPE_CLASS_KEY,
   SCOPE_TRANSITION_KEY,
   SCOPE_TRANSITION_LEASE_MS,
@@ -1734,8 +1738,8 @@ type LoadOpened = {
 };
 
 /**
- * Track B (scope-facets.md §6): a move's load into a facet, begun and not yet finished
- * (`loadStagedStep`). Kept in this store's own key-value storage, which no load drops and no dump
+ * Track B (scope-facets.md §6): a move's load into a facet, or a rollback's into the object form, begun
+ * and not yet finished (`loadStagedStep`). Kept in this store's own key-value storage, which no load drops and no dump
  * carries, and written in the same transaction as the step it records. While it is held the store
  * serves nothing (`ensureMigrations`): its tables hold part of a scope.
  */
@@ -13792,18 +13796,26 @@ function scopeClass(
      * following pages must arrive in order. A page already staged (page `0` included)
      * answers `staged: false` and changes nothing, so a retried page is harmless.
      */
-    stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>> {
+    stageDumpPage(
+      stageId: string,
+      seq: number,
+      tables: ScopeDumpPageTable[],
+      /** Track B: a scope class move's token, admitted with the page, so a superseded run stages nothing. */
+      opts: { transitionFence?: number } = {},
+    ): Promise<DoReply<{ staged: boolean }>> {
       // Answered as data, so a refusal's code survives the hop (#113).
-      return replyOf(() => this.stagePage(stageId, seq, tables));
+      return replyOf(() => this.stagePage(stageId, seq, tables, opts.transitionFence));
     }
 
-    private stagePage(stageId: string, seq: number, tables: ScopeDumpPageTable[]): { staged: boolean } {
+    private stagePage(stageId: string, seq: number, tables: ScopeDumpPageTable[], transitionFence?: number): { staged: boolean } {
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a stage page is numbered from 0');
       // The identifiers reach SQL below as text, so they are held to the replay rules first.
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       this.revisionSuspended = true;
       try {
         return this.revision.transactionSync(() => {
+          // A run whose claim a later one (a wipe of its copy among them) took over opens no stage here.
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
@@ -13906,16 +13918,22 @@ function scopeClass(
      * one without replaces its table whole. A table no page staged, or staged with another schema,
      * is refused: the source's schema moved, and the copy starts again.
      */
-    stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>> {
-      return replyOf(() => this.stageChanges(stageId, seq, tables));
+    stageDumpChanges(
+      stageId: string,
+      seq: number,
+      tables: ScopeDumpChange[],
+      opts: { transitionFence?: number } = {},
+    ): Promise<DoReply<{ staged: boolean }>> {
+      return replyOf(() => this.stageChanges(stageId, seq, tables, opts.transitionFence));
     }
 
-    private stageChanges(stageId: string, seq: number, tables: ScopeDumpChange[]): { staged: boolean } {
+    private stageChanges(stageId: string, seq: number, tables: ScopeDumpChange[], transitionFence?: number): { staged: boolean } {
       if (!Number.isSafeInteger(seq) || seq < 1) throw substratError('validation_failed', 'a change batch follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       this.revisionSuspended = true;
       try {
         return this.revision.transactionSync(() => {
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
           if (seq < head.nextSeq) return { staged: false };
@@ -14364,6 +14382,7 @@ function scopeClass(
         protectIfChanged,
         markCopy,
         transitionFence,
+        dropStage,
       }: {
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
@@ -14377,6 +14396,10 @@ function scopeClass(
         /** The directory says this scope is not primary (#2005, Codex #2008 r10): the store is a
          *  copy whatever its own marker says, which a copy made before the marker does not carry. */
         markCopy?: boolean;
+        /** Track B: drop any stage held here too (a move's copy staged and not loaded), once the tombstone
+         *  is in: a stage holds the scope's rows. Under a transition token, a superseded run's later page
+         *  is refused, so none opens one after. */
+        dropStage?: boolean;
       } = {},
     ): Promise<boolean> {
       // A store marked now stays one: the copy-origin row goes on the tombstone (the wipe), or
@@ -14391,6 +14414,8 @@ function scopeClass(
           markCopy: copy,
           ...(transitionFence !== undefined ? { transitionFence } : {}),
         });
+        const stage = dropStage ? this.stageHead() : null;
+        if (stage) this.discardStagedDump(stage.stageId);
         return true;
       } catch (e) {
         // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
@@ -14511,6 +14536,16 @@ function scopeClass(
       this.assertObjectForm('serveCall');
       if (!SCOPE_RPC.has(method) || method === 'serveCall' || method === 'serveSigned') throw new Error(`scope: no method '${String(method)}' to serve`);
       if ((await this.scopeClassHere()) === 'supervised') {
+        // An erasure or a deletion reaches a copy a rollback left here first, or is refused before the
+        // facet runs it (`servingScopeStub` never sends either under a moved hint).
+        if (method === 'redactSubject' || method === 'destroyStorage') {
+          try {
+            await this.reachObjectCopy(method === 'redactSubject' ? 'an erasure' : 'a deletion');
+          } catch (err) {
+            if (method === 'redactSubject') return { served: { failure: toWireFailure(err) } };
+            throw err;
+          }
+        }
         const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
         return { moved: true, ...(under !== undefined ? { under } : {}) };
       }
@@ -14556,6 +14591,9 @@ function scopeClass(
       }
       if (away !== null) return { refused: 'no-rows' };
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
+      // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
+      this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
+      this.ctx.storage.kv.delete(FACET_ROLLBACK_KEY);
       // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
       await this.armAlarmBy(Date.now());
       return { class: 'object' };
@@ -14832,13 +14870,98 @@ function scopeClass(
           scopeId as ScopeId,
           marker.loadStamp,
           { to: classMoveTarget('object'), at: new Date().toISOString() },
-          { expectRevision: marker.revision, transitionFence: claimed.fence },
+          // A copy staged and not loaded is the scope's rows too.
+          { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
         );
         if (!wiped) return { wiped: false, reason: 'changed' };
         this.ctx.storage.kv.delete(FACET_COPY_KEY);
         return { wiped: true };
       } finally {
         await this.releaseScopeTransition(claim);
+      }
+    }
+
+    /** Before a rollback stages anything here (`copyAndSeal`): this object may hold a copy of the scope it does not serve. */
+    noteObjectCopy(scopeId: string): void {
+      this.assertObjectForm('noteObjectCopy');
+      this.ctx.storage.kv.put(OBJECT_COPY_KEY, scopeId);
+    }
+
+    /**
+     * Record how far the platform's rollback got (`FACET_ROLLBACK_KEY`), at each boundary of its copy:
+     * only under the rollback claim held now, so a run whose lease lapsed and was taken over records
+     * nothing over its successor's.
+     */
+    async noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }> {
+      this.assertObjectForm('noteFacetRollback');
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held?.to !== 'object' || held.fence !== fence) return { refused: 'superseded' };
+      this.ctx.storage.kv.put(FACET_ROLLBACK_KEY, { fence, copy } satisfies FacetRollbackProgress);
+      return { noted: true };
+    }
+
+    /** The copy a rollback whose run stopped recorded here, for the next rollback to continue; null when none. */
+    facetRollbackCopy(): FacetMoveCopyProgress | null {
+      this.assertObjectForm('facetRollbackCopy');
+      return this.ctx.storage.kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY)?.copy ?? null;
+    }
+
+    /**
+     * Wipe the copy a rollback left in this object, which serves nothing while the facet serves the scope
+     * (`OBJECT_COPY_KEY`): staged pages, a load part done or a whole load not routed to, back to the
+     * tombstone the move left. Under the scope's transition claim, only while the facet serves it. The
+     * claim's token is admitted on the facet first, so a rollback whose lease lapsed can no longer seal the
+     * facet once this has read it unsealed; a facet already sealed toward this object hands the scope to
+     * this copy, and it is never wiped. Answers why nothing was wiped: `none` (no copy marked), `serving`
+     * (this object serves the scope, or the facet's seal hands it here), `held` (a move or a rollback holds
+     * the scope), `changed` (this object moved while it was read). The mark stays on everything but a wipe
+     * and the route.
+     */
+    async wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
+      this.assertObjectForm('wipeObjectCopy');
+      const kv = this.ctx.storage.kv;
+      const scopeId = kv.get<string>(OBJECT_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return { wiped: false, reason: 'none' };
+      const claim = ulid();
+      // A rollback's claim: admitted only while the facet serves the scope.
+      const claimed = await this.claimScopeTransition(claim, 'object');
+      if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
+      try {
+        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+        // The facet's own unfinished work, taken back as it is: the one fenced write it takes that loads
+        // and seals nothing, so the token is admitted there and an older attempt's seal refused from now on.
+        if ('refused' in (await facet.takeScopeWorkState(await facet.scopeWorkState(), claimed.fence))) {
+          return { wiped: false, reason: 'held' };
+        }
+        if (unwrapReply(await facet.moveCheck()).carriedAwayTo === classMoveTarget('object')) return { wiped: false, reason: 'serving' };
+        const progress = kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY);
+        // Anything but the tombstone, a stage included, holds the scope's rows.
+        if (this.loadInPieces || !this.carriedAwayCopy || this.stageHead() !== null) {
+          const marker = this.loadMarker();
+          const wiped = await this.wipeCarried(
+            scopeId as ScopeId,
+            marker.loadStamp,
+            { to: classMoveTarget('supervised'), at: new Date().toISOString() },
+            { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
+          );
+          if (!wiped) return { wiped: false, reason: 'changed' };
+        }
+        // The capture the rollback held open on the facet logs every write there until it idles out.
+        if (progress) await facet.endDumpCapture(progress.copy.copyId).catch(() => undefined);
+        kv.delete(FACET_ROLLBACK_KEY);
+        kv.delete(OBJECT_COPY_KEY);
+        return { wiped: true };
+      } finally {
+        await this.releaseScopeTransition(claim);
+      }
+    }
+
+    /** `reachFacetCopies`' other half, for a scope the facet serves: a copy a rollback left here goes first. */
+    private async reachObjectCopy(door: string): Promise<void> {
+      const wipe = await this.wipeObjectCopy();
+      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+        throw substratError('conflict', `${door} could not reach this scope's copy in its object form (${wipe.reason}); nothing was changed, retry`);
       }
     }
 
