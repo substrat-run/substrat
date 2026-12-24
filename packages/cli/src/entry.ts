@@ -408,6 +408,22 @@ export async function emitEntry(
         `  Remedy: add '${unasked}' to substrat.calls, or drop 'peer' from that delegation's channels.`,
     );
   }
+  // #4532 (D-96): an app that owns its people takes a call made to its MCP endpoint for one of them from an
+  // app its modules delegate to on the `mcp` channel (absent channels are `mcp` alone). The door asks that
+  // app which client it is, which is a peer call, so it must be in substrat.calls.
+  const onMcp = people !== undefined
+    ? []
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; channels?: string[] }[] } }[])
+        .flatMap((m) => m.manifest?.delegations ?? [])
+        .filter((d) => d.actor !== undefined && (d.channels ?? ['mcp']).includes('mcp'));
+  const mcpDelegated = onMcp.length > 0;
+  const mcpUnasked = onMcp.map((d) => d.actor!).find((actor) => !calls.includes(actor));
+  if (mcpUnasked !== undefined) {
+    throw new CannotRun(
+      `${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
+        `  Remedy: add '${mcpUnasked}' to substrat.calls, or drop 'mcp' from that delegation's channels.`,
+    );
+  }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
     if (calls.length === 0) {
@@ -498,6 +514,7 @@ export async function emitEntry(
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(delegated ? { delegations: true } : {}),
+      ...(mcpDelegated ? { mcpDelegations: true } : {}),
       ...(offered ? { offers: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
@@ -541,6 +558,13 @@ export async function emitEntry(
   if (delegated && !content.includes('delegations')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the delegations ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an app that owns its people take a call made for one of them.`,
+    );
+  }
+
+  // An older emitter ignores it: every MCP call the declaration admits would be refused (#4532).
+  if (mcpDelegated && !/^\s*mcpDelegations:/m.test(content)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the mcp-channel delegations ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an app take an MCP call another app makes for one of its people.`,
     );
   }
 

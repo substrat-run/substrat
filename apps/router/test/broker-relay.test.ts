@@ -25,6 +25,8 @@ interface DirectoryShape {
   environment?: string;
   /** D-83 (#3530): the environment of the target app it was paired with, when not its own name's. */
   pair?: string;
+  /** #3491: the caller's connection reach, as the directory says it beside `environment`. */
+  reach?: 'all' | 'own' | 'none';
 }
 
 /** A control-plane namespace answering `peerCallTarget`, recording what it was asked. */
@@ -41,6 +43,7 @@ function directory(shape: DirectoryShape = {}) {
             state: shape.callerState ?? 'ok', status: 'active',
             ...(shape.environment ? { environment: shape.environment } : {}),
             ...(shape.pair ? { pair: shape.pair } : {}),
+            ...(shape.reach ? { reach: shape.reach } : {}),
           },
           outcome,
           count: 0,
@@ -153,7 +156,10 @@ describe('the broker relay (K-74, #3469)', () => {
 
   it('switched on, relays a named environment\'s message to its pair\'s broker, as no install, naming the pair\'s environment (D-83, #3530)', async () => {
     const on = { ENVIRONMENT_BROKER_RELAY: 'on' };
-    for (const [shape, environment] of [[{ environment: 'staging' }, 'staging'], [{ environment: 'qa', pair: 'staging' }, 'staging']] as const) {
+    for (const [shape, environment] of [
+      [{ environment: 'staging', reach: 'own' }, 'staging'],
+      [{ environment: 'qa', pair: 'staging', reach: 'own' }, 'staging'],
+    ] as const) {
       const d = dispatch();
       expect(await relay({ ...on, CONTROL_PLANE: directory(shape), DISPATCH: d as never }, caller(), handoff())).toEqual({
         ok: true, answer: { outcome: 'accepted', duplicate: false },
@@ -168,9 +174,30 @@ describe('the broker relay (K-74, #3469)', () => {
     expect(JSON.parse(d.seen()[0]!.text).target).toEqual({ app: 'billing', scopeId: TARGET_SCOPE });
     expect(d.seen()[0]!.options).toMatchObject({ outbound: { OUTBOUND_POLICY: { primary: true } } });
     const unpaired = dispatch();
-    expect(await relay({ ...on, CONTROL_PLANE: directory({ environment: 'qa', outcome: 'not-installed' }), DISPATCH: unpaired as never }, caller(), handoff()))
+    expect(await relay({ ...on, CONTROL_PLANE: directory({ environment: 'qa', outcome: 'not-installed', reach: 'own' }), DISPATCH: unpaired as never }, caller(), handoff()))
       .toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden' } });
     expect(unpaired.seen()).toHaveLength(0);
+  });
+
+  it('switched on, sends nothing from an environment given no connections of its own, a preview or a fork, though each has a pair (#3491)', async () => {
+    const on = { ENVIRONMENT_BROKER_RELAY: 'on' };
+    const shapes: DirectoryShape[] = [
+      // Declared with no effects, or taken back to none with messages still owed: the directory's reach is `none`.
+      { environment: 'staging', reach: 'none' },
+      // A directory from before says no reach at all: refused, never read as `own`.
+      { environment: 'staging' },
+      // A preview no environment names, and a fork: the directory holds neither to a live primary instance.
+      { callerState: 'not-primary' },
+    ];
+    for (const shape of shapes) {
+      const d = dispatch();
+      expect(await relay({ ...on, CONTROL_PLANE: directory(shape), DISPATCH: d as never }, caller(), handoff()))
+        .toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden' } });
+      expect(d.seen()).toHaveLength(0);
+    }
+    const d = dispatch();
+    expect(await relay({ ...on, CONTROL_PLANE: directory({ environment: 'staging', reach: 'none' }), DISPATCH: d as never }, caller(), handoff()))
+      .toMatchObject({ answer: { message: expect.stringContaining('own-connections') } });
   });
 
   it('holds a request to the outgoing calls the caller declared, and an event not', async () => {

@@ -602,6 +602,30 @@ export class CadenceDueSweeperDO extends CadenceDueSweeperBase {
 }
 
 /**
+ * K-69, K-74: `CadenceDueScopeDO` with `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` beside it, so the alarm takes
+ * the executor first attempts an operation's own tail missed, a minute after their event
+ * (cadence-due.test.ts). Its own namespace is handed on as `CADENCE_DUE_SCOPE`, so the vertical's own
+ * host the suite registers (`cadenceDueHost(e.CADENCE_DUE_SCOPE)`) reaches this class.
+ */
+export const FIRST_DUE_GRACE_MS = 60_000;
+const FirstDueBase = defineScopeDO([scheduleMod, dueMod], {}, { executorFirstAttemptGraceMs: FIRST_DUE_GRACE_MS });
+export class FirstDueScopeDO extends FirstDueBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, {
+      ...env,
+      CADENCE_DUE_SCOPE: env.FIRST_DUE_SCOPE,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+      SWEEPER: env.CADENCE_DUE_SWEEPER,
+      SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
+      SUBSTRAT_VERTICAL: 'acme',
+      SUBSTRAT_SCRIPT_KIND: 'live',
+    } as ScopeDoEnv);
+  }
+}
+
+/**
  * K-74: a delivery broker whose receiver records what it is given, and which refuses or fails on
  * request (delivery-broker.test.ts). Its state is the isolate's, so the suite reads what the object
  * was given. Every retry is due at once (a backoff of 0): the suite runs passes back to back.

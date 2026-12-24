@@ -1981,7 +1981,9 @@ interface ScopeStubRpc {
     eventType: string,
     /** K-69: a pass leaving the scope's retries to its alarm; the scope then answers first attempts only, saying so (`retriesOnAlarm`). */
     leaveRetries?: boolean,
-  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true }>;
+    /** K-69, K-74: the scope's own alarm draining; first attempts past their grace only, where its switch gives them to it. */
+    alarmDrain?: boolean,
+  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true; firstAttemptsOnAlarm?: true }>;
   recordExecutorAttempt(
     eventId: string,
     deliveryId: string,
@@ -4647,6 +4649,8 @@ export class CloudflareScopeHost implements ScopeHost {
     outcomes?: ExecutorOutcome[],
     /** K-69: the pass leaves this scope's retries to its alarm where the scope agrees (`drainDue`). */
     alarmRunsRetries = false,
+    /** K-69, K-74: the scope's own alarm is draining (`drainDue`'s `alarmFirstAttempts`). */
+    alarmDrain = false,
   ): Promise<ExecutorDrainReport> {
     const report: ExecutorDrainReport = {
       attempted: 0,
@@ -4660,7 +4664,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // attempt runs — the DO only journals it.
     const lines = asyncLinePass();
     try {
-      await this.drainExecutorsPass(tenantId, scopeId, invocationId, report, lines, outcomes, alarmRunsRetries);
+      await this.drainExecutorsPass(tenantId, scopeId, invocationId, report, lines, outcomes, alarmRunsRetries, alarmDrain);
     } finally {
       lines.end();
     }
@@ -4675,6 +4679,7 @@ export class CloudflareScopeHost implements ScopeHost {
     lines: AsyncLinePass,
     outcomes: ExecutorOutcome[] | undefined,
     alarmRunsRetries = false,
+    alarmDrain = false,
   ): Promise<void> {
     const stub = this.scopeStub(scopeId);
     const scope = this.executorScope(tenantId, scopeId);
@@ -4700,7 +4705,10 @@ export class CloudflareScopeHost implements ScopeHost {
       const deliveryId = `executor:${id}`;
       // K-69: with `alarmRunsRetries`, the scope reads first attempts only where its alarm drains its
       // retries (`retriesOnAlarm` in the answer); the scope decides, so this drain asks no more of it.
-      const { events, undecodable } = await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries);
+      // K-69, K-74: the scope's own alarm says so, and the scope then reads first attempts past their grace only.
+      const { events, undecodable } = alarmDrain
+        ? await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries, true)
+        : await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries);
       // #1636: an event the DO could not decode is dead-lettered for this executor at once,
       // and its handler never sees it. Terminal on the FIRST failure, unlike a handler's:
       // the decode is pure, so a retry cannot succeed. The rows behind it are delivered
@@ -4852,7 +4860,14 @@ export class CloudflareScopeHost implements ScopeHost {
      * the scope agrees (its `pendingExecutorDeliveries`); then this drain runs first attempts only. Absent, it
      * drains every due delivery, as before: a scope's own alarm, and an older sweeper, ask that way.
      */
-    options?: { readonly alarmRunsRetries?: true },
+    options?: {
+      readonly alarmRunsRetries?: true;
+      /**
+       * K-69, K-74: the scope's own alarm is draining. Where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` gives it
+       * the first attempts, the scope answers only those past the grace an operation's tail has.
+       */
+      readonly alarmFirstAttempts?: true;
+    },
   ): Promise<ExecutorDrainReport> {
     // Same lifecycle gate `getScope` applies (K-3): a suspended or archived scope
     // does not get its effects driven either.
@@ -4861,7 +4876,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // #1525: null, and honestly so — a sweep is not a call. An attempt this pass makes
     // records no invocation, which is what distinguishes it from the first attempt the
     // emitting operation's own tail made.
-    return this.drainExecutors(tenantId, scopeId, null, undefined, options?.alarmRunsRetries === true);
+    return this.drainExecutors(tenantId, scopeId, null, undefined, options?.alarmRunsRetries === true, options?.alarmFirstAttempts === true);
   }
 
   registerJob(
