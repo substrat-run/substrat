@@ -60,7 +60,7 @@ export {
 	type StepTokens,
 	type UnitRate,
 } from './pricing.js';
-export { DECISION_MODELS, decisionModelFor, type DecisionModel } from './decision-models.js';
+export { DECISION_BYTES_PER_TOKEN, DECISION_MODELS, decisionModelFor, type DecisionModel } from './decision-models.js';
 export { RATE_CARD, RATE_CARD_GENERATED_AT } from './rate-card.generated.js';
 export { UNIT_RATE_CARD, UNIT_RATE_CARD_GENERATED_AT } from './unit-rate-card.generated.js';
 export { MODEL_CATALOG } from './model-catalog.generated.js';
