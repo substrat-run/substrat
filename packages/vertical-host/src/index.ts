@@ -309,6 +309,13 @@ import {
   type PersonErasure,
   STORE_PROOF_CONFIRM_PATH,
   storeProofConfirmBody,
+  SOURCE_READ_REDEEM_PATH,
+  SOURCE_READ_SETTLE_PATH,
+  sourceReadRedeemBody,
+  sourceReadSettleBody,
+  type SourceReadRedeemBody,
+  type SourceReadRedeemed,
+  type SourceReadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
 } from '@substrat-run/contracts';
 
@@ -549,6 +556,14 @@ export interface VerticalScopeHost {
    * ask, and refuses the call.
    */
   storeProofConfirmLocal?(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void>;
+  /**
+   * #4315: spend a source read proof once, the minter's key checked again; throws `forbidden` with
+   * `source_read_refused` otherwise. The platform redeems it before it asks the connector to sign.
+   * Optional: a host without it answers the route 501, and the platform refuses the read.
+   */
+  sourceReadRedeemLocal?(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<SourceReadRedeemed>;
+  /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
+  sourceReadSettleLocal?(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean>;
   exportScopeLocal(scopeId: ScopeId): Promise<ScopeDumpTable[]>;
   /** #2450: one page of the stamped export, for a scope too large to cross in one call. Optional,
    *  like `exportScopeStampedLocal`: the route answers 501 without it, and the platform then
@@ -2605,6 +2620,26 @@ export function mountPlatformSurface<Env extends object>(
     return c.json({ confirmed: true });
   });
 
+  // #4315: the platform redeems a person's read proof in the scope that minted it, then settles the
+  // read's audit row with what became of it. Behind the platform secret, as every route here. A
+  // refused proof is the host's 403, one refusal whatever was wrong with it.
+  app.post(SOURCE_READ_REDEEM_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.sourceReadRedeemLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot redeem a source read (#4315): its scope host predates sourceReadRedeemLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const body = sourceReadRedeemBody.parse(await c.req.json());
+    return c.json(await host.sourceReadRedeemLocal(body.scopeId, body));
+  });
+  app.post(SOURCE_READ_SETTLE_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.sourceReadSettleLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot settle a source read (#4315): its scope host predates sourceReadSettleLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const { scopeId, ...settle } = sourceReadSettleBody.parse(await c.req.json());
+    return c.json({ settled: await host.sourceReadSettleLocal(scopeId, settle) });
+  });
+
   // #2446: the roles this scope stores for the tenant and the role keys seated there — what this
   // deployment's reconcile judges a role set against. A promote reads it to judge the incoming
   // version's set before it moves the scope. Read-only; it names role keys, never a principal.
@@ -4612,8 +4647,9 @@ export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
 export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
 export type { ConnectLinkListRequest } from './connect-link.js';
-export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, ConnectionRequestError } from './connections.js';
-export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest } from './connections.js';
+export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, processSourceItem, ConnectionRequestError } from './connections.js';
+export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest, PresignSourceItemRequest, ProcessSourceItemRequest } from './connections.js';
+export * from './source-open.js';
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
 export * from './mcp-search.js';

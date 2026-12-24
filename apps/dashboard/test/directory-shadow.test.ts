@@ -43,6 +43,12 @@ describe('compareShadow', () => {
     ['getTenant', active, { ...active }, 'same'],
     ['getTenant', { ...active, status: 'deleting' }, active, 'conflicting'],
     ['getTenant', active, { ...active, name: 'Renamed' }, 'conflicting'],
+    // A closing team: the dashboard's own directory never reaps, so it stays `deleting` while the platform's
+    // tenant ends as `reaped`. Both refuse everyone, so that is one meaning, not a conflict. A team the
+    // platform still holds `active` after the dashboard closed it IS one (teams deleted before #4980).
+    ['getTenant', { ...active, status: 'deleting' }, { ...active, status: 'reaped' }, 'same'],
+    ['getTenant', { ...active, status: 'deleting' }, { ...active, status: 'deleting' }, 'same'],
+    ['getTenant', { ...active, status: 'deleting' }, { ...active, status: 'reaped', name: 'Renamed' }, 'conflicting'],
     ['getTenant', active, { ...active, slug: 't-0000000001' }, 'same'],
     ['getTenant', active, undefined, 'missing'],
     ['getTenant', undefined, active, 'extra'],
@@ -58,6 +64,7 @@ describe('compareShadow', () => {
     // Scope admission: the tenant row on both sides, by presence and status.
     ['scopeAccessRefusal', active, { ...active, name: 'Renamed' }, 'same'],
     ['scopeAccessRefusal', { ...active, status: 'deleting' }, active, 'conflicting'],
+    ['scopeAccessRefusal', { ...active, status: 'deleting' }, { ...active, status: 'reaped' }, 'same'],
     ['scopeAccessRefusal', active, undefined, 'missing'],
     ['scopeAccessRefusal', undefined, active, 'extra'],
   ];

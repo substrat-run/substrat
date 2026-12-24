@@ -412,6 +412,37 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
   });
 
+  describe('the source read relays (#4315)', () => {
+    const read = (t: string, s: string) => ({ tenantId: t, scopeId: s, proof: 'sbsr_' + 'A'.repeat(43), connectionId: ulid(), itemId: 'reports/q3.pdf' });
+    const PATHS = [
+      ['presign', (t: string, s: string) => read(t, s)],
+      ['process', (t: string, s: string) => ({ ...read(t, s), task: 'extract-text' })],
+    ] as const;
+    const ask = (path: (typeof PATHS)[number], t: string, s: string, over = {}) =>
+      new RelayGateway(createExecutionContext(), testEnv(over)).fetch(
+        new Request(`https://cp.test/internal/connections/${path[0]}`, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeader(tA, sA) }, body: JSON.stringify(path[1](t, s)) }),
+      );
+
+    it('answers 404 on both paths while SOURCE_ITEM_PRESIGN is not on, to a proven caller too', async () => {
+      for (const path of PATHS) {
+        expect((await ask(path, tA, sA)).status, path[0]).toBe(404);
+        expect((await ask(path, tA, sA, { SOURCE_ITEM_PRESIGN: 'off' })).status, path[0]).toBe(404);
+      }
+    });
+
+    it("switched on: refuses another tenant's scope at the gate, and a connection the scope does not have as a refused proof", async () => {
+      const on = { SOURCE_ITEM_PRESIGN: 'on' };
+      for (const path of PATHS) {
+        expect((await ask(path, tB, sB, on)).status, path[0]).toBe(403);
+        const unknown = await ask(path, tA, sA, on);
+        expect(unknown.status, path[0]).toBe(403);
+        const problem = (await unknown.json()) as { reason?: string; detail?: string };
+        expect(problem.reason, path[0]).toBe('source_read_refused');
+        expect(JSON.stringify(problem)).not.toContain('q3.pdf');
+      }
+    });
+  });
+
   describe('the connection relays', () => {
     const upsert = (t: string, s: string) => ({
       tenantId: t,

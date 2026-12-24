@@ -85,6 +85,10 @@ interface EntryDeclaration {
   scopes?: 'supervised' | 'new-supervised';
   /** `"supervised"`: the broker through the supervisor too (#3466), only beside `scopes`; a local run's only. */
   broker?: 'supervised';
+  /** The app's routes in their facet (scope-facets.md §9): rendered by the CLI's `emitEntry` (below). */
+  routesFacet?: true;
+  /** The platform's own host as the release's main module (RFC §6.4): rendered by the CLI's `emitEntry` too. */
+  platformHost?: true;
 }
 
 interface Pkg {
@@ -433,6 +437,24 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   const clientOut = clientConfigs.length === 1 ? (clientConfigs[0] as { out?: unknown }).out : undefined;
   const clientPath = typeof clientOut === 'string' ? join(dir, clientOut) : undefined;
   const client = clientPath !== undefined && existsSync(clientPath) ? readFileSync(clientPath, 'utf8').replace(/\r\n/g, '\n') : undefined;
+
+  // scope-facets.md §9: an entry whose routes run in their facet holds the app's declarations, operations,
+  // door and world as data, made by the kernel and vertical-host the app pins. The CLI's `emitEntry` makes
+  // them, and it is what `substrat push` and the platform build hold the committed entry to (D-76), so this
+  // gate hands such an entry to it rather than render a second way that could part from it.
+  if (decl.routesFacet !== undefined || decl.platformHost !== undefined) {
+    if (dir !== outDir) cannot(`${rel}: substrat.entry.routesFacet and platformHost are read only for a vertical in the workspace`);
+    const { emitEntry, formatEntryResult } = await import('../packages/cli/dist/entry.js');
+    let result: Awaited<ReturnType<typeof emitEntry>>;
+    try {
+      result = await emitEntry(dir, { check });
+    } catch (err) {
+      cannot(`${rel}: ${(err as Error).message}\n  Remedy: build the workspace first (pnpm build).`);
+    }
+    if (result.status === 'drifted') drifted.push(`${rel}/${out}`);
+    else console.log(`entry-emit: ${rel}: ${formatEntryResult(result)}`);
+    continue;
+  }
 
   let content: string;
   try {

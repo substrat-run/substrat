@@ -28,6 +28,7 @@ import {
   directoryCrossingContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
+  sourceReadContractSuite,
   STORE_PROOF_HOST,
   findingsAtomicContractSuite,
   capabilityAttachmentContractSuite,
@@ -321,6 +322,23 @@ storeProofContractSuite('adapter-sqlite', async (scopeStores) => {
     host,
     advance: (ms: number) => void clock.advance(ms),
     confirm: (scope, input) => host.storeProofConfirmLocal(scope, input),
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #4315: presigned source reads — the read proof a person's operation mints and the platform redeems.
+sourceReadContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-source-read-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, clock: clock.read });
+  return {
+    host,
+    advance: (ms: number) => void clock.advance(ms),
+    redeem: (scope, input) => host.sourceReadRedeemLocal(scope, input),
+    settle: (scope, input) => host.sourceReadSettleLocal(scope, input),
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

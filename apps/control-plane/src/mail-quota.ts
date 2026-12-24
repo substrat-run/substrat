@@ -32,6 +32,7 @@ const HOUR_MS = 60 * 60_000;
 const HOURS_KEY = 'hours';
 const ALERTED_KEY = 'alerted';
 const ATTEMPTS_KEY = 'attempts';
+const WINDOW_KEY = 'window';
 
 /**
  * One object for the deployment: mails taken per hour, a day back and no further. An object of its own
@@ -73,6 +74,21 @@ export class MailQuotaDO extends DurableObject {
     const made = ((await this.ctx.storage.get<number[]>(ATTEMPTS_KEY)) ?? []).filter((at) => at > now - windowMs);
     if (made.length >= line) return false;
     await this.ctx.storage.put(ATTEMPTS_KEY, [...made, now]);
+    return true;
+  }
+
+  /**
+   * #4315 §4.14: counts one call unless `line` were counted in the current fixed window of `windowMs`.
+   * For a line in the thousands, where `attempt`'s list of times would be read and written whole on
+   * every call. A window starts on a multiple of `windowMs`, so up to twice the line can pass across
+   * its edge: a cap on a walk, not a meter.
+   */
+  async countInWindow(line: number, windowMs: number, now: number = Date.now()): Promise<boolean> {
+    const window = Math.floor(now / windowMs);
+    const held = await this.ctx.storage.get<{ window: number; used: number }>(WINDOW_KEY);
+    const used = held?.window === window ? held.used : 0;
+    if (used >= line) return false;
+    await this.ctx.storage.put(WINDOW_KEY, { window, used: used + 1 });
     return true;
   }
 

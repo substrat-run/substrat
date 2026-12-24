@@ -121,7 +121,7 @@ export async function heldScopeBinding(
  * go through (#3530 step 6): an install's are the tenant's and its own; the scope of a named
  * environment given connections of its own has its own alone. Every other scope is refused.
  */
-async function effectScope(
+export async function effectScope(
   host: ScopeHost,
   actor: PlatformActorId,
   input: { tenantId: Scope['tenantId']; scopeId: Scope['id'] },

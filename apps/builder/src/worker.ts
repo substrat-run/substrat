@@ -31,7 +31,8 @@ import { Hono, type Context } from 'hono';
 import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
-import { agentListing, purgeRemovedRecords } from './record-retention.js';
+import { backfillAgents, backfillCandidates, backfillRemovedProjects, dropRemovalMark, everyAgentListing, purgeRemovedRecords } from './record-retention.js';
+import { recordBackfillBody, recordBackfillKeep, recordBackfillPage, recordBackfillRefusal } from './record-backfill-input.js';
 import { agentDoors, eraseStudioSender } from './sender-erasure.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
@@ -80,7 +81,7 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -266,6 +267,26 @@ app.all('/internal/*', async (c) => {
 	if (c.req.method === 'POST' && path === '/internal/legacy-snapshots') {
 		const body = await c.req.json().catch(() => ({})) as { apply?: unknown };
 		return c.json(await pruneLegacySnapshots(c.env.ARTIFACTS, { apply: body.apply === true }));
+	}
+	// #4379: the one-off backfill of projects removed before removals were marked, which the control
+	// plane's staff door drives (record-retention.ts): a page of candidates, then a page judged, a dry
+	// run unless the body says `"dryRun": false`. Ids and counts only.
+	if (path === '/internal/record-backfill' || path === '/internal/record-backfill/keep') {
+		if (c.req.method === 'GET') {
+			const page = recordBackfillPage.safeParse(Object.fromEntries(new URL(c.req.url).searchParams));
+			if (!page.success) return refuse(400, 'invalid backfill page: after and limit (1 to 20)');
+			return c.json(await backfillCandidates(c.env, page.data));
+		}
+		if (c.req.method === 'POST' && path === '/internal/record-backfill/keep') {
+			const body = recordBackfillKeep.safeParse(await c.req.json().catch(() => null));
+			if (!body.success) return refuse(400, recordBackfillRefusal(body.error));
+			return c.json(await dropRemovalMark(c.env, body.data.projectId));
+		}
+		if (c.req.method === 'POST' && path === '/internal/record-backfill') {
+			const body = recordBackfillBody.safeParse(await c.req.json().catch(() => null));
+			if (!body.success) return refuse(400, recordBackfillRefusal(body.error));
+			return c.json(await backfillRemovedProjects(c.env, backfillAgents(c.env.BUILDER_AGENT), body.data));
+		}
 	}
 	// What this deploy builds with (#3503), so a deploy can wait for the builder its release ships.
 	if (c.req.method === 'GET' && path === '/internal/toolchain') return c.json(BUILDER_TOOLCHAIN);
@@ -766,10 +787,15 @@ export default {
 	fetch: app.fetch,
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
 		ctx.waitUntil(
-			purgeRemovedRecords(env, agentListing(env.BUILDER_AGENT)).then(
+			// Before deleting, every place the backfill asks is asked again: the mark's agent, the team's, and
+			// each scope's with a studio admission on record, as the control plane names them now.
+			purgeRemovedRecords(
+				env,
+				everyAgentListing(backfillAgents(env.BUILDER_AGENT), (tenantId) => studioPlaneClient(env).studioAdmittedScopes(tenantId as TenantId)),
+			).then(
 				(pass) => {
 					console.log(JSON.stringify({ msg: 'studio.record.purged', ...pass }));
-					if (pass.skipped.length) console.error(JSON.stringify({ msg: 'studio.record.purge-skipped', skipped: pass.skipped }));
+					if (pass.skipped.length) console.error(JSON.stringify({ msg: 'studio.record.purge-skipped', stuck: pass.skipped.length, skipped: pass.skipped }));
 				},
 				(e: unknown) => console.error(JSON.stringify({ msg: 'studio.record.purge-failed', reason: reasonOf(e) })),
 			),

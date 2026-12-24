@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Badge, Button, Input, Select, type RequestState } from '@substrat-run/ui/wa';
 import { api, isApiError, type AccountIntegration, type AppHealthRow, type AppRow, type AuditEntry, type Deployment, type InstallStep } from '../lib/api';
-import { DEV_MOCK, MOCK_FLEET_HEALTH } from '../lib/mock';
+import { DEV_MOCK } from '../lib/mock';
+import { reads, settledOf, useLive } from '../lib/live';
 import { MOCK_OVERVIEW_AUDIT, MOCK_OVERVIEW_INTEGRATIONS } from '../lib/mock-overview';
 import { VERDICTS, fleetRows, type FleetRow } from '../lib/fleet-rows';
 import { activityRows, appHref, attentionRows, clock, filterApps, integrationRows, statusSentence, type AppsFilter, type Read } from '../lib/overview-status';
@@ -71,7 +72,9 @@ export function Overview({
    */
   versions?: RequestState<Deployment[]>;
 }) {
-  const [health, setHealth] = useState<Read<AppHealthRow[]>>(null);
+  // Asked for once between the pages that show it, and again on the telemetry clock.
+  const healthRead = settledOf(useLive(reads.fleetHealth()));
+  const health: Read<AppHealthRow[]> = healthRead === undefined ? null : healthRead === null ? 'failed' : healthRead.rows;
   const [integrations, setIntegrations] = useState<Read<AccountIntegration[]>>(null);
   const [syncUnchecked, setSyncUnchecked] = useState(false);
   const [audit, setAudit] = useState<Read<AuditEntry[]>>(null);
@@ -82,13 +85,11 @@ export function Overview({
 
   useEffect(() => {
     if (DEV_MOCK) {
-      setHealth(MOCK_FLEET_HEALTH);
       setIntegrations(MOCK_OVERVIEW_INTEGRATIONS.providers);
       setAudit(MOCK_OVERVIEW_AUDIT);
       return;
     }
     let live = true;
-    api.fleetHealth(teamId).then((r) => live && setHealth(r.rows)).catch(() => live && setHealth('failed'));
     api.integrations(teamId).then((v) => {
       if (!live) return;
       setSyncUnchecked(!!v.syncCheckFailed);

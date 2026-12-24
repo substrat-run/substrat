@@ -10,6 +10,8 @@ import { api, teamApi, type ObservabilityLogEvent, type AppRow, type AppHealthRo
 import { obsPath } from '../src/lib/router';
 import { readObsQuery } from '../src/lib/observability-query';
 import { buttons, type as typeInto } from './wa';
+import { goLive } from '../src/lib/live';
+import { settle } from './settle';
 
 const windowRange = { since: '2026-09-01T10:00:00.000Z', until: '2026-09-01T11:00:00.000Z' };
 const buckets = [0, 15, 30, 45].map((minute) => ({
@@ -21,6 +23,7 @@ const buckets = [0, 15, 30, 45].map((minute) => ({
 }));
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
+  goLive(teamApi('team-a') as never, { retryAfterMs: 1 });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);
@@ -248,7 +251,7 @@ it('Logs reads the URL window and filters; refresh and URL replay preserve them,
 
 it('Logs filter chips round-trip the URL: Enter adds one, × removes it, Clear removes them all', async () => {
   const logs = vi.spyOn(api, 'appTenantLogsRead').mockResolvedValue({ events: [], incomplete: false });
-  vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
   window.history.replaceState(null, '', obsPath({ app: 'app-a', view: 'logs', hours: '1' }));
   await act(async () => root.render(<UrlPage />));
   const input = () => container.querySelector('wa-input[label="Search logs"]')!;
@@ -319,10 +322,10 @@ it('preserves URL event grouping and type through refresh without remounting con
 
 it('a drag across a Pulse sparkline narrows the whole card to that interval, without choosing an app', async () => {
   const traffic = vi
-    .spyOn(api, 'teamTraffic')
+    .spyOn(teamApi('team-a'), 'teamTraffic')
     .mockResolvedValue({ series: [{ scopeId: 'app-a', buckets }], available: true, bucketMinutes: 15 });
-  vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-  vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+  vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 32, right: 400, bottom: 32, x: 0, y: 0, toJSON: () => ({}) });
   const onNav = vi.fn();
   await act(async () =>
@@ -338,13 +341,14 @@ it('a drag across a Pulse sparkline narrows the whole card to that interval, wit
       />,
     ),
   );
+  await settle();
   const target = container.querySelector('[data-pulse-axis]')!;
   pointer(target, 'pointerdown', 100);
   pointer(target, 'pointermove', 300);
   expect(container.querySelector('[data-pulse-brush]')).not.toBeNull();
   pointer(target, 'pointerup', 300);
   click(target);
-  expect(traffic).toHaveBeenCalledWith('team-a', { hours: 24, ...windowRange });
+  expect(traffic).toHaveBeenCalledWith({ hours: '24', ...windowRange });
   expect(onNav).toHaveBeenCalledExactlyOnceWith({ from: '2026-09-01T10:15:00.000Z', to: '2026-09-01T10:45:00.000Z' });
   expect(container.querySelector('[data-pulse-brush]')).toBeNull();
 });
@@ -352,19 +356,19 @@ it('a drag across a Pulse sparkline narrows the whole card to that interval, wit
 it('Pulse draws one row per app — its numbers, its verdict in words — and a row narrows the page to it', async () => {
   // Inside the page's trailing 24h, where the sparkline column is.
   const recent = [3, 2, 1].map((h) => ({ start: new Date(Date.now() - h * 3_600_000).toISOString(), requests: 12, errors: 1 }));
-  vi.spyOn(api, 'teamTraffic').mockResolvedValue({ series: [{ scopeId: 'app-a', buckets: recent }, { scopeId: 'app-b', buckets: recent }], available: true, bucketMinutes: 60 });
-  const connectorCalls = vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [{
+  vi.spyOn(teamApi('team-a'), 'teamTraffic').mockResolvedValue({ series: [{ scopeId: 'app-a', buckets: recent }, { scopeId: 'app-b', buckets: recent }], available: true, bucketMinutes: 60 });
+  const connectorCalls = vi.spyOn(teamApi('team-a'), 'connectorCalls').mockResolvedValue({ available: true, buckets: [{
     provider: 'mail', start: new Date(Math.floor((Date.now() - 3_600_000) / 3_600_000) * 3_600_000).toISOString(),
     bucketMinutes: 60, calls: 5, errors: 1, ok: 4, class4xx: 0, class5xx: 1,
     timeouts: 0, failed: 0, durationP50: 40, durationP95: 90,
   }] });
-  vi.spyOn(api, 'fleetHealth').mockResolvedValue({
+  vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({
     rows: [
       { scopeId: 'app-a', state: 'ok', reason: 'Swept, nothing failing.' } as AppHealthRow,
       { scopeId: 'app-b', state: 'failing', reason: '2 failures recorded.' } as AppHealthRow,
     ],
   });
-  const metrics = vi.spyOn(api, 'appMetrics').mockResolvedValue({
+  const metrics = vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({
     available: true,
     cap: null,
     rows: [
@@ -380,8 +384,9 @@ it('Pulse draws one row per app — its numbers, its verdict in words — and a 
   await act(async () =>
     root.render(<Observability teamId="team-a" apps={requestOk(apps)} query="view=traffic" scopeId={null} view="traffic" focusEventType={null} cursor={null} onNav={onNav} />),
   );
-  expect(metrics).toHaveBeenCalledWith('team-a', 24);
-  expect(connectorCalls).toHaveBeenCalledWith('team-a', { hours: 24 });
+  await settle();
+  expect(metrics).toHaveBeenCalledWith({ hours: '24' });
+  expect(connectorCalls).toHaveBeenCalledWith({ hours: '24' });
   const rows = [...container.querySelectorAll<HTMLElement>('[data-pulse-card] [data-app-row]')];
   // Name order stays consistent regardless of health or traffic.
   expect(rows.map((r) => [...r.querySelectorAll('[role="cell"]')].map((c) => c.textContent))).toEqual([
@@ -407,11 +412,11 @@ it('Pulse draws one row per app — its numbers, its verdict in words — and a 
 
 it('Pulse draws the business outcomes by default — today, yesterday, the change, a series — and every move behind a toggle (#1750)', async () => {
   const hour = Math.floor((Date.now() - 3_600_000) / 3_600_000) * 3_600_000;
-  vi.spyOn(api, 'teamTraffic').mockResolvedValue({ series: [], available: true, bucketMinutes: 60 });
-  vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [] });
-  vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-  vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
-  const business = vi.spyOn(api, 'businessVolumes').mockResolvedValue({
+  vi.spyOn(teamApi('team-a'), 'teamTraffic').mockResolvedValue({ series: [], available: true, bucketMinutes: 60 });
+  vi.spyOn(teamApi('team-a'), 'connectorCalls').mockResolvedValue({ available: true, buckets: [] });
+  vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+  vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  const business = vi.spyOn(teamApi('team-a'), 'businessVolumes').mockResolvedValue({
     window: { since: new Date(Date.now() - 86_400_000).toISOString(), until: new Date().toISOString() },
     bucketMinutes: 60,
     rows: [
@@ -429,7 +434,8 @@ it('Pulse draws the business outcomes by default — today, yesterday, the chang
   await act(async () =>
     root.render(<Observability teamId="team-a" apps={requestOk(apps)} query="view=traffic" scopeId={null} view="traffic" focusEventType={null} cursor={null} onNav={vi.fn()} />),
   );
-  expect(business).toHaveBeenCalledWith('team-a', { hours: 24 });
+  await settle();
+  expect(business).toHaveBeenCalledWith({ hours: '24' });
   const businessRows = () => [...container.querySelectorAll('[data-pulse-card] div[role="row"]')]
     .filter((r) => r.querySelector('[role="cell"]')?.textContent?.startsWith('order'));
   const cells = () => businessRows().map((r) => [...r.querySelectorAll('[role="cell"]')].slice(0, 4).map((c) => c.textContent));
@@ -458,19 +464,20 @@ it('Pulse draws the business outcomes by default — today, yesterday, the chang
 it('relative presets retain hours-only requests for legacy readers and shared cache keys', async () => {
   const traffic = vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ buckets, markers: [], available: true, bucketMinutes: 15 });
   const overlays = vi.spyOn(teamApi('team-a'), 'getAppOverlays').mockResolvedValue({ markers: [], spans: [], truncated: false });
-  const metrics = vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
-  vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
+  const metrics = vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
   vi.spyOn(api, 'appSchedules').mockRejectedValue(new Error('unavailable'));
-  const team = vi.spyOn(api, 'teamTraffic').mockResolvedValue({ series: [], available: true, bucketMinutes: 60 });
+  const team = vi.spyOn(teamApi('team-a'), 'teamTraffic').mockResolvedValue({ series: [], available: true, bucketMinutes: 60 });
   const props = { apps: requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow]), view: 'traffic', focusEventType: null, cursor: null, onNav: vi.fn() };
   await act(async () => root.render(<Observability teamId="team-a" {...props} query="app=app-a&hours=24" scopeId="app-a" />));
   expect(traffic).toHaveBeenLastCalledWith({ scopeId: 'app-a', hours: '24' });
   expect(overlays).toHaveBeenLastCalledWith({ scopeId: 'app-a', hours: '24' });
-  expect(metrics).toHaveBeenLastCalledWith('team-a', 24);
+  expect(metrics).toHaveBeenLastCalledWith({ hours: '24' });
   await act(async () => click(button('Refresh')));
   expect(traffic).toHaveBeenLastCalledWith({ scopeId: 'app-a', hours: '24' });
   await act(async () => root.render(<Observability teamId="team-a" {...props} query="hours=24" scopeId={null} />));
-  expect(team).toHaveBeenLastCalledWith('team-a', { hours: 24 });
+  await settle();
+  expect(team).toHaveBeenLastCalledWith({ hours: '24' });
 });
 
 it('partial-window marker stacks keep separate buckets independently visible', async () => {
@@ -487,7 +494,7 @@ it('partial-window marker stacks keep separate buckets independently visible', a
 
 describe('menu children (#1767)', () => {
   const render = async (view: string, scopeId: string | null, onNav = vi.fn()) => {
-    vi.spyOn(api, 'teamTraffic').mockResolvedValue({ series: [{ scopeId: 'app-a', buckets }], available: true, bucketMinutes: 15 });
+    vi.spyOn(teamApi('team-a'), 'teamTraffic').mockResolvedValue({ series: [{ scopeId: 'app-a', buckets }], available: true, bucketMinutes: 15 });
     vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ buckets, markers: [], available: true, bucketMinutes: 15 } as Awaited<ReturnType<ReturnType<typeof teamApi>['getAppTraffic']>>);
     await act(async () =>
       root.render(

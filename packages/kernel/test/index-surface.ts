@@ -482,6 +482,13 @@ export const INDEX_VALUE_EXPORTS = [
   'SHAPE_MARKER_READS_PER_ROW',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
   'SIBLING_OF_HOME_REASON',
+  // #4315 §4.14: one person's caps on reads at a customer's storage, a minute's burst and an hour's share.
+  'SOURCE_PROCESS_PER_PERSON_PER_HOUR',
+  'SOURCE_PROCESS_PER_PERSON_PER_MINUTE',
+  'SOURCE_READS_PER_PERSON_PER_HOUR',
+  'SOURCE_READS_PER_PERSON_PER_MINUTE',
+  // #4315: presigned source reads — both adapters mint, redeem and settle here.
+  'SOURCE_READ_DDL',
   // #3313: the daily stale-scopes report, shared by both directories.
   'STALE_SCOPES_DDL',
   'STALE_SCOPES_LIMIT_DEFAULT',
@@ -1174,6 +1181,7 @@ export const INDEX_VALUE_EXPORTS = [
   'listScopeStorageAttemptRows',
   'listScopeStorageRows',
   'listScopeStoreStorageRows',
+  'listSourceReads',
   'listStaleScopeRows',
   'listStaleScopeTakeRows',
   'listSupportGrants',
@@ -1242,6 +1250,7 @@ export const INDEX_VALUE_EXPORTS = [
   'mintBecomeCapabilityAsPrincipal',
   'mintBindLinkAsPrincipal',
   'mintCapabilitySecret',
+  'mintSourceRead',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'mintStoreProof',
   'missingAttachmentStore',
@@ -1462,6 +1471,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readStoreDriverGoodRollout',
   'readStoreDump',
   'readStudioAdmission',
+  'readStudioAdmittedScopes',
   'readSubjectPage',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',
@@ -1528,6 +1538,7 @@ export const INDEX_VALUE_EXPORTS = [
   'redactSubjectJobRuns',
   'redactSubjectScopeText',
   'redeemOrReplayUploadLink',
+  'redeemSourceRead',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'redeemStoreProof',
   'redeemUploadLinkInTransaction',
@@ -1743,6 +1754,7 @@ export const INDEX_VALUE_EXPORTS = [
   'settleOutcomeParamsOf',
   'settleOutsideConnectorDeliveryIn',
   'settlePlatformRequestIn',
+  'settleSourceRead',
   'shapeProtectedTypesQuery',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'shapeReadInput',
@@ -1751,6 +1763,7 @@ export const INDEX_VALUE_EXPORTS = [
   'sharedReadChecksOf',
   'snapshotReapDueAt',
   'socketStateOf',
+  'sourceReadRefused',
   'spineColumnAdditions',
   'splitManifestMigrations',
   'splitSqlStatements',

@@ -439,6 +439,23 @@ export {
 // #3139: download links — the table, the refusal reason, and the lookup both adapters redeem through.
 export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './download-link.js';
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
+export {
+  SOURCE_READ_DDL,
+  SOURCE_PROCESS_PER_PERSON_PER_HOUR,
+  SOURCE_PROCESS_PER_PERSON_PER_MINUTE,
+  SOURCE_READS_PER_PERSON_PER_HOUR,
+  SOURCE_READS_PER_PERSON_PER_MINUTE,
+  listSourceReads,
+  mintSourceRead,
+  redeemSourceRead,
+  settleSourceRead,
+  sourceReadRefused,
+  type SourceReadAuditRow,
+  type SourceReadMintInput,
+  type SourceReadPolicy,
+  type SourceReadRedeemDeps,
+  type SourceReadVerbDeps,
+} from './source-read.js';
 export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
@@ -1306,6 +1323,7 @@ export {
 export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   type StudioAdmissionRecord,
 } from './studio-admission-record.js';
 export {

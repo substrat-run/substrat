@@ -108,7 +108,7 @@ import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './b
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
 import { studioPlaneClient } from './teams.js';
-import { buildsScopeFacets, studioDeclaresSupervisedScopes } from './scope-facets-switch.js';
+import { buildsPlatformHost, buildsRoutesFacets, buildsScopeFacets, studioDeclaresSupervisedScopes } from './scope-facets-switch.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
 
 const REPO = '/workspace';
@@ -143,6 +143,18 @@ interface Env extends ProviderSecrets, StudioAccessEnv {
 	 * switch so production can build a pilot's supervised release without changing every new app.
 	 */
 	STUDIO_SUPERVISED_SCOPES?: string;
+	/**
+	 * `on`, beside `SCOPE_FACETS`, builds a release whose routes run in their facet (RFC §6.4,
+	 * `entryVerdict`'s `routesFacets`). Set in no environment; turned on only with the control plane's
+	 * `ROUTES_FACETS` (`scope-facets-switch.ts`).
+	 */
+	ROUTES_FACETS?: string;
+	/**
+	 * `on`, beside `SCOPE_FACETS` and `ROUTES_FACETS`, builds a release that runs on the platform's own host
+	 * (`entryVerdict`'s `platformHost`). Set in no environment; turned on only with the control plane's
+	 * `PLATFORM_HOST`.
+	 */
+	PLATFORM_HOST?: string;
 	/** The studio's own kernel scope (#646) — usage metering lives here. */
 	SCOPE: DurableObjectNamespace;
 }
@@ -898,6 +910,9 @@ export class BuilderAgent extends DurableObject<Env> {
 					request: { ...request, snapshot: undefined, revision },
 					// #3466: the builder's switch, read here, since the build container gets no env of the agent's.
 					...(buildsScopeFacets(this.env) ? { scopeFacets: true } : {}),
+					// RFC §6.4: and the routes facet's and the platform host's, each only beside the one before it.
+					...(buildsRoutesFacets(this.env) ? { routesFacets: true } : {}),
+					...(buildsPlatformHost(this.env) ? { platformHost: true } : {}),
 				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.

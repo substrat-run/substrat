@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -189,6 +189,8 @@ import {
   connectionBindingAudit,
   copyMarkAudit,
   orphanSweepAudit,
+  studioRecordBackfillAudit,
+  studioRemovalKeptAudit,
   deliveryRedriveAudit,
   builderSenderErasureAudit,
   facetMoveAudit,
@@ -395,6 +397,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { sourceReadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
@@ -896,6 +899,7 @@ import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   classMoveTarget,
   copyAndSeal,
+  FACET_MOVE_CALL_HOLD_MS,
   definiteMoveFailure,
   FacetMoveError,
   FACET_MOVE_MAX_STALLS,
@@ -1017,13 +1021,14 @@ export interface ControlPlaneStub {
   ): Promise<Tenant | null>;
   setTenantStatus(tenantId: string, status: TenantStatus, audit: AdminEntry): Promise<string>;
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
-  setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
+  setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   servingHoldOf(tenantId: string): Promise<string | null>;
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
+  backgroundHoldOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -1428,6 +1433,7 @@ export interface ControlPlaneStub {
   wireDownChannel(): Promise<WireDownChannelRecord | null>;
   outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
   studioAdmission(tenantId: string, scopeId: string): Promise<StudioAdmissionRecord | null>;
+  studioAdmittedScopes(tenantId: string, limit: number): Promise<string[]>;
   passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): Promise<PassReceiptPriorRecord | null>;
   storeDriverAttestation(driver: string, registrationDigest: string): Promise<StoreDriverAttestationRecord | null>;
   storeDriverGoodRollout(driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
@@ -2632,6 +2638,10 @@ interface ScopeStubRpc {
   storeProofRedeemReply(secret: string, binding: string, operation: string, principal: string): Promise<DoReply<null>>;
   /** B5: the router's ask whether a store proof is one this scope's door spent; confirmed once, refused `forbidden` otherwise. */
   storeProofConfirmReply(secret: string, binding: string, operation: string): Promise<DoReply<null>>;
+  /** #4315: redeem a source read proof once, the minter's key checked again; refused `forbidden` otherwise. */
+  sourceReadRedeemReply(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<DoReply<SourceReadRedeemed>>;
+  /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
+  sourceReadSettleReply(input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -12127,6 +12137,11 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
         return record;
       },
+      studioAdmittedScopes: async (actor, tenantId, limit) => {
+        const scopes = (await this.cp.studioAdmittedScopes(tenantId, limit)).map((s) => s as ScopeId);
+        await this.recordAccess(actor, 'studioAdmittedScopes', { tenantId }, { limit }, scopes.length);
+        return scopes;
+      },
       passReceiptPrior: async (actor, tenantId, scopeId, receiptAdminId) => {
         const record = await this.cp.passReceiptPrior(tenantId, scopeId, receiptAdminId);
         await this.recordAccess(actor, 'passReceiptPrior', { tenantId, scopeId }, { receiptAdminId }, record ? 1 : 0);
@@ -12405,6 +12420,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // the row's subject (the payer) and `before`. Unknown tenant: not_found.
         const held = await this.directory('setServingHold', tenantId, until,
           this.adminEntry(actor, 'setServingHold', { tenantId }, null, { until }));
+        // #4280: the scopes of a CP-less app hold their background work while the team is held, as they
+        // hold the pause: each changed tenant's scopes are delivered the hold now, and the heal sweep
+        // delivers any this misses, since the write moved the tenant's revision. Never throws.
+        for (const changed of held.changed ?? []) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: held.payer as TenantId, tenants: held.tenants.map((t) => t as TenantId) };
       },
       servingHoldOf: async (_actor, tenantId) => this.cp.servingHoldOf(tenantId),
@@ -12426,6 +12445,7 @@ export class CloudflareScopeHost implements ScopeHost {
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
+      backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
@@ -14108,6 +14128,14 @@ export class CloudflareScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = orphanSweepAudit.parse(entry);
         await this.recordAdmin(actor, 'sweepOrphanAttachments', { tenantId, scopeId }, null, after);
       },
+      /** #4379: one page of the studio's backfill of removed projects, written after the studio's answer. */
+      recordStudioRemovalKept: async (actor, entry) => {
+        const { tenantId, ...after } = studioRemovalKeptAudit.parse(entry);
+        await this.recordAdmin(actor, 'keepStudioRemovedProject', { tenantId }, null, after);
+      },
+      recordStudioRecordBackfill: async (actor, entry) => {
+        await this.recordAdmin(actor, 'backfillStudioRemovedProjects', { tenantId: null }, null, studioRecordBackfillAudit.parse(entry));
+      },
       accessLog: async (actor, filter?: AccessLogFilter): Promise<AccessLogEntry[]> => {
         const rows = await this.cp.accessLog({
           actor: filter?.actor,
@@ -14991,6 +15019,8 @@ export class CloudflareScopeHost implements ScopeHost {
       revision: { epoch: t.epoch, scope: t.scope_rev, tenant: t.tenant_rev },
       // D-88: the tenant's pause rides its lifecycle; a lapsed one is sent too, and the scope judges it.
       ...(t.paused_until ? { pausedUntil: t.paused_until } : {}),
+      // #4280: the tenant's serving hold rides it too, holding background work and no write.
+      ...(t.held_until ? { heldUntil: t.held_until } : {}),
     });
     return parsed.success ? parsed.data : null;
   }
@@ -15421,7 +15451,8 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async moveScopeIntoFacetLocal(
     scopeId: ScopeId,
-    opts: { tenantId?: TenantId; maxBytes?: number } = {},
+    /** `holdCallsMs`: how long a try that copied again holds the scope's calls at its seal (default `FACET_MOVE_CALL_HOLD_MS`, 0: never). */
+    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
@@ -15440,7 +15471,7 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     from: ScopeStubRpc,
     to: ScopeStubRpc,
-    opts: { tenantId?: TenantId; maxBytes?: number },
+    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number },
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
       const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
@@ -15455,6 +15486,8 @@ export class CloudflareScopeHost implements ScopeHost {
         fence,
         beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
         ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+        // A busy scope: from this try's first copy again, the calls the route sends the object form wait at the seal.
+        holdCallsMs: opts.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
       });
       const routed = await from.setScopeClassHere('supervised', fence);
       if ('refused' in routed) throw new FacetMoveError(`the source was sealed but the route did not move (${routed.refused})`);
@@ -16732,6 +16765,28 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async storeProofConfirmLocal(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void> {
     unwrapReply(await this.scopeStub(scopeId).storeProofConfirmReply(input.proof, input.binding, input.operation));
+  }
+
+  /**
+   * #4315: redeem a source read proof in `scopeId` for the platform (`redeemSourceRead`), which the
+   * deployment's `/internal/source-read/redeem` answers. Refused `forbidden` with `source_read_refused`
+   * unless the proof is live, unspent, matches, and its minter still holds the declared key.
+   */
+  async sourceReadRedeemLocal(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<SourceReadRedeemed> {
+    // The scope must be the tenant's and live, read where every person's door reads it (the
+    // directory, or a CP-less scope's own record). Any refusal there is the one refusal: a caller
+    // learns nothing about a scope it named wrongly.
+    try {
+      await this.assertLive(input.tenantId, scopeId, 'sourceReadRedeem');
+    } catch {
+      throw sourceReadRefused();
+    }
+    return unwrapReply(await this.scopeStub(scopeId).sourceReadRedeemReply(scopeId, input));
+  }
+
+  /** #4315: settle a redeemed read's audit row in `scopeId` once (`settleSourceRead`). */
+  async sourceReadSettleLocal(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean> {
+    return unwrapReply(await this.scopeStub(scopeId).sourceReadSettleReply(input));
   }
 
   /**

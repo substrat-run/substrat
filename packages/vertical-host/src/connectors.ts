@@ -29,6 +29,13 @@ import {
   connectorCallResponse,
   connectorConnectionSweepResult,
   connectorSweepResult,
+  sourcePresignAnswer,
+  sourcePresignSampleAnswer,
+  sourceProcessAnswer,
+  type SourcePresignAnswer,
+  type SourcePresignRequest,
+  type SourceProcessAnswer,
+  type SourceProcessRequest,
   verticalConnectorDeclarations,
   verticalConnectorProvider,
   CONNECTOR_CALL_MAX_USES,
@@ -102,12 +109,61 @@ export interface ConnectorDefinition {
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
   /**
+   * #4315: sign a short-lived read link for one item at the customer's own storage, for a person whose
+   * read the platform has already proven. Signing needs no network, so the hook is handed the
+   * connection, its credential and the scope, and nothing it could call. `resolved` is the bucket and
+   * the key the link reads; the platform refuses a link outside the binding's folder, or one that is
+   * not a plain read of exactly that key, before anyone sees it (`judgeSourceReadLink`).
+   */
+  presign?: SourcePresignDefinition;
+  /**
+   * #4315 §4.11: work on one item of a binding for the app's server: text for search, a thumbnail, a
+   * preview. The app's operation mints a proof with `audience: 'process'`, its host code calls
+   * `processSourceItem`, and the platform asks this hook for one of the declared `tasks`. It reads the
+   * item as a sweep does (`fetch`, the typed host admitted), and answers the item it read (`resolved`)
+   * and the inputs to land. It lands nothing itself: the platform lands `land` through the binding's
+   * operation, as the connection, once `resolved` is judged inside the binding's folder.
+   */
+  process?: SourceProcessDefinition;
+  /**
    * `'injected'`: the code holds no credential at all (Track D, #3476). Set by {@link injectedConnector},
    * which is how a connector says it; a push then refuses a secret field without `injectAs`.
    */
   credential?: 'injected';
   /** @deprecated Accepted and without effect: a field with `injectAs` is never handed to any hook. */
   injectsConnectionCalls?: true;
+}
+
+/** #4315: what a connector's `presign.sign` is handed: no `fetch`, no landing, no invoke. */
+export type SourcePresignContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope'>;
+
+/** #4315 §4.9: what a connector's `presign.sample` is handed: `fetch` to list the folder, and no landing, invoke or state. */
+export type SourcePresignSampleContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope' | 'fetch'>;
+
+/** #4315: how a connector signs read links, declared (`scheme`, `urlStyle`) and run (`sign`). */
+export interface SourcePresignDefinition {
+  scheme: 's3-sigv4';
+  /** How the link names the bucket: in the path, or as the host's first label. The platform judges the link by it. */
+  urlStyle: 'path' | 'virtual-hosted';
+  sign(ctx: SourcePresignContext, request: SourcePresignRequest): Promise<SourcePresignAnswer>;
+  /**
+   * The id of one file under the binding's root, or `null` when it holds none: the platform's header
+   * check (§4.9) signs it with its own values and reads one byte, to learn whether the customer's server
+   * honours the response headers a link binds. For S3, a `ListObjectsV2` of the root with `max-keys`
+   * small, skipping folder markers. Until it answers a file and the check passes, no browser link is
+   * issued for the connection.
+   */
+  sample(ctx: SourcePresignSampleContext): Promise<string | null>;
+}
+
+/** #4315 §4.11: what a connector's `process.run` is handed: `fetch` and the scope, and no landing, invoke or state. */
+export type SourceProcessContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope' | 'fetch'>;
+
+/** #4315 §4.11: the tasks a connector's `process` role answers (declared), and the code that runs one. */
+export interface SourceProcessDefinition {
+  /** The task names the platform may ask for, such as `extract-text` or `thumbnail`. */
+  tasks: string[];
+  run(ctx: SourceProcessContext, request: SourceProcessRequest): Promise<SourceProcessAnswer>;
 }
 
 /** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
@@ -124,12 +180,13 @@ export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'sec
  * its `secret` carries the fields that declare no `injectAs`.
  */
 export interface InjectedConnectorDefinition
-  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential'> {
+  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential' | 'presign' | 'process'> {
   probe(ctx: Omit<ConnectionContext, 'secret'>): Promise<ConnectionProbeInput>;
   bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
   sweepConnection?(ctx: Omit<ConnectionSweepContext, 'secret'>): Promise<ConnectionSweepOutput>;
   dispatch?(ctx: InjectedScopedConnectionContext, event: DomainEvent): Promise<void>;
+  process?: { tasks: string[]; run(ctx: Omit<SourceProcessContext, 'secret'>, request: SourceProcessRequest): Promise<SourceProcessAnswer> };
 }
 
 /** @deprecated {@link InjectedConnectorDefinition} says the same. */
@@ -147,7 +204,7 @@ function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 
  * `injectAs`.
  */
 export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
-  const { bind, sweep, sweepConnection, dispatch, ...rest } = def;
+  const { bind, sweep, sweepConnection, dispatch, process, ...rest } = def;
   return {
     ...rest,
     credential: 'injected',
@@ -156,6 +213,7 @@ export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDe
     ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
     ...(sweepConnection ? { sweepConnection: (ctx: ConnectionSweepContext) => sweepConnection.call(def, withoutSecret(ctx)) } : {}),
     ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
+    ...(process ? { process: { tasks: process.tasks, run: (ctx: SourceProcessContext, request: SourceProcessRequest) => process.run(withoutSecret(ctx), request) } } : {}),
   };
 }
 
@@ -192,6 +250,10 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (!routed && def.dispatch) {
       throw new Error(`defineConnectors: ${provider} defines dispatch but routes no events to it`);
     }
+    // #4315: a link is signed with the credential, so a connector that holds none cannot sign one.
+    if (def.presign && def.credential === 'injected') {
+      throw new Error(`defineConnectors: ${provider} holds no credential (injected), so it cannot sign read links`);
+    }
   }
   const table = new Map(Object.entries(defs));
   return {
@@ -215,6 +277,10 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           // Present only when set, so a connector that holds its credential declares what it did before.
           ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
+          // #4315: present only when the connector signs read links.
+          ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle } } : {}),
+          // #4315 §4.11: present only when the connector processes items.
+          ...(d.process ? { process: { tasks: d.process.tasks } } : {}),
         })),
       );
     },
@@ -433,6 +499,43 @@ async function runRole(
   // #3377: a message sent as the connection, through the platform's email relay. A vertical sends
   // through the relay, and the platform asks a vertical-defined connector to send none.
   if (req.role === 'send') throw new ConnectorRefusal(`${req.provider}: a namespaced connector answers no send call`);
+  // #4315: one read link, signed with the credential. The hook is handed nothing it could call, and its
+  // answer is parsed here; the platform judges the link itself before anyone sees it.
+  if (req.role === 'presign') {
+    if (!def.presign) throw new ConnectorRefusal(`${req.provider}: this connector signs no read links`);
+    const signed = await def.presign.sign(
+      { connection, secret, scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options } },
+      req.request,
+    );
+    return sourcePresignAnswer.parse(signed);
+  }
+  // #4315 §4.9: one file for the header check. It may list the folder, so it has `fetch`; it lands nothing.
+  if (req.role === 'presign-sample') {
+    if (!def.presign) throw new ConnectorRefusal(`${req.provider}: this connector signs no read links`);
+    const itemId = await def.presign.sample({
+      connection,
+      secret,
+      fetch,
+      scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
+    });
+    return sourcePresignSampleAnswer.parse({ itemId });
+  }
+  // #4315 §4.11: one declared task on one item. It reads with `fetch`, as a sweep does, and lands
+  // nothing: its answer names the item it read and what to land, for the platform to judge and land.
+  if (req.role === 'process') {
+    if (!def.process) throw new ConnectorRefusal(`${req.provider}: this connector processes no items`);
+    if (!def.process.tasks.includes(req.request.task)) throw new ConnectorRefusal(`${req.provider}: this connector declares no '${req.request.task}' task`);
+    const answer = await def.process.run(
+      {
+        connection,
+        secret,
+        fetch,
+        scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
+      },
+      req.request,
+    );
+    return sourceProcessAnswer.parse(answer);
+  }
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({
@@ -514,7 +617,7 @@ export interface ConnectorCallsMount<Env> {
 export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: Env }>, deps: ConnectorCallsMount<Env>): void {
   for (const [path, roles] of [
     [CONNECTOR_PROBE_PATH, CONNECTION_LEVEL_CONNECTOR_ROLES],
-    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch']],
+    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch', 'presign', 'presign-sample', 'process']],
   ] as const) {
     app.post(path, async (c) => {
       const { connectors } = deps;

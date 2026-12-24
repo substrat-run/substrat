@@ -112,7 +112,9 @@ const commonChange = {
  *   should answer `{ entity }`, the attachment target the bytes land on, and a `content` change
  *   comes next. `unchanged` means only metadata moved; `too-large` means the file is over
  *   {@link FILE_SOURCE_MAX_FILE_BYTES}, or the source did not state its size, and its bytes are not
- *   brought in.
+ *   brought in. `at-source` (#4315) means the bytes stay at the customer's own storage by design:
+ *   no copy is brought in, and a person opens the file through a presigned read
+ *   (`ctx.sourceItems.mintRead`, `docs/rfc/source-item-presign.md`). `null` is a folder's.
  * - `content`: the bytes landed as `attachment` on the entity the upsert named. `replaces` is the
  *   attachment the previous content landed as, if any — the vertical decides whether to keep it.
  * - `delete`: the item is gone from the folder — `deleted` at the source, or `moved-out` of the
@@ -132,7 +134,7 @@ export const fileSourceChange = z.discriminatedUnion('change', [
     contentType: z.string().nullable(),
     lastModifiedAt: z.string().nullable(),
     webUrl: z.string().nullable(),
-    content: z.enum(['follows', 'unchanged', 'too-large']).nullable(),
+    content: z.enum(['follows', 'unchanged', 'too-large', 'at-source']).nullable(),
   }),
   z.object({
     change: z.literal('content'),

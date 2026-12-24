@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react';
-import { api, type PublicReadsView } from '../lib/api';
+import { reads, useLive } from '../lib/live';
 import { card, Eyebrow } from '../components/ui';
 import { shortBytes, shortNumber } from '../lib/usage-days';
 
@@ -9,21 +8,12 @@ import { shortBytes, shortNumber } from '../lib/usage-days';
  * it: a plane without the dataset says nothing here rather than "no reads", and so does a window
  * with none, since most apps declare no public read at all.
  */
-export function PublicReadsCard({ teamId, hours, window, nonce }: {
-  teamId: string;
+export function PublicReadsCard({ hours, window }: {
   hours: number;
   window: { since: string; until: string } | undefined;
-  nonce: number;
 }) {
-  const [view, setView] = useState<PublicReadsView | null>(null);
-  useEffect(() => {
-    let live = true;
-    setView(null);
-    api.publicReads(teamId, { hours, ...window })
-      .then((v) => { if (live) setView(v); })
-      .catch(() => { if (live) setView({ available: false, rows: [] }); });
-    return () => { live = false; };
-  }, [teamId, hours, nonce, window?.since, window?.until]);
+  const read = useLive(reads.publicReads({ hours: String(hours), ...window }));
+  const view = read.status === 'ready' ? read.data : null;
 
   if (!view?.available || view.rows.length === 0) return null;
   const muted = { fontSize: 12.5, color: 'var(--text-tertiary)' } as const;

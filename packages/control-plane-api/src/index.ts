@@ -812,8 +812,23 @@ export {
   verticalConnectorReadsOf,
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
+  verticalConnectorPresigner,
+  verticalConnectorProcessor,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared } from './vertical-connectors.js';
+// #4315: a read link for one item at the customer's own storage.
+export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceReadRelayOptions } from './source-item-presign.js';
+export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
+export {
+  checkSourceReadHeaders,
+  runSourceHeaderCheck,
+  sourceHeaderCheckFact,
+  sourceReadHeadersAdmit,
+  storedSourceHeaderCheck,
+  sourceReadLinkHostOf,
+  type SourceHeaderCheckDeps,
+  type SourceHeaderCheckFetch,
+} from './source-read-headers.js';
 // #3377: the platform's half of a first-party connector keyed on an external account (WooCommerce, Shopify).
 export {
   KEYED_SYNC_STATE,
@@ -850,6 +865,17 @@ export {
   type BuilderSenderErasureInput,
   type BuilderTurnsService,
 } from './builder-turns.js';
+export {
+  backfillStudioRecords,
+  keepStudioRemovedProject,
+  studioAdmittedScopesFor,
+  STUDIO_ADMITTED_SCOPES_MAX,
+  studioRecordBackfillService,
+  STUDIO_RECORD_BACKFILL_PAGE_MAX,
+  STUDIO_RECORD_BACKFILL_SCOPES_MAX,
+  type StudioRecordBackfillPage,
+  type StudioRecordBackfillService,
+} from './studio-record-backfill.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';

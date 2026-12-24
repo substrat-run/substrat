@@ -128,6 +128,7 @@ import {
   readPassReceiptPrior,
   type PassReceiptPriorRecord,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   type StudioAdmissionRecord,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
   WIRE_WALK_PASSES_DDL,
@@ -365,6 +366,7 @@ import {
   ROUTE_READ_MODEL_TABLE_GLOB,
   RouteReadModelPublisher,
   routeKvWriterOf,
+  routeReadRowOf,
   uninstallRouteReadModel,
   type RouteKvWriter,
   type RouteReadModelFlush,
@@ -826,7 +828,7 @@ interface TupleRow {
 export interface ServingHoldSet {
   payer: string;
   tenants: string[];
-  /** D-88: the tenants whose background pause this write changed (`setBackgroundPause` only). */
+  /** D-88: the tenants whose pause or hold this write changed, each with its lifecycle revision moved. */
   changed?: string[];
 }
 
@@ -1046,6 +1048,39 @@ const routeSql = (regional: boolean) => `SELECT ${regional ? `
             AND (s.jurisdiction IS NULL OR s.jurisdiction = 'global')` : ''}`;
 
 export const READ_ROUTE_SQL = routeSql(false);
+
+/**
+ * K-68 step 3f: who answers the router's miss read (`readRoute`) for a tenant cut over with every table the
+ * read joins. Unset or `off`, this directory's copy, for every tenant; `compare`, the copy, with a line where
+ * the tenant's object answers otherwise; `object`, the tenant's object, and the copy where it cannot be asked.
+ * A tenant not cut over is answered by the copy in every mode.
+ */
+export const ROUTE_READS_SWITCH = 'DIRECTORY_ROUTE_READS';
+/** How long the router's miss read waits for a tenant's object before the copy answers (`routeReadLimits`). */
+export const ROUTE_READ_TIMEOUT_MS = 500;
+/** How many `compare` comparisons may run at once; one past it is skipped and counted. */
+export const ROUTE_READ_COMPARES_IN_FLIGHT = 8;
+
+/** `p`, or a rejection once `ms` has passed. A `p` that loses the race has its rejection handled, not left loose. */
+function withinMs<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
+  });
+  p.catch(() => undefined);
+  return Promise.race([p, late]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+/** At most one route-read line a minute of each kind (`routeReadNote`). */
+const ROUTE_READ_NOTE_MS = 60_000;
+
+/** The fields in which two route reads differ, by name; empty when they agree (both absent included). */
+export function routeRowDifference(a: RouteRow | undefined, b: RouteRow | undefined): string[] {
+  if (!a || !b) return a === b ? [] : ['route'];
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].filter((k) => JSON.stringify((a as unknown as Record<string, unknown>)[k] ?? null) !== JSON.stringify((b as unknown as Record<string, unknown>)[k] ?? null)).sort();
+}
 const REGION_ROUTE_SQL = routeSql(true);
 
 // #1706: the peer-call read lives beside the read model that publishes from it (#3395).
@@ -1465,6 +1500,8 @@ export interface LifecycleTargetRow {
   asked_at: string | null;
   /** D-88: the tenant's background pause (`setBackgroundPause`), or null; absent from a directory before it. */
   paused_until?: string | null;
+  /** D-88 (#4280): the tenant's serving hold (`setServingHold`), or null; absent from a directory before it. */
+  held_until?: string | null;
 }
 
 /**
@@ -5274,12 +5311,18 @@ export class ControlPlaneDO extends DurableObject {
       .map((r) => r.tenant_id);
     // The row names the payer, whichever of its tenants the caller named.
     const entry = () => audit && { ...audit, tenantId: payer, before: { until: this.heldUntilHere(payer) }, after: { until, tenants: tenants.length } };
-    if (tenants.some((t) => this.tenantRowCutOver(t))) return this.setServingHoldApart(payer, tenants, until, entry).then(() => ({ payer, tenants }));
-    this.writeAndAudit(
-      () => this.sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`, until, payer, until).rowsWritten > 0,
-      entry(),
-    );
-    return { payer, tenants };
+    // #4280: a held team's scopes hold their background work, so a change of a tenant's hold is a change of
+    // its lifecycle revision and is delivered as the pause is (see `setBackgroundPause`, counted the same way).
+    const changed = tenants.filter((t) => this.heldUntilHere(t) !== until);
+    if (tenants.some((t) => this.tenantRowCutOver(t)) || changed.some((t) => this.lifecycleCutOver(t))) {
+      return this.setServingHoldApart(payer, tenants, until, entry).then((due) => ({ payer, tenants, changed: due }));
+    }
+    if (changed.length === 0) return { payer, tenants, changed };
+    this.writeAndAudit(() => {
+      for (const t of changed) bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      return this.sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`, until, payer, until).rowsWritten > 0;
+    }, entry());
+    return { payer, tenants, changed };
   }
 
   private heldUntilHere(tenantId: string): string | null {
@@ -5290,19 +5333,25 @@ export class ControlPlaneDO extends DurableObject {
    * The same hold where one of the payer's tenants keeps its own row: a write for each, the payer's first and
    * the admin row with it. A failure on the way throws, and the call made again sets the rest.
    */
-  private async setServingHoldApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<void> {
+  private async setServingHoldApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<string[]> {
     for (const t of tenants) if (this.directoryCutover!.scopesBehind(t)) await this.scopeStep(t, async () => undefined);
     const due = tenants.filter((t) => this.heldUntilHere(t) !== until);
-    if (due.length === 0) return;
+    if (due.length === 0) return due;
     const audit = entry();
     for (const t of [payer, ...due.filter((d) => d !== payer)]) {
       const row = t === payer ? audit : undefined;
+      // Counted first, where the tenant's lifecycle rows are written (#4280, as `setBackgroundPauseApart`).
+      if (due.includes(t)) {
+        if (this.lifecycleCutOver(t)) await this.lifecycleFirst(t, { kind: 'tenantRevision' });
+        else bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      }
       if (this.tenantRowCutOver(t)) {
         await this.scopeStep(t, () => this.tenantRowFirst(t, { kind: 'hold', until, audit: cutoverEntryOf(row) }));
       } else {
         this.writeAndAudit(() => (writeServingHoldIn({ sql: this.sql }, t, until), true), row);
       }
     }
+    return due;
   }
 
   /**
@@ -5404,6 +5453,20 @@ export class ControlPlaneDO extends DurableObject {
   backgroundPauseOf(tenantId: string): string | null | Promise<string | null> {
     if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.background_paused_until ?? null);
     return this.pausedUntilHere(tenantId);
+  }
+
+  /**
+   * What a tenant's background work waits for (`HostAdmin.backgroundHoldOf`, #4280): the later of its
+   * pause and its serving hold, in one read of its own row, or null for neither.
+   */
+  backgroundHoldOf(tenantId: string): string | null | Promise<string | null> {
+    const later = (r: { background_paused_until?: string | null; serving_held_until?: string | null } | null | undefined): string | null => {
+      const [paused, held] = [r?.background_paused_until ?? null, r?.serving_held_until ?? null];
+      return paused === null ? held : held === null || paused >= held ? paused : held;
+    };
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then(later);
+    return later(this.sql.exec('SELECT background_paused_until, serving_held_until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as
+      { background_paused_until: string | null; serving_held_until: string | null } | undefined);
   }
 
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
@@ -7030,8 +7093,133 @@ export class ControlPlaneDO extends DurableObject {
    * `publish` (#3395) is the router's read-model miss: the route is queued for publishing
    * unless it is published already. The answer is the same either way.
    */
-  readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined {
-    const row = this.routeRow(hostname, false);
+  readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined | Promise<RouteRow | undefined> {
+    const copied = this.routeRow(hostname, false);
+    const mode = Reflect.get(this.env as object, ROUTE_READS_SWITCH) as string | undefined;
+    // Unswitched, the hot path is what it was: one statement, answered in the same turn.
+    if (mode !== 'compare' && mode !== 'object') return this.routeAnswered(hostname, copied, opts);
+    return this.readRouteSwitched(hostname, copied, mode, opts);
+  }
+
+  /**
+   * `readRoute` with `DIRECTORY_ROUTE_READS` on. Under `compare` the copy answers at once and the
+   * comparison runs after it, off the request (`compareRouteRead`). Under `object` the tenant's object
+   * answers, given `routeReadLimits().timeoutMs`; past it, or on a throw, the copy answers as it stands
+   * (`routeCopyAsItStands`).
+   */
+  private async readRouteSwitched(hostname: string, copied: RouteRow | undefined, mode: 'compare' | 'object', opts?: { publish?: boolean }): Promise<RouteRow | undefined> {
+    if (mode === 'compare') {
+      this.compareRouteRead(hostname, copied);
+      return this.routeAnswered(hostname, copied, opts);
+    }
+    const { timeoutMs } = this.routeReadLimits();
+    let there: { tenantId: string; row: RouteRow | undefined } | undefined;
+    try {
+      there = await withinMs(this.routeReadElsewhere(hostname), timeoutMs);
+    } catch (err) {
+      this.routeReadNote('error', () => console.error('directory: a cut-over tenant’s object could not be asked for a route, the copy answered', err));
+      return this.routeAnswered(hostname, this.routeCopyAsItStands(hostname, copied), opts);
+    }
+    return this.routeAnswered(hostname, there ? there.row : copied, opts);
+  }
+
+  /** The route reads' bounds: the production defaults, other in a test directory. */
+  protected routeReadLimits(): { timeoutMs: number; comparesInFlight: number } {
+    return { timeoutMs: ROUTE_READ_TIMEOUT_MS, comparesInFlight: ROUTE_READ_COMPARES_IN_FLIGHT };
+  }
+
+  /** The comparisons still running (`compareRouteRead`), at most `routeReadLimits().comparesInFlight`. */
+  private readonly routeCompares = new Set<Promise<void>>();
+
+  /**
+   * `compare`'s half after the answer: the tenant's object asked for the route the copy gave, within the
+   * timeout, and a difference logged by field name. Past its bound of comparisons running, one is skipped
+   * and counted, so a slow object holds no more than that many asks open.
+   */
+  private compareRouteRead(hostname: string, copied: RouteRow | undefined): void {
+    const { timeoutMs, comparesInFlight } = this.routeReadLimits();
+    if (this.routeCompares.size >= comparesInFlight) {
+      this.routeReadNote('skipped', (suppressed) => console.warn(JSON.stringify({ msg: 'directory: route read comparisons at their bound, one skipped', suppressed })));
+      return;
+    }
+    const run: Promise<void> = (async () => {
+      const there = await withinMs(this.routeReadElsewhere(hostname), timeoutMs);
+      if (!there) return;
+      const fields = routeRowDifference(copied, there.row);
+      if (fields.length === 0) return;
+      // Counts and field names only: neither the name nor any value leaves the directory in a log line.
+      this.routeReadNote('differs', (suppressed) => console.warn(JSON.stringify({
+        msg: 'directory: route read differs between the directory’s copy and the tenant’s object, the copy answered',
+        tenant: there.tenantId, copy: copied ? 'route' : 'none', object: there.row ? 'route' : 'none', fields, suppressed,
+      })));
+    })()
+      .catch((err: unknown) => this.routeReadNote('error', () => console.error('directory: a cut-over tenant’s object could not be asked for a route, the copy answered', err)))
+      .finally(() => this.routeCompares.delete(run));
+    this.routeCompares.add(run);
+    this.ctx.waitUntil(run);
+  }
+
+  /**
+   * `object`'s fallback: the copy's answer as it stands. It is not drained first, as `readRegionRoute` drains:
+   * a drain is an exclusive step (`scopeStep`, `blockConcurrencyWhile`) that asks the same tenant object, and
+   * this fallback is taken exactly when that object is slow or down, so the drain would hold every call to
+   * this directory, for every tenant, behind it. Where the copy may lack a write its object holds
+   * (`scopesBehind`, a suspension among them), a line says so; the cut-over's alarm drains it.
+   */
+  private routeCopyAsItStands(hostname: string, copied: RouteRow | undefined): RouteRow | undefined {
+    const tenantId = copied?.tenant_id ?? hostnameTenantIn(this.sql, hostname);
+    if (tenantId && this.directoryCutover?.scopesBehind(tenantId)) {
+      this.routeReadNote('behind', (suppressed) => console.error(JSON.stringify({
+        msg: 'directory: a route’s copy may be behind its tenant’s object, which could not be asked; the copy answered as it stands',
+        tenant: tenantId, suppressed,
+      })));
+    }
+    return copied;
+  }
+
+  /**
+   * K-68 step 3f: a hostname's route read where its tenant's rows are, for a tenant cut over with every
+   * table the route read joins (its hostnames, its scopes, its own row and its environments), the version
+   * and serving policy read from the registry's rows here (`routeReadRowOf`). The tenant is the one this
+   * copy routes the name to, else the registry's live claim on it. `undefined` when no such tenant holds
+   * the name: the copy's answer stands. Throws when the object cannot be asked.
+   */
+  private async routeReadElsewhere(hostname: string): Promise<{ tenantId: string; row: RouteRow | undefined } | undefined> {
+    if (!this.directoryCutover?.anyCutOver()) return undefined;
+    const tenantId = hostnameTenantIn(this.sql, hostname) ?? (await durableRegistryReads(this.env)?.hostnameClaim(hostname))?.tenantId ?? null;
+    if (tenantId === null || !this.routesCutOver(tenantId)) return undefined;
+    const read = await this.tenantRouteSource(tenantId, hostname);
+    if (read === undefined) return undefined;
+    return { tenantId, row: (read ? routeReadRowOf(read, this.sql) : null) ?? undefined };
+  }
+
+  /** One hostname's route source in a cut-over tenant's object (`routeSources`); `undefined` where none is bound. */
+  private async tenantRouteSource(tenantId: string, hostname: string): Promise<RouteSourceRead | null | undefined> {
+    const sources = durableMirrorSender(this.env)?.routeSources;
+    if (!sources) return undefined;
+    return (await sources(tenantOwnerOf(tenantId), [hostname]))[0] ?? null;
+  }
+
+  /** Whether every table the route read joins is a tenant's object's (`routeReadElsewhere`). */
+  private routesCutOver(tenantId: string): boolean {
+    return this.hostnamesCutOver(tenantId) && this.scopesCutOver(tenantId) && this.tenantRowCutOver(tenantId) && this.environmentsCutOver(tenantId);
+  }
+
+  /** The last minute's route-read notes, per kind: at most one line a minute each, the rest counted. */
+  private routeReadNotes = new Map<string, { at: number; suppressed: number }>();
+  private routeReadNote(kind: string, log: (suppressed: number) => void): void {
+    const now = Date.now();
+    const held = this.routeReadNotes.get(kind);
+    if (held && now - held.at < ROUTE_READ_NOTE_MS) {
+      held.suppressed++;
+      return;
+    }
+    this.routeReadNotes.set(kind, { at: now, suppressed: 0 });
+    log(held?.suppressed ?? 0);
+  }
+
+  /** The answer, queued for the read model on the router's miss (`publish`). */
+  private routeAnswered(hostname: string, row: RouteRow | undefined, opts?: { publish?: boolean }): RouteRow | undefined {
     if (!row) return undefined;
     if (opts?.publish === true && this.routePublisher) {
       // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
@@ -11103,6 +11291,11 @@ export class ControlPlaneDO extends DurableObject {
     return readStudioAdmission(this.kernelSql, tenantId, scopeId);
   }
 
+  /** #4379: a tenant's scopes with a studio admission on record, by id (K-70). */
+  studioAdmittedScopes(tenantId: string, limit: number): string[] {
+    return readStudioAdmittedScopes(this.kernelSql, tenantId, limit);
+  }
+
   /** The row before a provision receipt on its install, from its own record (K-70). */
   passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): PassReceiptPriorRecord | null {
     return readPassReceiptPrior(this.kernelSql, tenantId, scopeId, receiptAdminId);
@@ -11262,7 +11455,8 @@ export class ControlPlaneDO extends DurableObject {
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
                 ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
-                r.tenant_recorded, a.asked_at, t.background_paused_until AS paused_until
+                r.tenant_recorded, a.asked_at, t.background_paused_until AS paused_until,
+                t.serving_held_until AS held_until
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

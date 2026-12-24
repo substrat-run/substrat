@@ -1,5 +1,5 @@
 import { projectClone } from './project-clone.js';
-import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
@@ -104,6 +104,7 @@ import {
   isUndecodablePlatformRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
+import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
@@ -167,6 +168,7 @@ import {
   type KeptAccessSummary,
   type PeerIntentAnswer,
   type ScopeAttachments,
+  isActiveContentType,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -416,6 +418,12 @@ import {
   brokerPeerDelivery,
   type PeerInvokeDeps,
   type PlatformDrainOptions,
+  relaySourceItemPresign,
+  relaySourceItemProcess,
+  type SourceReadRelayOptions,
+  verticalConnectorProcessor,
+  verticalConnectorPresigner,
+  sourceReadHeadersAdmit,
 } from '@substrat-run/control-plane-api';
 import {
   ControlPlaneError,
@@ -513,7 +521,8 @@ import {
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
-import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
+import { sourceReadInstallCap } from './source-reads.js';
+import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
   checkOverdueConnectionSweeps,
@@ -1457,6 +1466,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
+   * K-68 step 3f: who answers the router's miss read (`readRoute`) for a tenant cut over with every table
+   * the read joins (its hostnames, scopes, own row and environments). Unset or `off` (the default): the
+   * directory's copy. `compare`: the same, with a warn line (field names only) where the tenant's object
+   * answers otherwise, compared after the answer. `object`: the tenant's object within 500 ms, else the copy as it stands. A tenant not
+   * cut over is answered by the copy in every mode. Read by `ControlPlaneDO` itself. Off in every environment.
+   */
+  DIRECTORY_ROUTE_READS?: string;
+  /**
    * K-68 step 3f, part B2: who decides a tenant's creation and removal. Unset or `copy` (the default): the
    * directory, on its own copy, the dual-write copying the claims afterwards. `registry`: the registry
    * leases the id and slug before the row is written and confirms them after, and tombstones the id and
@@ -2272,6 +2289,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
   SUBSTRAT_PLATFORM_DOMAINS?: string;
   CONNECTION_TYPED_HOSTS?: string;
+  /**
+   * #4315: `on` serves `/internal/connections/presign`, a read link for one item at a customer's own
+   * storage, and `/internal/connections/process`, a task the connector runs on one item for the app's
+   * own rows. Set in no environment: until it is, both answer 404 and nothing is redeemed.
+   */
+  SOURCE_ITEM_PRESIGN?: string;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -6484,11 +6507,13 @@ function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVe
  * D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
  * queued peer calls left waiting, on every path into the drain, the broker's own delivery included.
  * Never the sign-in issuer's or the billing app's: a person signs in to read, and a card is what lifts
- * the pause. Read only while `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause.
+ * the pause. A team held at the serving ceiling waits the same way (#4280). Read only while
+ * `BILLING_ALLOWANCE_PAUSE` or `BILLING_SERVING_CEILING` is on, the two switches that write a pause or
+ * a hold: with both off, nothing is read and nothing waits.
  */
 function drainBackgroundPauseFor(env: Env, host: ReturnType<typeof hostFor>, t: TenantId, vertical: string) {
   return drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
-    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
+    on: env.BILLING_ALLOWANCE_PAUSE === 'on' || env.BILLING_SERVING_CEILING === 'on',
     exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
   });
 }
@@ -7978,6 +8003,25 @@ export default {
       }
     });
 
+    // #4379: a tenant's scopes with a studio admission on record, for the studio's purge, which asks
+    // each one's workspace before it deletes a removed project's record. The same credential as the
+    // routes around it; no setting, since the purge runs wherever the studio does.
+    app.post('/internal/builder/studio-admitted-scopes', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      if (!id.success) return refuse('validation_failed', 'tenantId (a ULID) is required');
+      try {
+        return c.json(await studioAdmittedScopesFor({ admin: hostFor(c.env).admin, actor: SERVICE_ACTOR }, id.data));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
+        throw e;
+      }
+    });
+
     // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
     // scope to `@substrat/studio.builder@1` (`studioBuilderAnswerFor`). The same credential and setting
     // as the sign-in above. The login's issuer must be the one the platform recorded for the scope, and
@@ -8348,6 +8392,73 @@ export default {
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
         { read: true },
+      ),
+    );
+    // #4315: a read link for one item at the customer's own storage, for the person whose operation
+    // minted the proof (docs/rfc/source-item-presign.md). The binding relays' gate (a proven caller, a
+    // primary scope); the proof is redeemed in the scope's own deployment, which checks the minter's key
+    // again, and the link is judged before it is answered. Off unless SOURCE_ITEM_PRESIGN=on.
+    // §4.11: the same gate and redemption carry a `process` call, a task the connector runs on one item
+    // for the app's own rows; what it answers lands as the connection once the item is judged inside
+    // the binding's folder. Both paths count against the install's hourly cap (§4.14).
+    const sourceRead = (relay: (c: Context<{ Bindings: Env }>, host: CloudflareScopeHost, body: unknown, read: SourceReadRelayOptions) => Promise<unknown>, path: 'link' | 'process') =>
+      async (c: Context<{ Bindings: Env }>) => {
+        if (c.env.SOURCE_ITEM_PRESIGN !== 'on') return refuse('not_found', 'no such route');
+        const body: unknown = await c.req.json().catch(() => ({}));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+        if (unauthorized) return unauthorized;
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
+        if (!caller.ok) return refuse('forbidden', caller.error);
+        const host = hostFor(c.env);
+        const deployment = async (at: { tenantId: TenantId; scopeId: ScopeId }) => {
+          const rec = await host.admin.getScopeRecord(CONNECTION_RELAY_ACTOR, at.tenantId, at.scopeId);
+          const client = rec?.vertical ? await resolveVerticalForScopeFor(c.env)(rec) : undefined;
+          if (!client) throw new Error(`no deployment serves scope ${at.scopeId}`);
+          return client;
+        };
+        try {
+          return c.json(
+            await relay(c, host, body, {
+              proven: caller.proven,
+              redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
+              settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
+              withinInstallCap: sourceReadInstallCap(c.env, path),
+            }),
+          );
+        } catch (e) {
+          if (e instanceof ConnectionRelayError) return refuseRelayed(e);
+          // A read refusal is answered with its code and reason; it names no item, path or link.
+          if (e instanceof SourceReadError) return problemForThrow(e);
+          throw e;
+        }
+      };
+    app.post(
+      SOURCE_ITEM_PRESIGN_PATH,
+      sourceRead(
+        (c, host, body, read) =>
+          relaySourceItemPresign(host, CONNECTION_RELAY_ACTOR, body, {
+            ...read,
+            presigner: verticalConnectorPresigner(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
+            // §4.9: a browser link only for a connection whose server passed the header check on its
+            // current address, within seven days; a check that is due runs here, held to D-98.
+            headersVerified: (connection, prepared) => sourceReadHeadersAdmit({ ...sourceHeaderCheckFor(c.env), host }, connection, prepared),
+            isActive: isActiveContentType,
+            now: () => Date.now(),
+            // The connector-fault counter (§4.6): the connection and why, never the link.
+            linkRefused: (connection, why) => console.warn(JSON.stringify({ event: 'source-link-refused', connectionId: connection.id, provider: connection.provider, why })),
+          }),
+        'link',
+      ),
+    );
+    app.post(
+      SOURCE_ITEM_PROCESS_PATH,
+      sourceRead(
+        (c, host, body, read) =>
+          relaySourceItemProcess(host, CONNECTION_RELAY_ACTOR, body, {
+            ...read,
+            processor: verticalConnectorProcessor(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
+          }),
+        'process',
       ),
     );
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
@@ -9092,6 +9203,7 @@ export default {
         // D-83 with D-89: the directory binds environments for contracts only where K-69 owns the reconciles.
         ...(reconcileOwnedByTenant(env) ? { environmentContractBindings: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        studioRecordBackfill: studioRecordBackfillService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {
           const cfg = githubConfig(env);

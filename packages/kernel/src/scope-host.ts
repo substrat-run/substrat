@@ -3,6 +3,7 @@ import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
+import type { SourceReadMintInput } from './source-read.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
@@ -63,6 +64,8 @@ import type {
   ConnectionBindingAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
+  StudioRecordBackfillAudit,
+  StudioRemovalKeptAudit,
   DeliveryRedriveAudit,
   BuilderSenderErasureAudit,
   FacetMoveAudit,
@@ -247,6 +250,7 @@ import type {
   NotedTransition,
   VerticalTraceSampling,
   StoreProof,
+  SourceReadProof,
   OutsideConnectorReleaseAudit,
   OutsideConnectorSelection,
   OutsideConnectorStart,
@@ -837,6 +841,23 @@ export interface OperationContext {
    * The secret is withheld from the invocation's idempotency record, as every kernel secret is.
    */
   storeProof(binding: string, operation: string): Promise<StoreProof>;
+  /**
+   * Presigned reads of file-source items whose bytes stay at the customer's storage (#4315,
+   * `docs/rfc/source-item-presign.md`). `mintRead` checks the key a module's `sourceReads` declares for
+   * the provider, on the app's entity, as the caller, and records a single-use proof in the scope's
+   * spine, in this transaction. Host code hands the proof to `presignSourceItem` (vertical-host) after
+   * the operation commits; the platform redeems it here, checks the key again as the minter, and only
+   * then asks the connector for a link of one object, a few minutes long.
+   *
+   * - **A person's own call only.** A consumer, a schedule, a system door, a capability, a peer and a
+   *   call made through the MCP surface are refused `forbidden`, reason `source_link_delegation`.
+   * - **One minute, one redemption**, and the row is the audit row: who was issued a link to which
+   *   entity's item, kept 90 days, never the item id or the link.
+   * - At most 120 a minute per person in a scope (`rate_limited`).
+   */
+  sourceItems: {
+    mintRead(input: SourceReadMintInput): Promise<SourceReadProof>;
+  };
   /**
    * One page of the TRASH of a declared entity (#119) — `ctx.page` over the trashed rows,
    * with the declared trash key checked on EACH row inside the kernel, so a handler cannot
@@ -3266,6 +3287,13 @@ export interface HostAdmin {
    */
   studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
   /**
+   * #4379: the scopes of a tenant with a studio admission on record ({@link studioAdmission}), by id, at
+   * most `limit`: the scopes whose studio workspace may still hold projects. The studio's backfill of
+   * removed projects asks each one's workspace before it calls a project removed. Access-logged (K-24).
+   * Optional: without it, the backfill judges no project.
+   */
+  studioAdmittedScopes?(actor: PlatformActorId, tenantId: TenantId, limit: number): Promise<ScopeId[]>;
+  /**
    * K-70, #3540: the row before provision receipt `receiptAdminId` on its install (`PassReceiptPriorRecord`:
    * the previous receipt or a kill switch's row, or none), or null when no record holds that receipt. Taken
    * when the receipt was written and kept for as long as the admin log keeps receipts, never read from the
@@ -4097,6 +4125,14 @@ export interface HostAdmin {
   setBackgroundPause?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
+   * What a tenant's background work waits for (D-88, #4280): the later of its background pause and its
+   * serving hold, both on its own row and read together (K-69), or null for neither. The readers that
+   * skip background work ask this (`backgroundPauseReader`); `backgroundPauseOf` stays the pause alone,
+   * which the allowance route shows. Optional: a host without it is read through `backgroundPauseOf`.
+   * Unknown tenant: null.
+   */
+  backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
@@ -6043,6 +6079,19 @@ export interface HostAdmin {
    * `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordOrphanSweep(actor: PlatformActorId, entry: OrphanSweepAudit): Promise<void>;
+  /**
+   * #4379: one page of the studio's one-off backfill of projects removed before removals were marked,
+   * dry run or applied, written after the studio's own answer. Studio-wide, so the row names no tenant;
+   * it names the projects by id, and counts. `recordCopyMark`'s shape. Optional: a host without it runs
+   * no backfill. Throws when the row cannot be written.
+   */
+  recordStudioRecordBackfill?(actor: PlatformActorId, entry: StudioRecordBackfillAudit): Promise<void>;
+  /**
+   * #4379: staff dropped a studio project's removal mark, deleting nothing (the way back for a project
+   * marked by mistake), written after the studio's answer, under the mark's team. Optional, as above.
+   * Throws when the row cannot be written.
+   */
+  recordStudioRemovalKept?(actor: PlatformActorId, entry: StudioRemovalKeptAudit): Promise<void>;
   /**
    * #3365: one staff re-drive of a delivery that gave up — a `failed` connector intent or a
    * dead-lettered executor delivery — written after the scope's own move, whether or not a row
