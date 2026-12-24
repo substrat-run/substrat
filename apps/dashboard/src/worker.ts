@@ -309,7 +309,11 @@ interface Env extends SessionEnv, EmailIdentityEnv {
   /**
    * #1343 phase 3: which directory the host is handed (`directory-shadow.ts`). Unset or `local` is the
    * `CONTROL_PLANE` binding itself; `shadow` also compares a sample of the team-record reads with the
-   * shared directory and logs the outcome, local still deciding. Any other value refuses.
+   * shared directory and logs the outcome, local still deciding. `shared` (phase 6, `directory-shared.ts`)
+   * lets the shared directory decide who a login is, where it lands and whether its team is open, with a
+   * logged fallback to local, and writes a team's record to local first and then the shared directory;
+   * it refuses without `SHARED_CONTROL_PLANE` or with `DASHBOARD_TEAM_RECORD_COPY` off. Set in no
+   * environment. Any other value refuses.
    */
   DASHBOARD_DIRECTORY?: string;
   /** The fraction of shadowed reads compared under `shadow`, in (0, 1]. Unset: none. */
@@ -927,8 +931,8 @@ function hostFor(env: Env, opts: { membership?: boolean; teamDeletion?: 'now' | 
   const ownRoles = opts.ownRoles ?? scopeMembershipOn(env);
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
-    // #1343 phase 3: the binding itself unless `DASHBOARD_DIRECTORY=shadow` (directory-shadow.ts),
-    // and always for the platform-initiated paths.
+    // #1343 phases 3 and 6: the binding itself unless `DASHBOARD_DIRECTORY` is `shadow` or `shared`
+    // (directory-shadow.ts, directory-shared.ts), and always for the platform-initiated paths.
     controlPlane: opts.directory === 'local' ? env.CONTROL_PLANE : directoryFor(env),
     secretBox: secretBoxFor(env),
     // See the Env field: off is today's behaviour exactly, and on takes every
