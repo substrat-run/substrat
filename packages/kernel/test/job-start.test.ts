@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from '@substrat-run/contracts';
 import {
@@ -8,10 +9,13 @@ import {
   JOB_STEP_RECORDS_OMITTED,
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
+  JOB_THEN_JOINED,
+  startThenRun,
   type JobDeclarations,
   type JobLedgerRow,
 } from '../src/job-start.js';
-import type { JobRunRow } from '../src/job-run.js';
+import { JOB_RUN_DDL, type JobRunRow } from '../src/job-run.js';
+import type { ScopedSql } from '../src/scope-host.js';
 import { operationsFor } from '../src/module-operations.js';
 
 /**
@@ -196,5 +200,44 @@ describe('jobRunEndedOutbox (D-85)', () => {
     expect(written).toHaveLength(JOB_STEP_RECORDS_MAX + 1);
     expect(payloads(written).at(-1)).toMatchObject({ kind: 'omitted', step: JOB_STEP_RECORDS_OMITTED, count: 100 - JOB_STEP_RECORDS_MAX });
     expect(written.at(-1)!.params).toContain('none');
+  });
+});
+
+describe('startThenRun (#3822)', () => {
+  it('joins a live run of the next job, says the result was dropped, and leaves that run its payload', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(JOB_RUN_DDL);
+    const sql = {
+      query: (q: string, p: unknown[] = []) => db.prepare(q).all(...(p as never[])),
+      exec: (q: string, p: unknown[] = []) => ({ changes: Number(db.prepare(q).run(...(p as never[])).changes) }),
+    } as unknown as ScopedSql;
+    const at = '2026-12-24T10:00:00.000Z';
+    db.prepare(
+      `INSERT INTO _substrat_job_runs (id, module_id, job, instance, payload, status, started_at, updated_at)
+       VALUES ('live', '@a/one', 'transcode', 'ep-1', '{"path":"old"}', 'running', ?, ?)`,
+    ).run(at, at);
+    const jobs = declaredJobsOf([
+      mod('@a/one', {
+        download: { ...job(), then: 'transcode' },
+        transcode: { ...job(), payload: z.object({ path: z.string() }) },
+      }),
+    ]);
+    const ended = { id: 'dl', module_id: '@a/one', job: 'download', instance: 'ep-1', status: 'done', cursor: '{"path":"new"}' } as JobRunRow;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(startThenRun(sql, ended, jobs, () => 'minted', at)).toEqual({ kind: 'joined', runId: 'live', job: 'transcode', instance: 'ep-1' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]![0]))).toMatchObject({
+        event: JOB_THEN_JOINED,
+        message: expect.stringMatching(/^the result of 'download' run dl was not passed on/),
+        endedRun: 'dl',
+        liveRun: 'live',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(db.prepare('SELECT id, payload FROM _substrat_job_runs ORDER BY id').all()).toEqual([
+      { id: 'live', payload: '{"path":"old"}' },
+    ]);
   });
 });

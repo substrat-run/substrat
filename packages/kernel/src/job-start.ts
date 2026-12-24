@@ -260,16 +260,33 @@ function assertThenChains(jobs: ReadonlyMap<string, DeclaredJob>): void {
 export const JOB_THEN_PAYLOAD_INVALID = 'job_then_payload_invalid';
 
 /**
+ * #3822: what `startThenRun` did. `joined`: a run of the next job was already live for the instance,
+ * so this result was not its payload and is dropped; the live run keeps the payload it started with.
+ * `failed`: the result was not a payload of the next job, so its run was written failed, for the
+ * adapter to announce as any end.
+ */
+export type ThenOutcome =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'started'; readonly runId: string }
+  | { readonly kind: 'joined'; readonly runId: string; readonly job: string; readonly instance: string }
+  | { readonly kind: 'failed'; readonly run: JobRunRow };
+
+const NO_THEN: ThenOutcome = { kind: 'none' };
+
+/**
  * #3822: start the declared `then` of a run that just ended `done`, inside the transaction that wrote
  * the end. An adapter calls it where it calls `jobRunEndedOutbox`, with the row as the end left it, so
  * it runs exactly once per end (every end is a compare-and-set on `status = 'running'`). The next run
  * has the same module and instance, the result (`cursor`) as its payload parsed by its own schema, the
  * next job's definition version and the ended run's trace, and acts as `system:<module>` as any
- * non-process run does. A live run for the instance is joined: nothing is written.
+ * non-process run does.
  *
- * Returns the next run's row when it was written FAILED, because the result is not its payload, for
- * the adapter to announce as it announces any end; null otherwise. Never throws for the payload: the
- * run before it already ended, and a throw would undo that end and run its pass again.
+ * A live run of the next job for the instance is joined, as `ctx.jobs.start` joins one: nothing is
+ * written, and the dropped result is said so in the outcome and in a warning, since the live run goes
+ * on with the payload it started with. A result the next job's payload refuses — its parse fails,
+ * or the schema itself throws (a throwing transform, or an async refine a synchronous parse cannot
+ * run), or it is not queue-safe — writes that run failed on its record. Never throws for the payload:
+ * the run before it already ended, and a throw would undo that end and run its pass again.
  */
 export function startThenRun(
   sql: ScopedSql,
@@ -277,24 +294,28 @@ export function startThenRun(
   jobs: ReadonlyMap<string, DeclaredJob>,
   mintId: () => string,
   now: string,
-): JobRunRow | null {
-  if (ended.status !== 'done') return null;
+): ThenOutcome {
+  if (ended.status !== 'done') return NO_THEN;
   const declared = jobs.get(ended.job);
-  if (!declared || declared.moduleId !== ended.module_id || declared.declaration.then === undefined) return null;
+  if (!declared || declared.moduleId !== ended.module_id || declared.declaration.then === undefined) return NO_THEN;
   const next = jobs.get(declared.declaration.then);
-  if (!next || next.moduleId !== ended.module_id) return null;
-  const parsed = next.declaration.payload.safeParse(ended.cursor === null ? null : resultOf(ended.cursor));
+  if (!next || next.moduleId !== ended.module_id) return NO_THEN;
+  let payload: unknown = null;
+  let why: string | null = null;
+  try {
+    const parsed = next.declaration.payload.safeParse(ended.cursor === null ? null : resultOf(ended.cursor));
+    if (parsed.success) {
+      payload = parsed.data ?? null;
+      assertQueueSafe(payload, 'payload');
+    } else {
+      why = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+    }
+  } catch (e) {
+    why = `the payload schema threw: ${e instanceof Error ? e.message : String(e)}`;
+  }
   const id = mintId();
   const base = [id, ended.module_id, next.name, ended.instance] as const;
-  let why = parsed.success ? null : parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
-  if (parsed.success) {
-    try {
-      assertQueueSafe(parsed.data ?? null, 'payload');
-    } catch (e) {
-      why = e instanceof Error ? e.message : String(e);
-    }
-  }
-  if (!parsed.success || why !== null) {
+  if (why !== null) {
     const note = `${JOB_THEN_PAYLOAD_INVALID}: the result of '${ended.job}' run ${ended.id} is not a '${next.name}' payload — ${why}`;
     sql.exec(
       `INSERT INTO _substrat_job_runs
@@ -303,10 +324,11 @@ export function startThenRun(
        VALUES (?, ?, ?, ?, 'null', NULL, 'failed', NULL, '{}', 0, ?, ?, ?, NULL, ?, ?, ?)`,
       [...base, note, now, now, now, next.declaration.version, ended.trace_id ?? null],
     );
-    return sql.query<JobRunRow>('SELECT * FROM _substrat_job_runs WHERE id = ?', [id])[0] ?? null;
+    const run = sql.query<JobRunRow>('SELECT * FROM _substrat_job_runs WHERE id = ?', [id])[0];
+    return run ? { kind: 'failed', run } : NO_THEN;
   }
   // The coalescing statement `ctx.jobs.start` writes: one live run per (module, job, instance).
-  sql.exec(
+  const { changes } = sql.exec(
     `INSERT INTO _substrat_job_runs
        (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
         last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version, trace_id)
@@ -314,10 +336,29 @@ export function startThenRun(
       WHERE NOT EXISTS (
         SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
       )`,
-    [...base, JSON.stringify(parsed.data ?? null), now, now, next.declaration.version, ended.trace_id ?? null, ended.module_id, next.name, ended.instance],
+    [...base, JSON.stringify(payload), now, now, next.declaration.version, ended.trace_id ?? null, ended.module_id, next.name, ended.instance],
   );
-  return null;
+  if (changes > 0) return { kind: 'started', runId: id };
+  const [live] = sql.query<{ id: string }>(
+    `SELECT id FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running' ORDER BY id DESC LIMIT 1`,
+    [ended.module_id, next.name, ended.instance],
+  );
+  const joined = { kind: 'joined', runId: live?.id ?? '', job: next.name, instance: ended.instance } as const;
+  console.warn(
+    JSON.stringify({
+      event: JOB_THEN_JOINED,
+      message: `the result of '${ended.job}' run ${ended.id} was not passed on: a '${next.name}' run for instance '${ended.instance}' was already live, and keeps its own payload`,
+      module: ended.module_id,
+      endedRun: ended.id,
+      liveRun: joined.runId,
+    }),
+  );
+  return joined;
 }
+
+/** #3822: the warning a `then` start that joined a live run writes. */
+declare const console: { warn(message: string): void };
+export const JOB_THEN_JOINED = 'job_then_joined';
 
 /**
  * D-90: every operation of a module that declares `waits` names a process job the same module

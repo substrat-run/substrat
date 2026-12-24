@@ -56,6 +56,8 @@ export function jobStartContractSuite(adapterName: string, makeFixture: () => Pr
         return { done: true, cursor: { path: bad ? 7 : `eps/${episodeId}.mp3` } };
       });
       host.registerJob(JOB_START_MODULE_ID as never, 'js-transcode', () => ({ done: true }));
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-fetch', (pass) => ({ done: true, cursor: { path: (pass.payload as { mode: string }).mode } }));
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-broken', () => ({ done: true }));
       await host.admin.createTenant(staff, { id: t, slug: 'job-start', name: 'Job start' });
       await host.admin.grantEntitlement(staff, t, 'job-start');
     });
@@ -141,6 +143,28 @@ export function jobStartContractSuite(adapterName: string, makeFixture: () => Pr
       expect(ended.map((e) => [e.job, e.status])).toEqual([
         ['js-download', 'done'],
         ['js-transcode', 'failed'],
+      ]);
+    });
+
+    it.each([
+      ['a transform that throws', 'throw', /the transform threw/],
+      ['an async refine', 'async', /Encountered Promise during synchronous parse/],
+    ])("keeps the run before it done when the next job's payload schema throws (%s), and fails the next on its record", async (_case, mode, why) => {
+      const s = await newScope();
+      await start(s, { job: 'js-fetch', instance: `f-${mode}`, payload: { mode } });
+      await host.runDueJobs(t, s);
+      const runs = new Map((await host.jobRuns(t, s)).map((r) => [r.job, r]));
+      expect(runs.get('js-fetch')).toMatchObject({ status: 'done' });
+      expect(runs.get('js-broken')).toMatchObject({
+        status: 'failed',
+        attempts: 0,
+        lastError: expect.stringMatching(/^job_then_payload_invalid: .*the payload schema threw: /),
+      });
+      expect(runs.get('js-broken')!.lastError).toMatch(why);
+      const ended = await (await host.getScope(starter, t, s)).invoke<{ job: string; status: string }[]>('js/ended', {});
+      expect(ended.map((e) => [e.job, e.status])).toEqual([
+        ['js-broken', 'failed'],
+        ['js-fetch', 'done'],
       ]);
     });
   });

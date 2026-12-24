@@ -11182,8 +11182,8 @@ function scopeClass(
           ended = true;
           // #3822: a done run's declared `then` starts in this transaction; one whose payload is
           // refused is failed on its record and announced the same way.
-          const failed = startThenRun(doSpineSql(this.sql), run, this.declaredJobs, ulid, stamp.now);
-          if (failed) announce(failed.id);
+          const then = startThenRun(doSpineSql(this.sql), run, this.declaredJobs, ulid, stamp.now);
+          if (then.kind === 'failed') announce(then.run.id);
         };
         return write(announce, () => {
           ended = true;

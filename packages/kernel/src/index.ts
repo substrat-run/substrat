@@ -1613,6 +1613,8 @@ export {
   jobKeySeats,
   startThenRun,
   JOB_THEN_PAYLOAD_INVALID,
+  JOB_THEN_JOINED,
+  type ThenOutcome,
   assertProcessReplay,
   processDelegationOf,
   startedUnderOf,

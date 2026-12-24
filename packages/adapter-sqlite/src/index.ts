@@ -10167,8 +10167,8 @@ export class SqliteScopeHost implements ScopeHost {
       endedHere = true;
       // #3822: a done run's declared `then` starts in this transaction; one whose payload is refused
       // is failed on its record and announced the same way.
-      const failed = startThenRun(spineSql(db), ended, this.declaredJobs, ulid, stamp.now);
-      if (failed) announceEnd(failed.id);
+      const then = startThenRun(spineSql(db), ended, this.declaredJobs, ulid, stamp.now);
+      if (then.kind === 'failed') announceEnd(then.run.id);
     };
     // The flag is read after the transaction commits, so a rolled-back end announces nothing.
     const afterCommit = <T>(fn: () => T): T => {

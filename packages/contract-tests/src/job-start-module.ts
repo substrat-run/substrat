@@ -11,6 +11,9 @@
  *   `js-transcode` run for the same instance, with its result as that run's payload. The suite's handler
  *   ends it with `{ path }`, or with a number for `path` when its payload says `bad`.
  * - `js-transcode` — payload `{ path }`, the next job of the chain.
+ * - `js-fetch` — declares `then: 'js-broken'`, ending with `{ path: mode }` from its payload.
+ * - `js-broken` — a payload schema that throws on `path: 'throw'` (a transform) and returns a promise
+ *   on `path: 'async'` (a refine), so its parse throws inside the end's transaction.
  *
  * `js/start` starts or joins one, and with `fail` throws after the start, so the run must roll back
  * with it. Inert for every other suite: nothing else invokes a `js/*` operation or starts these jobs.
@@ -47,6 +50,18 @@ export const jobStartMod: ModuleRegistration = {
       then: 'js-transcode',
     },
     'js-transcode': { version: 3, start: { permission: JOB_START_KEY }, payload: z.object({ path: z.string() }) },
+    'js-fetch': { version: 1, start: { permission: JOB_START_KEY }, payload: z.object({ mode: z.string() }), then: 'js-broken' },
+    'js-broken': {
+      version: 1,
+      start: { permission: JOB_START_KEY },
+      payload: z
+        .object({ path: z.string() })
+        .refine((v) => (v.path === 'async' ? (Promise.resolve(true) as unknown as boolean) : true))
+        .transform((v) => {
+          if (v.path === 'throw') throw new Error('the transform threw');
+          return v;
+        }),
+    },
   },
   migrations: [
     {
