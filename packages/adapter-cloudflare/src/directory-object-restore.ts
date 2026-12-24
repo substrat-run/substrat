@@ -26,7 +26,8 @@
  * object is its copy: a tenant that is cut over is refused, since its object holds writes the directory
  * applies afterwards. Flip it off first. What the directory wrote since the export is sent again by the
  * backfill, which fills this tenant anew (`DirectoryBackfill.fillAgain`); a row the directory removed
- * since stays, and the comparison (step 3d) counts it as extra.
+ * since stays, and the comparison (step 3d) counts it as extra. Only the backfill refills: where it is off
+ * (`DIRECTORY_BACKFILL`, which needs `DIRECTORY_MIRROR`), nothing does, and the answer's `refill` says so.
  */
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
 import { DIRECTORY_LAKE_DATASETS, STORAGE_SAMPLE_DATASETS, storageRetentionHorizon } from '@substrat-run/kernel';
@@ -117,6 +118,14 @@ export interface DirectoryObjectRestored {
   /** The storage just before the restore (a forced rewind to it undoes this), or null without point-in-time recovery. */
   undo: string | null;
 }
+
+/**
+ * Whether a restore or a rewind will have the backfill send again what the directory wrote after the point
+ * (the directory adds it to the answer). `asked: true` names the tables it sends, the ones
+ * `DIRECTORY_BACKFILL` names that the mirror copies; a table outside them stays at the point. `asked: false`
+ * says why and what a person must do: until then the object holds the point alone, short of every later write.
+ */
+export type DirectoryRefill = { asked: true; tables: string[] } | { asked: false; why: string };
 
 interface ExportBody {
   format: string;

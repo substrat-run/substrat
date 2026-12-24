@@ -1,5 +1,28 @@
 # @substrat-run/control-plane-client
 
+## 0.23.0
+
+### Minor Changes
+
+- 91c16d6: A promote onto a release that takes its people from another app settles each install it moved as the install step would (the tenant's one live install of the master, or a held binding recorded as the master's). It writes only where `PEOPLE_BINDING_BACKFILL=on`; elsewhere it writes nothing and answers what it would bind (`peopleBindings.dryRun`, `wouldBind`). Either way the answer, printed by `substrat promote`, lists the installs whose tenant must still choose. The owner seat says when an install owes that choice (`peopleChoice`), and the dashboard's app page shows it.
+
+### Patch Changes
+
+- fe6bf0c: A promote's people-master step that a failure stops partway still answers the bindings it wrote before it, the install it failed on and the installs it did not try (`peopleBindings.notTried`), and `substrat promote` prints all three.
+- Updated dependencies [db39f7e]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [7f75584]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/contracts@0.277.0
+
 ## 0.22.2
 
 ### Patch Changes

@@ -37,3 +37,24 @@ export function storeScriptAsUploaded(
   /** The plain-text bindings the upload carries, by name. */
   text: Record<string, string>;
 }>;
+
+/** D-70 (#4596): a store script as the supervised upload builds it, for a JavaScript test driver. */
+export function supervisedStoreScriptAsUploaded(options: {
+  driverMain: string;
+  className: string;
+  compatibilityDate: string;
+  script: string;
+  callerPublicKeys: string[];
+  platformPublicKeys: string[];
+}): Promise<{
+  /** The release sha256 the script is pinned to. */
+  sha256: string;
+  /** Each module with its Miniflare type: the entry and driver-code module as ES modules, the driver as Data. */
+  modules: { type: 'ESModule' | 'Data'; path: string; contents: Uint8Array }[];
+  compatibilityDate: string;
+  compatibilityFlags: string[];
+  /** The Worker Loader binding's name. */
+  loader: string;
+  /** The plain-text bindings, the release pin among them. */
+  text: Record<string, string>;
+}>;

@@ -1,5 +1,54 @@
 # @substrat-run/vertical-host
 
+## 0.286.0
+
+### Minor Changes
+
+- eb6f8e6: vertical-auth: the bearer door records a presented bearer issued to the app's own client, with an expiry and no `act`, beside the subject it resolves to (`presentedPersonToken`, `OidcConfig.ownClient`), never on it (K-67, #4144).
+  vertical-host: with the door's `storeCalls` answering `'person'`, a bearer caller's store call naming no `onBehalf` is made with that very token, for the router to verify; any other bearer stays the app's call (K-67, #4144).
+- 97a2e42: vertical-host: `doorDeclarationOf` states a door module's options as JSON, each hook marked for the routes facet, and `readDoorDeclaration` reads it back for `bridgedDoorOptions` (25d A).
+  model-emit: an entry whose scopes and routes all run as facets holds the door module's options as that data and imports no door module; it refuses a host module, whose `configureHost` is code; its declared hooks and roles now typecheck.
+  cli: `substrat entry` has the app's own vertical-host make that data for such an entry.
+  adapter-cloudflare: the scope supervisor reads its facet's exit to the egress gate by the platform's name alone (`SubstratFacetEgress`); the `egressEntrypoint` option, which let an app's entry name another export, is removed.
+- 3e8f602: vertical-host: `operationSurfaceOf` states the declared operations, their MCP tools and the API document as JSON, and `mountOperations` and `mountMcp` mount from it wherever they take the operations (25d A).
+  model-emit: an entry whose scopes and routes all run as facets holds the operations and the API document as that data, importing neither the model nor the document module.
+  cli: `substrat entry` has the app's own vertical-host make that data for such an entry.
+- f2939a1: vertical-host: `worldDeclarationOf` states a world module's cast as JSON with whether it has a `build`, `readWorldDeclaration` reads it back, and `routesWorldBuild` runs the `build` in the routes facet of the tenant being seated; `workerDoor` takes it as `worldBuild` (25d A).
+  model-emit: an entry whose scopes and routes all run as facets holds the world as that data and imports no world module, so it imports none of the app's modules; `renderRoutesFacet` serves the world's `build`.
+  cli: `substrat entry` has the app's own vertical-host make that data for such an entry, and the routes facet it packages carries the world module.
+  adapter-cloudflare: the routes facet's `RoutesHooks` entrypoint serves `worldBuild`, over a world handed as `routesWorldTarget`.
+- 590b84a: An app on the generated entry can be the target of an MCP chain (#4532): when its modules delegate to another app on the `mcp` channel, `workerDoor`'s new `mcpDelegations` option takes that app's call to `/api/mcp` for a person, only on the MCP endpoint, only as a person the app already knows, and capped to the declared keys. An entry that declares no such delegation is unchanged.
+- 5d0a3e6: adapter-cloudflare: behind `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` (off by default), a scope's own alarm acts on nothing by itself unless the platform noted the scope as served here (`noteServedLocal`), and never as a copy, a carried-away store or a reaped one; work it refuses stays with the sweeper's pass (K-69).
+  vertical-host: provision, seat and reconcile note the scope in its own storage beside the sweeper's roster (K-69).
+- 33f1325: Staff can take back one per-entity grant from the control plane (#4586): `HostAdmin.revokeEntityGrant` on both hosts, `DELETE /tenants/:tenantId/scopes/:scopeId/entity-grants` (staff and the platform service only), and the staff client's `revokeEntityGrant`. On the shared control plane the revoke is made in the app's own deployment over `/internal/entity-grants/revoke`; an app built before it is refused `unavailable` until it is pushed again. A K-21 tombstone, idempotent, and audited as `revokeEntityGrant`, which the console's review queue and the dashboard's activity now show.
+- 9605f74: A seeded preview's scope keeps the world build it began until it completes (`world_build` in `_substrat_meta`), so a seating whose answer was lost, or a push racing another's build, is refused (`WORLD_BUILD_RUNNING`, `WORLD_BUILD_FAILED`) rather than read as built. A completed build's close is tried again by the same instant, a named environment is never discarded for an open build, and a push with `keepWorld` closes one without building, keeping every record.
+
+### Patch Changes
+
+- f51e41b: `substrat preview create --keep-world` keeps a seeded preview's world as it stands when its build never recorded its end, and builds nothing. keepWorld keeps only what a build left: with no build left open the push is refused and nothing is seated, built or changed (a preview never seeded is not seeded by it), a fresh preview is built as any is, and a build left open with nobody seated is built under a key of its own. A deployment from before keepWorld, read only by its unknown-field refusal, is answered with the vertical-host release that takes it.
+- f8706e1: An app's deployment now holds the platform's other scope doors to the tenant they were made for, as it does the revokes: a connection's grant (`/internal/connector-grant`) and revoke (`/internal/connector-revoke`), the schedule kill switch (`/internal/system-switch`) and the capability read (`/internal/capabilities`). A call naming a scope the deployment does not hold for that tenant, or one with no tenant on record yet, is refused with a 409 before anything is written or read. The tenant rides an optional body field (a query parameter on the read), so an app built before it drops it and answers as before, and a control plane built before it is answered as before.
+- c5c3d70: An app's deployment now holds a platform revoke to the tenant it was made for. A revoke of a per-entity grant (`/internal/entity-grants/revoke`) or of a capability (`/internal/capabilities/revoke`) naming a scope the deployment does not hold for that tenant is refused with a 409 and revokes nothing, where it used to act on the control plane's word alone. The capability revoke's tenant rides the query (`?tenantId=`), so an app built before it still revokes, and a control plane built before it is answered as before.
+- 4115155: A seeded preview whose sample world's build does not finish is discarded rather than left reading as built: the door answers `WORLD_BUILD_FAILED`, also for a build asked over people already seated, and the control plane suspends the preview so the next push starts from an empty one.
+- Updated dependencies [eb6f8e6]
+- Updated dependencies [0353743]
+- Updated dependencies [db39f7e]
+- Updated dependencies [823d9c7]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [91c16d6]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [56792c3]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/vertical-auth@0.53.0
+  - @substrat-run/kernel@0.286.0
+  - @substrat-run/contracts@0.277.0
+
 ## 0.285.0
 
 ### Patch Changes

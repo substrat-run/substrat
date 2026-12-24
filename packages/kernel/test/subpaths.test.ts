@@ -103,6 +103,8 @@ describe('zero-import subpaths (#1998)', () => {
       './scope-store-envelope',
       // K-67: the person actor and the session rule, which a store driver bundles alone.
       './store-actor',
+      // D-70: the release digest, which the supervised store entry bundles to re-hash a driver's bytes.
+      './store-release-digest',
       './trace-sink',
       './wire-auth',
       './wire-headers',

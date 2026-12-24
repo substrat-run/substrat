@@ -307,7 +307,7 @@ const KEY_BROKER_GUARD = 'broker_guard';
 /**
  * The forwarded scope methods that bring in other data or older state, and so clear
  * `KEY_BROKER_GUARD`: a snapshot load (every RPC alias of it), a paged stage and its commit, a
- * carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
+ * load in pieces, a carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
  * A method a deployment adds through `options.forward` clears it too, whatever its name: the
  * platform cannot read what app code an added method runs, and it may wrap a data load. Exported
  * for the suite, which holds every forwarded scope method of this shape to being listed here or
@@ -322,6 +322,7 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'stageDumpChanges',
   'commitStagedDumpJudged',
   'commitStagedDumpChecked',
+  'loadStagedStep',
   'discardStagedDump',
   'wipeCarried',
   'markCopy',
@@ -1229,8 +1230,8 @@ export function defineScopeSupervisorDO(
      *
      * Refused, it throws, before anything is spent on what it can see first: only an error's message
      * crosses the hop, so the door answers 503 and the control plane sees its call fail. A call with
-     * no signature or only a version 1 one says the control plane does not sign version 2 for this
-     * deployment yet, and is refused for now; one signed for another instance, route or method, or
+     * no signature says the control plane does not sign for this deployment yet, and is refused for
+     * now; a version 1 envelope (`malformed`), or one signed for another instance, route or method, or
      * run with arguments other than its signed body's, is refused finally. A proof is admitted once:
      * its nonce is spent here.
      */

@@ -1,5 +1,69 @@
 # @substrat-run/dashboard
 
+## 0.57.13
+
+### Patch Changes
+
+- 3e20984: A retire that fails partway reads the app's scopes again, so the next try does not archive twice. Deleting an app archives it before its record goes, so an app bound in between keeps its record, and a delete whose scope cannot be read fails before the record goes instead of reporting done; releasing the bindings on an app whose scope cannot be read fails instead of reporting done; and a team delete logs every app it could not remove.
+- fbd7070: Behind `DASHBOARD_GITHUB_IN_SCOPE`, off by default, the team's dashboard scope holds its GitHub connections: reads copy them in from the dashboard's own directory and open them there, a revoke is carried once and never undone, and the install callback asks the right to connect again before it writes.
+- 1edbb2a: Behind `DASHBOARD_SCOPE_ROLE_DEFINITIONS`, off by default, the team's dashboard scope reads its role definitions from the dashboard's code instead of the stored rows.
+- 91c16d6: A promote onto a release that takes its people from another app settles each install it moved as the install step would (the tenant's one live install of the master, or a held binding recorded as the master's). It writes only where `PEOPLE_BINDING_BACKFILL=on`; elsewhere it writes nothing and answers what it would bind (`peopleBindings.dryRun`, `wouldBind`). Either way the answer, printed by `substrat promote`, lists the installs whose tenant must still choose. The owner seat says when an install owes that choice (`peopleChoice`), and the dashboard's app page shows it.
+- Updated dependencies [1dc613c]
+- Updated dependencies [7a83f97]
+- Updated dependencies [8ff9d9c]
+- Updated dependencies [eb6f8e6]
+- Updated dependencies [0353743]
+- Updated dependencies [24add22]
+- Updated dependencies [db39f7e]
+- Updated dependencies [364ca9d]
+- Updated dependencies [97a2e42]
+- Updated dependencies [3e8f602]
+- Updated dependencies [f2939a1]
+- Updated dependencies [823d9c7]
+- Updated dependencies [f996fbd]
+- Updated dependencies [e27eefb]
+- Updated dependencies [744db73]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [1c0a7ef]
+- Updated dependencies [3f04211]
+- Updated dependencies [edc0003]
+- Updated dependencies [7f8ce67]
+- Updated dependencies [9de6841]
+- Updated dependencies [f51e41b]
+- Updated dependencies [590b84a]
+- Updated dependencies [17ef104]
+- Updated dependencies [f8706e1]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [3f108ef]
+- Updated dependencies [91c16d6]
+- Updated dependencies [fe6bf0c]
+- Updated dependencies [6a50d9b]
+- Updated dependencies [f8dac6c]
+- Updated dependencies [1b41c5d]
+- Updated dependencies [4d8d196]
+- Updated dependencies [c5c3d70]
+- Updated dependencies [637793c]
+- Updated dependencies [9f026bd]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [5d0a3e6]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [c6bf630]
+- Updated dependencies [56792c3]
+- Updated dependencies [19675b5]
+- Updated dependencies [2282853]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/control-plane-api@0.286.0
+  - @substrat-run/adapter-cloudflare@0.286.0
+  - @substrat-run/vertical-auth@0.53.0
+  - @substrat-run/vertical-host@0.286.0
+  - @substrat-run/kernel@0.286.0
+  - @substrat-run/contracts@0.277.0
+  - @substrat-run/control-plane-client@0.23.0
+
 ## 0.57.12
 
 ### Patch Changes

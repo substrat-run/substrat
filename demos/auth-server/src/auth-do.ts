@@ -26,6 +26,7 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
+import { bindingsOf, carryAddress, memoryStore, rateLimitsOn, routedStore, type ExactStore, type RateLimitBinding } from './rate-limits.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -213,11 +214,18 @@ export interface AuthServerDoEnv {
   [ISSUER_MAIL_BROKER_BINDING]?: IssuerMailBrokerCallsBinding;
   /** The app's name in its broker's (`brokerName`), as a kernel scope reads it. */
   SUBSTRAT_VERTICAL?: string;
+  /** K-83 Q9: `on` puts Better Auth's limits behind `rate-limits.ts`. Unset, nothing changes. */
+  AUTH_RATE_LIMITS?: string;
+  /** Cloudflare's rate limiting binding for plain traffic (`ratelimits` in wrangler.jsonc). Asked
+   *  only with the switch on; absent (a pushed issuer, local), the exact store answers. */
+  AUTH_RATE_LIMIT_TRAFFIC?: RateLimitBinding;
 }
 
 export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** This issuer's Better Auth signing secret — generated in this DO, never a worker binding. */
   private authSecret!: string;
+  /** The exact count for this issuer's credential limits (`rate-limits.ts`), kept for the object's life. */
+  readonly #exactLimits: ExactStore = memoryStore();
   constructor(ctx: DurableObjectState, env: AuthServerDoEnv) {
     super(ctx, env);
     // Before anything below can log: the DO may run in an isolate the worker's middleware
@@ -307,6 +315,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return buildAuth({
       // The worker routes the grant here (`routes.ts` → `/__token-exchange`), so discovery says so.
       servesTokenExchange: true,
+      ...(rateLimitsOn(this.env.AUTH_RATE_LIMITS)
+        ? {
+            rateLimits: {
+              store: routedStore({ exact: this.#exactLimits, bindings: bindingsOf(this.env), issuer: this.ctx.id.toString() }),
+              exact: this.#exactLimits,
+              // The address Cloudflare's edge sets and a caller cannot choose, as BankID reads it.
+              clientIpHeader: 'cf-connecting-ip',
+            },
+          }
+        : {}),
       database: this.database(drizzleAdapter(db, { provider: 'sqlite', schema })),
       secret: this.authSecret,
       baseURL,
@@ -1297,7 +1315,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         userinfoAudience: `${(await auth.$context).baseURL}/oauth2/userinfo`,
         nowSeconds: Math.floor(Date.now() / 1000),
         authenticate: (clientId, secret) =>
-          authenticateClient(this.ctx.storage.sql, (r) => auth.handler(r), origin, clientId, secret),
+          authenticateClient(this.ctx.storage.sql, (r) => auth.handler(carryAddress(r, request)), origin, clientId, secret),
         verify: async (token) => {
           try {
             const { payload } = await compactVerify(token, keys);
@@ -1439,7 +1457,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (url.pathname === '/__places/report' && request.method === 'POST') {
       return serveReport({
         sql: this.ctx.storage.sql,
-        handler: (r) => auth.handler(r),
+        handler: (r) => auth.handler(carryAddress(r, request)),
         origin: url.origin,
         body: await request.json().catch(() => null),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
@@ -1471,11 +1489,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       }
       const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
       if (translated.authorization) headers.authorization = translated.authorization;
-      const forwarded = new Request(`${url.origin}/api/auth/oauth2/token`, {
+      // The caller's address goes along, so the token endpoint's limits count the caller.
+      const forwarded = carryAddress(new Request(`${url.origin}/api/auth/oauth2/token`, {
         method: 'POST',
         headers,
         body: translated.form.toString(),
-      });
+      }), request);
       return translated.form.get('grant_type') === TOKEN_EXCHANGE_GRANT_TYPE
         ? this.tokenExchange(auth, url.origin, forwarded)
         : auth.handler(forwarded);

@@ -18,9 +18,23 @@ import {
   STORE_RESERVED_MODULES,
   STORE_SCRIPT_VAR,
   STORE_VERIFIER_MODULE,
+  STORE_DRIVER_CODE_MODULE,
+  STORE_DRIVER_CODE_PLACEHOLDER,
+  STORE_ISOLATION_BINDING,
+  STORE_ISOLATION_LOADED,
+  STORE_LOADER_BINDING,
+  STORE_SUPERVISOR_MODULE,
+  STORE_SUPERVISOR_SOURCE,
 } from './store-entry.generated.js';
 
 export {
+  STORE_DRIVER_CODE_MODULE,
+  STORE_ISOLATION_BINDING,
+  STORE_ISOLATION_LOADED,
+  STORE_LOADER_BINDING,
+  STORE_SUPERVISED_KEY,
+  STORE_SUPERVISOR_MODULE,
+  STORE_SUPERVISOR_SOURCE,
   STORE_CLASS_PLACEHOLDER,
   STORE_ENTRY_MODULE,
   STORE_ENTRY_PYTHON_MODULE,
@@ -262,4 +276,96 @@ export function assertPythonDriverModules(release: PythonStoreDriverRelease): Re
   if (!entry) throw new Error(`store driver entry '${release.entry}' is not one of the release's modules`);
   if (entry.kind !== 'driver') throw new Error(`store driver entry '${release.entry}' is not a driver module`);
   return classes;
+}
+
+/**
+ * D-70: the compatibility date of the supervised entry's own script, the one facets and the Worker
+ * Loader were tested at (the delivery broker's supervisor runs on it). The driver's isolate takes the
+ * release's own date and flags, which the supervisor hands the loader.
+ */
+export const STORE_SUPERVISOR_COMPATIBILITY_DATE = '2026-07-01';
+
+/** A driver release as the supervised upload takes it: either runtime, its modules by name. */
+export interface StoreDriverReleaseCode {
+  readonly language: 'js' | 'py';
+  /** The module that exports the approved class: the entry the release digest names. */
+  readonly entry: string;
+  readonly modules: readonly { readonly name: string; readonly content: Uint8Array }[];
+  /** A JavaScript release's own runtime; a Python release runs at the Python entry's. */
+  readonly compatibilityDate?: string;
+  readonly compatibilityFlags?: readonly string[];
+}
+
+/** The supervised store script, ready to upload: the shape `withPythonStoreEntry` builds. */
+export type SupervisedStoreScript = PythonStoreScript;
+
+/**
+ * D-70, part 1 (#4596): the store script whose driver runs in a loaded isolate of its own. The main
+ * module is the supervised entry (`store-entry/supervisor.ts`), which never imports the driver. Every
+ * module of the release is shipped as a Data module under its own name, byte for byte (the canary
+ * fixture too, since the release digest covers it and the supervisor re-hashes all of it), and
+ * `substrat-store-driver-code.js` imports those bytes and names the entry, class and runtime. The
+ * bindings are `withStoreEntry`'s, a Worker Loader, and the isolation setting the uploader reads back.
+ * The release's sha256 is bound by the caller, as every store upload binds it (`STORE_RELEASE_VAR`).
+ *
+ * Refused, before anything is built: what `withStoreEntry` and `withPythonStoreEntry` refuse of the
+ * class, the modules, the script name and the keys, and a JavaScript release flag that would give its
+ * isolate back what the upload takes away.
+ */
+export function withSupervisedStoreEntry(release: StoreDriverReleaseCode, options: StoreEntryOptions): SupervisedStoreScript {
+  let loaded: { compatibilityDate: string; compatibilityFlags: readonly string[] };
+  if (release.language === 'py') {
+    assertDriverClass(options.className, /^[A-Za-z_][A-Za-z0-9_]*$/);
+    assertPythonDriverModules(release);
+    loaded = { compatibilityDate: STORE_PYTHON_COMPATIBILITY_DATE, compatibilityFlags: STORE_PYTHON_COMPATIBILITY_FLAGS };
+  } else {
+    assertDriverClass(options.className, /^[A-Za-z_$][A-Za-z0-9_$]*$/);
+    if (!MODULE_NAME.test(release.entry) || !release.modules.some((module) => module.name === release.entry)) {
+      throw new Error(`store driver entry '${release.entry}' is not one of the release's JavaScript modules`);
+    }
+    const reservedModule = release.modules.find((module) => STORE_RESERVED_MODULES.includes(module.name));
+    if (reservedModule) throw new Error(`a store driver release may not ship a module named '${reservedModule.name}'`);
+    const refusedFlag = (release.compatibilityFlags ?? []).find((flag) => REFUSED_DRIVER_FLAGS.includes(flag));
+    if (refusedFlag) throw new Error(`a store driver release may not set '${refusedFlag}'`);
+    loaded = { compatibilityDate: release.compatibilityDate ?? STORE_SUPERVISOR_COMPATIBILITY_DATE, compatibilityFlags: release.compatibilityFlags ?? [] };
+  }
+  const names = new Set<string>();
+  for (const module of release.modules) {
+    if (names.has(module.name)) throw new Error(`a store driver release ships '${module.name}' twice`);
+    if (module.name.startsWith('/') || module.name.split('/').includes('..')) {
+      throw new Error(`a store driver module name may not climb or be absolute: '${module.name}'`);
+    }
+    names.add(module.name);
+  }
+  const bindings = storeEntryBindings(options);
+  const imports = release.modules.map((module, i) => `import m${i} from ${JSON.stringify(`./${module.name}`)};`);
+  const manifest = [
+    '// The driver release, inert: each module is a Data module, imported as bytes and never evaluated here (D-70).',
+    ...imports,
+    `export default Object.freeze({`,
+    `  language: ${JSON.stringify(release.language)},`,
+    `  entry: ${JSON.stringify(release.entry)},`,
+    `  className: ${JSON.stringify(options.className)},`,
+    `  compatibilityDate: ${JSON.stringify(loaded.compatibilityDate)},`,
+    `  compatibilityFlags: ${JSON.stringify(loaded.compatibilityFlags)},`,
+    `  modules: [${release.modules.map((module, i) => `[${JSON.stringify(module.name)}, m${i}]`).join(', ')}],`,
+    `});`,
+    '',
+  ].join('\n');
+  const source = STORE_SUPERVISOR_SOURCE.split(STORE_DRIVER_CODE_PLACEHOLDER).join(`./${STORE_DRIVER_CODE_MODULE}`);
+  return {
+    mainModule: STORE_SUPERVISOR_MODULE,
+    modules: [
+      { name: STORE_SUPERVISOR_MODULE, content: encode(source), contentType: 'application/javascript+module' },
+      { name: STORE_DRIVER_CODE_MODULE, content: encode(manifest), contentType: 'application/javascript+module' },
+      ...release.modules.map((module) => ({ name: module.name, content: module.content, contentType: STORE_PYTHON_DATA_CONTENT_TYPE })),
+    ],
+    compatibilityDate: STORE_SUPERVISOR_COMPATIBILITY_DATE,
+    compatibilityFlags: [STORE_DISALLOW_IMPORTABLE_ENV, STORE_DISABLE_CTX_EXPORTS],
+    bindings: [
+      ...bindings,
+      { type: 'worker_loader', name: STORE_LOADER_BINDING } as DeclaredBinding,
+      plainText(STORE_ISOLATION_BINDING, STORE_ISOLATION_LOADED),
+    ],
+  };
 }

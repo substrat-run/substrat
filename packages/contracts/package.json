@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/contracts",
-  "version": "0.276.0",
+  "version": "0.277.0",
   "description": "Substrat kernel contract schemas — Zod is the source of truth (master plan D-22); OAS/JSON Schema are emitted artifacts",
   "license": "Apache-2.0",
   "repository": {
@@ -53,6 +53,10 @@
     "./store-actor": {
       "types": "./dist/store-actor.d.ts",
       "default": "./dist/store-actor.js"
+    },
+    "./store-release-digest": {
+      "types": "./dist/store-release-digest.d.ts",
+      "default": "./dist/store-release-digest.js"
     },
     "./wire-headers": {
       "types": "./dist/wire-headers.d.ts",
