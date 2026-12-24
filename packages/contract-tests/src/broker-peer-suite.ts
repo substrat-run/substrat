@@ -43,7 +43,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ulid, type PeerIntentAnswer, type PlatformRequestSettle, type ScopeHost } from '@substrat-run/kernel';
+import { messagesOf, ulid, type BrokerMessage, type HandOffOptions, type PeerIntentAnswer, type PlatformRequestSettle, type ScopeHost } from '@substrat-run/kernel';
 import type { DriveHandler } from './broker-mode-suite.js';
 
 /** The platform's delivery of one queued peer call, as the broker's seam asks it. Must do no I/O. */
@@ -53,6 +53,8 @@ export interface BrokerPeerFixture {
   host: ScopeHost;
   /** Tell a scope it is live, with its peer calls the broker's (`peer`) or the drain's. */
   applyMode(tenant: TenantId, scope: ScopeId, peer: boolean): Promise<void>;
+  /** Hand messages to the tenant's broker directly, under whatever mode `options` says (none: no mode). */
+  handOff(tenant: TenantId, messages: BrokerMessage[], options?: HandOffOptions): Promise<void>;
   /** One delivery pass of the tenant's broker with every retry already due; then the live receiver's asks, answered by the drive. */
   deliverDue(tenant: TenantId): Promise<void>;
   setDrive(handler: DriveHandler): void;
@@ -78,6 +80,8 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
     const crash = { before: 0, after: 0 };
     /** The seam's answer for the next calls, before the target is reached: the platform has the call back. */
     let notOwned = false;
+    /** The platform's delivery answers held (a paused team, a held scope or tenant). */
+    let held = false;
     /** How many more times a key's call answers pending before it answers done. */
     const pendingLeft = new Map<string, number>();
 
@@ -126,13 +130,14 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
       }
     };
 
-    const fresh = async (peer: boolean): Promise<{ t: TenantId; s: ScopeId }> => {
+    /** `peer: null`: no mode at all, so the scope hands nothing off itself. */
+    const fresh = async (peer: boolean | null): Promise<{ t: TenantId; s: ScopeId }> => {
       const t = tenantId.parse(ulid());
       const s = scopeId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: `peer-${t.slice(-6).toLowerCase()}`, name: 'Peer' });
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'broker-vertical' });
       await host.admin.activateScope(staff, t, s);
-      await fixture.applyMode(t, s, peer);
+      if (peer !== null) await fixture.applyMode(t, s, peer);
       return { t, s };
     };
     /** Queue one call in the caller's own transaction: its id is the receipt. */
@@ -158,6 +163,7 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
       });
       fixture.setPeer(async ({ request }) => {
         if (notOwned) return { owned: false };
+        if (held) return { deferred: true, reason: 'the team is paused' };
         if (crash.before > 0) {
           crash.before--;
           throw new Error('the broker stopped before the call left');
@@ -296,6 +302,47 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
       }
       expect(calls.filter((c) => c.key === id)).toEqual([{ key: id, path: 'drain' }]);
       expect(await status(t, s, id)).toMatchObject({ status: 'done' });
+      expect(await outcomes(t, s)).toEqual([[PEER_CALL_DONE, id, null]]);
+    });
+
+    it('with the switch off, a call handed off with no mode, or a mode the broker cannot read, is the drain’s alone', async () => {
+      const { t, s } = await fresh(null);
+      const bare = await queue(t, s);
+      const unread = await queue(t, s);
+      const asOf = (id: string) =>
+        messagesOf('intent', [{ id, kind: PEER_INVOKE_KIND, payload: JSON.stringify({ vertical: 'answering-app', operation: 'doc/write', input: {} }), requested_at: new Date().toISOString() }], { tenantId: t, scopeId: s })[0]!;
+      await fixture.handOff(t, [asOf(bare)]);
+      // A mode no live spelling reads (as a writer from another release could store): cast, since the type allows only `live`.
+      await fixture.handOff(t, [asOf(unread)], { mode: 'live+peer+lake' } as unknown as HandOffOptions);
+      const asked: string[] = [];
+      fixture.setDrive(async (ask) => {
+        asked.push(ask.intentId);
+        await drain(tenantId.parse(ask.tenantId), scopeId.parse(ask.scopeId));
+        return 'driven';
+      });
+      await fixture.deliverDue(t);
+      await fixture.deliverDue(t);
+      // The peer receiver never ran either: each was called once, by the drain, and the drain asked once each.
+      expect(calls.filter((c) => c.key === bare || c.key === unread)).toEqual([
+        { key: bare, path: 'drain' },
+        { key: unread, path: 'drain' },
+      ]);
+      const mine = asked.filter((id) => id === bare || id === unread);
+      expect(new Set(mine).size).toBe(mine.length);
+      expect(await outcomes(t, s)).toEqual([[PEER_CALL_DONE, bare, null], [PEER_CALL_DONE, unread, null]]);
+    });
+
+    it('a held call (a paused team, a held scope) is the drain’s, and the broker spends nothing on it', async () => {
+      const { t, s } = await fresh(true);
+      const id = await queue(t, s);
+      held = true;
+      try {
+        await fixture.deliverDue(t);
+      } finally {
+        held = false;
+      }
+      expect(calls.filter((c) => c.key === id)).toEqual([{ key: id, path: 'drain' }]);
+      expect(await status(t, s, id)).toMatchObject({ status: 'done', attempts: 1 });
       expect(await outcomes(t, s)).toEqual([[PEER_CALL_DONE, id, null]]);
     });
 

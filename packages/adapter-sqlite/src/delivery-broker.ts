@@ -181,7 +181,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         : [];
       const subscriptions: InProcessSubscription[] = [
         ...(options.live ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver, ...(options.live.policy ? { policy: options.live.policy } : {}) }] : []),
-        ...(options.peer ? [{ name: PEER_RECEIVER, receiver: options.peer.receiver, policy: options.peer.policy ?? PEER_DELIVERY_POLICY }] : []),
+        ...(options.peer ? [{ name: PEER_RECEIVER, receiver: options.peer.receiver, policy: options.peer.policy ?? PEER_DELIVERY_POLICY, explicit: true }] : []),
         ...(options.lakeEvents
           ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver, ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
           : []),

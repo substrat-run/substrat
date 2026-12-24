@@ -5,7 +5,9 @@
  * Today a live scope's intents are all owed the live receiver (`liveIntentReceiver`), which asks the
  * platform to drain the whole scope and waits for the intent to settle there. Under a mode with `peer`
  * (`HandOffOptions.peer`, off by default), a `peer-invoke` intent is owed this receiver instead
- * (`receiversFor`), and the broker carries it through one attempt at a time:
+ * (`receiversFor`), and the broker carries it through one attempt at a time. The subscription is
+ * `explicit`: a message handed off with no mode, or one the broker cannot read, is never owed it, so
+ * with the switch off nothing reaches it and every message is owed what it was before. Each attempt:
  *
  *   1. **read** the intent in its scope. Not pending (settled, absent): another driver took it, and
  *      the delivery is done.
@@ -30,8 +32,9 @@
  * failed one waits for its retry without holding the rest, as on the drain (D-90's Q4: unordered by
  * default).
  *
- * **The way back** (`owned: false`): where the seam cannot deliver (no transport on this host, the
- * platform no longer has this scope's peer calls on the broker), the delivery is handed to `fallback`,
+ * **The way back** (`owned: false`, `deferred`): where the seam cannot deliver (no transport on this host,
+ * the platform no longer has this scope's peer calls on the broker) or the call is held (a paused team, a
+ * held scope or tenant), the delivery is handed to `fallback`,
  * the live receiver, so the drain runs it as before. A delivery keeps the receiver it was owed when it
  * was accepted, so a switch flipped with calls in flight never strands one.
  */
@@ -51,7 +54,7 @@ export type PeerIntentAnswer =
    * delivery is handed to `fallback`, so the drain follows the run as it does today.
    */
   | { settle: PlatformRequestSettle; follow?: true }
-  /** Not this attempt: another driver holds it, or the scope or team is held. Nothing is settled, so no attempt is spent at the scope. */
+  /** Held: the scope or tenant, or the team's background work (D-88). Nothing is settled; the fallback takes it. */
   | { deferred: true; reason: string }
   /** This host cannot deliver it, or the platform has it back on the drain: the fallback takes it. */
   | { owned: false };
@@ -87,7 +90,10 @@ export function peerIntentReceiver(deps: PeerIntentReceiverDeps): DeliveryReceiv
       if (isUndecodablePlatformRequest(request) || request.decodeError !== undefined) return deps.fallback.deliver(m);
       const answer = await deps.deliver(m, request);
       if ('owned' in answer) return deps.fallback.deliver(m);
-      if ('deferred' in answer) throw new DeliveryFailure(`peer call ${m.id} waits: ${answer.reason}`, { status: 503 });
+      // Held (a paused team, a held scope or tenant): the drain's, which leaves it waiting without spending
+      // an attempt and runs it once the hold lifts. Never a failure here: that would spend the broker's
+      // attempts on a long hold and count toward the pause of the receiver every scope's calls share.
+      if ('deferred' in answer) return deps.fallback.deliver(m);
       await deps.settle(m, answer.settle);
       if (answer.follow === true && answer.settle.status === 'pending') return deps.fallback.deliver(m);
       if (answer.settle.status === 'pending') {

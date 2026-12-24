@@ -11,6 +11,7 @@ import { LAKE_RECEIVER } from '../src/broker-lake-receiver.js';
 import { RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
 import { PEER_RECEIVER, peerIntentReceiver, type PeerIntentAnswer } from '../src/broker-peer.js';
 import { BrokerStore, messagesOf, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
+import type { HandOffOptions } from '../src/broker-modes.js';
 import type { PlatformRequestSettle } from '../src/email-intent.js';
 import { ulid } from '../src/ulid.js';
 
@@ -67,6 +68,20 @@ describe('the handoff mode with peer (D-90)', () => {
     expect(owed(sql, call.id)).toEqual([PEER_RECEIVER]);
     expect(owed(sql, mail.id)).toEqual([LIVE_RECEIVER]);
   });
+
+  it('with the switch off, an explicit peer subscription is owed nothing: no mode, or one it cannot read, is owed as before', () => {
+    const sql = sqlOf();
+    const store = new BrokerStore(sql, { subscriptions: [{ name: LIVE_RECEIVER }, { name: PEER_RECEIVER, explicit: true }] });
+    const bare = intentOf(PEER_INVOKE_KIND);
+    const unread = intentOf(PEER_INVOKE_KIND);
+    store.accept([bare], Date.now());
+    // A mode no live spelling reads, as a writer from another release could store; the type allows only `live`.
+    store.accept([unread], Date.now(), { mode: 'live+peer+lake' } as unknown as HandOffOptions);
+    expect(owed(sql, bare.id)).toEqual([LIVE_RECEIVER]);
+    expect(owed(sql, unread.id)).toEqual([LIVE_RECEIVER]);
+    // Nor can a relayed event be owed it: only a scope's mode naming peer reaches it.
+    expect(() => store.acceptRelayed(intentOf(PEER_INVOKE_KIND), PEER_RECEIVER, Date.now())).toThrow(/not a subscription/);
+  });
 });
 
 describe('the peer receiver (D-90)', () => {
@@ -102,9 +117,11 @@ describe('the peer receiver (D-90)', () => {
     expect(h.settled).toEqual([{ status: 'pending', lastError: 'target down' }]);
   });
 
-  it('settles nothing on a deferral, and fails the attempt', async () => {
+  it('hands a held call to the live receiver, settling nothing and spending no attempt of its own', async () => {
     const h = harness({ deferred: true, reason: 'the team is paused' });
-    await expect(h.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toThrow(/paused/);
+    const call = intentOf(PEER_INVOKE_KIND);
+    await h.receiver.deliver(call);
+    expect(h.fellBack).toEqual([call.id]);
     expect(h.settled).toEqual([]);
   });
 

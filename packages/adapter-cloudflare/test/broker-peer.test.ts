@@ -8,7 +8,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { PEER_INVOKE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerPeerContractSuite, type DriveHandler } from '@substrat-run/contract-tests';
-import { brokerName, PEER_RECEIVER, ulid, type DeliveryMode } from '@substrat-run/kernel';
+import { brokerName, PEER_RECEIVER, ulid, type BrokerMessage, type DeliveryMode, type HandOffOptions } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { brokerShadowTest, DELIVERY_BROKER_APP, type ShadowDeliveryBrokerDO } from './worker.js';
 
@@ -24,6 +24,8 @@ brokerPeerContractSuite('adapter-cloudflare', async () => {
   return {
     host,
     applyMode: (t, s, peer) => scopeOf(s).applyDeliveryMode(t, s, 'live', undefined, false, false, peer),
+    handOff: async (t, messages, options) =>
+      void (await (brokerOf(t) as unknown as { handOff(m: BrokerMessage[], o?: HandOffOptions): Promise<unknown> }).handOff(messages, options)),
     deliverDue: async (t) => {
       // Every retry due now, as the suite asks: a pass reads `next_at` against the clock.
       await runInDurableObject(brokerOf(t), async (i, state) => {

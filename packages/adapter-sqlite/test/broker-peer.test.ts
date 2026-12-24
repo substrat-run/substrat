@@ -61,6 +61,7 @@ brokerPeerContractSuite('adapter-sqlite', async () => {
   return {
     host,
     applyMode: (t, s, on) => host.applyDeliveryMode(t, s, 'live', false, false, on),
+    handOff: async (t, messages, options) => void (await brokerOf(t).handOff(messages, options)),
     deliverDue: async (t: TenantId) => {
       clock += 60 * 60_000;
       await brokerOf(t).deliverDue();

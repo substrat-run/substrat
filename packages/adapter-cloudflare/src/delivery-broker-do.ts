@@ -306,7 +306,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
         ...(options.live
           ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver(env), ...(options.live.policy ? { policy: options.live.policy } : {}) }]
           : []),
-        ...(options.peer ? [{ name: PEER_RECEIVER, receiver: options.peer.receiver(env), policy: options.peer.policy ?? PEER_DELIVERY_POLICY }] : []),
+        ...(options.peer ? [{ name: PEER_RECEIVER, receiver: options.peer.receiver(env), policy: options.peer.policy ?? PEER_DELIVERY_POLICY, explicit: true }] : []),
         ...(options.lakeEvents
           ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver(env), ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
           : []),

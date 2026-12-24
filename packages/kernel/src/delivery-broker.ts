@@ -773,7 +773,10 @@ export class BrokerStore {
    * caller's transaction (the relay's `accept`), so the receipt and the custody are one write.
    */
   acceptRelayed(m: BrokerMessage, receiver: string, now: number): void {
-    if (!this.explicit.has(receiver)) throw new Error(`BrokerStore: '${receiver}' is not a subscription a relayed event can be owed`);
+    // D-90: the peer receiver is explicit so that only a mode naming it reaches it, and no relay names it.
+    if (!this.explicit.has(receiver) || receiver === PEER_RECEIVER) {
+      throw new Error(`BrokerStore: '${receiver}' is not a subscription a relayed event can be owed`);
+    }
     if (this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0) return;
     this.sql.run(
       `INSERT INTO broker_messages
