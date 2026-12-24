@@ -6,6 +6,7 @@ import {
   MailInAddressError,
   listBindings,
   listConnectLinks,
+  listOwnConnections,
   mailInAddress,
   requestCheckout,
   syncConnections,
@@ -68,6 +69,18 @@ const calls: Call[] = [
     },
     error: ConnectionRequestError,
     run: (fetchImpl) => listBindings({ ...access, health: true, fetchImpl }),
+  },
+  {
+    name: 'listOwnConnections',
+    path: '/internal/connections/bindings',
+    body: { ...ids, connections: true },
+    answer: {
+      bindings: [],
+      connections: [{ connectionId: conn, provider: 'acme-files', label: 'Shared drive', createdAt: '2026-10-30T09:00:00.000Z', bound: false }],
+    },
+    result: { connections: [{ connectionId: conn, provider: 'acme-files', label: 'Shared drive', createdAt: '2026-10-30T09:00:00.000Z', bound: false }] },
+    error: ConnectionRequestError,
+    run: (fetchImpl) => listOwnConnections({ ...access, fetchImpl }),
   },
   {
     name: 'syncConnections',
