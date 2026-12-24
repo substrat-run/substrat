@@ -686,6 +686,20 @@ revoked; the tenant's connection, or another scope's, is refused as an unknown o
 same account again makes a new connection. The platform's backups keep a copy of the encrypted
 credential until they age out.
 
+An unbound connection still holds its credential, so to find what earlier disconnects left, list the
+scope's own live connections, bound or not, from the worker after your operation's check:
+
+```ts
+import { listOwnConnections } from '@substrat-run/vertical-host';
+
+const { connections } = await listOwnConnections({ controlPlaneUrl: env.CONTROL_PLANE_URL, tenantId, scopeId });
+// [{ connectionId, provider, label, createdAt, bound }]
+```
+
+It answers those five fields and nothing else: never the credential, nor anything read from it or from
+the provider. A revoked connection, the tenant's connections and another scope's are never listed. It
+is the bindings read below asked with `connections: true`, so it is refused where that is.
+
 `listBindings` is what a settings screen shows for the scope's source: "last synced", and the last
 error.
 

@@ -391,6 +391,81 @@ describe('a scope binds its own connection through the relay (#2732)', () => {
     expect(await refusal(relayConnectionBindings(host, relayActor, { tenantId: t, scopeId: a }, statusOf(false)))).toBe(403);
   });
 
+  /**
+   * #4828 point 6: a scope reads its own live connections, bound or not, so a credential an earlier
+   * disconnect left can be found and revoked from the app. Five fields, never the secret.
+   */
+  describe("a scope reads its own connections (#4828)", () => {
+    const ownOf = (s: ScopeId, opts = statusOf()) =>
+      relayConnectionBindings(host, relayActor, { tenantId: t, scopeId: s, connections: true }, opts).then((r) => r.connections);
+
+    it('lists its own live connections, bound and unbound, with five fields and nothing of the secret', async () => {
+      await runs('on-request');
+      const bound = await own(a);
+      await relayConnectionBind(host, relayActor, bindBody(a, bound), landings());
+      const unbound = await own(a, 'acme.files');
+
+      const listed = await ownOf(a);
+      expect([...(listed ?? [])].sort((x, y) => x.connectionId.localeCompare(y.connectionId))).toEqual(
+        [
+          { connectionId: bound, provider: 'planima', label: 'own', createdAt: expect.any(String), bound: true },
+          { connectionId: unbound, provider: 'acme.files', label: 'own', createdAt: expect.any(String), bound: false },
+        ].sort((x, y) => x.connectionId.localeCompare(y.connectionId)),
+      );
+      expect(JSON.stringify(listed)).not.toContain(`tok-${a}`);
+      // Not asked for, not answered: a client parsing the answer strictly is not handed the field.
+      expect(await relayConnectionBindings(host, relayActor, { tenantId: t, scopeId: a }, statusOf())).not.toHaveProperty('connections');
+    });
+
+    it("leaves out another scope's, the tenant's (even bound here), another tenant's and a revoked one, and refuses an unproven caller, a preview and a malformed ask", async () => {
+      await runs('on-request');
+      const gone = await own(a);
+      await host.admin.revokeConnection(relayActor, gone);
+      const mine = await own(a);
+      await own(b);
+      const tenants = connectionId.parse(ulid());
+      await host.admin.createConnection(relayActor, { id: tenants, tenantId: t, vertical: SLUG, provider: 'planima', label: 'tenant', secret: { token: 'tok' } });
+      await host.admin.grantToConnection(relayActor, { connectionId: tenants, permission: LAND, node: { tenantId: t, scopeId: a }, grantedBy: relayActor });
+      await bindPlanimaScope(connectionBindingDoor(host, tenants), { tenantId: t, scopeId: a, vertical: SLUG, operation: 'drive/land', permission: LAND });
+      // Another tenant's connection, of the same vertical, naming this scope as its owner.
+      const other = tenantId.parse(ulid());
+      await host.admin.createTenant(relayActor, { id: other, slug: 'other', name: 'Other' });
+      await host.admin.createConnection(relayActor, { id: connectionId.parse(ulid()), tenantId: other, vertical: SLUG, provider: 'planima', label: 'other', secret: { token: 'tok' }, ownerScopeId: a });
+
+      expect((await ownOf(a))?.map((c) => c.connectionId)).toEqual([mine]);
+      // Even asked with health, which lists the tenant's binding, the connections stay the scope's own.
+      const both = await relayConnectionBindings(host, relayActor, { tenantId: t, scopeId: a, health: true, connections: true }, statusOf());
+      expect(both.connections?.map((c) => c.connectionId)).toEqual([mine]);
+
+      const asPreview = new Proxy(host, {
+        get(target, prop) {
+          if (prop === 'admin') {
+            return new Proxy(target.admin, {
+              get(admin, key) {
+                if (key === 'getScopeRecord') {
+                  return async (...args: Parameters<typeof host.admin.getScopeRecord>) => {
+                    const record = await admin.getScopeRecord(...args);
+                    return record && { ...record, kind: 'preview' };
+                  };
+                }
+                const v = Reflect.get(admin, key);
+                return typeof v === 'function' ? v.bind(admin) : v;
+              },
+            });
+          }
+          const v = Reflect.get(target, prop);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const ask = { tenantId: t, scopeId: a, connections: true };
+      expect(await refusal(relayConnectionBindings(host, relayActor, ask, statusOf(false)))).toBe(403);
+      expect(await refusal(relayConnectionBindings(asPreview, relayActor, ask, statusOf()))).toBe(403);
+      expect(await refusal(relayConnectionBindings(host, relayActor, { ...ask, connections: false }, statusOf()))).toBe(400);
+      // A scope of another tenant named with this tenant's id reads nothing of this one.
+      expect(await refusal(relayConnectionBindings(host, relayActor, { tenantId: other, scopeId: a, connections: true }, statusOf()))).toBe(404);
+    });
+  });
+
   it("lists a vertical connector's binding with the options its own bind stored, through the inspector the control plane reads", async () => {
     // The only kind a scope owns in production: a vertical-defined provider, bound by its connector.
     const conn = connectionId.parse(ulid());
