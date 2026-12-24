@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import type { ConnectorCallByteStream, ConnectorCallTransportResult } from '@substrat-run/contracts';
+import type { ConnectorCallByteStream, ConnectorCallTransportResult, ConnectorLandingAnswer } from '@substrat-run/contracts';
+import { handleConnectorLanding } from './connector-landing-door.js';
 import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from './worker.js';
 
 /**
@@ -24,5 +25,16 @@ export class ConnectorCalls extends WorkerEntrypoint<Env> {
   /** B16: what a first-party connector script's version declares, asked before a credential is sent to it. */
   describeScript(target: unknown, context?: unknown): Promise<ConnectorCallTransportResult> {
     return handleConnectorScriptDescribe(this.env, target, context);
+  }
+}
+
+/**
+ * §5.1 (docs/rfc/connector-scripts.md): the door a connector script's reconcile lands through. Only the
+ * egress worker binds it (`CONNECTOR_LANDINGS`), and hands it the dispatch's policy as `caller`; the token
+ * is the envelope this router signed when it dispatched the reconcile, verified here against that caller.
+ */
+export class ConnectorLandings extends WorkerEntrypoint<Env> {
+  land(caller: unknown, token: { envelope?: string | null; signature?: string | null }, landing: unknown, bytes?: Uint8Array): Promise<ConnectorLandingAnswer> {
+    return handleConnectorLanding(this.env, caller, token, landing, bytes);
   }
 }

@@ -288,7 +288,7 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     ['a probe with no tenant on its target', scriptTarget({ tenantId: null }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a sweep-connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'sweep-connection', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, bindings: [BINDING], state: [] }, /another tenant/],
-    ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls and a dispatch only, not bind/],
+    ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls, a dispatch, a send and a reconcile only, not bind/],
     ['a dispatch that carries nothing opened for it', SCRIVE, dispatchOf(), /carries what was opened for it/],
     ['a dispatch that declares more bytes than came beside it', SCRIVE, dispatchOf({ opened: opened(3, 2) }), /declares 2 attachments and 1 came beside it/],
     ['bytes beside a call that declares none', scriptTarget({ tenantId: null }), candidate, /declares 0 attachments and 1 came beside it/],
