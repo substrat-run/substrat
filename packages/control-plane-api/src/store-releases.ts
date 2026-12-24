@@ -272,7 +272,12 @@ export async function runStoreDriverRevoke(input: {
   reason: string; emergency: boolean;
   readScriptRelease: (scriptName: string) => Promise<{ exists: boolean; release?: string }>;
   ensureCanary: (sha256: string) => Promise<unknown>;
-  /** D-70, part 3: the loaded-isolate switch is on, so the supervised canary script is read too. */
+  /**
+   * D-70: the loaded-isolate switch is on, so `ensureCanary` moves the supervised canary script with
+   * today's. The script is read whatever this says: one left behind after the switch was turned off
+   * that still runs the release being revoked refuses the revoke (409) rather than being moved, since
+   * with the switch off nothing uploads a supervised script.
+   */
   loadedCanary?: boolean;
   perRequestWalks?: number;
 }): Promise<StoreDriverRevokeResult> {
@@ -334,10 +339,11 @@ export async function runStoreDriverRevoke(input: {
       return { approval, complete: false, remaining };
     }
     await renew();
-    // Today's canary, and with the switch on the supervised one beside it (D-70): both move together.
-    const canaries = [scopeStoreCanaryScriptName(driver), ...(input.loadedCanary === true ? [scopeStoreLoadedCanaryScriptName(driver)] : [])];
+    // Today's canary and the supervised one (D-70), read whatever the switch says: with it on both move
+    // together, and with it off a supervised canary left behind may still run the revoked release.
+    const supervised = scopeStoreLoadedCanaryScriptName(driver);
     let runsRevoked = false;
-    for (const canary of canaries) {
+    for (const canary of [scopeStoreCanaryScriptName(driver), supervised]) {
       let runningCanary: { exists: boolean; release?: string };
       try {
         runningCanary = await input.readScriptRelease(canary);
@@ -347,7 +353,15 @@ export async function runStoreDriverRevoke(input: {
       if (runningCanary.exists && !runningCanary.release) {
         throw new ControlPlaneError(409, `store canary '${canary}' records no release; roll it out before revoking ${sha256}`);
       }
-      if (runningCanary.release === sha256) runsRevoked = true;
+      if (runningCanary.release !== sha256) continue;
+      if (canary === supervised && input.loadedCanary !== true) {
+        throw new ControlPlaneError(
+          409,
+          `store canary '${canary}' was left behind when the loaded-isolate switch was turned off and still runs ${sha256}; ` +
+            'delete that script, or turn the switch on, then post the revoke again',
+        );
+      }
+      runsRevoked = true;
     }
     if (runsRevoked && state.current) {
       if (!(await admin.liveStoreDriverApproval(actor, driver, state.current.sha256))) {
