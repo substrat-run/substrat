@@ -1027,3 +1027,9 @@ _No lifecycle is declared: nothing here moves through stages._
   producer's records may name `showId` and `campaignId`. No permission key or role changed.
 - 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
   prose only. No operation, key or role changed.
+- 2026-12-24: The pacing read-back (#3712). A provisional count may carry the same breakdown a final
+  does; the newest one per (rule, day) is kept in `provisional_measurement_count` (migration 0011),
+  replacing the one before it. `tock/pacing-read` returns impressions so far by flight or campaign
+  on `report:read`, with final days and provisional days as two sets: a day with a final is never in
+  the provisional one, and the answer reads stored rows only, so a repeated read is the same. No
+  permission key or role changed.
