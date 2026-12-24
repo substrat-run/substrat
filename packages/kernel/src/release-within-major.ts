@@ -42,6 +42,10 @@
  *   - **A rollback** is a promote like any other: an older version over the current one, ranked by
  *     the same rules. Rolling back what a release added removes it from the installs that already
  *     use it, which ranks major, and is refused within the major.
+ *   - **A listed plugin that widens what its install review showed** (a key added to a role or to
+ *     `ownerGrants`, a delegation, an imported event, a call target, an outbound host or a connector)
+ *     ranks major from the two stored manifests, so the admin sees it at the move to a new major
+ *     (D-84, plugin-listing.md §6, #3615). Only an app whose model says `plugin: true` is judged so.
  *   - **An artifact the classifier cannot open** (not JSON) cannot be ranked, so it is major.
  *   - **No acknowledgement passes it.** K-65 states no override, and none is invented here.
  *
@@ -61,8 +65,8 @@ export interface RankedReleaseChange {
 
 /** The classifier's verdict on two sets of artifacts: `classify` from `@substrat-run/model-view/bump`. */
 export type ReleaseClassifier = (
-  base: ReleaseArtifacts,
-  head: ReleaseArtifacts,
+  base: ReleaseArtifacts & { readonly manifest?: string | null },
+  head: ReleaseArtifacts & { readonly manifest?: string | null },
 ) => { readonly bump: 'none' | 'patch' | 'minor' | 'major'; readonly changes: readonly RankedReleaseChange[] };
 
 /** One side of a promote: the version id, its label, and its stored manifest. */
@@ -200,7 +204,9 @@ export function releaseWithinMajorRefusal(input: {
   }
   let ranked: ReturnType<ReleaseClassifier>;
   try {
-    ranked = classify(baseArtifacts, headArtifacts);
+    // The stored manifests go beside the three artifacts: a listed plugin that widens what its install
+    // review showed ranks major from them (D-84, #3615), and any other app is ranked as before.
+    ranked = classify({ ...baseArtifacts, manifest: base.manifestJson }, { ...headArtifacts, manifest: head.manifestJson });
   } catch (e) {
     // An artifact the classifier cannot open (not JSON, not an object) cannot be ranked either.
     const why = e instanceof Error ? e.message : String(e);

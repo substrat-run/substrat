@@ -126,11 +126,12 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
     );
   });
 
-  it('hands the classifier the recorded texts, base first', () => {
+  it('hands the classifier the recorded texts, base first, with each stored manifest beside them (#3615)', () => {
     const head = { model: null, openapi: '{"paths":{}}', permissions: '# P' };
     const { classify, calls } = ranking('none');
-    judge(side('a', '1.0.0'), side('b', '1.1.0', JSON.stringify({ artifacts: head, other: 1 })), classify);
-    expect(calls).toEqual([[ARTIFACTS, head]]);
+    const headManifest = JSON.stringify({ artifacts: head, other: 1 });
+    judge(side('a', '1.0.0'), side('b', '1.1.0', headManifest), classify);
+    expect(calls).toEqual([[{ ...ARTIFACTS, manifest: expect.any(String) }, { ...head, manifest: headManifest }]]);
   });
 });
 
