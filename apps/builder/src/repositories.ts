@@ -80,7 +80,12 @@ export async function assertPnpmLockfile(sb: SandboxLike, root: string): Promise
   if (r.exitCode !== 0) throw new SourceBuildError(PNPM_LOCKFILE_REQUIRED);
 }
 
-export async function checkoutRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string): Promise<void> {
+/**
+ * Open `branch` at `root`, refreshing a clean checkout from the remote. A local commit the remote
+ * branch moved away from fails the refresh, unless `diverged` is `report`: then the checkout is
+ * left as it is and this answers `diverged`, for the caller to settle (`checkoutBranch`).
+ */
+export async function checkoutRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string, opts: { diverged?: 'fail' | 'report' } = {}): Promise<'diverged' | void> {
   await checkedExec(sb, `git check-ref-format --branch ${shellQuote(branch)}`);
   const probe = await sb.exec(`test -d ${shellQuote(`${root}/.git`)}`);
   if (probe.exitCode === 0) {
@@ -98,6 +103,7 @@ export async function checkoutRepository(sb: SandboxLike, access: RepositoryAcce
       return;
     }
     await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
+    if (opts.diverged === 'report' && !(await isAncestor(sb, root, 'HEAD', 'FETCH_HEAD')) && !(await isAncestor(sb, root, 'FETCH_HEAD', 'HEAD'))) return 'diverged';
     await checkedExec(sb, 'git -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD', root);
     return;
   }
@@ -153,19 +159,92 @@ export async function restorableOnto(sb: SandboxLike, root: string, taken: strin
  */
 const PREPARING = '.git/substrat-preparing';
 
+/**
+ * What the marker holds: the chat branch being prepared, whether edits from a tree no chat owns
+ * are carried into it, and a combine of that chat's recorded before it was published. Read from
+ * an older marker (plain `switch` or `carry`, or empty), it names no branch.
+ */
+interface Mark { for?: string; carry?: boolean; pending?: Pending }
+
+function markOf(text: string): Mark {
+  const t = text.trim();
+  if (t.startsWith('{')) {
+    try {
+      const m = JSON.parse(t) as Mark;
+      if (typeof m.for === 'string') return m;
+    } catch { /* unreadable: as an older marker */ }
+  }
+  return { carry: t === 'carry' };
+}
+
+const writeMark = (sb: SandboxLike, path: string, mark: Mark) => checkedExec(sb, `printf %s ${shellQuote(JSON.stringify(mark))} > ${path}`);
+
+/**
+ * The chat branch a stopped preparation still owes something only that chat can finish: edits
+ * carried into it from a tree no chat owns, or a combine of its commit not yet published and told.
+ * Another chat's preparation must not finish either under its own name, so the caller prepares
+ * this chat first (then the switch away parks its tree as its work, as any switch does).
+ */
+export async function unfinishedPreparation(sb: SandboxLike, root: string): Promise<string | null> {
+  const read = await sb.exec(`cat ${shellQuote(`${root}/${PREPARING}`)}`);
+  if (read.exitCode !== 0) return null;
+  const mark = markOf(read.stdout);
+  return mark.for && (mark.carry || mark.pending) ? mark.for : null;
+}
+
 /** What a chat's preparation does around the checkout. Each must throw when it could not. */
 export interface BranchPreparation {
   /** Save the unsaved work of the chat branch the checkout is leaving: it is discarded next. */
   park?: (from: string) => Promise<void>;
-  /** Put the chat's own saved work back on the tree the checkout just made. */
-  restore?: () => Promise<void>;
+  /**
+   * Put the chat's own saved work back on the tree the checkout just made; with `readOn`, only
+   * work read on exactly that commit.
+   */
+  restore?: (readOn?: string) => Promise<void>;
+  /**
+   * Push `commit` to the remote branch `branch` with an ordinary push: a combine's merge to the
+   * chat's own branch, or a commit set aside on a branch of its own. Without it, nothing is
+   * combined and a diverged local commit stays checked out as it is.
+   */
+  publish?: (commit: string, branch: string) => Promise<void>;
+  /** Tell the person how a commit of the chat's was combined with a start that moved on. */
+  settled?: (outcome: Settled) => Promise<void>;
+  /** The commit the chat's stored unsaved work was read on, if any. */
+  workHead?: () => Promise<string | null>;
+  /** The stored work went into a commit: drop the stored copy. */
+  carried?: () => Promise<void>;
+  /**
+   * A combine settled, and the tree now holds what it was settled into: the chat's stored copy,
+   * read on the commit before, is replaced with this tree. `only` when no remote branch holds the
+   * tree's commit yet (its push failed), so the copy is what a lost container comes back from.
+   */
+  replaced?: (only: boolean) => Promise<void>;
 }
+
+/**
+ * How a commit of the chat's was combined with a start that moved on: merged with it, or kept on
+ * a branch of its own; `carried` when the chat's unsaved work went with it. `held` when that work
+ * could not be committed, or the commit could not be set aside: nothing was combined, the commit
+ * and the work stay as they were, and a later request tries again.
+ */
+export type Settled =
+  | { how: 'merged'; carried: boolean }
+  | { how: 'set-aside'; branch: string; carried: boolean }
+  | { how: 'held'; why: 'work' | 'set-aside' };
+
+/** The commit that takes a chat's unsaved work along with the local commit it was read on. */
+export const CARRIED_WORK = 'Unsaved work in this chat, kept with its change';
+
+/** Where a chat's local commit goes when its remote branch moved away from it and they conflict. */
+export const setAsideBranch = (branch: string, commit: string): string => `${branch}-kept-${commit.slice(0, 12)}`;
 
 /**
  * Put the checkout at `root` on a chat's branch. A chat works on a branch of its own, never on
  * the project's base, so a turn cannot reach the branch a deploy reads. A branch not pushed yet
  * starts from the base's tip, or empty when the base has no commit either. A local branch with a
- * commit that start lacks (its push refused, or not made yet) is kept as it is.
+ * commit that start lacks (its push refused, or not made yet) is kept. When the chat's own remote
+ * branch moved away from it too, the two are merged, or, if they conflict, the local commit is
+ * pushed to a branch of its own and the chat goes on from the remote branch: never discarded, never stuck.
  *
  * On the branch already, this is `checkoutRepository`: edits are kept and a moved remote is
  * fast-forwarded. Switching from another chat's branch with edits in the tree hands them to
@@ -194,13 +273,15 @@ export async function checkoutBranch(
     const staging = `${root}.clone`;
     await checkedExec(sb, `rm -rf ${shellQuote(staging)}`);
     await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, staging]);
-    await checkedExec(sb, `touch ${shellQuote(`${staging}/${PREPARING}`)} && { ! test -e ${shellQuote(root)} || rmdir ${shellQuote(root)}; } && mv ${shellQuote(staging)} ${shellQuote(root)}`);
+    await writeMark(sb, shellQuote(`${staging}/${PREPARING}`), { for: branch });
+    await checkedExec(sb, `{ ! test -e ${shellQuote(root)} || rmdir ${shellQuote(root)}; } && mv ${shellQuote(staging)} ${shellQuote(root)}`);
   }
   const mark = fresh ? null : await sb.exec(`cat ${marker}`);
   const resumed = mark?.exitCode === 0;
   const current = fresh ? null : (await sb.exec('git symbolic-ref --short -q HEAD', { cwd: root })).stdout.trim() || null;
-  if (current === branch && !resumed) {
-    await checkoutRepository(sb, access, root, branch);
+  // A local commit the remote branch moved away from is settled below, inside the marked switch,
+  // so a merge stopped midway is undone and tried again rather than kept as the chat's edits.
+  if (current === branch && !resumed && (await checkoutRepository(sb, access, root, branch, { diverged: 'report' })) !== 'diverged') {
     return { fresh: false, from: null, fromBase: false };
   }
   // A resumed switch parked whatever it was leaving before it marked the tree, so what the tree
@@ -208,9 +289,21 @@ export async function checkoutBranch(
   // Unless the marker says `carry`: edits from a branch no chat owns, which are nowhere else.
   const dirty = !fresh && !resumed && !!(await checkedExec(sb, 'git status --porcelain', root));
   const chatTree = current?.startsWith(CHAT_BRANCH_PREFIX) ?? false;
-  const carry = resumed ? mark!.stdout.trim() === 'carry' : dirty && !chatTree;
+  const was = resumed ? markOf(mark!.stdout) : null;
+  // Carried edits stay carried whichever chat now opens: they are nowhere else (the caller
+  // finishes a carry into a chat that still exists under that chat, unfinishedPreparation).
+  const carry = was ? was.carry === true : dirty && !chatTree;
+  // A combine of this chat's stopped between recording its result and publishing it: finished
+  // first. One of another chat's is never finished here: that chat's own preparation does it.
+  let settled: { outcome: Settled; published: boolean } | null = null;
+  const pending = was?.for === branch ? was.pending : undefined;
+  if (pending) {
+    const published = await publishPending(pending, prepare);
+    // A set-aside not published is made again below; a merge is the tree's either way.
+    if (published || pending.outcome.how === 'merged') settled = { outcome: pending.outcome, published };
+  }
   if (dirty && chatTree) await prepare.park?.(current!);
-  if (!fresh && !resumed) await checkedExec(sb, `printf %s ${carry ? 'carry' : 'switch'} > ${marker}`);
+  if (!fresh && (!resumed || was!.for !== branch)) await writeMark(sb, marker, { for: branch, ...(carry ? { carry } : {}) });
   if (!fresh && !carry) {
     await checkedExec(sb, 'if git rev-parse -q --verify HEAD >/dev/null; then git -c core.hooksPath=/dev/null reset -q --hard; else git read-tree --empty; fi && git clean -fdq', root);
   }
@@ -219,15 +312,118 @@ export async function checkoutBranch(
   if (start) await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
   const keep = local !== null && (!start || !(await isAncestor(sb, root, local, 'FETCH_HEAD')));
   if (keep || start) {
-    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
+    // A commit of the chat's that the checkout must combine with FETCH_HEAD, not just leave:
+    // - kept, but the chat's own remote branch moved too (a push refused);
+    // - the commit the chat's stored work was read on, which start moved on from (another writer,
+    //   or the base). A full tree read on one commit cannot be written over a later one, so the
+    //   work goes in as a commit on the one it was read on. Not when a later commit of the chat's
+    //   own already holds it: every turn and editor save commits the whole tree.
+    let combine: string | null = null;
+    if (start && !carry && prepare.publish) {
+      if (keep) {
+        if (start === branch && !(await isAncestor(sb, root, 'FETCH_HEAD', local!))) combine = local;
+      } else {
+        const read = await prepare.workHead?.();
+        if (read && (local === null || local === read) && (await sb.exec(`git cat-file -e ${shellQuote(`${read}^{commit}`)}`, { cwd: root })).exitCode === 0
+          && !(await isAncestor(sb, root, 'FETCH_HEAD', read))) combine = read;
+      }
+    }
+    if (combine) {
+      settled = await combineWithStart(sb, root, branch, combine, marker, prepare);
+    } else {
+      await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${keep ? shellQuote(local!) : 'FETCH_HEAD'}`, root);
+    }
   } else {
     // Named, not `checkout --orphan`: a resumed switch can be on this unborn branch already. An
     // orphan keeps the old branch's files staged; an empty base starts empty.
     await checkedExec(sb, `git symbolic-ref HEAD ${shellQuote(`refs/heads/${branch}`)} && git read-tree --empty && git clean -fdq`, root);
   }
-  await prepare.restore?.();
+  // Settled, the chat's work went into what was settled: restored again it would revert that, and
+  // the stored copy, read before, is replaced with the tree, so no reader is served the old files.
+  const outcome = settled?.outcome ?? null;
+  if (!outcome || outcome.how === 'held') await prepare.restore?.();
+  else await prepare.replaced?.(!settled!.published);
   await checkedExec(sb, `rm -f ${marker}`);
-  return { fresh, from: current, fromBase: !keep && start !== branch };
+  // Started from the base, unless a commit of the chat's went into the tree: its work merged with
+  // the base, or kept on its own commit because it could not be set aside.
+  const ownCommit = outcome?.how === 'merged' || (outcome?.how === 'held' && outcome.why === 'set-aside');
+  return { fresh, from: current, fromBase: !keep && start !== branch && !ownCommit };
+}
+
+/** A combine that still has to be made durable and told, recorded in the marker first. */
+interface Pending { commit: string; ref: string; outcome: Exclude<Settled, { how: 'held' }> }
+
+/**
+ * Push a combine's result, then tell the person, then drop the stored copy of the work it carries:
+ * in that order, so the copy goes only once a branch on the remote holds the work. Repeated by the
+ * next preparation when a stop came in between (the marker holds it). False when the push failed.
+ */
+async function publishPending(pending: Pending, prepare: BranchPreparation): Promise<boolean> {
+  try {
+    await prepare.publish!(pending.commit, pending.ref);
+  } catch (err) {
+    console.error('chat.combine.unpublished', { ref: pending.ref }, err);
+    return false;
+  }
+  await prepare.settled?.(pending.outcome);
+  if (pending.outcome.carried) await prepare.carried?.();
+  return true;
+}
+
+/**
+ * Combine `from`, a commit of the chat's, with FETCH_HEAD, and leave `branch` on the result. The
+ * chat's unsaved work read on `from` is committed onto it first, so it goes into the merge or onto
+ * the kept branch, rather than staying in a stored copy no later tree takes back. Then: nothing to
+ * combine, FETCH_HEAD is taken; otherwise an ordinary merge, pushed to the chat's branch (a fast
+ * forward of FETCH_HEAD), and when that conflicts the commit is pushed to a branch of its own and
+ * the chat goes on from FETCH_HEAD. The stored copy of the work goes only once a push holds it.
+ * Work that cannot be committed, or a commit that cannot be set aside, holds it all: the chat
+ * stays on its commit and opens as it is, and a later request tries again. Runs inside the marked
+ * switch, so a stop anywhere is undone and repeated, and a recorded `Pending` finished.
+ */
+async function combineWithStart(sb: SandboxLike, root: string, branch: string, from: string, marker: string, prepare: BranchPreparation): Promise<{ outcome: Settled; published: boolean } | null> {
+  const git = 'git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid';
+  const held = async (outcome: Settled) => { await prepare.settled?.(outcome); return { outcome, published: false }; };
+  await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} ${shellQuote(from)}`, root);
+  let tip = from;
+  // A stop after the work was committed: it went with the commit already.
+  let carried = (await checkedExec(sb, `git log -1 --format=%s ${shellQuote(from)}`, root)) === CARRIED_WORK;
+  try {
+    await prepare.restore?.(from);
+    if (await checkedExec(sb, 'git status --porcelain', root)) {
+      await checkedExec(sb, `git add -A && ${git} commit -q -m ${shellQuote(CARRIED_WORK)}`, root);
+      tip = await checkedExec(sb, 'git rev-parse HEAD', root);
+      carried = true;
+    }
+  } catch (err) {
+    console.error('chat.combine.held', { branch }, err);
+    await checkedExec(sb, `git -c core.hooksPath=/dev/null reset -q --hard ${shellQuote(from)} && git clean -fdq`, root);
+    return held({ how: 'held', why: 'work' });
+  }
+  if (await isAncestor(sb, root, tip, 'FETCH_HEAD')) {
+    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+    return null;
+  }
+  const record = (pending: Pending) => writeMark(sb, marker, { for: branch, pending });
+  const merged = await sb.exec(`${git} merge --no-ff --no-edit -m ${shellQuote(`Merge the remote ${branch}`)} FETCH_HEAD`, { cwd: root });
+  if (merged.exitCode === 0) {
+    const pending: Pending = { commit: await checkedExec(sb, 'git rev-parse HEAD', root), ref: branch, outcome: { how: 'merged', carried } };
+    await record(pending);
+    // Unpushed, the merge holds the work here only: told all the same.
+    const published = await publishPending(pending, prepare);
+    if (!published) await prepare.settled?.(pending.outcome);
+    return { outcome: pending.outcome, published };
+  }
+  await checkedExec(sb, 'git merge --abort', root);
+  const pending: Pending = { commit: tip, ref: setAsideBranch(branch, tip), outcome: { how: 'set-aside', branch: setAsideBranch(branch, tip), carried } };
+  await record(pending);
+  if (!(await publishPending(pending, prepare))) {
+    // Refused (no write access, say): the chat stays on its own commit and still opens.
+    await writeMark(sb, marker, { for: branch });
+    return held({ how: 'held', why: 'set-aside' });
+  }
+  await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
+  return { outcome: pending.outcome, published: true };
 }
 
 /** Every chat branch starts with this; the base never does. */

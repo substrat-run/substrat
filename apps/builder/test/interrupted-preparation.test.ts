@@ -1,28 +1,20 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it, onTestFinished, vi } from 'vitest';
-import { BuilderAgent } from '../src/agent.js';
+import { expect, it, vi } from 'vitest';
+import { COMMITTED, history, SAVED, world } from './preparation-world.js';
 
 // #4693: the process preparing a chat's branch can stop at any step while the sandbox's disk
 // survives. Whatever the step, the next process must finish the switch: a chat's unsaved edits
 // are never discarded, and opening a chat gives the same tree as an uninterrupted preparation.
 
-const fixture = vi.hoisted(() => ({ sandbox: {} as unknown }));
 vi.mock('cloudflare:workers', () => ({
 	DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
 	RpcTarget: class {}, WorkerEntrypoint: class {}, env: {},
 }));
-vi.mock('@cloudflare/sandbox', () => ({ getSandbox: () => fixture.sandbox, Sandbox: class {} }));
+// The sandbox the current process of preparation-world.ts runs its commands in.
+vi.mock('@cloudflare/sandbox', () => ({ getSandbox: () => (globalThis as { studioSandbox?: unknown }).studioSandbox, Sandbox: class {} }));
 vi.mock('../src/providers-worker.js', () => ({ resolveModelHosted: () => ({}) }));
 vi.mock('../src/record.js', () => ({ TurnRecord: { open: async () => null } }));
-
-/** Where a step is in a command, matched before the command runs. */
-const STEPS = [
-	["'clone'", 'clone'], ["'ls-remote'", 'lookup'], ["'fetch'", 'fetch'], ['reset -q', 'reset'],
-	['checkout -B', 'checkout'], ['symbolic-ref HEAD', 'orphan'], ['read-tree --empty', 'clean'], ["rm -f -- 'deleted'", 'deletion'],
-] as const;
 
 const scenarios = {
 	// On chat a with unsaved edits (one edit, one new file, one deletion), open a new chat b over
@@ -37,133 +29,6 @@ const scenarios = {
 } as const;
 type Scenario = keyof typeof scenarios;
 const cases = Object.entries(scenarios).flatMap(([name, steps]) => steps.map((step) => ({ name: name as Scenario, step })));
-
-const SAVED = { a: 'saved', extra: 'local' };
-
-function world(name: Scenario | 'unpushed' | 'rejected push') {
-	const dir = mkdtempSync(join(tmpdir(), 'studio-interrupted-'));
-	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-	const remote = join(dir, 'remote.git');
-	const root = join(dir, 'work');
-	const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe', encoding: 'utf8' });
-	const commit = (at: string, file: string, content: string) => {
-		writeFileSync(join(at, file), content);
-		git('-C', at, 'add', '.');
-		git('-C', at, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', file);
-	};
-	git('init', '-q', '--bare', '--initial-branch=main', remote);
-	// The base stays empty; each chat already pushed is seeded with two files.
-	for (const id of name === 'dirty switch' ? ['a'] : ['a', 'b']) {
-		const seed = join(dir, id);
-		git('init', '-q', '--initial-branch=builder/' + id, seed);
-		writeFileSync(join(seed, 'deleted'), 'original');
-		commit(seed, id, 'original');
-		git('-C', seed, 'push', '-q', remote, 'HEAD');
-	}
-	const kept = new Map<string, unknown>();
-	const project = { id: 'p', dir: 'projects/p', directory: '.', name: 'Demo', slug: 'team/app',
-		repository: { kind: 'artifacts', name: 'repo', branch: 'main' }, currentChatId: 'a',
-		chats: ['a', 'b'].map((id) => ({ id, branch: 'builder/' + id, title: id })) };
-	kept.set('source-registry', { currentId: 'p', projects: [project] });
-	if (name === 'dirty switch') {
-		git('clone', '-q', '-b', 'builder/a', remote, root);
-		writeFileSync(join(root, 'a'), 'saved');
-		writeFileSync(join(root, 'extra'), 'local');
-		rmSync(join(root, 'deleted'));
-		// An older park of a, which the unsaved edits on disk are newer than.
-		kept.set('snapshot:a', JSON.stringify({ work: true, files: { a: 'older' } }));
-	} else if (name === 'unpushed' || name === 'rejected push') {
-		git('clone', '-q', '-b', 'builder/a', remote, root);
-		// The turn's last mid-turn read, on the commit before its own and older than it.
-		kept.set('snapshot:a', JSON.stringify({ work: true, head: git('-C', root, 'rev-parse', 'HEAD').trim(), files: { a: 'mid-turn', deleted: 'original' } }));
-		writeFileSync(join(root, 'late'), 'late');
-		commit(root, 'a', 'committed here');
-		if (name === 'rejected push') {
-			// Another writer moved the branch, so this commit's push was refused.
-			commit(join(dir, 'a'), 'a', 'pushed elsewhere');
-			git('-C', join(dir, 'a'), 'push', '-q', remote, 'HEAD');
-		}
-	} else {
-		if (name === 'reopen') git('clone', '-q', '-b', 'builder/b', remote, root);
-		if (name === 'carried') {
-			git('-C', join(dir, 'a'), 'push', '-q', remote, 'HEAD:main');
-			git('clone', '-q', '-b', 'main', remote, root);
-			writeFileSync(join(root, 'notes'), 'mine');
-		}
-		kept.set('snapshot:a', JSON.stringify({ work: true, files: SAVED }));
-	}
-	const storage = {
-		get: async (key: string) => structuredClone(kept.get(key)),
-		put: async (key: string, value: unknown) => { kept.set(key, structuredClone(value)); },
-		delete: async (key: string | string[]) => { for (const k of [key].flat()) kept.delete(k); },
-	};
-
-	/** A process that stops (every later call throws) before `step`, or fails only `park-failed`. */
-	const process = (step?: string) => {
-		let stopped = false;
-		let reached = false;
-		const at = async (point: string) => {
-			if (stopped) throw new Error('process stopped');
-			if (point !== step || reached) return;
-			reached = true;
-			if (point === 'park-failed') throw new Error('storage write failed');
-			stopped = true;
-			throw new Error('process stopped');
-		};
-		const local = (path: string) => path.replaceAll('/workspace/projects/p', root).replaceAll('/tmp/substrat-git-', dir + '/git-');
-		let restoring = 0;
-		fixture.sandbox = {
-			exec: async (command: string, options?: { cwd?: string }) => {
-				await at('');
-				for (const [part, point] of STEPS) if (command.includes(part)) await at(point);
-				const cmd = local(command).replace('https://fixture.artifacts.cloudflare.net/repo', remote);
-				const r = spawnSync('/bin/sh', ['-c', cmd], { cwd: options?.cwd ? local(options.cwd) : dir, encoding: 'utf8' });
-				return { stdout: r.stdout, stderr: r.stderr, exitCode: r.status };
-			},
-			listFiles: async (path: string) => readdirSync(local(path)),
-			mkdir: async (path: string) => mkdirSync(local(path), { recursive: true }),
-			readFile: async (path: string) => readFileSync(local(path), 'utf8'),
-			writeFile: async (path: string, content: string) => {
-				await at('');
-				// The restore writes the parked files one by one: stop between the first and the second.
-				if (!path.startsWith('/tmp/') && ++restoring === 2) await at('restore');
-				writeFileSync(local(path), content);
-			},
-		};
-		const agent = new BuilderAgent({ storage: {
-			get: storage.get,
-			put: async (key: string, value: unknown) => {
-				await at('');
-				if (key === 'snapshot:a') { await at('park'); await at('park-failed'); }
-				await storage.put(key, value);
-			},
-			delete: async (key: string | string[]) => { await at(''); await storage.delete(key); },
-		}, waitUntil: () => {} } as never, {
-			STUDIO_ACCESS: { allowed: async () => true },
-			ARTIFACTS: { get: async () => ({
-				info: async () => ({ remote: 'https://fixture.artifacts.cloudflare.net/repo' }),
-				createToken: async () => ({ plaintext: 'fixture' }),
-				[Symbol.dispose]: () => {},
-			}) },
-		} as never);
-		/** Select chat `id` and prepare it, as the file pane does; the status, or the throw. */
-		const open = async (id: string): Promise<number | string> => {
-			const registry = kept.get('source-registry') as { projects: { currentChatId: string }[] };
-			registry.projects[0]!.currentChatId = id;
-			const headers = { 'x-substrat-tenant': 'team', 'x-substrat-actor': 'login' };
-			restoring = 0;
-			return await agent.fetch(new Request('https://agent/api/files', { headers })).then((r) => r.status, (e: Error) => e.message);
-		};
-		return { open, reached: () => reached };
-	};
-
-	const tree = () => ({
-		branch: git('-C', root, 'symbolic-ref', '--short', 'HEAD').trim(),
-		files: Object.fromEntries(readdirSync(root).filter((f) => f !== '.git').map((f) => [f, readFileSync(join(root, f), 'utf8')])),
-		staged: git('-C', root, 'diff', '--cached', '--name-only'),
-	});
-	return { process, tree, git, root, kept, remote };
-}
 
 it.each(cases)('a process stopped at $step of $name leaves a preparation the next one completes', async ({ name, step }) => {
 	const w = world(name);
@@ -183,19 +48,74 @@ it.each(cases)('a process stopped at $step of $name leaves a preparation the nex
 	expect(w.tree()).toEqual(a);
 }, 15_000);
 
-const COMMITTED = { a: 'committed here', deleted: 'original', late: 'late' };
 
-it.each(['unpushed', 'rejected push'] as const)('keeps a chat’s %s local commit, and its older mid-turn work off it, when the chat is opened again', async (name) => {
-	const w = world(name);
+it('keeps a chat’s unpushed local commit, and its older mid-turn work off it, when the chat is opened again', async () => {
+	const w = world('unpushed');
 	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
 	const p = w.process();
 	expect(await p.open('b')).toBe(200);
 	expect(await p.open('a')).toBe(200);
 	expect(w.git('-C', w.root, 'rev-parse', 'HEAD').trim()).toBe(local);
 	expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
-	if (name === 'rejected push') return; // the next request on a diverged branch: not settled here
 	expect(await p.open('a')).toBe(200);
 	expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
+}, 15_000);
+
+// A local commit whose push was refused because the chat's remote branch moved: merged when it
+// can be, otherwise kept on a pushed branch of its own, the person told where, and the chat goes on
+// from the remote's. Either way every later request on the chat still opens it.
+const diverged = [
+	...(['rejected push', 'pushed apart'] as const).flatMap((name) => (['switch', 'same chat'] as const).map((route) => ({ name, route, stop: 'none', step: undefined as string | undefined }))),
+	...[['rejected push', 'merge'], ['rejected push', 'set-aside'], ['rejected push', 'checkout'], ['rejected push', 'notice'], ['pushed apart', 'publish'], ['pushed apart', 'notice']]
+		.map(([n, step]) => ({ name: n as 'rejected push' | 'pushed apart', route: 'same chat' as const, stop: step!, step })),
+];
+it.each(diverged)('settles a $name local commit opened from $route (stopped at: $stop)', async ({ name, route, step }) => {
+	const w = world(name);
+	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	const remoteTip = () => w.git('--git-dir', w.remote, 'rev-parse', 'builder/a').trim();
+	const elsewhere = remoteTip();
+	if (route === 'switch') expect(await w.process().open('b')).toBe(200);
+	if (step) {
+		const first = w.process(step);
+		expect(await first.open('a')).not.toBe(200);
+		expect(first.reached()).toBe(true);
+	}
+	const p = w.process();
+	for (let i = 0; i < 2; i++) {
+		expect(await p.open('a')).toBe(200);
+		const head = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+		if (name === 'pushed apart') {
+			expect(w.git('-C', w.root, 'rev-parse', 'HEAD^1', 'HEAD^2').trim().split('\n')).toEqual([local, elsewhere]);
+			expect(w.tree()).toEqual({ branch: 'builder/a', files: { ...COMMITTED, other: 'pushed elsewhere' }, staged: '' });
+			expect(history(w).filter((t) => t.text.includes('were combined'))).toHaveLength(1);
+			// Published to the chat's own branch: a fast forward of the other writer's commit.
+			expect(remoteTip()).toBe(head);
+			continue;
+		}
+		const kept = `builder/a-kept-${local.slice(0, 12)}`;
+		expect(head).toBe(elsewhere);
+		expect(w.git('--git-dir', w.remote, 'rev-parse', kept).trim()).toBe(local);
+		expect(w.tree()).toEqual({ branch: 'builder/a', files: { a: 'pushed elsewhere', deleted: 'original' }, staged: '' });
+		expect(history(w).filter((t) => t.text.includes(kept))).toEqual([{ role: 'assistant', text: expect.stringContaining('Nothing was deleted') }]);
+		expect(remoteTip()).toBe(elsewhere);
+	}
+}, 15_000);
+
+it('keeps a chat that cannot set its commit aside open as it is, and tells the person', async () => {
+	const w = world('rejected push');
+	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	// The kept branch's push is refused every time (no write access, say).
+	const refusing = w.process('set-aside:refused');
+	for (let i = 0; i < 2; i++) {
+		expect(await refusing.open('a')).toBe(200);
+		expect(w.git('-C', w.root, 'rev-parse', 'HEAD').trim()).toBe(local);
+		expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
+	}
+	expect(refusing.reached()).toBe(true);
+	expect(history(w)).toEqual([{ role: 'assistant', text: expect.stringContaining('could not be put on a branch of its own yet') }]);
+	// Once the push goes through, the commit is set aside as usual.
+	expect(await w.process().open('a')).toBe(200);
+	expect(w.git('--git-dir', w.remote, 'rev-parse', `builder/a-kept-${local.slice(0, 12)}`).trim()).toBe(local);
 }, 15_000);
 
 it('puts a commit that went with a lost container back as work, from the snapshot saved before its push', async () => {
@@ -206,4 +126,83 @@ it('puts a commit that went with a lost container back as work, from the snapsho
 	expect(await w.process().open('a')).toBe(200);
 	expect(w.git('-C', w.root, 'rev-parse', 'HEAD').trim()).toBe(w.git('--git-dir', w.remote, 'rev-parse', 'builder/a').trim());
 	expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
+}, 15_000);
+
+it.each(['rejected push', 'pushed apart'] as const)('carries edits parked on a %s local commit into what it is settled into', async (name) => {
+	const w = world(name);
+	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	writeFileSync(join(w.root, 'unsaved'), 'edit');
+	const p = w.process();
+	expect(await p.open('b')).toBe(200);
+	expect(await p.open('a')).toBe(200);
+	// The edits are one commit on top of the local one, in the merge or on the kept branch.
+	const carried = name === 'pushed apart' ? 'HEAD^1' : `builder/a-kept-`;
+	const at = name === 'pushed apart' ? carried : w.git('--git-dir', w.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/builder/a-kept-*').trim();
+	const repo = name === 'pushed apart' ? ['-C', w.root] : ['--git-dir', w.remote];
+	expect(w.git(...repo, 'log', '-1', '--format=%s%n%P', at).trim().split('\n')).toEqual(['Unsaved work in this chat, kept with its change', local]);
+	expect(w.git(...repo, 'show', `${at}:unsaved`)).toBe('edit');
+	expect(history(w).at(-1)?.text).toContain('Your unsaved edits were saved with it.');
+	expect(w.tree().staged).toBe('');
+	expect(await p.open('a')).toBe(200);
+	// The stored copy is the settled tree, not work, once a remote branch holds the edits: a
+	// sandbox that comes back empty still finds them there, and a merged chat has them in its tree again.
+	expect(JSON.parse(w.kept.get('snapshot:a') as string)).toMatchObject({ work: false, head: w.git('-C', w.root, 'rev-parse', 'HEAD').trim() });
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	const remoteAt = name === 'pushed apart' ? 'builder/a^1' : at;
+	expect(w.git('--git-dir', w.remote, 'show', `${remoteAt}:unsaved`)).toBe('edit');
+	if (name === 'pushed apart') expect(w.tree().files).toMatchObject({ unsaved: 'edit' });
+}, 15_000);
+
+it.each(['rejected push', 'pushed apart'] as const)('serves the tree a %s local commit is settled into, not the copy stored before its push', async (name) => {
+	const w = world(name);
+	// The turn's copy, read on its own commit before the push that was refused: no unsaved edits.
+	w.kept.set('snapshot:a', JSON.stringify({ work: true, head: w.git('-C', w.root, 'rev-parse', 'HEAD').trim(), files: COMMITTED }));
+	const p = w.process();
+	expect(await p.open('a')).toBe(200);
+	expect(w.tree().files).not.toEqual(COMMITTED);
+	expect(await p.snapshot()).toEqual(w.tree().files);
+}, 15_000);
+
+it('keeps a chat started from the base whose edits were merged with the moved base a chat with a commit', async () => {
+	const w = world('base moved');
+	const p = w.process();
+	expect(await p.open('a')).toBe(200);
+	writeFileSync(join(w.root, 'notes'), 'mine');
+	expect(await p.open('b')).toBe(200);
+	// Another writer moves the base on, so a's parked edits are merged with it when it is opened.
+	w.commit(join(w.dir, 'a'), 'other', 'on the base');
+	w.git('-C', join(w.dir, 'a'), 'push', '-q', w.remote, 'HEAD:main');
+	expect(await p.open('a')).toBe(200);
+	expect(w.git('--git-dir', w.remote, 'show', 'builder/a:notes')).toBe('mine');
+	const registry = w.kept.get('source-registry') as { projects: { chats: { id: string; revision?: string; startRevision?: string }[] }[] };
+	const chat = registry.projects[0]!.chats.find((c) => c.id === 'a')!;
+	expect(chat.revision).toBe(w.git('--git-dir', w.remote, 'rev-parse', 'builder/a').trim());
+	expect(chat.startRevision).not.toBe(chat.revision);
+}, 15_000);
+
+it.each([
+	{ name: 'pushed apart', taken: '2000-01-01T00:00:00Z', told: true },
+	{ name: 'unpushed', taken: '2999-01-01T00:00:00Z', told: false },
+] as const)('says when work that went with its container is put back over a later change ($name)', async ({ name, taken, told }) => {
+	const w = world(name);
+	const commit = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	w.kept.set('snapshot:a', JSON.stringify({ work: true, head: commit, generatedAt: taken, files: COMMITTED }));
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	expect(w.tree().files).toEqual(COMMITTED);
+	expect(history(w)).toEqual(told ? [{ role: 'assistant', text: expect.stringContaining('some of those other changes may look undone') }] : []);
+}, 15_000);
+
+it('keeps the merged tree as work when the merge cannot be pushed, so an emptied sandbox has the edits back', async () => {
+	const w = world('pushed apart');
+	writeFileSync(join(w.root, 'unsaved'), 'edit');
+	const p = w.process('publish:refused');
+	expect(await p.open('b')).toBe(200);
+	expect(await p.open('a')).toBe(200);
+	expect(p.reached()).toBe(true);
+	expect(JSON.parse(w.kept.get('snapshot:a') as string)).toMatchObject({ work: true, head: w.git('-C', w.root, 'rev-parse', 'HEAD').trim() });
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	expect(w.tree().files).toEqual({ ...COMMITTED, other: 'pushed elsewhere', unsaved: 'edit' });
 }, 15_000);
