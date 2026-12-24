@@ -175,6 +175,28 @@ describe('a team staff marked not billable (D-88)', () => {
     expect(await host.admin.servingHoldOf!(staff, root)).toBeNull();
   });
 
+  it("releases the tenants a marked payer pays for even when the payer's own row already reads clear", async () => {
+    const root = await team('10');
+    const managed = await team(null, root);
+    const opts = { ceilingUsd: '10', intervalMs: 0, pauseAtAllowance: true, readAllowance: readTeamAllowanceOf.bind(null, {}) } as const;
+    expect((await checkServingCeiling(opts, host.admin, staff, root, new Date())).outcome).toBe('held');
+    expect(await host.admin.servingHoldOf!(staff, managed)).not.toBeNull();
+    // Marked without the route's release, and a claim that reads the payer's row as already cleared: what a
+    // write that failed on the managed tenant, after clearing the payer's row, leaves behind.
+    await host.admin.grantEntitlement(staff, root, NOT_BILLABLE_ENTITLEMENT, { expiresAt: null, plan: null });
+    const cleared = new Proxy(host.admin, {
+      get: (target, key) =>
+        key === 'claimServingCheck'
+          ? async (...args: Parameters<NonNullable<typeof target.claimServingCheck>>) => {
+              const claim = await target.claimServingCheck!(...args);
+              return claim && { ...claim, heldUntil: null, pausedUntil: null };
+            }
+          : Reflect.get(target, key),
+    });
+    expect(await checkServingCeiling(opts, cleared, staff, managed, new Date())).toEqual({ outcome: 'not-billable', payer: root });
+    expect([await host.admin.servingHoldOf!(staff, managed), await host.admin.backgroundPauseOf!(staff, managed)]).toEqual([null, null]);
+  });
+
   it('neither holds nor refuses a payer whose standing cannot be read', async () => {
     const root = await team('10');
     const failing = new Proxy(host.admin, {

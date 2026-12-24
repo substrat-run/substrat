@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { endNotBillable, formatNotBillable, markNotBillable, notBillableInputOf } from '../src/not-billable.js';
 
 const target = { controlPlaneUrl: 'http://cp', header: { authorization: 'Bearer t' }, tenantId: 'T1' };
@@ -36,5 +41,22 @@ describe('substrat billing not-billable (D-88)', () => {
 
   it('a set without a reason is refused before the wire', () => {
     expect(() => notBillableInputOf({ reason: ' ' })).toThrow('--reason is required');
+  });
+});
+
+describe('substrat billing not-billable set, its options (D-88)', () => {
+  // An option given with no value is refused, never read as left out: a dangling `--until` would otherwise
+  // set a mark with no end, and `--reason --tenant t` would record "--tenant" as the reason.
+  it.each([
+    [['--tenant', 't-1', '--reason', 'pilot', '--until'], '--until needs a value'],
+    [['--reason', '--tenant', 't-1'], '--reason needs a value'],
+  ])('%j → %s', (args, message) => {
+    const home = mkdtempSync(join(tmpdir(), 'nb-cli-'));
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../dist/cli.js', import.meta.url)), 'billing', 'not-billable', 'set', ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, USERPROFILE: home, SUBSTRAT_CP_URL: '', SUBSTRAT_SERVICE_TOKEN: '', SUBSTRAT_TENANT: '' },
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(message);
   });
 });

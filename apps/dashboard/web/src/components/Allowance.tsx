@@ -11,6 +11,8 @@ const monthName = (month: string) => new Intl.DateTimeFormat('en-US', { month: '
 /** The current UTC month, `YYYY-MM`: the default month the plane answers for. */
 const utcMonth = () => new Date().toISOString().slice(0, 7);
 const dateName = (instant: string) => new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(instant));
+/** The last month a mark's end still covers: the mark is read by whole UTC months, so its end's month is not billed to its last day. */
+export const coveredThrough = (until: string) => monthName(new Date(until).toISOString().slice(0, 7));
 const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 
 /**
@@ -61,7 +63,7 @@ export function Allowance({ teamId }: { teamId: string }) {
       {notBilled && (
         <div role="status" style={{ ...card, padding: 12, marginBottom: 12 }}>
           <strong>This team is not billed.</strong> Nothing is charged for its usage and no card is needed
-          {notBilled.until ? `, until ${dateName(notBilled.until)}` : ''}. Usage is still counted below.
+          {notBilled.until ? `, through ${coveredThrough(notBilled.until)}` : ''}. Usage is still counted below.
         </div>
       )}
       {ceiling?.heldUntil && (

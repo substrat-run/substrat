@@ -705,7 +705,7 @@ export function App() {
         <Meters
           api={api}
           tenants={tenantMap}
-          notBilled={notBilled}
+          notBilled={fleet.state === 'ok' ? notBilled : undefined}
           onOpenTenant={(id) => {
             setView('tenants');
             setOpenTenant(id);

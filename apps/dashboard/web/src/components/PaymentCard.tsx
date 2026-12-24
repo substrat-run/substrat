@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@substrat-run/ui/wa';
 import { isApiError, teamApi } from '../lib/api';
+import { coveredThrough } from './Allowance';
 import { card, Pill } from './ui';
 
 type Result = { teamId: string; hasCard: boolean | null; notBilled?: { until: string | null }; error: 'absent' | 'unavailable' | null };
@@ -16,6 +17,13 @@ const RETURNED = 'card';
  */
 export function PaymentCard({ teamId }: { teamId: string }) {
   const [result, setResult] = useState<Result | null>(null);
+  // A mark covers whole UTC months, so a page left open across a month's end reads the standing again,
+  // as the allowance does: the mark may not cover the new month.
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  useEffect(() => {
+    const timer = setInterval(() => setMonth(new Date().toISOString().slice(0, 7)), 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -29,7 +37,13 @@ export function PaymentCard({ teamId }: { teamId: string }) {
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     }
     const read: Promise<{ hasCard: boolean; notBilled?: { until: string | null } }> = returned
-      ? api.refreshBillingCard().then((r) => (r.hasCard ? { hasCard: true } : api.readBillingCard()))
+      ? // Stripe's word on the card stands even before the webhook lands; the read carries the rest (the mark).
+        api.refreshBillingCard().then((r) =>
+          api.readBillingCard().then(
+            (c) => ({ ...c, hasCard: r.hasCard || c.hasCard }),
+            (error: unknown) => (r.hasCard ? { hasCard: true } : Promise.reject(error)),
+          ),
+        )
       : api.readBillingCard();
     void read.then(
       ({ hasCard, notBilled }) => { if (current) setResult({ teamId, hasCard, notBilled, error: null }); },
@@ -38,7 +52,7 @@ export function PaymentCard({ teamId }: { teamId: string }) {
       },
     );
     return () => { current = false; };
-  }, [teamId]);
+  }, [teamId, month]);
 
   const open = (to: 'add' | 'manage') => {
     setOpening(true);
@@ -63,7 +77,8 @@ export function PaymentCard({ teamId }: { teamId: string }) {
     return <section aria-label="Card on file" style={section}><div role="status">The card on file is unavailable. Try again later.</div></section>;
   }
   // D-88 amendment (proposed): a team staff marked not billed is asked for no card and charged nothing,
-  // even with one on file. A card already saved stays manageable.
+  // even with one on file. A card already saved stays manageable, and one may still be added: a mark is not
+  // a card, so a person whose teams are all marked needs one to create another team.
   if (shown.notBilled) {
     return (
       <section aria-label="Card on file" style={section}>
@@ -71,12 +86,15 @@ export function PaymentCard({ teamId }: { teamId: string }) {
           <div>
             <h3 style={{ margin: 0 }}>This team is not billed</h3>
             <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
-              No card is needed and nothing is charged{shown.notBilled.until ? ` until ${new Date(shown.notBilled.until).toLocaleDateString(undefined, { dateStyle: 'long' })}` : ''}, even with a card on file. Changes are never paused for it.
+              No card is needed and nothing is charged{shown.notBilled.until ? ` through ${coveredThrough(shown.notBilled.until)}` : ''}, even with a card on file. Changes are never paused for it.
+              {!shown.hasCard && ' A card is optional; it is needed only to create another team.'}
             </p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Pill kind="neutral">Not billed</Pill>
-            {shown.hasCard && <Button variant="ghost" disabled={opening} onClick={() => open('manage')}>Manage card</Button>}
+            <Button variant="ghost" disabled={opening} onClick={() => open(shown.hasCard ? 'manage' : 'add')}>
+              {shown.hasCard ? 'Manage card' : 'Add a card'}
+            </Button>
           </div>
         </div>
         {failed && <div role="alert" style={{ marginTop: 10, fontSize: 13, color: 'var(--danger-text, var(--text-secondary))' }}>{failed}</div>}

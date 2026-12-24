@@ -148,9 +148,12 @@ export async function checkServingCeiling(
   const standing = await readPayerStanding(() => admin.listEntitlements(actor, payer), at);
   if (standing.kind === 'unreadable') return { outcome: 'unread', payer };
   if (standing.kind === 'card' || standing.kind === 'not-billable') {
-    if (claim.heldUntil !== null && claim.heldUntil > at) await admin.setServingHold(actor, payer, null);
+    // Asked of the whole family, not only when the payer's own row is held: a write that failed on a managed
+    // tenant after the payer's row was cleared is retried here. Each setter writes and audits nothing when
+    // every row already matches, so a clear family costs one directory call per check.
+    await admin.setServingHold(actor, payer, null);
     // Whether or not the pause is switched on now: a pause set before it was switched off still ends.
-    if (admin.setBackgroundPause && pausedUntil !== null && pausedUntil > at) await admin.setBackgroundPause(actor, payer, null);
+    if (admin.setBackgroundPause) await admin.setBackgroundPause(actor, payer, null);
     return { outcome: standing.kind, payer };
   }
   const window = allowanceWindow(at.slice(0, 7), now);
@@ -259,21 +262,17 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
  * A card on file, or staff marking the team not billable, ends the team's serving hold and its
  * background pause at once, when the team is the payer: a card granted to a managed tenant does not
  * release the team its manager pays for, since the check judges the payer's card. A hold or a pause
- * already lapsed is left as it is.
+ * already lapsed is cleared with the rest; it held nothing.
  */
-export async function releaseServingHoldOnCard(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, now: Date = new Date()): Promise<void> {
-  const hold = admin.setServingHold && admin.servingHoldOf;
-  const pause = admin.setBackgroundPause && admin.backgroundPauseOf;
+export async function releaseServingHoldOnCard(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void> {
+  const hold = admin.setServingHold;
+  const pause = admin.setBackgroundPause;
   if (!hold && !pause) return;
   const tenant = await admin.getTenant(actor, tenantId);
   if (!tenant || tenant.provisionedByTenant) return;
-  const at = now.toISOString();
-  if (hold) {
-    const until = await admin.servingHoldOf!(actor, tenantId);
-    if (until !== null && until > at) await admin.setServingHold!(actor, tenantId, null);
-  }
-  if (pause) {
-    const until = await admin.backgroundPauseOf!(actor, tenantId);
-    if (until !== null && until > at) await admin.setBackgroundPause!(actor, tenantId, null);
-  }
+  // The whole family, whatever the payer's own row says: a write that failed on a managed tenant after the
+  // payer's row was cleared is retried by the next grant. A setter writes and audits nothing when every row
+  // already matches.
+  if (hold) await admin.setServingHold!(actor, tenantId, null);
+  if (pause) await admin.setBackgroundPause!(actor, tenantId, null);
 }

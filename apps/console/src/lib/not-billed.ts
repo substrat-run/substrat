@@ -53,3 +53,18 @@ export function notBilledCost<T extends { tenantId: string }>(rows: readonly T[]
  * column and Meters' not-billable figure show it, and its `plan` is staff's reason, not a tier.
  */
 export const isSkuKey = (entitlementKey: string): boolean => entitlementKey !== NOT_BILLABLE_ENTITLEMENT;
+
+/**
+ * The end the form sends. A day left as the mark's own keeps the mark's exact instant (the CLI and the route
+ * take any instant, and a save of the reason alone must not move the end to that day's midnight). Any other
+ * day is that day's first UTC instant, and a day the calendar does not have (`2027-02-30`) is refused rather
+ * than rolled into the next month, which would cover a month staff never chose.
+ */
+export function untilOf(input: string, current: string | null): string | null | 'invalid' {
+  const day = input.trim();
+  if (day === '') return null;
+  if (current !== null && day === current.slice(0, 10)) return current;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return 'invalid';
+  const at = new Date(`${day}T00:00:00.000Z`);
+  return Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== day ? 'invalid' : at.toISOString();
+}

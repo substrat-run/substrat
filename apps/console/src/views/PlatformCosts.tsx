@@ -57,7 +57,6 @@ const attributedBy = (r: { byAttribution?: { attribution: string; costUsd: strin
 const plain = { background: 'none', border: 0, padding: 0, margin: 0, font: 'inherit', color: 'inherit', cursor: 'pointer' } as const;
 
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
-const NO_MARKS: ReadonlyMap<TenantId, NotBilled> = new Map();
 type Shown = 'all' | 'not-billable';
 const SHOWN: { value: Shown; label: string }[] = [
   { value: 'all', label: 'All tenants' },
@@ -68,12 +67,16 @@ export function PlatformCosts({
   api,
   tenants,
   onOpenTenant,
-  notBilled = NO_MARKS,
+  notBilled,
 }: {
   api: Api;
   tenants: Map<TenantId, Tenant>;
   onOpenTenant: (id: TenantId) => void;
-  /** Tenants staff marked not billable, or whose payer is (D-88 amendment, proposed): badged, filterable and summed. */
+  /**
+   * Tenants staff marked not billable, or whose payer is (D-88 amendment, proposed): badged, filterable and
+   * summed. Undefined while the fleet's grants are unread or failed to read: the sum then reads as unavailable
+   * and the filter is withheld, never as zero teams.
+   */
   notBilled?: ReadonlyMap<TenantId, NotBilled>;
 }) {
   const [period, setPeriod] = useState<Period>('30');
@@ -123,7 +126,7 @@ export function PlatformCosts({
           <button type="button" onClick={(e) => { e.stopPropagation(); onOpenTenant(r.tenantId); }} style={{ ...plain, fontWeight: 500 }}>
             {nameOf(r.tenantId)}
           </button>
-          {notBilled.has(r.tenantId as TenantId) && (
+          {notBilled?.has(r.tenantId as TenantId) && (
             <Badge status="warning">Not billed</Badge>
           )}
         </span>
@@ -218,8 +221,12 @@ export function PlatformCosts({
             <Stat label="Unattributed" value={usd(reading.totals.residualCostUsd)} meta="cost no tenant is charged for" />
             <Stat
               label="Not-billable teams"
-              value={usd(notBilledCost(reading.tenants, (r) => r.costUsd, notBilled))}
-              meta={`attributed cost of the ${plural(new Set([...notBilled.values()].map((n) => n.payer)).size, 'team')} staff marked not billable, and the tenants they pay for`}
+              value={notBilled ? usd(notBilledCost(reading.tenants, (r) => r.costUsd, notBilled)) : '—'}
+              meta={
+                notBilled
+                  ? `attributed cost of the ${plural(new Set([...notBilled.values()].map((n) => n.payer)).size, 'team')} staff marked not billable, and the tenants they pay for`
+                  : 'unavailable until the fleet directory is read'
+              }
             />
             {reading.unbilled && (
               <Stat
@@ -246,13 +253,15 @@ export function PlatformCosts({
               <span style={muted}>{failing.map((d) => d.day).join(', ')}</span>
             </div>
           )}
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Segmented label="Tenants shown" options={SHOWN} value={shown} onChange={setShown} />
-          </div>
+          {notBilled && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Segmented label="Tenants shown" options={SHOWN} value={shown} onChange={setShown} />
+            </div>
+          )}
           <Table
             label="Platform cost per tenant"
             columns={tenantColumns}
-            rows={shown === 'all' ? reading.tenants : reading.tenants.filter((r) => notBilled.has(r.tenantId as TenantId))}
+            rows={shown === 'all' || !notBilled ? reading.tenants : reading.tenants.filter((r) => notBilled.has(r.tenantId as TenantId))}
             rowKey={(r) => r.tenantId}
             expanded={open}
             onRowClick={(r) => setOpen(open === r.tenantId ? undefined : r.tenantId)}

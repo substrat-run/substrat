@@ -59,6 +59,9 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   grantEntitlement: [(c) => c.grantEntitlement(T as never, 't-1/crm eff', { plan: 'pro' } as never), 'PUT', `/tenants/${T}/entitlements/t-1%2Fcrm%20eff`, { plan: 'pro' }],
   revokeEntitlement: [(c) => c.revokeEntitlement(T as never, 't-1/crm'), 'DELETE', `/tenants/${T}/entitlements/t-1%2Fcrm`],
   readMeters: [(c) => c.readMeters(T as never), 'GET', `/meters?tenantId=${T}`],
+  readNotBillable: [(c) => c.readNotBillable(T as never), 'GET', `/tenants/${T}/billing/not-billable`],
+  markNotBillable: [(c) => c.markNotBillable(T as never, { reason: 'pilot', until: null }), 'PUT', `/tenants/${T}/billing/not-billable`, { reason: 'pilot', until: null }],
+  endNotBillable: [(c) => c.endNotBillable(T as never), 'DELETE', `/tenants/${T}/billing/not-billable`],
   readStorage: [(c) => c.readStorage(T as never, S as never), 'GET', `/meters/storage?tenantId=${T}&cursor=${S}`],
   readRequestRollup: [
     (c) => c.readRequestRollup({ tenantId: T as never, since: '2026-09-01', until: '2026-09-30' }),

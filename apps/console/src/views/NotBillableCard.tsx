@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { NOT_BILLABLE_REASON_MAX, type NotBillableMark, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { NOT_BILLABLE_REASON_MAX, type NotBillableMark, type NotBillableReading, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, Textarea } from '../components';
 import type { Api } from '../lib/api';
-import type { NotBilled } from '../lib/not-billed';
+import { untilOf, type NotBilled } from '../lib/not-billed';
 
 /**
  * Staff's mark that the platform does not bill a team (D-88 amendment, proposed, #3186). A marked team,
@@ -58,10 +58,12 @@ export function NotBillableCard({
     endedAt: record?.endedAt ?? null,
   };
 
-  async function act(fn: () => Promise<unknown>, title: string, detail: string) {
+  async function act(fn: () => Promise<NotBillableReading>, title: string, detail: string) {
     setBusy(true);
     try {
-      await fn();
+      // The route answers with the record as it now stands. A change of the reason alone leaves the grant
+      // (and so the fleet read) as it was, so the card takes the record from here, not from a re-read.
+      setRecord((await fn()).mark);
       setEditing(false);
       setEnding(false);
       onChanged();
@@ -78,8 +80,8 @@ export function NotBillableCard({
     setUntil(mark?.live && mark.until ? mark.until.slice(0, 10) : '');
     setEditing(true);
   };
-  const untilInstant = until.trim() === '' ? null : new Date(`${until.trim()}T00:00:00.000Z`);
-  const untilBad = untilInstant !== null && (Number.isNaN(untilInstant.getTime()) || untilInstant.getTime() <= Date.now());
+  const untilInstant = untilOf(until, mark?.live ? mark.until : null);
+  const untilBad = untilInstant === 'invalid' || (untilInstant !== null && untilInstant <= new Date().toISOString());
   const ends = !mark ? '' : mark.until === null ? 'No end date' : mark.live ? `Ends ${mark.until.slice(0, 10)}` : `Ended ${mark.until.slice(0, 10)} · this month stays unbilled`;
 
   return (
@@ -143,7 +145,7 @@ export function NotBillableCard({
         busy={busy}
         onConfirm={() =>
           void act(
-            () => api.markNotBillable(tenant.id as TenantId, { reason: reason.trim(), until: untilInstant?.toISOString() ?? null }),
+            () => api.markNotBillable(tenant.id as TenantId, { reason: reason.trim(), until: untilInstant === 'invalid' ? null : untilInstant }),
             'Marked not billed',
             `${tenant.slug} · ${reason.trim()}`,
           )
@@ -153,7 +155,7 @@ export function NotBillableCard({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <Textarea
             label="Reason (required)"
-            hint={`Why the platform does not bill this team, up to ${NOT_BILLABLE_REASON_MAX} characters. Kept on the grant and in the admin log.`}
+            hint={`Why the platform does not bill this team, up to ${NOT_BILLABLE_REASON_MAX} characters. Kept in the admin log, for staff only; the team never sees it.`}
             rows={3}
             placeholder="Internal demo team"
             value={reason}
@@ -184,3 +186,4 @@ export function NotBillableCard({
     </Card>
   );
 }
+

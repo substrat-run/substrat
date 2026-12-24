@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NOT_BILLABLE_ENTITLEMENT, PAYMENT_METHOD_ENTITLEMENT, type EntitlementGrant, type Tenant, type TenantId } from '@substrat-run/contracts';
-import { notBilledCost, notBilledTenants } from '../src/lib/not-billed';
+import { notBilledCost, notBilledTenants, untilOf } from '../src/lib/not-billed';
 
 const AT = '2027-01-20T12:00:00.000Z';
 const tenant = (id: string, provisionedByTenant: string | null = null) => ({ id, slug: id, name: id, provisionedByTenant } as unknown as Tenant);
@@ -27,5 +27,20 @@ describe('notBilledTenants (D-88, not billable)', () => {
     const out = notBilledTenants(tenants, grants, AT);
     const rows = [{ tenantId: 'team', costUsd: '1.25' }, { tenantId: 'managed', costUsd: '0.5' }, { tenantId: 'card', costUsd: '9' }];
     expect(notBilledCost(rows, (r) => r.costUsd, out)).toBe('1.75');
+  });
+});
+
+describe("untilOf, the card form's end (#3186)", () => {
+  it.each([
+    ['', null, null],
+    // The mark's own day keeps its exact instant, so saving the reason alone does not move the end.
+    ['2027-06-30', '2027-06-30T18:00:00.000Z', '2027-06-30T18:00:00.000Z'],
+    ['2027-07-01', '2027-06-30T18:00:00.000Z', '2027-07-01T00:00:00.000Z'],
+    ['2028-02-29', null, '2028-02-29T00:00:00.000Z'],
+    // A day the calendar lacks is refused, not rolled into March.
+    ['2027-02-30', null, 'invalid'],
+    ['2027-6-3', null, 'invalid'],
+  ])('%s (end %s) → %s', (input, current, out) => {
+    expect(untilOf(input, current)).toBe(out);
   });
 });

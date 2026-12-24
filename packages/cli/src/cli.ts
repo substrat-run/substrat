@@ -1777,7 +1777,7 @@ async function cmdBilling(): Promise<void> {
     console.error(usage);
     process.exit(1);
   }
-  const input = sub === 'set' ? notBillableInputOf({ reason: flag('reason'), until: flag('until') }) : undefined;
+  const input = sub === 'set' ? notBillableInputOf({ reason: requiredOptionValue('reason'), until: requiredOptionValue('until') }) : undefined;
   const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
   const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
