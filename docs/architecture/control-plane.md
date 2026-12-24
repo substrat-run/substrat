@@ -1356,7 +1356,11 @@ A window with no `compare` line reports `no-comparisons` rather than passing.
 
 **Under `on` the router says where each peer answer came from** (#3707). One line per peer call that
 reaches the read (`router: 'peer-read-model'`, `mode: 'on'`): the key, the source (`memory`, `kv` or
-`directory`), the decision's outcome alone (`dispatch` or `refused`) and the time. A `directory`
+`directory`), the decision's outcome alone (`dispatch` or `refused`), the time and `durationMs`, the milliseconds the lookup took (from before the
+read model was asked to its answer, on the resolver's clock; the gates' decision is not in it, #4131).
+**A Worker's clock only advances over I/O**: a KV or directory read is I/O and is measured, while a
+`memory` hit does none and reads `0`, which is its cost and not a defect. The judge reports it per source
+(count, p50, p95, max) and counts a line from before the field apart, never as `0`. A `directory`
 answer carries the reason it was asked, the first that holds: `kv-error` (KV could not be read),
 `refusal` (never published), `environment` (a named environment's call, D-83), `pinned` (K-36: the
 directory says so only to `on`, which asks it with `explain`) or `unpublished` (a dispatch KV does not hold

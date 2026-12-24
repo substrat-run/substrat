@@ -174,6 +174,8 @@ function onReadOf(line: Record<string, unknown>): PeerReadModelOnRead | undefine
   if (!SOURCES.includes(source as RouteReadSource) || !['dispatch', 'refused', 'recorded'].includes(outcome as string)) return undefined;
   if (source === 'directory' ? !REASONS.includes(reason as PeerDirectoryReason) : reason !== undefined) return undefined;
   if (!isString(at) || Number.isNaN(Date.parse(at))) return undefined;
+  const { durationMs } = line;
+  if (durationMs !== undefined && !(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0)) return undefined;
   return line as unknown as PeerReadModelOnRead;
 }
 
@@ -447,6 +449,14 @@ export type PeerOnReadGap =
   /** A `peer-read-model` line this judge cannot read. */
   | 'unrecognised';
 
+/** The lookup time of the reads from one source that carry it, in ms. `null` when none do. */
+export interface PeerLookupMs {
+  count: number;
+  p50: number | null;
+  p95: number | null;
+  max: number | null;
+}
+
 export interface PeerOnReadEvidence {
   reads: number;
   keys: number;
@@ -458,6 +468,13 @@ export interface PeerOnReadEvidence {
   dispatches: Record<RouteReadSource, number>;
   /** The directory's reads, by why it was asked. */
   byReason: Record<PeerDirectoryReason, number>;
+  /**
+   * The lookup time by source (#4131), nearest-rank percentiles over the reads that carry `durationMs`.
+   * A Worker's clock only advances over I/O, so `memory` reads `0`: that is its cost, not a gap.
+   */
+  lookupMs: Record<RouteReadSource, PeerLookupMs>;
+  /** Reads from before the field: counted here, never as `0` in `lookupMs`. */
+  untimed: number;
   fallbacks: PeerDirectoryFallbacks[];
   unpublished: PeerUnpublishedRun[];
   /** `compare` lines in the same window (any is the `mixed` gap). */
@@ -466,6 +483,13 @@ export interface PeerOnReadEvidence {
   gaps: PeerOnReadGap[];
   /** `on` served peer answers from memory and KV, every directory fallback had a reason it may have. */
   established: boolean;
+}
+
+function lookupOf(values: number[]): PeerLookupMs {
+  if (values.length === 0) return { count: 0, p50: null, p95: null, max: null };
+  const v = [...values].sort((a, b) => a - b);
+  const rank = (p: number) => v[Math.max(0, Math.ceil(p * v.length) - 1)]!;
+  return { count: v.length, p50: rank(0.5), p95: rank(0.95), max: v[v.length - 1]! };
 }
 
 /**
@@ -490,8 +514,12 @@ export function peerOnReadEvidence(input: {
   const sorted = [...input.onReads].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const grouped = new Map<string, PeerDirectoryFallbacks>();
   const perKey = new Map<string, PeerReadModelOnRead[]>();
+  const timings: Record<RouteReadSource, number[]> = { memory: [], kv: [], directory: [] };
+  let untimed = 0;
   for (const r of sorted) {
     bySource[r.source] += 1;
+    if (typeof r.durationMs === 'number') timings[r.source].push(r.durationMs);
+    else untimed += 1;
     if (r.outcome === 'dispatch') dispatches[r.source] += 1;
     const key = keyOf(r.key);
     const list = perKey.get(key);
@@ -546,6 +574,8 @@ export function peerOnReadEvidence(input: {
     bySource,
     dispatches,
     byReason,
+    lookupMs: { memory: lookupOf(timings.memory), kv: lookupOf(timings.kv), directory: lookupOf(timings.directory) },
+    untimed,
     fallbacks: [...grouped.values()].sort((a, b) => Date.parse(a.first) - Date.parse(b.first) || a.key.localeCompare(b.key)),
     // Only the runs over the bound: a short one is every key's first ask.
     unpublished: over,
@@ -584,6 +614,14 @@ export function renderPeerOnReadEvidence(e: PeerOnReadEvidence, labels?: Readonl
     '',
     `  ${'source'.padEnd(14)}${'reads'.padStart(7)}${'share'.padStart(9)}${'dispatch'.padStart(10)}`,
     ...SOURCES.map((s) => `  ${s.padEnd(14)}${String(e.bySource[s]).padStart(7)}${pct(e.bySource[s]).padStart(9)}${String(e.dispatches[s]).padStart(10)}`),
+    '',
+    `  ${'lookup ms'.padEnd(14)}${'timed'.padStart(7)}${'p50'.padStart(9)}${'p95'.padStart(10)}${'max'.padStart(8)}`,
+    ...SOURCES.map((s) => {
+      const m = e.lookupMs[s];
+      const n = (x: number | null) => (x === null ? '-' : String(x));
+      return `  ${s.padEnd(14)}${String(m.count).padStart(7)}${n(m.p50).padStart(9)}${n(m.p95).padStart(10)}${n(m.max).padStart(8)}`;
+    }),
+    e.untimed > 0 ? `  ${e.untimed} read(s) carry no lookup time (written before the field)` : '',
     '',
   ];
   if (e.fallbacks.length === 0) {
