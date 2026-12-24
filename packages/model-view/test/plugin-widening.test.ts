@@ -48,7 +48,7 @@ describe('a plugin release that widens what the install review showed', () => {
     ['a key removed from a role', registry([{ key: 'member', permissions: [] }])],
     ['an outbound host removed', { outbound: [] }],
     ['a connector removed', { connectors: [] }],
-    ['the same facts in another order', { outbound: ['api.example.com'], ownerGrants: ['note:read'] }, {}],
+    ['the same facts in another order', { outbound: ['api.example.com'], ownerGrants: ['note:read'] }],
   ])('%s is not widening', (_name, head) => {
     expect(widening({}, head)).toEqual([]);
   });
