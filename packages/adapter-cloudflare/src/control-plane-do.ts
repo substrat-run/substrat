@@ -11651,6 +11651,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
   // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
   'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',
+  // K-68 step 3f, option A: the move's own write half, and the intent around a write, wait for it the same way.
+  'moveScopeRowNow', 'withInstallIntent',
   'recordScopeScriptCopy', 'settleScopeScriptCopy', 'handOverScopeCopy', 'handOverTenantDueWork',
   // The retry path: its own return must not start a flush, or a failure is retried at once rather than
   // after `ROUTE_PUBLISH_RETRY_MS`; the alarm starts it (`retryRouteReadModel`).
