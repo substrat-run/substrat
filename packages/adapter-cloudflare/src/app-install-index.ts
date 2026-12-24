@@ -182,12 +182,17 @@ export function applyTenantInstallsIn(sql: SqlStorage, input: TenantInstalls, no
  * feed's lag. An intent is never a row: no read of the index lists it as an install.
  *
  * An intent is settled, and removed, three ways:
- * - by the writer, at once, when its write was refused (a `SubstratError`: nothing was committed);
- * - by a projection of its tenant that holds the scope (the row arrived);
+ * - by the writer, at once, when its write was refused (a `SubstratError`) or answered `false`: nothing
+ *   was committed;
+ * - by a projection of its tenant, read at or after the intent's registration, that holds the scope (the
+ *   row arrived);
  * - by a projection of its tenant read at or after `settle_after` that does not hold it: the write never
  *   committed (a stop between the intent and the row), or committed and left the app since. The index's
  *   alarm asks the tenant object for that projection (`reprojectInstalls`) once `settle_after` passes,
- *   so an intent left by a stop is settled even for a tenant that writes nothing more.
+ *   so an intent left by a stop is settled even for a tenant that writes nothing more. For a tenant not
+ *   cut over, those rows are the mirror's, so a mirror more than the lease behind lets this settle an
+ *   install that did commit: the first of the two conditions docs/target-architecture.md sets before the
+ *   index may answer alone. While the directory's copy answers, it hides nothing.
  *
  * Behind `DIRECTORY_INSTALL_INTENTS=on`, which needs the feed (`DIRECTORY_INSTALL_INDEX=on`) to settle;
  * off unless a deployment sets both. Its table is created by the first registration, so an index whose
@@ -257,15 +262,17 @@ export function abandonInstallIntentIn(sql: SqlStorage, intentId: string): { rem
 }
 
 /**
- * A projection of `tenantId`, its rows read at `asOf`, settles that tenant's intents: every one whose
- * scope it holds, and every one past `settle_after` whose scope it does not.
+ * A projection of `tenantId`, its rows read at `asOf`, settles that tenant's intents: every one registered
+ * by then whose scope it holds, and every one past `settle_after` whose scope it does not. Rows read before
+ * an intent was registered say nothing of the write behind it (the scope may since have left the app and be
+ * coming back), so they settle none.
  */
 export function settleInstallIntentsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[], asOf: string): number {
   if (!hasIntents(sql)) return 0;
   return sql.exec(
     `DELETE FROM ${INSTALL_INTENTS_TABLE} WHERE tenant_id = ?
-       AND (scope_id IN (SELECT value FROM json_each(?)) OR settle_after <= ?)`,
-    tenantId, JSON.stringify(scopeIds), asOf,
+       AND ((scope_id IN (SELECT value FROM json_each(?)) AND registered_at <= ?) OR settle_after <= ?)`,
+    tenantId, JSON.stringify(scopeIds), asOf, asOf,
   ).rowsWritten;
 }
 
@@ -341,9 +348,13 @@ export function intentSettleAskOf(env: unknown): IntentSettleAsk | null {
   };
 }
 
-/** Whether the directory registers intents: the switch on, the feed on, the index bound. */
-export function installIntentsOf(env: unknown): DurableObjectNamespace<AppInstallIndexDO> | null {
-  return switchOn(env, DIRECTORY_INSTALL_INTENTS_SWITCH) && switchOn(env, DIRECTORY_INSTALL_INDEX_SWITCH) ? appInstallIndexNamespaceOf(env) : null;
+/**
+ * Whether the directory registers intents: the switch on and the feed on. Whether the index is bound is
+ * not asked here: switched on and not bound, a write that would add an install is refused, as one whose
+ * index cannot be reached is, rather than committed with no intent.
+ */
+export function installIntentsOn(env: unknown): boolean {
+  return switchOn(env, DIRECTORY_INSTALL_INTENTS_SWITCH) && switchOn(env, DIRECTORY_INSTALL_INDEX_SWITCH);
 }
 
 /** One tenant the index has heard from. */

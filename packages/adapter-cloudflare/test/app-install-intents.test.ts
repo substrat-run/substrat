@@ -84,9 +84,15 @@ describe('install intents (K-68 step 3f, option A)', () => {
     const vertical = app();
     const tenantId = `t-${ulid()}`;
     const scopeId = ulid();
+    const before = new Date(Date.now() - 1000).toISOString();
     await index(vertical).registerInstallIntent({ intentId: ulid(), tenantId, scopeId, vertical });
+    // A send read before the intent was registered that holds the scope: it says nothing of the write
+    // behind the intent (the scope may have left the app since and be coming back), so it settles nothing.
+    const row = { scope_id: scopeId, tenant_id: tenantId, vertical, status: 'active', created_at: before };
+    await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 1, asOf: before, scopes: [row] });
+    expect(await intentScopes(vertical)).toEqual([scopeId]);
     // A send read before the lease ends that lacks the scope: the write may still be in flight.
-    await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 1, asOf: new Date().toISOString(), scopes: [] });
+    await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 2, asOf: new Date().toISOString(), scopes: [] });
     expect(await intentScopes(vertical)).toEqual([scopeId]);
     // One read at or after `settle_after` does settle it.
     const late = new Date(Date.now() + INSTALL_INTENT_LEASE_MS + 1).toISOString();
@@ -97,18 +103,23 @@ describe('install intents (K-68 step 3f, option A)', () => {
       await instance.alarm();
     });
     expect(await index(vertical).intentStatus()).toMatchObject({ open: 1, overdue: 1, lastOutcome: 'off' });
-    await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 2, asOf: late, scopes: [] });
+    await index(vertical).applyTenantInstalls({ tenantId, vertical, version: 3, asOf: late, scopes: [] });
     expect(await intentScopes(vertical)).toEqual([]);
   });
 
-  it('a refused write gives its intent up at once', async () => {
-    const vertical = app();
-    const { cp } = await directoryWithTenant();
+  it('a write that wrote nothing gives its intent up at once: refused, or answered false', async () => {
+    const [vertical, other] = [app(), app()];
+    const { cp, tenantId } = await directoryWithTenant();
+    const scopeId = ulid();
     await runInDurableObject(cp, async (instance) => {
+      expect(await instance.provisionScope(tenantId, scopeId, scopeRecord('elsewhere', other), new Date().toISOString())).toBe(true);
       Object.assign(instance, { env: { ...env, ...INTENTS_ON } });
       await expect(instance.provisionScope(`t-${ulid()}`, ulid(), scopeRecord('nobody', vertical), new Date().toISOString())).rejects.toThrow(/unknown tenant/);
+      // A move onto the app whose compare-and-set fails: registered, then answered false.
+      expect(await instance.bindScopeVersion(scopeId, ulid(), vertical, 'not-the-version-it-serves')).toBe(false);
     });
     expect(await intentScopes(vertical)).toEqual([]);
+    expect(await index(vertical).intentStatus()).toMatchObject({ open: 0 });
   });
 
   it('an unreachable index refuses a new install, writing nothing, and leaves what is installed running and moving within its app', async () => {
@@ -128,6 +139,14 @@ describe('install intents (K-68 step 3f, option A)', () => {
         message: expect.stringMatching(/install index of app .* could not be reached.*nothing was written/),
       });
       expect(state.storage.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', refused).toArray()).toEqual([]);
+
+      // Provisioned again, it writes nothing and needs no index: answered as without the switch.
+      expect(await instance.provisionScope(tenantId, installed, scopeRecord('installed', vertical), new Date().toISOString())).toBe(false);
+      // Switched on with no index bound: refused the same way, never written without an intent.
+      Object.assign(instance, { env: { ...env, ...INTENTS_ON, APP_INSTALL_INDEX: undefined } });
+      await expect(instance.provisionScope(tenantId, refused, scopeRecord('refused', vertical), new Date().toISOString())).rejects.toMatchObject({ code: 'unavailable' });
+      expect(state.storage.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', refused).toArray()).toEqual([]);
+      Object.assign(instance, { env: { ...env, ...INTENTS_ON, APP_INSTALL_INDEX: unreachable } });
 
       // The installed scope is still read, and a version bind within its app registers nothing and lands.
       expect(await instance.getScopeRecord(tenantId, installed)).toMatchObject({ scope_id: installed, vertical });

@@ -381,7 +381,8 @@ import {
   appInstallIndexStub,
   compareInstallPage,
   installIndexReadsOf,
-  installIntentsOf,
+  installIntentsOn,
+  DIRECTORY_INSTALL_INTENTS_SWITCH,
   installProjectionConfigOf,
   scopeTypesHeldIn,
   scopesBetweenIn,
@@ -5605,19 +5606,30 @@ export class ControlPlaneDO extends DurableObject {
     createdAt: string,
   ): boolean | Promise<boolean> {
     // K-68 step 3f, option A: an install of an app is registered in the app's index before its row commits.
-    if (record.vertical && installIntentsOf(this.env)) {
-      return this.withInstallIntent(tenantId, scopeId, record.vertical, () => this.provisionScopeRow(tenantId, scopeId, record, createdAt));
+    if (record.vertical && installIntentsOn(this.env)) {
+      return this.withInstallIntent(record.vertical, (register) => this.provisionScopeRow(tenantId, scopeId, record, createdAt, register));
     }
     return this.provisionScopeRow(tenantId, scopeId, record, createdAt);
   }
 
-  /** `provisionScope`'s write, once any intent is registered. */
-  private provisionScopeRow(tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string): boolean | Promise<boolean> {
+  /**
+   * `provisionScope`'s write. With `register` (option A), a scope not held yet is registered in its app's
+   * index first; an id already held writes nothing (idempotency is on the id), so it registers nothing and
+   * needs no index. Judged on this copy where it is the truth, inside the scope step (after the drain) where not.
+   */
+  private provisionScopeRow(
+    tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string,
+    register?: InstallIntentRegister,
+  ): boolean | Promise<boolean> {
     // K-68 step 3e (the ninth family): a cut-over tenant's scope is judged and written first in its object.
-    if (this.scopesCutOver(tenantId)) return this.provisionScopeFirst(tenantId, scopeId, record, createdAt);
+    if (this.scopesCutOver(tenantId)) return this.provisionScopeFirst(tenantId, scopeId, record, createdAt, register);
     this.judgeProvisionTenant(tenantId);
     // An id routed to a cut-over tenant whose fallback is still owed is that tenant's, as one this copy holds is.
     if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
+    // Registered, then judged again from the start: the wait let other writes in.
+    if (register && !this.copyHoldsScope(scopeId)) {
+      return register(tenantId, scopeId).then(() => this.provisionScopeRow(tenantId, scopeId, record, createdAt));
+    }
     // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to re-run), so an existing
     // scope short-circuits before the slug check: re-provisioning must not collide with itself.
     const created = provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record));
@@ -5675,11 +5687,16 @@ export class ControlPlaneDO extends DurableObject {
    * drain after the refusal found nothing owed and this copy holds no scope by that id (#4122): the id
    * names nothing, and kept, it would refuse every other tenant's provision of it (`scopeIdHeldElsewhere`).
    */
-  private provisionScopeFirst(tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string): Promise<boolean> {
+  private provisionScopeFirst(
+    tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string,
+    register?: InstallIntentRegister,
+  ): Promise<boolean> {
     return this.scopeStep(tenantId, async () => {
       this.judgeProvisionTenant(tenantId, await this.tenantJudged(tenantId));
       // The object holds only this tenant's scopes, so an id another tenant holds is judged here.
       if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
+      // Option A: after the step's drain this copy meets the object's rows, so an id it does not hold is new.
+      if (register && !this.copyHoldsScope(scopeId)) await register(tenantId, scopeId);
       const servingRef = this.inheritedServingRef(record);
       const routed = scopeTenantIn(this.sql, scopeId) === null && routeScopeIn(this.sql, scopeId, tenantId, new Date().toISOString());
       let created: boolean;
@@ -7984,15 +8001,31 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<boolean> {
     // K-68 step 3f, option A: a move onto an app the row is not of yet is registered in that app's index
     // first. A move within the app (every version bind of an install) adds nothing to it and registers nothing.
-    const entering = set.vertical !== undefined && installIntentsOf(this.env) ? this.tenantEnteringApp(scopeId, set.vertical, audit?.tenantId ?? undefined) : null;
-    if (entering !== null) return this.withInstallIntent(entering, scopeId, set.vertical!, () => this.moveScopeRowNow(set, scopeId, cond, audit, judge));
-    return this.moveScopeRowNow(set, scopeId, cond, audit, judge);
+    const vertical = set.vertical;
+    if (vertical === undefined || !installIntentsOn(this.env)) return this.moveScopeRowNow(set, scopeId, cond, audit, judge);
+    if (this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId) === null) {
+      // This copy is the truth: judged on it before the write.
+      const entering = this.tenantEnteringApp(scopeId, vertical, audit?.tenantId ?? undefined);
+      if (entering === null) return this.moveScopeRowNow(set, scopeId, cond, audit, judge);
+      return this.withInstallIntent(vertical, async (register) => {
+        await register(entering, scopeId);
+        return this.moveScopeRowNow(set, scopeId, cond, audit, judge);
+      });
+    }
+    // A cut-over tenant's: judged inside its scope step, after the drain that brings this copy to the
+    // object's rows (`scopeStep`), so a move the object made that this copy had not applied yet is seen.
+    return this.withInstallIntent(vertical, (register) => this.moveScopeRowNow(set, scopeId, cond, audit, async (tenantId) => {
+      await judge?.(tenantId);
+      const entering = this.tenantEnteringApp(scopeId, vertical, tenantId);
+      if (entering !== null) await register(entering, scopeId);
+    }));
   }
 
   /**
    * The tenant of a scope a move would bring onto `vertical`, or null where the row is of that app already.
-   * Read on this copy; a scope it does not hold is taken as entering, of the tenant its route or the
-   * caller names (none known: null, and the move finds no row to write).
+   * Read on this copy, where it is the truth or after the scope step's drain; a scope it does not hold is
+   * taken as entering, of the tenant the caller or its route names (none known: null, and the move finds
+   * no row to write).
    */
   private tenantEnteringApp(scopeId: string, vertical: string, named: string | undefined): string | null {
     const row = this.sql.exec('SELECT tenant_id, vertical FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as
@@ -8002,38 +8035,55 @@ export class ControlPlaneDO extends DurableObject {
     return named ?? scopeTenantIn(this.sql, scopeId);
   }
 
+  /** Whether this copy holds a row of scope id `scopeId`, of any tenant. */
+  private copyHoldsScope(scopeId: string): boolean {
+    return this.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', scopeId).toArray().length > 0;
+  }
+
   /**
-   * K-68 step 3f, option A: register an install in its app's index, then write the row. The index's rows
-   * and its open intents together hold every install: a stop between the two leaves an intent and no row,
-   * which the index settles (`settleInstallIntentsIn`) and never lists. A refused write gives its intent
-   * up at once. An index that cannot be reached refuses the write, with nothing written: what is already
-   * installed runs and moves within its app as before, since none of that registers anything.
+   * K-68 step 3f, option A: a write that may add an install to app `vertical`, handed `register`, which it
+   * calls before the row that adds one commits. The index's rows and its open intents together hold every
+   * install: a stop between the two leaves an intent and no row, which the index settles
+   * (`settleInstallIntentsIn`) and never lists. A write that wrote nothing (refused, or answered `false`)
+   * gives its intent up at once. An index that cannot be reached, or is switched on and not bound, refuses
+   * the write before anything is written: what is already installed runs and moves within its app as
+   * before, since none of that registers anything.
    */
-  private async withInstallIntent<T>(tenantId: string, scopeId: string, vertical: string, write: () => T | Promise<T>): Promise<T> {
-    const ns = installIntentsOf(this.env);
-    if (!ns) return write();
-    const intentId = ulid();
-    const index = appInstallIndexStub(ns, vertical);
+  private async withInstallIntent(vertical: string, write: (register: InstallIntentRegister) => boolean | Promise<boolean>): Promise<boolean> {
+    const ns = appInstallIndexNamespaceOf(this.env);
+    const registered: string[] = [];
+    const index = ns ? appInstallIndexStub(ns, vertical) : null;
+    const register: InstallIntentRegister = async (tenantId, scopeId) => {
+      const intentId = ulid();
+      try {
+        if (!index) throw new Error(`${DIRECTORY_INSTALL_INTENTS_SWITCH} is on and no install index is bound`);
+        await index.registerInstallIntent({ intentId, tenantId, scopeId, vertical });
+      } catch (err) {
+        console.error(`install index: an install of '${vertical}' could not be registered, and was refused`, err);
+        throw substratError('unavailable',
+          `the install index of app '${vertical}' could not be reached, so scope ${scopeId} was not added to the app and nothing was written; ` +
+            'the app’s existing installs are not affected. Try again.');
+      }
+      registered.push(intentId);
+    };
+    const abandon = async () => {
+      for (const intentId of registered) {
+        await (index!.abandonInstallIntent(intentId) as Promise<unknown>).catch((e: unknown) => {
+          console.error('install index: the intent of an install not written was not given up; its projection settles it', e);
+        });
+      }
+    };
+    let wrote: boolean;
     try {
-      await index.registerInstallIntent({ intentId, tenantId, scopeId, vertical });
-    } catch (err) {
-      console.error(`install index: an install of '${vertical}' could not be registered, and was refused`, err);
-      throw substratError('unavailable',
-        `the install index of app '${vertical}' could not be reached, so scope ${scopeId} was not added to the app and nothing was written; ` +
-          'the app’s existing installs are not affected. Try again.');
-    }
-    try {
-      return await write();
+      wrote = await write(register);
     } catch (err) {
       // Refused: nothing committed, so the intent names nothing. Any other failure may have committed in
       // a tenant's object, and the intent is left to its projection.
-      if (isSubstratError(err)) {
-        await (index.abandonInstallIntent(intentId) as Promise<unknown>).catch((e: unknown) => {
-          console.error('install index: a refused install’s intent was not given up; its projection settles it', e);
-        });
-      }
+      if (isSubstratError(err)) await abandon();
       throw err;
     }
+    if (!wrote) await abandon();
+    return wrote;
   }
 
   /** `moveScopeRow`'s write, once any intent is registered. */
@@ -11648,6 +11698,9 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'modelUsageMeter', query }) : modelUsageMeterIn(this.sql, query);
   }
 }
+
+/** K-68 step 3f, option A: register an install of scope `scopeId` in `tenantId` before the row that adds it commits. */
+type InstallIntentRegister = (tenantId: string, scopeId: string) => Promise<void>;
 
 /**
  * #3395: when the last counted directory call returns, publish what its writes queued.
