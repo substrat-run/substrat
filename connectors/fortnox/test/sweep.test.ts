@@ -2026,6 +2026,32 @@ describe('fortnox connector — inbound sync', () => {
         expect(receipts).toEqual([{ key: 'decision-12', status: 'failed', error: expect.stringContaining('the connector does not approve an invoice twice') }]);
       });
 
+      it("keeps another pass's approval note when its own approval is refused", async () => {
+        fortnox.requireAttest = true;
+        await bindWriteback();
+        unbooked('12');
+        waiting = { hold: [], decisions: [decided('12')] };
+        const approvalKey = 'fortnox:invoice-approval:12';
+        const first = { at: new Date(NOW).toISOString(), token: 'the first pass' };
+        // Two passes past the lease: the first approves while this one waits, so Fortnox refuses this one.
+        const raced: typeof fortnox.fetch = async (input, init) => {
+          if (String(input).endsWith('/approvalbookkeep') && init?.method === 'PUT') {
+            await host.admin.putConnectorState(connId, approvalKey, first);
+            return refusedBy('Fakturan är redan attesterad.');
+          }
+          return fortnox.fetch(input, init);
+        };
+
+        await sweepFortnoxLedger(host, connId, { ...at(NOW), fetch: raced });
+
+        expect(await host.admin.getConnectorState(connId, approvalKey)).toEqual(first);
+        expect(receipts).toEqual([{ key: 'decision-12', status: 'failed', error: expect.stringContaining('redan attesterad') }]);
+        // The decision written again finds the first pass's approval and does not approve a second time.
+        await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
+        expect(fortnox.writes).toEqual([BOOK, BOOK]);
+        expect(receipts.at(-1)).toEqual({ key: 'decision-12', status: 'failed', error: expect.stringContaining('the connector does not approve an invoice twice') });
+      });
+
       it('leaves the approval to Fortnox where Fortnox refused to let it hold the invoice', async () => {
         fortnox.requireAttest = true;
         await bindWriteback();

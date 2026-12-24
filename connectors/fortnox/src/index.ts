@@ -1600,6 +1600,8 @@ interface InvoiceHold {
  */
 interface InvoiceApproval {
   at: string;
+  /** The pass that wrote the note, so a pass drops only its own (connector state has no compare-and-set). */
+  token?: string;
   unconfirmed?: true;
 }
 
@@ -1783,7 +1785,7 @@ async function mayApprove(state: FortnoxConnectionState, givenNumber: string, er
   const approval = (await state.get(invoiceApprovalKey(givenNumber))) as InvoiceApproval | null | undefined;
   if (approval) {
     refuse(
-      `this connection ${approval.unconfirmed ? 'asked to approve it' : 'approved it'} at ${approval.at}: ` +
+      `this connection ${approval.unconfirmed ? 'may have asked to approve it' : 'approved it'} at ${approval.at}: ` +
         `the connector does not approve an invoice twice`,
     );
   }
@@ -1845,15 +1847,21 @@ async function settleInvoiceDecision(
       progress.step = 'the approval';
       const approvalKey = invoiceApprovalKey(givenNumber);
       // Remembered before the call: an approval whose answer is lost may have been given (#3452).
-      await state.put(approvalKey, { at, unconfirmed: true } satisfies InvoiceApproval);
+      const token = ulid();
+      await state.put(approvalKey, { at, token, unconfirmed: true } satisfies InvoiceApproval);
       try {
         await api.approveSupplierInvoice(givenNumber);
       } catch (approvalErr) {
-        // Refused in Fortnox's words, so nothing was approved, and a later decision may ask again.
-        if (statedRefusal(approvalErr)) await state.put(approvalKey, null);
+        // Refused in Fortnox's words, so this pass approved nothing, and a later decision may ask
+        // again. Only this pass's note is dropped: another pass past the lease may have approved the
+        // invoice and written its own, and that record must stay.
+        if (statedRefusal(approvalErr)) {
+          const note = (await state.get(approvalKey)) as InvoiceApproval | null | undefined;
+          if (note?.token === token) await state.put(approvalKey, null);
+        }
         throw approvalErr;
       }
-      await state.put(approvalKey, { at } satisfies InvoiceApproval);
+      await state.put(approvalKey, { at, token } satisfies InvoiceApproval);
       progress.step = 'the booking after approval';
       await api.bookSupplierInvoice(givenNumber);
     }
