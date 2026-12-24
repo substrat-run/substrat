@@ -5,6 +5,7 @@ import {
   SOURCE_READ_RETENTION_DAYS,
   isSourceReadProofShape,
   sourceItemIdRefusal,
+  sourceReadAudience,
   sourceReadOutcome,
   substratError,
   type CheckSubject,
@@ -13,6 +14,7 @@ import {
   type Instant,
   type PermissionKey,
   type SourceReadOutcome,
+  type SourceReadAudience,
   type SourceReadProof,
   type SourceReadRedeemed,
 } from '@substrat-run/contracts';
@@ -95,6 +97,8 @@ export const SOURCE_READ_TABLE_NAMES = ['_substrat_source_reads'] as const;
 
 /** How many read links one person may be issued in a minute, in one scope (§4.14). */
 export const SOURCE_READS_PER_PERSON_PER_MINUTE = 120;
+/** How many `process` calls one person's operations may ask in a minute, in one scope (§4.14). */
+export const SOURCE_PROCESS_PER_PERSON_PER_MINUTE = 60;
 
 /** Which key reads a provider's items, and on which entity type: a module's `sourceReads` entry. */
 export interface SourceReadPolicy {
@@ -114,6 +118,12 @@ export interface SourceReadMintInput {
   entity: EntityRef;
   /** Ask to show the file rather than download it. The platform grants it only for a type a browser shows (§4.9). */
   inline?: boolean;
+  /**
+   * Who the proof is for (§4.11): `'browser'` (the default), a link for the person, through
+   * `presignSourceItem`; or `'process'`, a `process` call the app's server makes for the connection
+   * through `processSourceItem`, which issues no link. Each is redeemable only on its own path.
+   */
+  audience?: SourceReadAudience;
 }
 
 /** What the mint needs: the operation's own seams, and the app's declared source reads. */
@@ -123,7 +133,7 @@ export interface SourceReadVerbDeps {
   subject: CheckSubject;
   /** True when this context is a consumer's, whose checks allow unconditionally. */
   consumer: boolean;
-  /** True when the call arrived through the app's MCP surface: a person's call an agent made (§4.2). */
+  /** True when another app or an agent is acting for the person: the MCP surface's person exchange, a peer's call, any delegation (§4.2). */
   throughAgent: boolean;
   /** The clock read when the proof is minted, so its minute starts at the mint. */
   now: Instant;
@@ -154,7 +164,7 @@ export async function mintSourceRead(deps: SourceReadVerbDeps, raw: SourceReadMi
   deps.assertWrites(VERB);
   if (deps.consumer) throw delegation("a consumer's checks allow unconditionally");
   if (deps.subject.kind !== 'principal') throw delegation(`a ${deps.subject.kind} has no person's read behind it`);
-  if (deps.throughAgent) throw delegation('this call came through the MCP surface, so the link would reach an agent');
+  if (deps.throughAgent) throw delegation('another app or an agent is acting for the person (the MCP surface, a peer), so the link would reach it');
   const input = raw ?? ({} as SourceReadMintInput);
   if (typeof input.provider !== 'string' || typeof input.connectionId !== 'string' || input.connectionId.length === 0 || input.connectionId.length > 64) {
     throw substratError('validation_failed', `${VERB}: name the provider and the connection the item belongs to`);
@@ -179,16 +189,20 @@ export async function mintSourceRead(deps: SourceReadVerbDeps, raw: SourceReadMi
   // Delegation, never elevation: the declared key, on the app's entity, as the caller.
   assertAllowed(await deps.check(policy.permission, input.entity));
 
+  const audience = sourceReadAudience.safeParse(input.audience ?? 'browser');
+  if (!audience.success) throw substratError('validation_failed', `${VERB}: audience is 'browser' or 'process'`);
   const minter = deps.subject.id;
   const now = Date.parse(deps.now);
   // Retention (§11 Q5): a row older than the window is deleted here, so no sweep is needed.
   deps.sql.exec('DELETE FROM _substrat_source_reads WHERE minted_at < ?', [new Date(now - SOURCE_READ_RETENTION_DAYS * DAY_MS).toISOString()]);
   const recent = deps.sql.query<{ n: number }>(
-    'SELECT COUNT(*) AS n FROM _substrat_source_reads WHERE minted_by = ? AND minted_at > ?',
-    [minter, new Date(now - 60_000).toISOString()],
+    'SELECT COUNT(*) AS n FROM _substrat_source_reads WHERE minted_by = ? AND audience = ? AND minted_at > ?',
+    [minter, audience.data, new Date(now - 60_000).toISOString()],
   )[0]?.n ?? 0;
-  if (recent >= SOURCE_READS_PER_PERSON_PER_MINUTE) {
-    throw substratError('rate_limited', `${VERB}: more than ${SOURCE_READS_PER_PERSON_PER_MINUTE} read links a minute for one person; ask again shortly`);
+  const cap = audience.data === 'process' ? SOURCE_PROCESS_PER_PERSON_PER_MINUTE : SOURCE_READS_PER_PERSON_PER_MINUTE;
+  if (recent >= cap) {
+    const what = audience.data === 'process' ? 'process calls' : 'read links';
+    throw substratError('rate_limited', `${VERB}: more than ${cap} ${what} a minute for one person; ask again shortly`);
   }
 
   const secret = mintSecret();
@@ -196,7 +210,7 @@ export async function mintSourceRead(deps: SourceReadVerbDeps, raw: SourceReadMi
   deps.sql.exec(
     `INSERT INTO _substrat_source_reads
        (id, token_hash, provider, connection_id, item_hash, entity_type, entity_id, minted_by, audience, inline, minted_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'browser', ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       ulid(),
       await capabilityTokenHash(secret),
@@ -206,6 +220,7 @@ export async function mintSourceRead(deps: SourceReadVerbDeps, raw: SourceReadMi
       input.entity.entityType,
       input.entity.entityId,
       minter,
+      audience.data,
       input.inline === true ? 1 : 0,
       deps.now,
       expiresAt,
@@ -218,6 +233,7 @@ export async function mintSourceRead(deps: SourceReadVerbDeps, raw: SourceReadMi
     connectionId: input.connectionId,
     itemId: input.itemId,
     entity: { entityType: input.entity.entityType, entityId: input.entity.entityId } as SourceReadProof['entity'],
+    audience: audience.data,
     expiresAt,
   };
 }

@@ -441,6 +441,7 @@ export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './do
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
 export {
   SOURCE_READ_DDL,
+  SOURCE_PROCESS_PER_PERSON_PER_MINUTE,
   SOURCE_READS_PER_PERSON_PER_MINUTE,
   listSourceReads,
   mintSourceRead,

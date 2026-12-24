@@ -1,4 +1,4 @@
-import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
+import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, sourceItemPresignResult, sourceItemProcessResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
 import type {
   ConnectionBindingsRequest,
   ConnectionBindingsResult,
@@ -9,6 +9,8 @@ import type {
   OwnConnectionSummary,
   SourceItemPresignRequest,
   SourceItemPresignResult,
+  SourceItemProcessRequest,
+  SourceItemProcessResult,
   connectionCheckoutRequest,
   z,
 } from '@substrat-run/contracts';
@@ -164,4 +166,21 @@ export type PresignSourceItemRequest = ConnectionReadAccess & SourceItemPresignR
  */
 export function presignSourceItem(request: PresignSourceItemRequest): Promise<SourceItemPresignResult> {
   return relay(request, SOURCE_ITEM_PRESIGN_PATH, sourceItemPresignResult, 'sign a read link');
+}
+
+export type ProcessSourceItemRequest = ConnectionReadAccess & SourceItemProcessRequest;
+
+/**
+ * #4315 §4.11: run one task the connection's connector declares (`process.tasks`), such as
+ * `extract-text` or `thumbnail`, on one item at the customer's own storage, for the app's own rows.
+ * `proof` is one an operation minted with `audience: 'process'`, by a person who holds the declared
+ * key on the item's entity. The platform redeems it in the scope, asks the connector, judges the item
+ * it read inside the binding's folder, and lands what it answered through the binding's operation,
+ * as the connection. Answers how many rows landed. No link is issued, and nothing of the file is kept
+ * by the platform.
+ *
+ * Refused as `presignSourceItem` is, and `rate_limited` over the install's hourly count of calls.
+ */
+export function processSourceItem(request: ProcessSourceItemRequest): Promise<SourceItemProcessResult> {
+  return relay(request, SOURCE_ITEM_PROCESS_PATH, sourceItemProcessResult, 'process a file at its source');
 }

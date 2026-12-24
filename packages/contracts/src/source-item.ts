@@ -294,6 +294,45 @@ export function sourceReadRespondFor(itemId: string, inline: boolean, isActive: 
 export const sourcePresignSampleAnswer = z.object({ itemId: z.string().min(1).max(2048).nullable() }).strict();
 export type SourcePresignSampleAnswer = z.infer<typeof sourcePresignSampleAnswer>;
 
+// ─── Work on the app's server: `process` (§4.11) ──────────────────────────────────────────────────
+
+/** A task a connector's `process` role understands, such as `extract-text` or `thumbnail`: a name, never a path or a URL. */
+export const sourceProcessTask = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, { message: 'a task is a lowercase name of letters, digits and dashes' });
+export type SourceProcessTask = z.infer<typeof sourceProcessTask>;
+
+/** How many rows one `process` call may land through the binding's operation. */
+export const SOURCE_PROCESS_MAX_LANDINGS = 16;
+
+/**
+ * The tasks a connector's `process` role answers (§4.11), declared so the platform asks it no other.
+ * Present only when the code supplies the hook.
+ */
+export const sourceProcessDeclaration = z
+  .object({
+    tasks: z
+      .array(sourceProcessTask)
+      .min(1)
+      .max(16)
+      .refine((ts) => new Set(ts).size === ts.length, { message: 'process tasks must be unique' }),
+  })
+  .strict();
+export type SourceProcessDeclaration = z.infer<typeof sourceProcessDeclaration>;
+
+/** What the platform asks the connector's `process` role for: one item of the scope's binding, and one declared task. */
+export const sourceProcessRequest = z.object({ itemId: z.string().min(1).max(2048), task: sourceProcessTask }).strict();
+export type SourceProcessRequest = z.infer<typeof sourceProcessRequest>;
+
+/**
+ * What the connector's `process` role answers: the item it read, and the inputs the platform lands
+ * through the binding's operation, as the connection, once it has judged `resolved` inside the root.
+ * The connector lands nothing itself, so an item outside the folder lands nothing at all.
+ */
+export const sourceProcessAnswer = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), resolved: resolvedItem, land: z.array(z.unknown()).max(SOURCE_PROCESS_MAX_LANDINGS) }).strict(),
+  z.object({ ok: z.literal(false), refused: sourcePresignRefusal }).strict(),
+]);
+export type SourceProcessAnswer = z.infer<typeof sourceProcessAnswer>;
+
 /**
  * Where the header check's result is kept: under this key of the connection's connector state, one per
  * connection, since what it judges is the server behind the connection's typed host.
@@ -558,6 +597,8 @@ export interface SourceReadProof {
   readonly connectionId: string;
   readonly itemId: string;
   readonly entity: z.infer<typeof entityRef>;
+  /** Who the proof is for: a person's browser (`presignSourceItem`), or the app's server (`processSourceItem`). */
+  readonly audience: SourceReadAudience;
   readonly expiresAt: string;
 }
 
@@ -579,6 +620,31 @@ export type SourceItemPresignRequest = z.infer<typeof sourceItemPresignRequest>;
 /** What the platform answers an issued link. A refusal is a problem document whose `reason` is a {@link SourceReadReason}. */
 export const sourceItemPresignResult = z.object({ url: z.string().min(1).max(8192), expiresAt: z.string().min(1) }).strict();
 export type SourceItemPresignResult = z.infer<typeof sourceItemPresignResult>;
+
+/** The relay path an app's host code asks for a `process` call on (§4.11), through the proven-caller exit. */
+export const SOURCE_ITEM_PROCESS_PATH = '/internal/connections/process';
+
+/** What `processSourceItem` sends the platform: the proof (minted with `audience: 'process'`), the item and the task. */
+export const sourceItemProcessRequest = z
+  .object({
+    tenantId,
+    scopeId,
+    proof: sourceReadProofSecret,
+    connectionId: z.string().min(1).max(64),
+    itemId: z.string().min(1).max(2048),
+    task: sourceProcessTask,
+  })
+  .strict();
+export type SourceItemProcessRequest = z.infer<typeof sourceItemProcessRequest>;
+
+/** What the platform answers a `process` call: how many rows it landed. A refusal is a problem document whose `reason` is a {@link SourceReadReason}. */
+export const sourceItemProcessResult = z.object({ landed: z.number().int().nonnegative() }).strict();
+export type SourceItemProcessResult = z.infer<typeof sourceItemProcessResult>;
+
+/** Read links one install (tenant, app) may be issued in an hour (§4.14). */
+export const SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR = 6000;
+/** `process` calls one install (tenant, app) may make in an hour (§4.14). */
+export const SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR = 3000;
 
 /** The deployment route the platform redeems a read proof on, in the scope that minted it. */
 export const SOURCE_READ_REDEEM_PATH = '/internal/source-read/redeem';

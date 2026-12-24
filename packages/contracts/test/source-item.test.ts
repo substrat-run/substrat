@@ -10,6 +10,10 @@ import {
   sourceHeaderCheckRespond,
   sourceHeadersVerified,
   sourcePresignSampleAnswer,
+  sourceItemProcessRequest,
+  sourceProcessAnswer,
+  sourceProcessDeclaration,
+  SOURCE_PROCESS_MAX_LANDINGS,
   sourceReadRespondFor,
   SOURCE_LINK_MAX_TTL_SECONDS,
   SOURCE_READ_REASON,
@@ -318,6 +322,19 @@ describe('the read schemas', () => {
     expect(sourceReadPresignReason('unreachable')).toBe(SOURCE_READ_REASON.unreachable);
     expect(sourceReadPresignReason('credential')).toBe(SOURCE_READ_REASON.credentialRefused);
     expect(sourceReadPresignReason('unsupported')).toBe(SOURCE_READ_REASON.presignUnsupported);
+  });
+
+  it('holds a process call to a declared task name and a bounded landing', () => {
+    expect(sourceProcessDeclaration.safeParse({ tasks: ['extract-text', 'thumbnail'] }).success).toBe(true);
+    for (const tasks of [[], ['extract-text', 'extract-text'], ['Extract'], ['../x'], ['a/b']]) {
+      expect(sourceProcessDeclaration.safeParse({ tasks }).success).toBe(false);
+    }
+    const resolved = { itemId: 'k', path: 'docs/a.pdf', size: 3, contentType: null, etag: null };
+    expect(sourceProcessAnswer.safeParse({ ok: true, resolved, land: [{ text: 'x' }] }).success).toBe(true);
+    expect(sourceProcessAnswer.safeParse({ ok: true, resolved, land: Array(SOURCE_PROCESS_MAX_LANDINGS + 1).fill({}) }).success).toBe(false);
+    const wire = { tenantId: '01HZZZZZZZZZZZZZZZZZZZZZZA', scopeId: '01HZZZZZZZZZZZZZZZZZZZZZZB', proof: `sbsr_${'a'.repeat(43)}`, connectionId: 'c', itemId: 'k', task: 'thumbnail' };
+    expect(sourceItemProcessRequest.safeParse(wire).success).toBe(true);
+    expect(sourceItemProcessRequest.safeParse({ ...wire, task: 'https://x' }).success).toBe(false);
   });
 
   it('declares one scheme, and either URL style', () => {

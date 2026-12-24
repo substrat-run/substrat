@@ -5,7 +5,7 @@
  * `sr/mint` is deliberately UNGUARDED, like `sp/mint`: the check under test is the one inside
  * `ctx.sourceItems.mintRead`, and an operation-level check in front of it would only prove that check.
  * `sr/mint-then-fail` mints and then throws, so its transaction rolls back with the proof in it.
- * `sr/rows` reads the spine, which module code may: the audit rows, every column.
+ * `sr/mint-many` mints until a cap refuses, in one invocation. `sr/rows` reads the spine, which module code may: the audit rows, every column.
  */
 import { moduleManifest, permissionKey, type SourceReadProof } from '@substrat-run/contracts';
 import type { ModuleRegistration, OperationHandler, SourceReadMintInput } from '@substrat-run/kernel';
@@ -36,6 +36,18 @@ export const sourceReadMod: ModuleRegistration = {
     'sr/mint-then-fail': (async (ctx, input) => {
       await ctx.sourceItems.mintRead(input as SourceReadMintInput);
       throw new Error('the operation failed after it minted');
+    }) as Handler,
+    // Mints `times` proofs in one invocation, so a cap is reached in one call; answers how many it minted before a refusal.
+    'sr/mint-many': (async (ctx, input) => {
+      const { times, ...mint } = input as SourceReadMintInput & { times: number };
+      for (let i = 0; i < times; i++) {
+        try {
+          await ctx.sourceItems.mintRead(mint);
+        } catch (e) {
+          return { minted: i, refused: (e as { code?: string }).code ?? 'unknown' };
+        }
+      }
+      return { minted: times, refused: null };
     }) as Handler,
     'sr/rows': ((ctx) => ctx.sql.query('SELECT * FROM _substrat_source_reads ORDER BY minted_at, id')) as Handler,
   }),
