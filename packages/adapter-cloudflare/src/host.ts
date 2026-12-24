@@ -4852,6 +4852,8 @@ export class CloudflareScopeHost implements ScopeHost {
           lines.write({ ...unitOf(event.id, attempt), startedAt, outcome: 'inert' });
           continue;
         }
+        // #2055: the handler writes through a view bound to its event, never through the host.
+        const caused = this.causedByView(event.id);
         // An attempt is journaled after its handler ran, so callers that overlap (an operation's tail, a
         // pass, the scope's alarm) would each run it. The scope hands the attempt to one of them, and to
         // none once it is journaled; a scope object that predates the claim is run as it was.
@@ -4860,8 +4862,6 @@ export class CloudflareScopeHost implements ScopeHost {
           report.attempted -= 1;
           continue;
         }
-        // #2055: the handler writes through a view bound to its event, never through the host.
-        const caused = this.causedByView(event.id);
         try {
           if (executor.kind === 'connector' && this.cpLess) {
             // #574 phase 3: this host cannot run a connector — no connection

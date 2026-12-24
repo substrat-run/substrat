@@ -10895,10 +10895,7 @@ function scopeClass(
      * outside system saw the event twice. Asked and taken in one call, so no attempt falls between.
      */
     async claimExecutorAttempt(eventId: string, deliveryId: string, claimMs: number): Promise<string | null> {
-      const row = this.sql
-        .exec('SELECT next_attempt_at AS next FROM _substrat_deliveries WHERE event_id = ? AND consumer_module = ?', eventId, deliveryId)
-        .toArray()[0] as { next: string | null } | undefined;
-      if (row && (row.next === null || row.next > new Date().toISOString())) return null;
+      if (!this.executorDeliveryDue(eventId, deliveryId, new Date().toISOString())) return null;
       return this.#executorClaims.take(`${deliveryId}\u0000${eventId}`, claimMs);
     }
 
