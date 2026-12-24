@@ -70,8 +70,6 @@ export default defineConfig(async () => ({
     __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql']
       .map(file => readFileSync(fileURLToPath(new URL('./migrations/' + file, import.meta.url).href), 'utf8')).join('\n')),
     __PROBE_REDACTION_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_REDACTION_COST === '1'),
-    // The connector hop, measured: in-process against the script, one call after another. Opt-in.
-    __PROBE_CONNECTOR_HOP__: JSON.stringify(process.env.SUBSTRAT_PROBE_CONNECTOR_HOP === '1'),
   },
   // The directory persists across requests within a run — a tenant written
   // by one request must be readable by the next, which is the durability

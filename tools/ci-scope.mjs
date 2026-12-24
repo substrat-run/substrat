@@ -465,6 +465,12 @@ export const READS = [
     paths: /^examples\/environment-recorded\/recordings\//,
     suite: 'packages/control-plane-api/test/environment-recorded-fixture.test.ts',
   },
+  // D-88's not-billable mark: every place that judges a payer asks contracts' one rule, listed by file.
+  {
+    reader: '@substrat-run/contracts',
+    paths: /^(packages\/control-plane-api\/src|apps\/(dashboard|dashboard\/web|builder|control-plane|console|billing)\/src|connectors\/stripe\/src)\/.*\.tsx?$/,
+    suite: 'packages/contracts/test/payer-judges.test.ts',
+  },
   // The platform's worker script names, held to every deployed wrangler config.
   {
     reader: '@substrat-run/contracts',

@@ -100,6 +100,9 @@ export function listBindings(request: ListBindingsRequest): Promise<ConnectionBi
  * Poll the scope's bindings of `provider` now (#2672), the tenant's connections bound to it as well
  * as its own, and answer what each poll did. A binding polled in the last minute refuses the call
  * with 429; nothing is queued. A provider whose bindings cannot be polled on request answers 501.
+ *
+ * With `connectionId` (#4856), only that binding is polled, and only its own last minute refuses the
+ * call. A connection that is not of `provider` and bound to the scope answers 404, whatever it is.
  */
 export function syncConnections(request: SyncConnectionsRequest): Promise<ConnectionSyncResult> {
   return relay(request, '/internal/connections/sync', connectionSyncResult, `poll ${request.provider} bindings`);

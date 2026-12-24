@@ -25,6 +25,8 @@ export interface EntitlementGrantInput {
   expiresAt?: string | null;
   quota?: number | null;
   plan?: string | null;
+  /** #3186: the change's admin-row note; never stored on the grant. */
+  note?: string;
 }
 
 /** What a grant did: `changed: false` when the merge equals the held row (not audited upstream). */
@@ -97,7 +99,8 @@ export function grantEntitlementIn(
     quota: input.quota !== undefined ? input.quota : (existing?.quota ?? null),
     plan: input.plan !== undefined ? input.plan : (existing?.plan ?? null),
   };
-  if (existing && existing.expires_at === next.expiresAt && existing.quota === next.quota && existing.plan === next.plan) {
+  // #3186: a note is always a change to record (it is the admin row's, never the grant's).
+  if (existing && existing.expires_at === next.expiresAt && existing.quota === next.quota && existing.plan === next.plan && input.note === undefined) {
     return { changed: false, before: existing, after: existing };
   }
   // granted_at/granted_by restamp on every effective change: a renewal is a

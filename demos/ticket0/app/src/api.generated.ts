@@ -1161,6 +1161,13 @@ export interface Ticket0Client {
   widgetWatch(input: { sessionId: string; token: string }): Promise<{ sessionId: string }>;
 
   /**
+   * Claim the desk's owner seat with the token from a dashboard-minted claim link
+   *
+   * `POST /claim-owner` — auth route `claim-owner`
+   */
+  claimOwner(input: { token: string }): Promise<{ ok: true; principal: string }>;
+
+  /**
    * The entity tags this client is holding, keyed `entityType:id` (#129).
    *
    * Populated from every concurrency-checked response and sent back as
@@ -1634,6 +1641,8 @@ export function createClient(options: ClientOptions = {}): Ticket0Client {
       page(`/widget/sessions/${encodeURIComponent(String(input.sessionId))}/messages`, "GET", undefined, omit(input, ["sessionId"])),
     widgetWatch: (input: Args) =>
       send(`/widget/sessions/${encodeURIComponent(String(input.sessionId))}/watch`, "GET", undefined, omit(input, ["sessionId"])),
+    claimOwner: (input: Args) =>
+      send("/claim-owner", "POST", input, undefined),
     askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
     me: async () => {
       const res = await raw(`${baseUrl}/me`, 'GET', undefined);

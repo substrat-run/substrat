@@ -849,10 +849,10 @@ export interface ReconcileInstanceInput {
    */
   ownerless?: 'seat';
   /**
-   * D-83: the scope is a named environment's, given connections of its own (`isOwnEnvironmentScope`).
-   * Beside `ownerless`, a vertical that keeps an owner of record and finds none for it seats it
-   * ownerless too, and either seat projects `connectionKeys`, answering `sealingKeys`. Never set for
-   * an install. A vertical built before the field strips it: 409 with a record kept, no keys without.
+   * D-83: the scope is a named environment's (`reconcileEnvironmentScope`). Beside `ownerless`, a
+   * vertical that keeps an owner of record and finds none for it seats it ownerless too, and either
+   * seat projects `connectionKeys`, answering `sealingKeys`. Never set for an install. A vertical
+   * built before the field strips it: 409 with a record kept, no keys without.
    */
   environment?: true;
   /** Of `switchedOff`, the modules held only by a tenant-level grant (#1823) — as at provision. */
@@ -901,6 +901,19 @@ export function connectionGrantsForScope(
       ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}),
     }));
 }
+
+/** What `/internal/environment-seat` answers a deployment whose packages predate it, or cannot apply the cap. */
+export const ENVIRONMENT_SEAT_PREDATES =
+  "the app's packages predate an environment's bounded peer seat: update them and push the environment again";
+
+/**
+ * D-83: the seat of a named environment's scope — the reconcile's projection with no owner, no entity
+ * grants and no identity links, and `peerCap`: the most each declared peer is seated with, the keys
+ * the app's install holds for it (kernel `peerSeatCapOf`). A peer the cap leaves out holds nothing.
+ */
+export type SeatEnvironmentInput = Omit<ReconcileInstanceInput, 'ownerless' | 'environment' | 'entityGrants' | 'identityLinks'> & {
+  peerCap: Record<string, string[]>;
+};
 
 export interface ReconciledInstance {
   tenantId: TenantId;
@@ -1109,6 +1122,33 @@ export class VerticalClient {
       ...boundShapeTypesFrom(boundShapeTypes),
       ...contractBindingsFrom(contractBindings),
       ...deliveredContracts(input.contractBindings),
+    };
+  }
+
+  /**
+   * D-83: seat a named environment's scope, ownerless, with its declared peers capped at `peerCap`
+   * (`/internal/environment-seat`). A deployment whose packages predate the cap has no such route,
+   * and one whose host cannot apply it answers 501 before seating anything: both are refused here as
+   * a 409 naming the update, so an environment is never seated with its peers uncapped.
+   */
+  async seatEnvironment(input: SeatEnvironmentInput): Promise<ReconciledInstance & { peerCapped: true }> {
+    let answer: Omit<ReconciledInstance, 'switchedOff' | 'contractBindings'> & { switchedOff?: unknown; contractBindings?: unknown; peerCapped?: unknown };
+    try {
+      answer = await this.postInternal('/internal/environment-seat', input, 'environment-seat');
+    } catch (err) {
+      if (err instanceof ControlPlaneError && (err.status === 501 || isRouteMiss(err))) {
+        throw new ControlPlaneError(409, ENVIRONMENT_SEAT_PREDATES, undefined, { body: err.body, statusText: err.statusText });
+      }
+      throw err;
+    }
+    const { switchedOff, contractBindings, peerCapped, ...ack } = answer;
+    if (peerCapped !== true) throw new ControlPlaneError(502, 'the app seated an environment without saying it capped its peers');
+    return {
+      ...ack,
+      ...switchedOffFrom(switchedOff),
+      ...contractBindingsFrom(contractBindings),
+      ...deliveredContracts(input.contractBindings),
+      peerCapped: true,
     };
   }
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, readConnectorCallFrame, type ConnectorCallByteStream } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, connectorScriptCallBody, mintConnectorCallNonce, readConnectorCallFrame, type ConnectorCallByteStream } from '@substrat-run/contracts';
 import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from '../src/worker.js';
 
 /**
@@ -337,6 +337,49 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     expect(seen!.outbound).toMatchObject({ OUTBOUND_POLICY: { tenant: TENANT, scope: '', hosts: ['api.planima.se'] } });
     expect(new URL(seen!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
     expect(await seen!.request!.json()).toEqual(sweepCall);
+  });
+
+  describe('a send (§5.2)', () => {
+    const MAIL = scriptTarget({ script: 'substrat-connector-microsoft365', hosts: ['graph.microsoft.com'] });
+    const sendOf = (over: Record<string, unknown> = {}) => ({
+      role: 'send',
+      provider: 'microsoft365',
+      connection: { ...CONNECTION, provider: 'microsoft365' },
+      message: {
+        from: { email: 'office@acme.example' },
+        to: [{ email: 'board@acme.example' }],
+        subject: 'Minutes',
+        html: '<p>x</p>',
+        text: 'x',
+        attachments: [{ filename: 'minutes.pdf', contentType: 'application/pdf', size: 3 }],
+      },
+      state: [],
+      ...over,
+    });
+
+    it('is refused without the nonce the platform claimed for it, and its bytes let go', async () => {
+      const ns = dispatch();
+      const beside = file('pdf');
+      const out = await callScript({ DISPATCH: ns }, MAIL, sendOf(), undefined, [beside.stream]);
+      expect(out).toEqual({ status: 400, body: { error: expect.stringMatching(/carries the nonce/) } });
+      expect(ns.seen()).toHaveLength(0);
+      expect(beside.cancelled).toBe(true);
+    });
+
+    it('crosses with its nonce, its connection on the policy and its attachments framed, as the bytes the nonce is bound to', async () => {
+      const sent = sendOf({ nonce: mintConnectorCallNonce() });
+      const ns = dispatch(() => Response.json({ ok: true, result: { accepted: ['board@acme.example'], rejected: [] }, state: [], uses: [] }));
+      const out = await callScript({ DISPATCH: ns }, MAIL, sent, undefined, [file('pdf').stream]);
+      expect(out.status).toBe(200);
+      const [seen] = ns.seen();
+      expect(seen!.outbound).toMatchObject({ OUTBOUND_POLICY: { slug: 'substrat-connector-microsoft365', tenant: TENANT, scope: '', connection: CONNECTION.id } });
+      expect(new URL(seen!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
+      const frame = await readConnectorCallFrame(seen!.request!.body!);
+      // The script recomputes the canonical body from the call it read, and gets the bytes the nonce was bound to.
+      expect(connectorScriptCallBody(frame.call)).toBe(connectorScriptCallBody(sent));
+      expect(frame.call).toEqual(sent);
+      expect(await new Response(frame.attachments[0] as ReadableStream<Uint8Array>).text()).toBe('pdf');
+    });
   });
 
   it('answers 503 when the script is not deployed, after the one retry', async () => {

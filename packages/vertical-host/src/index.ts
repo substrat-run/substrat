@@ -158,6 +158,7 @@ import {
   PEER_CALL_QUEUED_HEADER,
   type ProcessRunStatus,
   PEER_CALL_HOLD_QUERY,
+  peerCommandRefusedMessage,
   PEER_CALL_ONE_OWNER,
   PEER_CALL_PLACED_HEADER,
   PEER_CALL_PLACED_QUEUE,
@@ -398,6 +399,11 @@ export interface VerticalScopeHost {
    * already provisioned for `tenantId`. Optional: a host built before it leaves `/internal/reconcile`
    * answering 501 for a vertical that keeps no owner of record, as it always did.
    */
+  /**
+   * D-83: the host applies a `peerCap` handed to `seatScopeLocal` and keeps it in the scope, bounding
+   * every later check. Without it `/internal/environment-seat` refuses before anything is seated.
+   */
+  readonly appliesPeerCap?: true;
   seatScopeLocal?(input: {
     tenantId: TenantId;
     scopeId: ScopeId;
@@ -415,12 +421,18 @@ export interface VerticalScopeHost {
     /** D-83: a named environment's sealing keys, in place of what the scope holds. Passed for an
      *  environment alone; a host built before it ignores the field and answers no `sealingKeys`. */
     connectionKeys?: ProjectedConnectionKey[];
+    /** D-83: a named environment's peer seat, bounded by what its install holds (kernel `PeerSeatCap`).
+     *  Passed for an environment alone; a host built before it seats every declared peer and answers
+     *  no `peerCapped`. */
+    peerCap?: Readonly<Record<string, readonly string[]>>;
   }): Promise<void | {
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: { connectionId: string; permission: string }[];
     contractBindings?: { bound: number; unbound: number };
     /** D-83: how many of `connectionKeys` the scope now holds. */
     sealingKeys?: number;
+    /** D-83: the peer seat was bounded by `peerCap`. */
+    peerCapped?: true;
   }>;
   /** `opts.switchedOff` (#1742): as on `provisionScopeLocal`, applied in the restore's own event.
    *  `opts.sourceScopeId` (#1869): the scope the dump was captured from, whose grants move, and
@@ -1162,6 +1174,18 @@ const reconcileBody = z.object({
 });
 
 /**
+ * D-83: `/internal/environment-seat`'s body: the ownerless seat of a named environment's scope, with the
+ * most its declared peers may hold, by peer app (kernel `peerSeatCapOf` over the install's status). A
+ * peer it does not name holds nothing. Its own route, so a deployment built before the cap answers 404
+ * and seats nothing, where `/internal/reconcile` would strip the cap and seat every declared peer.
+ */
+const environmentSeatBody = reconcileBody
+  .omit({ ownerless: true, environment: true, entityGrants: true, identityLinks: true })
+  .extend({
+    peerCap: z.record(z.string().min(1).max(200), z.array(z.string().min(1).max(200)).max(256)),
+  });
+
+/**
  * The in-unit outcomes, parsed on the way OUT. By the time this runs, the provision, reconcile
  * or restore has already committed, so a report that does not parse is left out instead of
  * failing an operation that succeeded. The platform reads it only to audit, and its own
@@ -1610,11 +1634,6 @@ const verticalRunStatusBody = z
     runId: z.string().min(1).max(64),
   })
   .strict();
-
-/** What a synchronous call to an operation that is no query is told (D-90): both remedies, the caller's and this app's. */
-const peerCommandRefused = (operation: string): string =>
-  `'${operation}' is not declared a query, and a synchronous call from another app may only read. Nothing ran. ` +
-  `Queue the request instead (ctx.requestPlatform with a 'peer-invoke' intent), or declare \`query: true\` on the operation if it only reads.`;
 
 /**
  * `/internal/platform-contract` body (D-94) — one operation of a contract the platform itself calls,
@@ -3517,7 +3536,7 @@ export function mountPlatformSurface<Env extends object>(
       };
       let result: unknown;
       if (heldToQueries && host.servesQuery?.(body.operation) === false) {
-        throw substratError('forbidden', peerCommandRefused(body.operation));
+        throw substratError('forbidden', peerCommandRefusedMessage(body.operation));
       }
       if (onBehalf === undefined) {
         result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
@@ -3813,6 +3832,45 @@ export function mountPlatformSurface<Env extends object>(
   // owner-of-record and re-runs the idempotent provision. No owner in the body.
   // The kernel half SEATS its tuples (#1659): what is missing comes back, what an operator
   // revoked stays revoked — except the owner's seat on a scope no one else can act in.
+  // D-83: seat a named environment's scope. Ownerless, whatever the app keeps (its script never ran the
+  // install that writes an owner record), and its peers no further than `peerCap`, which the host stores
+  // in the scope so it bounds every later check and the next seat replaces it. A host that cannot apply
+  // the cap is refused before anything is seated; a deployment built before this route answers 404, so the
+  // platform never has an older one seat every declared peer through `/internal/reconcile`.
+  app.post('/internal/environment-seat', async (c) => {
+    const body = environmentSeatBody.parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.seatScopeLocal || host.appliesPeerCap !== true) {
+      throw new HTTPException(501, { message: 'this host cannot bound an environment\'s peers: update @substrat-run/adapter-cloudflare and push again' });
+    }
+    const seated = await host.seatScopeLocal({
+      tenantId: body.tenantId,
+      scopeId: body.scopeId,
+      connectionGrants: body.connectionGrants,
+      switchedOff: body.switchedOff,
+      tenantHeld: body.tenantHeld,
+      switchedOffPeers: body.switchedOffPeers,
+      tenantHeldPeers: body.tenantHeldPeers,
+      switchFences: body.switchFences,
+      ...(body.entitlements ? { entitlements: body.entitlements } : {}),
+      ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+      ...(body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
+      peerCap: body.peerCap,
+    });
+    if (!seated?.peerCapped) throw new HTTPException(500, { message: 'the host seated the environment without applying its peer cap' });
+    await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+    return c.json({
+      tenantId: body.tenantId,
+      scopeId: body.scopeId,
+      owner: null,
+      peerCapped: true,
+      ...switchedOffAnswer(seated.switchedOff),
+      ...skippedConnectionGrantsAnswer(seated.skippedConnectionGrants),
+      ...contractBindingsAnswer(seated.contractBindings),
+      ...(seated.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
+    });
+  });
+
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
     const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;

@@ -28,12 +28,18 @@ import { MAIL_IN_MAX_ALLOWLIST, mailInAllowEntry } from './mail-in.js';
 export const CONNECTION_BIND_KIND = 'connection-bind';
 /** Drop that binding and take its landing key back on the scope. What the scope landed stays. */
 export const CONNECTION_UNBIND_KIND = 'connection-unbind';
+/**
+ * End the scope's OWN connection (#4828): take its landing key back and drop its binding, then revoke
+ * it, which deletes the sealed credential and the connector's state. The connection row and its audit
+ * entry stay, without the credential.
+ */
+export const CONNECTION_REVOKE_KIND = 'connection-revoke';
 /** Revoke a connect link this scope minted, by the id its mint answered. */
 export const CONNECT_LINK_REVOKE_KIND = 'connect-link-revoke';
 /** Request, rotate or give up the scope's inbound mail address. */
 export const MAIL_IN_ADDRESS_KIND = 'mail-in-address';
 
-export const RELAY_WRITE_KINDS = [CONNECTION_BIND_KIND, CONNECTION_UNBIND_KIND, CONNECT_LINK_REVOKE_KIND, MAIL_IN_ADDRESS_KIND] as const;
+export const RELAY_WRITE_KINDS = [CONNECTION_BIND_KIND, CONNECTION_UNBIND_KIND, CONNECTION_REVOKE_KIND, CONNECT_LINK_REVOKE_KIND, MAIL_IN_ADDRESS_KIND] as const;
 
 /**
  * `connection-bind`: the bind relay's body without the caller's identity. The operation and key come
@@ -51,6 +57,14 @@ export type ConnectionBindIntent = z.infer<typeof connectionBindIntent>;
 /** `connection-unbind`: idempotent; unbinding a connection the scope does not hold bound changes nothing. */
 export const connectionUnbindIntent = z.object({ connectionId }).strict();
 export type ConnectionUnbindIntent = z.infer<typeof connectionUnbindIntent>;
+
+/**
+ * `connection-revoke`: only a connection the asking scope owns (`owner: 'scope'`). The tenant's, another
+ * scope's and an unknown one are refused alike, so the refusal says nothing about which exists.
+ * Idempotent: the scope's own connection already revoked answers revoked again.
+ */
+export const connectionRevokeIntent = z.object({ connectionId }).strict();
+export type ConnectionRevokeIntent = z.infer<typeof connectionRevokeIntent>;
 
 /**
  * `connect-link-revoke`: idempotent. A revoked link answers revoked again; a used one answers used,
@@ -85,6 +99,13 @@ export type MailInAddressIntent = z.infer<typeof mailInAddressIntent>;
 export const CONNECTION_BINDING_APPLIED = 'connection.binding-applied';
 /** The platform refused the bind or unbind, or gave up on it. Not retried. */
 export const CONNECTION_BINDING_REFUSED = 'connection.binding-refused';
+/**
+ * The scope's own connection is revoked: its sealed credential is deleted, now or by an earlier revoke.
+ * Written only once the directory reads the connection revoked, so an app may tell a person so.
+ */
+export const CONNECTION_REVOKED = 'connection.revoked';
+/** The platform refused the revoke (a connection not the scope's own, say), or gave up on it. The credential may still be stored. */
+export const CONNECTION_REVOKE_REFUSED = 'connection.revoke-refused';
 /** The link can no longer be opened: revoked now, or already revoked or used. */
 export const CONNECT_LINK_REVOKED = 'connect-link.revoked';
 /** The platform refused the revoke (an unknown link, say), or gave up on it. */
@@ -116,6 +137,9 @@ export const connectionBindingOutcomePayload = z
   .strict();
 export type ConnectionBindingOutcomePayload = z.infer<typeof connectionBindingOutcomePayload>;
 
+export const connectionRevokeOutcomePayload = z.object({ ...outcomeCommon, connectionId }).strict();
+export type ConnectionRevokeOutcomePayload = z.infer<typeof connectionRevokeOutcomePayload>;
+
 export const connectLinkRevokeOutcomePayload = z
   .object({
     ...outcomeCommon,
@@ -139,6 +163,7 @@ export type MailInAddressOutcomePayload = z.infer<typeof mailInAddressOutcomePay
 /** The relay-write outcome events a settle may write (one arm of `platformOutcomeEvent`). */
 export const relayWriteOutcomeEvent = z.discriminatedUnion('type', [
   z.object({ type: z.enum([CONNECTION_BINDING_APPLIED, CONNECTION_BINDING_REFUSED]), entity: entityRef, payload: connectionBindingOutcomePayload }).strict(),
+  z.object({ type: z.enum([CONNECTION_REVOKED, CONNECTION_REVOKE_REFUSED]), entity: entityRef, payload: connectionRevokeOutcomePayload }).strict(),
   z.object({ type: z.enum([CONNECT_LINK_REVOKED, CONNECT_LINK_REVOKE_REFUSED]), entity: entityRef, payload: connectLinkRevokeOutcomePayload }).strict(),
   z.object({ type: z.enum([MAIL_IN_ADDRESS_APPLIED, MAIL_IN_ADDRESS_REFUSED]), entity: entityRef, payload: mailInAddressOutcomePayload }).strict(),
 ]);

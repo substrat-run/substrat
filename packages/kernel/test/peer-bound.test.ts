@@ -15,7 +15,7 @@ import {
   type Node,
   type PermissionKey,
 } from '@substrat-run/contracts';
-import { boundToPeerDeclarations, collectOffers, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
+import { boundToPeerDeclarations, capPeerDeclarations, collectOffers, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
 import type { GrantedEntitiesPage } from '../src/grant-scoped-read.js';
 import * as kernelIndex from '../src/index.js';
 import { createTupleEvaluator, grantedEntitiesForContext, type PermissionTupleRow, type ScopeTupleReader } from '../src/permission-eval.js';
@@ -306,5 +306,31 @@ describe('#2263 boundToPeerDeclarations', () => {
       expect(await read(boundToPeerDeclarations(fake, () => new Map()), who)).toEqual({ kind: 'incomplete', reason: 'checker' });
       expect('inheritTupleTrust' in kernelIndex).toBe(false);
     });
+  });
+});
+
+/**
+ * D-83: a named environment's scope runs under its declarations capped by the install
+ * (`capPeerDeclarations`). Each seat stores a new cap, so a key the install lost stops counting at
+ * the next one without a tuple moving, and counts again once the install holds it again.
+ */
+describe('a stored cap bounds what a seated peer holds (D-83)', () => {
+  const declared = collectPeers([{ peers: [peerSpec.parse({ vertical: 'acme/crm', operations: [], permissions: ['a:read', 'a:write'] })] }]);
+  const crm: CheckSubject = { kind: 'vertical', id: 'acme/crm', scope: peerScope };
+  // Seated before the install lost `a:write`: the tuples still hold both keys.
+  const inner = scripted(new Map([['vertical:acme/crm', new Set(['a:read', 'a:write'])]]));
+  let cap: Record<string, string[]> | undefined = { 'acme/crm': ['a:read'] };
+  const checker = boundToPeerDeclarations(inner, () => capPeerDeclarations(declared, cap));
+  const allowed = async (key: string) => (await checker.check(crm, permissionKey.parse(key), node)).allowed;
+
+  it('takes back a key the cap drops, gives it back when the cap names it, and holds nothing for a peer it omits', async () => {
+    expect([await allowed('a:read'), await allowed('a:write')]).toEqual([true, false]);
+    cap = { 'acme/crm': ['a:read', 'a:write'] };
+    expect([await allowed('a:read'), await allowed('a:write')]).toEqual([true, true]);
+    cap = {};
+    expect([await allowed('a:read'), await allowed('a:write')]).toEqual([false, false]);
+    // No cap stored (an install): the declaration alone bounds it, as before.
+    cap = undefined;
+    expect(await allowed('a:write')).toBe(true);
   });
 });

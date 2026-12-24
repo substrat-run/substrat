@@ -49,6 +49,7 @@ export { emittedReportContractSuite } from './emitted-suite.js';
 export { deliveryBrokerContractSuite, type DeliveryBrokerFixture } from './delivery-broker-suite.js';
 // #3471 (A5): the broker in shadow beside the drain, and the switch to it and back.
 export { brokerModeContractSuite, type BrokerModeFixture, type DriveHandler } from './broker-mode-suite.js';
+export { brokerPeerContractSuite, type BrokerPeerFixture, type PeerDeliverHandler } from './broker-peer-suite.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export { brokerLakeContractSuite, type BrokerLakeFixture, type LakeShipAsk, type LakeShipHandler } from './broker-lake-suite.js';
 export { lakeSealContractSuite, type LakeSealFixture } from './lake-seal-suite.js';
@@ -145,6 +146,7 @@ export { causedByMod } from './caused-by-module.js';
 export { membershipExecutorContractSuite } from './membership-executor-suite.js';
 export { scopeMembershipContractSuite } from './scope-membership-suite.js';
 export { declaredRolesContractSuite, DECLARED_ROLES_FIXTURE, type DeclaredRolesFixture } from './declared-roles-suite.js';
+export { declaredEntitlementsContractSuite, DECLARED_ENTITLEMENTS_FIXTURE, type DeclaredEntitlementsFixture } from './declared-entitlements-suite.js';
 // #2430: a key reserved to a system principal at the role doors, and the declared module list.
 export { reservedRoleContractSuite } from './reserved-role-suite.js';
 export { roleStateContractSuite } from './role-state-suite.js';

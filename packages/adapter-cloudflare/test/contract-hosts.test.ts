@@ -48,6 +48,9 @@ import {
   membershipFixtureMod,
   scopeMembershipContractSuite,
   declaredRolesContractSuite,
+  declaredEntitlementsContractSuite,
+  testMod,
+  DECLARED_ENTITLEMENTS_FIXTURE,
   findingsContractSuite,
   supportGrantContractSuite,
   scopeStoreContractSuite,
@@ -1076,6 +1079,61 @@ declaredRolesContractSuite('adapter-cloudflare', async ({ declared }) => {
     },
     cleanup: async () => host.close(),
   };
+});
+
+// #1343 2b: the coordinator and the scope class both holding `DECLARED_ENTITLEMENTS_FIXTURE`, behind one switch;
+// the class reads it from env, which answers from a flag in this isolate (off unless a test turns it on).
+const declaredEntitlementsFlag = () =>
+  ((globalThis as { __declaredEntitlementsSwitch?: { on: boolean } }).__declaredEntitlementsSwitch ??= { on: false });
+declaredEntitlementsContractSuite('adapter-cloudflare', async ({ declared }) => {
+  const flag = declaredEntitlementsFlag();
+  flag.on = declared;
+  const host = new CloudflareScopeHost({
+    scope: env.DECLARED_ROLES_SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    ownRoles: true,
+    declaredEntitlements: { keys: DECLARED_ENTITLEMENTS_FIXTURE, when: () => flag.on },
+  });
+  return {
+    host,
+    setDeclared: (on) => {
+      flag.on = on;
+    },
+    cleanup: async () => host.close(),
+  };
+});
+
+// #1343 2b: the scope's own gate, alone. A coordinator that declares nothing admits `testmod` on the stored
+// grant; the scope, switched on, still refuses it, since a key its declared set omits is never trusted upstream.
+describe('a scope class holding declared entitlements behind a coordinator that does not (#1343 2b)', () => {
+  it('refuses an undeclared key the coordinator admitted, and admits it once switched off', async () => {
+    const staff = platformActorId.parse(ulid());
+    const [t, s, alice] = [tenantId.parse(ulid()), scopeId.parse(ulid()), principalId.parse(ulid())];
+    const host = new CloudflareScopeHost({ scope: env.DECLARED_ROLES_SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles: true });
+    host.registerModule(testMod);
+    const flag = declaredEntitlementsFlag();
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: `declared-ent-scope-${t.toLowerCase()}`, name: 'Scope gate' });
+      await host.admin.grantEntitlement(staff, t, 'testmod');
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'perm-vertical' });
+      await host.admin.activateScope(staff, t, s);
+      const add = async () => {
+        try {
+          await (await host.getScope(alice, t, s)).invoke('testmod/add', { id: ulid(), box: 'b' });
+          return 'ran';
+        } catch (e) {
+          return /operation not entitled/.test((e as Error).message) ? 'not entitled' : 'other';
+        }
+      };
+      flag.on = true;
+      expect(await add()).toBe('not entitled');
+      flag.on = false;
+      expect(await add()).not.toBe('not entitled');
+    } finally {
+      flag.on = false;
+      await host.close();
+    }
+  });
 });
 
 // K-82, #1343 step 3: the switch rolling out. The worker already says the scope's roles are its own, the

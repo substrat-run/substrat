@@ -135,6 +135,15 @@ describe('the tool list is derived, not declared', () => {
     expect(hints('DELETE', { destructive: false })?.destructiveHint).toBe(true);
   });
 
+  it('lets a POST that only reads say so (#4710), and never a DELETE or a destroyer', () => {
+    const hints = (method: 'POST' | 'DELETE', mcp: object) =>
+      mcpToolsOf({ 'todo/op': { http: { method, path: '/op' }, mcp } })[0]?.annotations;
+    expect(hints('POST', { readOnly: true })).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(hints('POST', { readOnly: false })?.readOnlyHint).toBe(false);
+    expect(hints('POST', { readOnly: true, destructive: true })).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(hints('DELETE', { readOnly: true })).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+  });
+
   /**
    * The failure this prevents is silent: an agent pulls one page, sees no way to ask
    * for another, and reports the first 20 rows as the whole table.

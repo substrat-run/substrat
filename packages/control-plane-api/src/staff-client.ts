@@ -1,3 +1,4 @@
+import type { OldSpellingsReading } from './old-spellings.js';
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
 import type {
@@ -33,6 +34,8 @@ import type {
   EdgeHealthReport,
   EntitlementGrant,
   EntitlementGrantInput,
+  NotBillableInput,
+  NotBillableReading,
   HostnameBinding,
   HostnameStatus,
   ImportCursorMove,
@@ -438,6 +441,12 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.json('PUT', `/tenants/${id}/entitlements/${seg(key)}`, plan);
   revokeEntitlement = (id: TenantId, key: string): Promise<EntitlementGrant[]> =>
     this.json('DELETE', `/tenants/${id}/entitlements/${seg(key)}`);
+  // Staff's mark that the platform does not bill a team (D-88 amendment, proposed): a reason is
+  // required, and ending it keeps the month it ended in unbilled.
+  readNotBillable = (id: TenantId): Promise<NotBillableReading> => this.call(`/tenants/${id}/billing/not-billable`);
+  markNotBillable = (id: TenantId, input: NotBillableInput): Promise<NotBillableReading> =>
+    this.json('PUT', `/tenants/${id}/billing/not-billable`, input);
+  endNotBillable = (id: TenantId): Promise<NotBillableReading> => this.json('DELETE', `/tenants/${id}/billing/not-billable`);
 
   // -- platform --------------------------------------------------------------
 
@@ -877,6 +886,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.json('DELETE', `/verticals/${seg(slug)}`);
   // Who owned a vertical slug when (#2501): every period, oldest first, a deleted slug's included.
   readVerticalOwners = (slug: string): Promise<VerticalOwnersReading> => this.call(`/verticals/${seg(slug)}/owners`);
+  // D-89 (Q5): which running versions still write a spelling the one dependency replaces, across every app.
+  readOldSpellings = (): Promise<OldSpellingsReading> => this.call('/old-spellings');
   // K-69 (rfc/tenant-scale.md step 5): how far a promote's provision reconcile has reached the vertical's installs,
   // idle ones included, counted per version run and per receipt.
   readReconcileProgress = (slug: string): Promise<ReconcileProgressReading> => this.call(`/verticals/${seg(slug)}/reconcile-progress`);

@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import type { EntitlementGrant, Scope, Tenant, TenantId } from '@substrat-run/contracts';
+import { type EntitlementGrant, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, Select, SubIcon, SubIcons, Table, Tag } from '../components';
 import type { TableColumn } from '../components';
 import { ulid } from '@substrat-run/kernel';
 import { tenantTone } from '../lib/fleet';
 import type { Api } from '../lib/api';
 import { CreateInstance } from './CreateInstance';
+import { isSkuKey, type NotBilled } from '../lib/not-billed';
 
 type Provenance = 'all' | 'direct' | 'provisioned';
 
@@ -14,12 +15,14 @@ export interface TenantsProps {
   tenants: Tenant[];
   scopes: Scope[];
   entitlements: Map<TenantId, EntitlementGrant[]>;
+  /** The tenants whose payer staff marked not billable (D-88 amendment): a label and a filter. */
+  notBilled?: ReadonlyMap<TenantId, NotBilled>;
   onOpen: (id: TenantId) => void;
   onChanged: () => void;
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
-export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged, onToast }: TenantsProps) {
+export function Tenants({ api, tenants, scopes, entitlements, notBilled = new Map(), onOpen, onChanged, onToast }: TenantsProps) {
   const [creating, setCreating] = useState(false);
   const [instancing, setInstancing] = useState(false);
   const [slug, setSlug] = useState('');
@@ -31,6 +34,8 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
   // or just the provisioned ones. Client-side over the walked `tenants` prop — the
   // whole directory is already in memory (App-level walkAll), same as the Scopes facets.
   const [provenance, setProvenance] = useState<Provenance>('all');
+  // Billing facet (D-88 amendment): every tenant, only the ones not billed, or only the billed ones.
+  const [billing, setBilling] = useState<'all' | 'not-billed' | 'billed'>('all');
   // Status facet: reaped tenants are tombstones (storage gone, slug burned), so the
   // default view leaves them out; 'all' brings them back.
   const [statusFilter, setStatusFilter] = useState('not-reaped');
@@ -46,11 +51,13 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
         }
         const needle = q.trim().toLowerCase();
         if (needle && !`${t.name} ${t.slug} ${t.id}`.toLowerCase().includes(needle)) return false;
+        if (billing === 'not-billed' && !notBilled.has(t.id)) return false;
+        if (billing === 'billed' && notBilled.has(t.id)) return false;
         if (provenance === 'direct') return t.provisionedByTenant === null;
         if (provenance === 'provisioned') return t.provisionedByTenant !== null;
         return true;
       }),
-    [tenants, provenance, statusFilter, q],
+    [tenants, provenance, statusFilter, q, billing, notBilled],
   );
   const reapedCount = useMemo(() => tenants.filter((t) => t.status === 'reaped').length, [tenants]);
   const provisionedCount = useMemo(() => tenants.filter((t) => t.provisionedByTenant !== null).length, [tenants]);
@@ -82,10 +89,11 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
       header: 'Entitlements',
       render: (t) => {
         const grants = entitlements.get(t.id) ?? [];
-        if (grants.length === 0) return <span style={{ color: 'var(--text-placeholder)' }}>—</span>;
+        const keys = grants.filter((g) => isSkuKey(g.entitlementKey));
+        if (keys.length === 0) return <span style={{ color: 'var(--text-placeholder)' }}>—</span>;
         return (
           <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
-            {grants.map((g) => (
+            {keys.map((g) => (
               <Tag key={g.entitlementKey} mono>
                 {g.entitlementKey}
               </Tag>
@@ -104,6 +112,15 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
         ) : (
           <span style={{ color: 'var(--text-placeholder)', fontSize: 12.5 }}>Direct</span>
         ),
+    },
+    {
+      // D-88 amendment: a team staff marked not billable, and every tenant it pays for. The reason is
+      // on the tenant page.
+      header: 'Billing',
+      render: (t) => {
+        if (!notBilled.has(t.id)) return <span style={{ color: 'var(--text-placeholder)', fontSize: 12.5 }}>Billed</span>;
+        return <Badge status="warning">Not billed</Badge>;
+      },
     },
     { header: 'Created', render: (t) => t.createdAt.slice(0, 10), mono: true, muted: true, width: 110 },
     {
@@ -171,7 +188,18 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
           onChange={(e) => setStatusFilter(e.target.value)}
           style={{ width: 190 }}
         />
-        {(q !== '' || statusFilter !== 'not-reaped' || provenance !== 'all') && (
+        <Select
+          ariaLabel="Filter tenants by billing"
+          options={[
+            { value: 'all', label: 'Billed and not billed' },
+            { value: 'not-billed', label: `Not billed (${notBilled.size})` },
+            { value: 'billed', label: 'Billed only' },
+          ]}
+          value={billing}
+          onChange={(e) => setBilling(e.target.value as typeof billing)}
+          style={{ width: 200 }}
+        />
+        {(q !== '' || statusFilter !== 'not-reaped' || provenance !== 'all' || billing !== 'all') && (
           <Button
             variant="ghost"
             size="sm"
@@ -179,6 +207,7 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
               setQ('');
               setStatusFilter('not-reaped');
               setProvenance('all');
+              setBilling('all');
             }}
           >
             Clear filters
@@ -191,7 +220,7 @@ export function Tenants({ api, tenants, scopes, entitlements, onOpen, onChanged,
           columns={columns}
           rows={filtered}
           paged
-          resetKey={`${provenance}|${statusFilter}|${q}`}
+          resetKey={`${provenance}|${statusFilter}|${q}|${billing}`}
           onRowClick={(t) => onOpen(t.id)}
           emptyText={
             tenants.length === 0

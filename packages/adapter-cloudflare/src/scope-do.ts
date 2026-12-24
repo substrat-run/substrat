@@ -152,6 +152,7 @@ import {
   scopeMembershipStateIn,
   withoutTenantRoles,
   declaredRoleSource,
+  declaredEntitlementSource,
   scopeMembershipTakenIn,
   byCheckedNode,
   EXECUTOR_OWED_LIMIT,
@@ -466,6 +467,7 @@ import { argsWithSignedTables } from './signed-dump.js';
 import {
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
+  FACET_MOVE_MAX_STALLS,
   FACET_ROLLBACK_KEY,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
@@ -481,6 +483,8 @@ import {
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveDueAt,
+  stalledOnce,
+  stalledOut,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SCOPE_TRANSITION_FENCE_KEY,
   SCOPE_TRANSITION_ISSUED_KEY,
@@ -513,6 +517,9 @@ import {
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
+  capPeerDeclarations,
+  ENVIRONMENT_PEER_CAP_META_KEY,
+  type PeerSeatCap,
   collectOffers,
   collectPeers,
   switchPeer,
@@ -1125,6 +1132,7 @@ const PROVISIONED_FOR_KEY = 'provisioned_for';
  */
 const WORLD_BUILD_META_KEY = 'world_build';
 
+
 /** #3316, #3466: at most this many of a facet's counts wait for a call to carry them. */
 const SCOPE_WORK_PENDING_CAP = 64;
 
@@ -1641,7 +1649,13 @@ type ImportDumpOptions = {
    *  `revision` is given, this write revision (null: never written). Compared inside the
    *  load's transaction, before the first drop; a mismatch throws `precondition_failed`
    *  and the store is untouched. */
-  expect?: { loadStamp: string | null; revision?: string | null };
+  expect?: {
+    loadStamp: string | null;
+    revision?: string | null;
+    /** D-83 (Track B): and whether this store is marked a copy (`is_copy = 1`), which a mark changes
+     *  without moving the revision. A move's seal names what its check read, so a mark since refuses it. */
+    markedCopy?: boolean;
+  };
   /** #1722: the staff resolution of a kept copy, the one load a kept copy takes. It must be
    *  one (the marker set) at this write revision, the one the operator acted on. */
   resolveKept?: { revision: string | null; loadStamp?: string | null };
@@ -1674,10 +1688,17 @@ type ImportDumpOptions = {
   /** #2820: told what the load did with the dump's own indexes and triggers, so its answer can say.
    *  Set by the methods in this object, never sent over the wire. */
   onObjects?: (plan: DumpObjectsPlan) => void;
+  /**
+   * D-83: a scope class move only (`copyAndSeal`). The peer cap the source held when the move read
+   * it, as the move's own state and never a dump's row: the load writes it in place of this store's
+   * own, since a move is the same scope changing where it lives. `value: null` leaves none, so a
+   * store marked a copy reads as capped to nothing. Absent (every other load) ⇒ the store keeps its own.
+   */
+  movedPeerCap?: { value: string | null };
 };
 
 /** What a load in pieces takes (`loadStagedStep`): a move's own, and the size of a piece. */
-type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence'> & {
+type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence' | 'movedPeerCap'> & {
   /** At most this many rows a step (`STAGED_LOAD_PIECE_ROWS`). */
   pieceRows?: number;
 };
@@ -1734,6 +1755,7 @@ type LoadOpened = {
   receiptBefore: string | null;
   typeBefore: string | null;
   parentBefore: string | null;
+  capBefore: string | null;
   flagsBefore: readonly (readonly [string, string | null])[];
 };
 
@@ -2322,6 +2344,10 @@ export type TogetherAnswerWire =
 const CARRIED_AWAY_WRITE_REFUSAL =
   'this copy of the scope was carried to another script and wiped (#1722); it takes no writes — ' +
   'a request that reaches it was routed before the move';
+/** Why a sealed store refuses a mark as a copy: the scope is served elsewhere, and the mark belongs there. */
+const CARRIED_AWAY_MARK_REFUSAL =
+  'this copy of the scope was sealed (carried or moved away) and serves nothing; nothing was marked — ' +
+  'mark it again, where the scope is served now';
 
 function toRpcError(err: unknown): Error {
   if (err instanceof Error) {
@@ -2576,6 +2602,14 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * effect as before, and a role door's bound at the scope reads the same definition. Judged at
    * definition with `defineRole`'s reserved-key rule, against the modules `permissions` lists and the
    * class registers. Absent: stored definitions, exactly as before.
+   *
+   * K-82, #1343 phase 2b: `declaredEntitlements` makes this scope's §4.3 gate answer from `keys` alone
+   * while `when` answers true (a function of the object's env, read at each gate; omitted, always): a
+   * key they name is held, any other key is NOT, and the projected `_substrat_entitlements` rows are
+   * not read. It gates whatever the scope's permission source, so it never trusts upstream for a key
+   * the set does not name. Give the coordinator the same set (`CloudflareScopeHost`'s
+   * `declaredEntitlements`). Judged at definition. Absent: the projected grants, exactly as before.
+   * For the platform's own apps only (the dashboard): an app that passes it calls itself entitled to whatever it names, so it is not a supported option for a pushed app, and a generated entry never emits it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
    */
   options: {
     permissions?: DeclaredPermissions;
@@ -2585,6 +2619,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
     executorFirstAttemptGraceMs?: number;
     ownRoles?: boolean | ((env: E) => boolean);
     declaredRoles?: { roles: readonly RoleDefinition[]; when?: boolean | ((env: E) => boolean) };
+    declaredEntitlements?: { keys: readonly string[]; when?: boolean | ((env: E) => boolean) };
   } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
@@ -2604,6 +2639,14 @@ export function defineScopeDO<E = ScopeDoEnv>(
             declaredRoles: {
               roles: options.declaredRoles.roles,
               when: ownRolesOf(options.declaredRoles.when ?? true),
+            },
+          }),
+      ...(options.declaredEntitlements === undefined
+        ? {}
+        : {
+            declaredEntitlements: {
+              keys: options.declaredEntitlements.keys,
+              when: ownRolesOf(options.declaredEntitlements.when ?? true),
             },
           }),
     },
@@ -2672,6 +2715,8 @@ function scopeClass(
     ownRoles?: (env: ScopeDoEnv) => boolean;
     /** #1343 2b: the declared role definitions a check inside the scope reads while `when` answers true. */
     declaredRoles?: { roles: readonly RoleDefinition[]; when: (env: ScopeDoEnv) => boolean };
+    /** #1343 2b: the declared entitlements the scope's gate answers from while `when` answers true. */
+    declaredEntitlements?: { keys: readonly string[]; when: (env: ScopeDoEnv) => boolean };
   },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
@@ -2683,6 +2728,10 @@ function scopeClass(
   // #1343 2b: judged once, at the worker's first import, as `defineRole` judges a stored definition.
   const declaredRoles = options.declaredRoles
     ? declaredRoleSource(options.declaredRoles.roles, reservedByListedAndRegistered(options.permissions, modules), () => true)
+    : undefined;
+  // #1343 2b: judged once, at the worker's first import; the switch is read from env at each gate.
+  const declaredEntitlements = options.declaredEntitlements
+    ? declaredEntitlementSource(options.declaredEntitlements.keys, () => true)
     : undefined;
   // #3488: the sender's delivery declarations by type, which every handoff reads. Two modules
   // declaring one type differently fail here, at the worker's first import.
@@ -2826,7 +2875,33 @@ function scopeClass(
     private readonly peerSources: { peers?: readonly PeerSpec[] }[] = [];
     private peerUnion: PeerDeclarations | undefined;
     private get peers(): PeerDeclarations {
-      return (this.peerUnion ??= collectPeers(this.peerSources));
+      return capPeerDeclarations((this.peerUnion ??= collectPeers(this.peerSources)), this.storedPeerCap());
+    }
+    /**
+     * D-83: the cap a named environment's seat stored (`ENVIRONMENT_PEER_CAP_META_KEY`), read on each use,
+     * so a seat that replaced it is what the next check meets. One that does not parse caps every peer to
+     * nothing: fail closed. So does none at all in a store the directory marked a copy (`is_copy = 1`: a
+     * fork, a clean room, a snapshot, every store of a named environment's), since the cap is store-local
+     * and a carry onto a new version lands without one: until its seat, or for good if the seat fails, it
+     * answers its peers with nothing rather than with every declared key. An install is never marked, so
+     * it is never capped; nor is a legacy row whose `is_copy` predates the column (NULL).
+     */
+    private storedPeerCap(): PeerSeatCap | undefined {
+      const raw = this.hasTable('_substrat_meta') ? this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY) : null;
+      if (raw === null || raw === undefined) return this.markedCopy() ? {} : undefined;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const out: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(parsed)) if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string');
+        return out;
+      } catch {
+        return {};
+      }
+    }
+    /** Whether the directory marked this store a copy, `is_copy = 1` alone (`storedPeerCap`). */
+    private markedCopy(): boolean {
+      return this.hasTable('_substrat_copy_origin') && this.sql.exec('SELECT 1 FROM _substrat_copy_origin WHERE id = 1 AND is_copy = 1').toArray().length > 0;
     }
     /**
      * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
@@ -4572,19 +4647,25 @@ function scopeClass(
       entitlements?: ProjectedEntitlementRow[],
       /** D-83: a named environment's own sealing keys, full replace in the same unit. Absent ⇒ untouched. */
       connectionKeys?: ProjectedConnectionKeyRow[],
+      /** D-83: a named environment's peer cap, stored in the same unit, replacing the one before. Absent ⇒ untouched. */
+      peerCap?: PeerSeatCap,
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
-      const seated = await this.seatInUnit(tenantId, tuples, switchOff, entitlements, connectionKeys);
+      const seated = await this.seatInUnit(tenantId, tuples, switchOff, entitlements, connectionKeys, peerCap);
       if (!('refused' in seated)) await this.armDueAtProjection(tenantId);
       return seated;
     }
 
     /** `seatTuplesFor`'s unit. */
-    private seatInUnit(...[tenantId, tuples, switchOff, entitlements, connectionKeys]: Parameters<ScopeDO['seatTuplesFor']>): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
+    private seatInUnit(...[tenantId, tuples, switchOff, entitlements, connectionKeys, peerCap]: Parameters<ScopeDO['seatTuplesFor']>): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
         const reaped = await this.isReaped();
         return this.revision.transactionSync(() => {
           if (reaped || !this.seatsTenant(tenantId)) return { refused: 'tenant' as const };
+          // D-83: the cap goes in before the seat, in the same unit, so no check between them meets the old one.
+          if (peerCap !== undefined) {
+            this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, ENVIRONMENT_PEER_CAP_META_KEY, JSON.stringify(peerCap));
+          }
           const switchedOff = this.seatIn(tuples, switchOff);
           if (entitlements !== undefined && this.entitlementsEnforced()) this.replaceEntitlementsIn(tenantId, entitlements);
           if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
@@ -4841,7 +4922,21 @@ function scopeClass(
       scopeId: ScopeId,
       requestId: string | undefined,
     ): void {
-      if (!requiredEntitlement || this.permissionSource() !== 'local' || !this.entitlementsEnforced()) return;
+      if (!requiredEntitlement) return;
+      // #1343 2b: while the host's declared entitlements are on, they are the whole answer, whatever
+      // this scope's permission source: no projected row is read, and no key they omit is trusted.
+      if (declaredEntitlements && options.declaredEntitlements!.when(this.env)) {
+        if (declaredEntitlements.keys.includes(requiredEntitlement)) return;
+        throw refuseEntitlement({
+          operation,
+          requiredKey: requiredEntitlement,
+          held: declaredEntitlements.keys.map((key) => ({ key, expired: false })),
+          tenantId,
+          scopeId,
+          requestId,
+        });
+      }
+      if (this.permissionSource() !== 'local' || !this.entitlementsEnforced()) return;
       const held = this.sql
         .exec(
           `SELECT 1 FROM _substrat_entitlements
@@ -7584,6 +7679,8 @@ function scopeClass(
         ...(state.lake ? { lake: true } : {}),
         // K-74: the relay is owed each event too, where the broker has one.
         ...(state.relay ? { relay: true } : {}),
+        // D-90 (§5): the broker delivers the scope's queued peer calls itself.
+        ...(state.peer ? { peer: true } : {}),
       };
     }
 
@@ -7615,12 +7712,14 @@ function scopeClass(
       environment?: string,
       lake?: boolean,
       relay?: boolean,
+      /** D-90 (§5): the broker delivers this scope's queued peer calls itself. Nothing tells a scope so yet. */
+      peer?: boolean,
     ): Promise<boolean> {
       await this.ensureMigrations();
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay);
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay, peer);
       if (next === prior) {
         this.noteDeliveryMode(prior);
         return false;
@@ -11715,8 +11814,12 @@ function scopeClass(
 
     /** Mark this scope a copy (#2005, `markCopyOrigin`): the repair of a copy that predates the
      *  marker. Answers whether this call stamped it; a store that already reads as a copy is left
-     *  as it is, and a load's events mark is never moved (#2009). */
+     *  as it is, and a load's events mark is never moved (#2009). A sealed store (a carry's or a
+     *  move's tombstone) is refused, as every other write to it is: the bookkeeping path skips that
+     *  refusal, and a mark taken here would be lost with the tombstone while the scope serves unmarked
+     *  where it went (#3466). Made again, it reaches the class the route names. */
     markCopy(): boolean {
+      if (this.carriedAwayCopy) throw substratError('conflict', CARRIED_AWAY_MARK_REFUSAL);
       let marked = false;
       this.revision.transactionSync(() => {
         marked = this.revision.bookkeeping(() => markCopyOrigin(this.switchSql(), new Date().toISOString()));
@@ -13310,6 +13413,7 @@ function scopeClass(
         projection,
         keepPermissionFlags,
         onObjects,
+        movedPeerCap,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -13363,7 +13467,7 @@ function scopeClass(
       const directory = projection && !reaped ? projection : undefined;
       const switched = await this.revision.transaction(async () => {
         try {
-          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags }, stageId);
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }, stageId);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
@@ -13391,7 +13495,7 @@ function scopeClass(
      */
     private loadOpen(
       replayable: LoadTable[],
-      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags }: ImportDumpOptions,
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }: ImportDumpOptions,
       stageId: string | undefined,
     ): LoadOpened {
       // #1722: first, before any read: a store a reap has since emptied must refuse the late load
@@ -13430,6 +13534,12 @@ function scopeClass(
       const typeBefore = this.metaValue(SCOPE_TYPE_META_KEY);
       // #2995: and the parent it fixed, which a load never changes either: a copy carries none.
       const parentBefore = this.metaValue(PARENT_SCOPE_META_KEY);
+      // D-83: and the peer cap an environment's seat stored, which a load never changes: no dump
+      // carries one, so an install loaded from an environment's data stays uncapped, and an
+      // environment loaded into keeps its own until its next seat. A class move is the one
+      // exception: the scope itself moves, so it takes the cap its source holds (`movedPeerCap`),
+      // never this store's stale one. Read here, the staged load keeps it in `STAGED_LOAD_KEY`.
+      const capBefore = movedPeerCap !== undefined ? movedPeerCap.value : this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY);
       // #2555: this store's own permission flags, read before the drops take them.
       const flagsBefore = keepPermissionFlags ? PERMISSION_FLAG_KEYS.map((key) => [key, this.metaValue(key)] as const) : [];
       if (provisionedFor !== undefined && receiptBefore !== null && receiptBefore !== provisionedFor) {
@@ -13452,7 +13562,11 @@ function scopeClass(
         throw substratError('conflict', KEPT_COPY_REFUSAL);
       }
       if (expect) {
-        if (before.loadStamp !== expect.loadStamp || (expect.revision !== undefined && before.revision !== expect.revision)) {
+        if (
+          before.loadStamp !== expect.loadStamp ||
+          (expect.revision !== undefined && before.revision !== expect.revision) ||
+          (expect.markedCopy !== undefined && this.markedCopy() !== expect.markedCopy)
+        ) {
           throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
         }
       }
@@ -13504,7 +13618,7 @@ function scopeClass(
       for (const t of replayable) {
         if (isSpineTable(t.name)) for (const alter of spineColumnAdditions(t, columnsOf(t.name))) this.sql.exec(alter);
       }
-      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, flagsBefore };
+      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore };
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
@@ -13531,7 +13645,7 @@ function scopeClass(
     private loadClose(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
-      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, flagsBefore }: LoadOpened,
+      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore }: LoadOpened,
       { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
@@ -13567,6 +13681,10 @@ function scopeClass(
       this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, PARENT_SCOPE_META_KEY);
       if (parentBefore !== null) {
         this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, PARENT_SCOPE_META_KEY, parentBefore);
+      }
+      this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, ENVIRONMENT_PEER_CAP_META_KEY);
+      if (capBefore !== null) {
+        this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, ENVIRONMENT_PEER_CAP_META_KEY, capBefore);
       }
       // Read again from what the load left, as a wake would: the store is the type's only record.
       this.scopeTypeHeld = undefined;
@@ -14032,7 +14150,7 @@ function scopeClass(
     private async stagedStep(
       stageId: string,
       destScopeId: ScopeId,
-      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
       onObjects: (plan: DumpObjectsPlan) => void,
     ): Promise<boolean> {
       if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
@@ -14051,7 +14169,7 @@ function scopeClass(
         this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
         await this.revision.transaction(async () => {
           try {
-            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor }, stageId);
+            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor, movedPeerCap }, stageId);
             // Indexes before the rows, so each piece keeps them. The dump's triggers are guards over its
             // rows and the kernel's state triggers refuse a row inserted archived: those wait for the
             // last step, after the rows, as a whole load puts them back.
@@ -14379,6 +14497,7 @@ function scopeClass(
       carriedAway: CarriedAway,
       {
         expectRevision,
+        expectMarkedCopy,
         protectIfChanged,
         markCopy,
         transitionFence,
@@ -14386,6 +14505,9 @@ function scopeClass(
       }: {
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
+        /** D-83 (Track B): whether the store was marked a copy when the move's check read it. A mark
+         *  moves no revision, so without this a mark since the check would seal a target left unmarked. */
+        expectMarkedCopy?: boolean;
         /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
          *  attempt's tombstone is refused with nothing written, not kept as a copy. */
         transitionFence?: number;
@@ -14408,7 +14530,11 @@ function scopeClass(
       try {
         await this.importDump(carriedAwayDump(carriedAway), scopeId, {
           sourceScopeId: scopeId,
-          expect: { loadStamp: expectLoadStamp, ...(expectRevision !== undefined ? { revision: expectRevision } : {}) },
+          expect: {
+            loadStamp: expectLoadStamp,
+            ...(expectRevision !== undefined ? { revision: expectRevision } : {}),
+            ...(expectMarkedCopy !== undefined ? { markedCopy: expectMarkedCopy } : {}),
+          },
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
@@ -14500,6 +14626,8 @@ function scopeClass(
           revision: this.metaValue(WRITE_REVISION_KEY),
           scopeType: this.scopeType(),
           parentScope: this.scopeParent(),
+          peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
+          markedCopy: this.markedCopy(),
         };
       });
     }
@@ -14711,6 +14839,45 @@ function scopeClass(
       }
     }
 
+    /**
+     * Finish a rollback whose facet's seal committed and whose route did not (its run stopped between the
+     * two): the record still names the facet, which is sealed and serves nothing, so until the route moves
+     * back every call is refused. Only where a rollback's copy is marked here (`OBJECT_COPY_KEY`) and this
+     * store holds it whole (no stage, no load part done, no tombstone), and only once the facet answers that
+     * it is sealed toward this object: then this copy is the scope (no wipe touches it, and nothing writes
+     * the facet after its seal), and the route moves back under a fresh rollback claim, as the rollback
+     * itself would have. A claim another transition holds leaves it to that one, and this wake comes back
+     * when its lease runs out. Asked on every wake of a moved scope's object form, which nothing arms but
+     * this scope's own work, so a scope not mid-rollback pays one key read.
+     */
+    private async routeSealedRollback(): Promise<void> {
+      const kv = this.ctx.storage.kv;
+      const scopeId = kv.get<string>(OBJECT_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return;
+      if (this.carriedAwayCopy || this.loadInPieces || this.stageHead() !== null) return;
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      if (unwrapReply(await facet.moveCheck()).carriedAwayTo !== classMoveTarget('object')) {
+        // Not sealed yet: a rollback still holding its claim may seal it, so come back when its lease ends.
+        // With none, nothing is left to finish here: the platform's next rollback continues the copy.
+        const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        if (held?.to === 'object' && held.until > Date.now()) await this.armAlarmBy(held.until);
+        return;
+      }
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'object');
+      if ('refused' in claimed) {
+        const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        if (claimed.refused === 'held' && held) await this.armAlarmBy(held.until);
+        return;
+      }
+      try {
+        await this.setScopeClassHere('object', claimed.fence);
+      } finally {
+        await this.releaseScopeTransition(claim);
+      }
+    }
+
     /** Track B: this scope's unfinished work as key-value storage holds it, for a move to carry. Reads only. */
     async scopeWorkState(): Promise<ScopeWorkState> {
       const { storage } = this.ctx;
@@ -14897,13 +15064,29 @@ function scopeClass(
       const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
       if (held?.to !== 'object' || held.fence !== fence) return { refused: 'superseded' };
       this.ctx.storage.kv.put(FACET_ROLLBACK_KEY, { fence, copy } satisfies FacetRollbackProgress);
+      // The load is whole here: the check and the facet's seal are next, then the route. A run that stops
+      // between the seal and the route leaves every call refused; this wake, once its claim has lapsed,
+      // moves the route itself (`routeSealedRollback`).
+      if (copy.loaded) await this.armAlarmBy(held.until);
       return { noted: true };
     }
 
-    /** The copy a rollback whose run stopped recorded here, for the next rollback to continue; null when none. */
-    facetRollbackCopy(): FacetMoveCopyProgress | null {
+    /**
+     * The copy a rollback whose run stopped recorded here, for the next rollback to continue; null when
+     * none. Asked with the rollback claim's token (`fence`), the rollback takes it up: counted as one more
+     * run from that point (`FacetMoveCopyProgress.stalls`) before the run starts, so a run that stops
+     * the same way each time, by an error or by being evicted, is counted though nothing catches it.
+     */
+    async facetRollbackCopy(fence?: number): Promise<FacetMoveCopyProgress | null> {
       this.assertObjectForm('facetRollbackCopy');
-      return this.ctx.storage.kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY)?.copy ?? null;
+      const kv = this.ctx.storage.kv;
+      const progress = kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY);
+      if (!progress || fence === undefined) return progress?.copy ?? null;
+      const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (held?.to !== 'object' || held.fence !== fence) throw substratError('precondition_failed', SUPERSEDED_TRANSITION_REFUSAL);
+      const copy = stalledOnce(progress.copy);
+      kv.put(FACET_ROLLBACK_KEY, { fence, copy } satisfies FacetRollbackProgress);
+      return copy;
     }
 
     /**
@@ -15012,6 +15195,7 @@ function scopeClass(
     private async facetMoveOnWake(): Promise<boolean> {
       if ((await this.scopeClassHere()) === 'supervised') {
         await this.recordSealedMove();
+        await this.routeSealedRollback();
         return true;
       }
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
@@ -15037,7 +15221,22 @@ function scopeClass(
       let failed = false;
       // One wake copies for its budget, then pauses at the next boundary, the last stage's included; the next continues (step 4).
       const copyUntil = Date.now() + facetMoveWake.budgetMs;
+      // A paused copy this wake continues counts one more run from its recorded point, written before the
+      // copy starts: a wake killed or evicted at the same step each time reaches no catch to count it.
+      const resume = registration.copy ? stalledOnce(registration.copy) : undefined;
       try {
+        if (resume) {
+          if (stalledOut(resume)) {
+            // Continued from the same point as often as it may and no further: ended, and counted below
+            // as a failed attempt, so the next try copies from the start after its backoff.
+            await this.endPausedCopy(scope, resume);
+            throw new Error(
+              `the paused copy was continued ${FACET_MOVE_MAX_STALLS} times from the same point and got no further ` +
+                `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); it was ended, and the source still serves the scope, whole`,
+            );
+          }
+          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: resume } satisfies FacetMoveRegistration);
+        }
         await copyAndSeal({
           scopeId: scope,
           tenantId: tenant as TenantId,
@@ -15051,7 +15250,7 @@ function scopeClass(
           // next one this copy to continue (or, a step behind the target, to start again), never a
           // capture and a stage nobody holds.
           onProgress: (copy) => this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy } satisfies FacetMoveRegistration),
-          ...(registration.copy ? { resume: registration.copy } : {}),
+          ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           beforeAttempt: async () => {
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
@@ -16019,6 +16218,7 @@ function scopeClass(
             searchLimit(options?.limit),
             // #119: active rows unless the archive is asked for.
             searchStateWhere(statePlans, entityType, options?.view),
+            options?.where,
           );
           return (sql.exec(q.sql, ...q.params).toArray() as unknown as { id: string; rank: number }[]).map(
             (row) => ({ entityType, id: row.id, rank: row.rank }),

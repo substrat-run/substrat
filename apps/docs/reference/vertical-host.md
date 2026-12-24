@@ -658,12 +658,14 @@ The credential is stored through the platform's form
 asked for by writing, in your operation, after its own check:
 
 ```ts
-import { requestConnectionBind, requestConnectionUnbind } from '@substrat-run/kernel';
+import { requestConnectionBind, requestConnectionRevoke, requestConnectionUnbind } from '@substrat-run/kernel';
 
 assertAllowed(await ctx.check(PERM.manageSource));
 requestConnectionBind(ctx, { connectionId, options: { folder } });
 // later, from another permission-checked operation:
 requestConnectionUnbind(ctx, { connectionId });
+// or, to disconnect and delete the stored credential:
+requestConnectionRevoke(ctx, { connectionId });
 ```
 
 The platform runs it once the operation commits, as the person whose check passed, and tells your app
@@ -674,6 +676,15 @@ the request. The connector validates and normalises `options`; a rebind keeps th
 name. An unbind drops the binding and takes the landing key back on this scope, keeps everything the
 scope already landed, and is idempotent. Only the scope's own connection is reachable: another one is
 refused as an unknown one is.
+
+An unbind keeps the credential. To disconnect a source for good, ask for a **revoke**: it unbinds the
+connection, takes back every key it holds on this scope, and revokes it, which deletes the stored
+credential. Your app hears `connection.revoked` only once the credential is deleted, so it can tell the
+person their login is gone; anything short of that is `connection.revoke-refused`, with the code and
+whether the platform gave up. A repeat answers revoked again. Only the scope's own connection can be
+revoked; the tenant's connection, or another scope's, is refused as an unknown one is. Connecting the
+same account again makes a new connection. The platform's backups keep a copy of the encrypted
+credential until they age out.
 
 `listBindings` is what a settings screen shows for the scope's source: "last synced", and the last
 error.
@@ -745,7 +756,19 @@ connector) was under way, so nothing ran for it and nothing was recorded; ask ag
 provider.
 
 A binding polled for this scope in the last minute refuses the whole call with `429`; nothing is
-queued, so ask again later. A provider whose bindings cannot be polled on request answers `501`;
+queued, so ask again later.
+
+To sync one binding of several, name its connection (#4856), the `connectionId` `listBindings`
+answers for it:
+
+```ts
+const { bindings } = await syncConnections({ ...access, provider: 'fortnox', connectionId });
+```
+
+Only that binding is polled, and only its own last minute refuses the call, so a screen can show
+and sync each of two bindings of one provider apart. A connection that is not of `provider` and
+bound to the scope (unknown, revoked, unbound, another scope's) answers `404` in the same words for
+each. A provider whose bindings cannot be polled on request answers `501`;
 today that is every provider but Fortnox. A refusal of either call
 throws `ConnectionRequestError`.
 

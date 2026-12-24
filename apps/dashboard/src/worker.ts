@@ -44,7 +44,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -104,6 +104,15 @@ import {
   unmirrorIdentityLink,
   type TeamIdentityTally,
 } from './identity-mirror.js';
+import {
+  adminTeamRecordDirectory,
+  copyTeamRecord,
+  readTeamRecord,
+  sharedTeamRecordDirectory,
+  sweepTeamRecords,
+  type SharedDirectoryObject,
+  type TeamRecordDirectory,
+} from './team-record-copy.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
 import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
@@ -170,11 +179,14 @@ const teamCookieOpts = (origin: string) => ({
 // customer's app is its own deployment reached through the control plane; the
 // verticals an app can run are never bundled here (#978, D-33).
 // K-82, #1343 step 3: the dashboard scope's roles are its own while `DASHBOARD_SCOPE_MEMBERSHIP` is on.
-// #1343 2b: and it reads their definitions from `ROLES` while `DASHBOARD_SCOPE_ROLE_DEFINITIONS` is on.
+// #1343 2b: and it reads their definitions from `ROLES` while `DASHBOARD_SCOPE_ROLE_DEFINITIONS` is on,
+// and its entitlements from `DECLARED_ENTITLEMENTS` while `DASHBOARD_SCOPE_ENTITLEMENTS` is on.
 export const ScopeDO: ReturnType<typeof defineScopeDO> = defineScopeDO(MODULES, {}, {
   permissions,
-  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string; DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string }) => scopeMembershipOn(env),
+  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string; DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string; DASHBOARD_SCOPE_ENTITLEMENTS?: string }) =>
+    scopeMembershipOn(env),
   declaredRoles: DECLARED_ROLES,
+  declaredEntitlements: DECLARED_ENTITLEMENTS,
 });
 /**
  * The dashboard's own directory. K-68: it sees its read model's namespace (`ROUTES`) only while
@@ -276,6 +288,11 @@ interface Env extends SessionEnv, EmailIdentityEnv {
   /** #1343 2b: `'on'` makes the dashboard scope read its role definitions from `ROLES` (`DECLARED_ROLES`). Off by default. */
   DASHBOARD_SCOPE_ROLE_DEFINITIONS?: string;
   /**
+   * #1343 2b: `'on'` makes the entitlement gate, in the coordinator and in the dashboard scope, answer
+   * from `DECLARED_ENTITLEMENTS` (`dashboard`, `invites`) instead of the stored grants. Off by default.
+   */
+  DASHBOARD_SCOPE_ENTITLEMENTS?: string;
+  /**
    * #1343 phase 2c: `on` makes the team's dashboard scope hold its GitHub connections. Each read
    * first copies into the scope what the dashboard's own directory holds and the scope lacks, and
    * opens the connection there, under the same `SECRET_BOX_KEY`; the install callback asks the
@@ -302,6 +319,15 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    * `wrangler.jsonc`: the owner adds it. Absent, `shadow` compares nothing.
    */
   SHARED_CONTROL_PLANE?: DurableObjectNamespace;
+  /**
+   * #1343 phase 4: `'on'` copies each team's record (its tenant and name, identity links named for its
+   * dashboard scope, and orgs) into the shared directory through `SHARED_CONTROL_PLANE`, in place of the
+   * `/api/me` mirror, at sign-up, an accepted invite and each `/api/me` (`team-record-copy.ts`). Off by
+   * default; off, or without the binding, the mirror runs as before and the staff sweep only reports.
+   */
+  DASHBOARD_TEAM_RECORD_COPY?: string;
+  /** #1343 phase 4: the credential of `POST /api/internal/team-record-copy`. Unset ⇒ the route answers 404. */
+  TEAM_RECORD_COPY_TOKEN?: string;
   /**
    * REQUIRED: a service binding to `substrat-control-plane` — the shared directory
    * the router reads. Apps are provisioned there through the tenant-narrowed seam
@@ -805,6 +831,12 @@ function repoLinkStub(env: Env, repoFullName: string): RepoLinkStub {
  * backfill for teams created before this mirror existed.
  */
 async function mirrorBuilderIdentity(env: Env, host: ScopeHost, userId: string, t: TenantId): Promise<void> {
+  // #1343 phase 4: switched on, the team's whole record is copied instead, its links named for its scope.
+  const shared = teamRecordCopyOn(env) ? sharedTeamRecords(env) : undefined;
+  if (shared !== undefined) {
+    await copyOneTeamRecord(host, shared, t, { provider: PROVIDER, externalId: userId });
+    return;
+  }
   await mirrorIdentityLink({
     provider: PROVIDER,
     externalId: userId,
@@ -823,6 +855,49 @@ async function mirrorBuilderIdentity(env: Env, host: ScopeHost, userId: string, 
     // own view of the same fact is `GET /api/teams/:teamId/identity-mirror`.
     log: (line) => console.error(JSON.stringify(line)),
   });
+}
+
+/** #1343 phase 4: whether the team-record copy writes (`DASHBOARD_TEAM_RECORD_COPY`). */
+function teamRecordCopyOn(env: Env): boolean {
+  return env.DASHBOARD_TEAM_RECORD_COPY === 'on';
+}
+
+/**
+ * #1343 phase 4: the shared directory as the copy reaches it, through its own object (the privileged
+ * path), or undefined without the binding. Never a host over it: a host's writes fan out into the
+ * team's app scopes, and from this script that would reach them through the dashboard's own namespace.
+ */
+function sharedTeamRecords(env: Env): TeamRecordDirectory | undefined {
+  const ns = env.SHARED_CONTROL_PLANE;
+  if (!ns) return undefined;
+  const object = ns.get(ns.idFromName('control-plane')) as unknown as SharedDirectoryObject;
+  return sharedTeamRecordDirectory(object, STAFF, { newId: ulid, now: () => new Date().toISOString() });
+}
+
+/** #1343 phase 4: the team's dashboard scope, the scope every copied link names. */
+async function dashboardScopeOf(host: ScopeHost, teamId: string): Promise<string | null> {
+  return (await host.admin.listScopes(STAFF, { tenantId: tenantId.parse(teamId), vertical: VERTICAL }))[0]?.id ?? null;
+}
+
+/**
+ * #1343 phase 4: copy one team's record after a local write. Best-effort, as the mirror it replaces was:
+ * local decides until phase 6, a failure never fails the request it rides on, and the sweep retries it.
+ * Of the team's people it writes the caller's own link only (`only`), as the mirror did: another
+ * member's link is the sweep's, which reads each link again around its write. Every finding and failure
+ * leaves one line naming the team and the kinds, never a login.
+ */
+async function copyOneTeamRecord(host: ScopeHost, shared: TeamRecordDirectory, t: TenantId, only: { provider: string; externalId: string }): Promise<void> {
+  try {
+    const local = await readTeamRecord(adminTeamRecordDirectory(host.admin, STAFF), t);
+    const scope = local === undefined ? null : await dashboardScopeOf(host, t);
+    if (local === undefined || scope === null) return;
+    const done = await copyTeamRecord(local, shared, scope, { local: adminTeamRecordDirectory(host.admin, STAFF), only });
+    if (done.findings.length > 0) {
+      console.error(JSON.stringify({ event: 'dashboard.team-record-copy.findings', tenantId: t, written: done.written, findings: done.findings.map((f) => f.kind) }));
+    }
+  } catch (e) {
+    console.error(JSON.stringify({ event: 'dashboard.team-record-copy.failed', tenantId: t, detail: e instanceof Error ? e.name : 'error' }));
+  }
 }
 
 function secretBoxFor(env: Env): SecretBox | undefined {
@@ -865,6 +940,8 @@ function hostFor(env: Env, opts: { membership?: boolean; teamDeletion?: 'now' | 
     publishLoginTeams: publishedTeamsOn(env),
     permissions,
     ownRoles,
+    // #1343 2b: the coordinator's gate holds the same constant the scope object does, behind the same switch.
+    declaredEntitlements: { keys: DECLARED_ENTITLEMENTS.keys, when: () => DECLARED_ENTITLEMENTS.when(env) },
   });
   for (const m of MODULES) host.registerModule(m);
   if (opts.membership) registerDashboardMembership(host, { ownRoles });
@@ -7916,6 +7993,44 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
     unmatched: answer.unmatched.length,
   }));
   return c.json(answer);
+});
+
+/**
+ * Phase 4 of the directory's retirement (#1343): copy a page of teams' records into the shared directory
+ * (`team-record-copy.ts`): the tenant and its name, the identity links named for the team's dashboard
+ * scope, and the orgs. A status, a conflict and a row only the shared side holds are reported, never
+ * written or deleted. With `DASHBOARD_TEAM_RECORD_COPY` off, or `?dryRun=1`, it writes nothing and
+ * answers what a copy would write. `?limit` (1–50) and `?cursor` page it. 503 without
+ * `SHARED_CONTROL_PLANE`. Gated on a credential of its own: unset or wrong, it answers 404.
+ */
+app.post('/api/internal/team-record-copy', async (c) => {
+  if (!(await inventoryCallerAllowed(c.env.TEAM_RECORD_COPY_TOKEN, c.req.header('authorization')))) {
+    throw new HTTPException(404, { message: 'not found' });
+  }
+  const shared = sharedTeamRecords(c.env);
+  if (!shared) throw new HTTPException(503, { message: 'SHARED_CONTROL_PLANE is not bound' });
+  const host = hostFor(c.env, { directory: 'local' });
+  const switchOn = teamRecordCopyOn(c.env);
+  const answer = await sweepTeamRecords(
+    {
+      teams: (page) => host.admin.listTenants(STAFF, page),
+      local: adminTeamRecordDirectory(host.admin, STAFF),
+      dashboardScope: (teamId) => dashboardScopeOf(host, teamId),
+      shared,
+      log: (line) => console.error(JSON.stringify(line)),
+    },
+    inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
+    { dryRun: !switchOn || c.req.query('dryRun') === '1' },
+  );
+  console.log(JSON.stringify({
+    event: 'dashboard.team-record-copy',
+    dryRun: answer.dryRun,
+    switchOn,
+    teams: answer.teams.length,
+    unreachable: answer.teams.filter((t) => t.outcome === 'unreachable').length,
+    findings: answer.teams.reduce((n, t) => n + (t.outcome === 'copied' ? t.findings.length : 0), 0),
+  }));
+  return c.json({ switchOn, ...answer });
 });
 
 /**

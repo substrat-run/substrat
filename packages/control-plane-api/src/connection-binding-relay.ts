@@ -16,6 +16,8 @@ import {
   connectionBindResult,
   connectionUnbindRequest,
   connectionUnbindResult,
+  connectionRevokeRequest,
+  connectionRevokeResult,
   connectionBindingHealth,
   connectionBindingsRequest,
   connectionBindingsResult,
@@ -32,6 +34,7 @@ import {
   type ConnectionCheckoutRequest,
   type ConnectionCheckoutResult,
   type ConnectionUnbindResult,
+  type ConnectionRevokeResult,
   type PlatformActorId,
   type Scope,
 } from '@substrat-run/contracts';
@@ -368,7 +371,10 @@ export async function relayConnectionSync(
   const scope = await effectScope(host, actor, input, options);
   const sync = options.syncScope(input.provider);
   if (!sync) throw new ConnectionRelayError(`'${input.provider}' bindings cannot be polled on request`, 501);
-  const live = await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, provider: input.provider });
+  const live = (await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, provider: input.provider }))
+    // #4856: one binding, named. A connection the scope cannot poll is then left with nothing bound,
+    // and answered below as no connection at all, whatever it is.
+    .filter((c) => input.connectionId === undefined || c.id === input.connectionId);
   const bound: Connection[] = [];
   for (const connection of live) {
     // #3530 step 6: the tenant's and the scope's own for an install; the scope's own alone for an environment.
@@ -376,6 +382,8 @@ export async function relayConnectionSync(
     const binder = binderOf(options.landings, connection);
     if (binder && (await binder.list(host, connection)).some((b) => b.scopeId === scope.id)) bound.push(connection);
   }
+  // Unknown, revoked, unbound, another scope's, another provider's: the bind relay's own answer.
+  if (input.connectionId !== undefined && bound.length === 0) throw new ConnectionRelayError('unknown connection', 404);
   // Refused, never queued: the poll is idempotent, so a second one a moment later only spends the
   // provider's allowance.
   const now = Date.now();
@@ -595,4 +603,83 @@ export async function relayConnectionUnbind(
   }
   await binder.unbind(host, connection, scope.id);
   return connectionUnbindResult.parse({ connectionId: connection.id, scopeId: scope.id, unbound: true });
+}
+
+/**
+ * #4828: a scope ends its OWN connection, so disconnecting a source in an app deletes the credential
+ * rather than leaving it stored where nobody in the app can see or remove it. Reached only through the
+ * drain's `connection-revoke` intent: the scope is the one the drain read the row from, the person the
+ * kernel's stamp on it.
+ *
+ * - **Ownership is the only reach.** A live or revoked connection of the scope's (tenant, vertical)
+ *   whose owner is that scope. The tenant's, another scope's and an unknown id answer alike, as an
+ *   unknown connection, so a scope learns nothing about which ids exist. A preview or a fork is
+ *   refused as it is by the binding relays.
+ * - **One act, unbind then revoke.** The binding's landing key, then the binding, then every other
+ *   key the connection holds in the scope (the standing grants it was made with), then the revoke.
+ *   The keys go first because the revoke does not take the scope's own tuples back (#2592), and the
+ *   binding is connector state the revoke deletes, after which nothing records which key it held. A
+ *   failure part-way leaves a live connection that a repeat finishes.
+ * - **Idempotent.** The scope's own connection already revoked answers revoked, so a retry after a lost
+ *   answer does not read as unknown.
+ * - **A binder that cannot unbind does not hold the credential back.** Its key is taken back, the
+ *   binding it could not remove is recorded as a failed binding change, and the revoke goes ahead.
+ * - **Who asked is on the revoke's audit row** (`revokedBy`), beside the relay actor that effected it.
+ * - **Revoked means revoked.** The answer is given only once the directory reads the connection
+ *   revoked, which is the same write that deleted its sealed credential and its connector state. The
+ *   row and its audit entry stay, without the credential (K-21).
+ */
+export async function relayConnectionRevoke(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: ConnectionBindingRelayOptions,
+): Promise<ConnectionRevokeResult> {
+  const input = parsed(connectionRevokeRequest, body, 'connection revoke');
+  const scope = await effectScope(host, actor, input, options);
+  const own = async () =>
+    (
+      await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, ownerScopeId: scope.id, includeRevoked: true })
+    ).find((c) => c.id === input.connectionId);
+  const connection = await own();
+  if (!connection) throw new ConnectionRelayError('unknown connection', 404);
+  const revoked = connectionRevokeResult.parse({ connectionId: connection.id, scopeId: scope.id, revoked: true });
+  if (connection.status === 'revoked') return revoked;
+
+  const binder = binderOf(options.landings, connection);
+  const binding = binder && (await binder.list(host, connection)).find((b) => b.scopeId === scope.id);
+  if (binding) {
+    const permission = permissionKey.parse(binding.permission);
+    await revokeHere(host, actor, { connectionId: connection.id, permission, node: { tenantId: scope.tenantId, scopeId: scope.id }, revokedBy: input.revokedBy });
+    if (binder.unbind) {
+      await binder.unbind(host, connection, scope.id);
+    } else {
+      // A binder with no unbind never holds the credential back: its key is gone, and the revoke
+      // goes ahead. What it could not take off is recorded, so the binding left is not silent.
+      await host.admin.recordConnectionBindingChange(actor, {
+        phase: 'failed',
+        removed: true,
+        tenantId: scope.tenantId,
+        scopeId: scope.id,
+        operationId: ulid(),
+        connectionId: connection.id,
+        provider: connection.provider,
+        operation: binding.operation,
+        permission,
+        requestedBy: input.revokedBy,
+        error: `not unbound: '${connection.provider}' bindings cannot be removed; the landing key was taken back and the connection revoked`,
+      });
+    }
+  }
+  // Then every other key it holds here, the standing grants it was made with: the revoke would leave
+  // them in the scope too.
+  for (const grant of (await host.connectionGrantsInScope(scope.tenantId, scope.id)).filter((g) => g.connectionId === connection.id)) {
+    await revokeHere(host, actor, { connectionId: connection.id, permission: grant.permission, node: { tenantId: scope.tenantId, scopeId: scope.id }, revokedBy: input.revokedBy });
+  }
+  await host.admin.revokeConnection(actor, connection.id, { tenantId: scope.tenantId }, { revokedBy: input.revokedBy });
+  // The answer an app tells a person "your login is deleted" on: read back, never assumed.
+  if ((await own())?.status !== 'revoked') {
+    throw new ConnectionRelayError(`connection ${connection.id} still reads live after its revoke; ask again`, 503);
+  }
+  return revoked;
 }

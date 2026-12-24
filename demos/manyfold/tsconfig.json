@@ -4,7 +4,7 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src", "test", "vitest.config.ts", "vitest.workers.config.ts"],
+  "include": ["src", "spec", "test", "vitest.config.ts", "vitest.workers.config.ts"],
   // test/workerd and test/workerd-supervised run inside workerd, not node — their own project (tsconfig.workerd-test.json).
   "exclude": ["src/worker.generated.ts", "src/entry-routes.ts", "src/door.ts", "test/workerd", "test/workerd-supervised"]
 }

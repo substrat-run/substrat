@@ -62,6 +62,7 @@ import {
   prepareWorkerBundle,
   resolveWranglerConfig,
   assertUiIsServed,
+  assertNoNestedLockfile,
   readAssetsNeed,
   deployConfigIfAny,
   formatDeclaredModel,
@@ -125,6 +126,7 @@ import {
   formatDnsRecords,
 } from './hostnames.js';
 import { ENTITLEMENT_CHANGE_REACH, formatEntitlements, grantEntitlement, listEntitlements, planOf, revokeEntitlement } from './entitlements.js';
+import { endNotBillable, formatNotBillable, markNotBillable, notBillableInputOf, readNotBillable } from './not-billable.js';
 
 const argv = process.argv.slice(2);
 const jsonOutput = argv.includes('--json');
@@ -465,6 +467,11 @@ Usage:
                                               fields; the plane's refusal is printed as-is)
   substrat entitlements revoke <key>          withdraw a key (staff only). All three take
                                               --tenant <id-or-slug> and print the key list
+  substrat billing not-billable show|set|end  staff only: mark a workspace not billed
+                    [--reason <text>] [--until <iso>]
+                                              (never refused, paused, asked for a card or
+                                              charged); set needs --reason, end keeps this
+                                              month unbilled. Takes --tenant <id-or-slug>
   substrat preview create [dir] --tag <tag>   push this tree and run it against a FORK of
                     [--source-scope <id>] [--empty] [--ttl 72h|none] [--surface app] [--refresh]
                                               prod on its own --<tag> URL (private
@@ -849,6 +856,9 @@ async function cmdPush(): Promise<void> {
   // redirected into. A JSON deploy likewise reserves stdout for its result.
   const jsonCheck = argv.includes('--check') && argv.includes('--json');
   const linted = assertLayerRules(dir, argv.includes('--skip-lint'), pushLog);
+  // A vertical is one pnpm package (#4656): a lockfile below its root is a project its own
+  // `pnpm install` never installs. Warned about for now (refused in a later release), on `--check` too, before anything is built.
+  assertNoNestedLockfile(dir, console.error);
   // A declared generated entry (substrat.entry) is held to its declarations before anything is
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
@@ -1754,6 +1764,27 @@ async function cmdEntitlements(): Promise<void> {
   }
   console.log(formatEntitlements(rows));
   if (sub !== 'list') console.log(`\n${ENTITLEMENT_CHANGE_REACH}`);
+}
+
+/** Staff's mark that the platform does not bill a team (D-88 amendment, proposed); the plane judges who may. */
+async function cmdBilling(): Promise<void> {
+  const sub = argv[2];
+  const usage =
+    'usage: substrat billing not-billable show --tenant <id-or-slug>\n' +
+    '       substrat billing not-billable set --reason <text> [--until <iso>] --tenant <t>\n' +
+    '       substrat billing not-billable end --tenant <t>';
+  if (argv[1] !== 'not-billable' || !['show', 'set', 'end'].includes(sub ?? '')) {
+    console.error(usage);
+    process.exit(1);
+  }
+  const input = sub === 'set' ? notBillableInputOf({ reason: requiredOptionValue('reason'), until: requiredOptionValue('until') }) : undefined;
+  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  const target = { controlPlaneUrl, header, tenantId };
+  const reading = sub === 'show' ? await readNotBillable(target) : sub === 'set' ? await markNotBillable(target, input!) : await endNotBillable(target);
+  if (jsonOutput) return printJson(reading);
+  console.log(formatNotBillable(reading));
 }
 
 /**
@@ -2718,6 +2749,8 @@ async function main(): Promise<void> {
       return cmdHostnames();
     case 'entitlements':
       return cmdEntitlements();
+    case 'billing':
+      return cmdBilling();
     case 'preview':
       return cmdPreview();
     case 'environment':

@@ -824,6 +824,74 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(calls.map((c) => (c.request as { connection: { id: string } }).connection.id)).toEqual([row.id, ofA, row.id]);
     });
 
+    describe("a scope's several connections of one provider (#4854)", () => {
+      const kind = `connector:${PROVIDER}`;
+      const own = async (scope: ScopeId, bound: boolean) => {
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(staff, { id, tenantId: t, vertical: SLUG, provider: PROVIDER, label: `own ${id}`, externalAccountRef: `account-${id}`, secret: { token: id }, ownerScopeId: scope });
+        if (bound) {
+          await host.admin.putConnectorState(id, verticalConnectorBindingKey(scope), { scopeId: scope, operation: 'docs/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
+        }
+        return id;
+      };
+      const naming = (connection?: string) => intent(kind, { executorId: PROVIDER, event: event('ok', connection ? { payload: { marker: 'ok', connectionId: connection } } : {}) });
+      const used = () => calls.map((c) => (c.request as { connection: { id: string } }).connection.id);
+
+      it('delivers through the one bound, which an unbound own connection never shadows, and through the one the event names of several', async () => {
+        answer = async () => ok({});
+        const unbound = await own(a, false);
+        const first = await own(a, true);
+        // An account changed: the old connection stays live and unbound, beside the new one.
+        expect((await drain([naming()], true)).size).toBe(1);
+        const second = await own(a, true);
+        const named = naming(second);
+
+        expect((await drain([named], true)).get(named.id)).toMatchObject({ status: 'done' });
+        expect(used()).toEqual([first, second]);
+        expect(used()).not.toContain(unbound);
+      });
+
+      it("sends an event naming none, from a scope with five of its own bound (two in error), exactly as before #4854, and warns with the app and the count", async () => {
+        answer = async () => ok({});
+        const bound = [];
+        for (let i = 0; i < 5; i++) bound.push(await own(a, true));
+        for (const id of bound.slice(3)) await host.admin.recordConnectionUse(id, { ok: false, error: 'the provider refused the token' });
+        expect((await host.admin.listConnections(staff, { tenantId: t, ownerScopeId: a })).map((c) => c.status).sort()).toEqual(['active', 'active', 'active', 'error', 'error']);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const unnamed = naming();
+
+        // Before #4854 too: none of the scope's own is chosen, so the event goes through the tenant's connection.
+        expect((await drain([unnamed], true)).get(unnamed.id)).toMatchObject({ status: 'done' });
+        expect(used()).toEqual([row.id]);
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`app '${SLUG}' has 5 of its own '${PROVIDER}' connections bound to scope ${a}`));
+      });
+
+      it("refuses alike an event naming an unknown, revoked, unbound or another scope's connection, and admits the tenant's one bound on the scope", async () => {
+        answer = async () => ok({});
+        await bind(a);
+        const revoked = await own(a, true);
+        await host.admin.revokeConnection(staff, revoked);
+        const unbound = await own(a, false);
+        const ofB = await own(b, true);
+        const unknown = connectionId.parse(ulid());
+        const refused = [revoked, unbound, ofB, unknown].map(naming);
+        const tenants = naming(row.id);
+
+        const settled = await drain([...refused, tenants], true);
+
+        for (const r of refused) {
+          const { event: e } = r.payload as { event: { id: string; payload: { connectionId: string } } };
+          expect(settled.get(r.id)).toMatchObject({
+            status: 'failed',
+            lastError: `event ${e.id} names connection ${e.payload.connectionId}, which is not a '${PROVIDER}' connection bound to scope ${a}`,
+          });
+        }
+        expect(settled.get(tenants.id)).toMatchObject({ status: 'done' });
+        expect(used()).toEqual([row.id]);
+      });
+    });
+
     it("sends an environment's event through its own bound connection alone: never the tenant's, and nothing without its own (#3530 step 6)", async () => {
       // B stands in for a named environment's scope; the tenant's connection is bound on it too, as
       // nothing but a planted row could make it, so a fallback to it would be seen.

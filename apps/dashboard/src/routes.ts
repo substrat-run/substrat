@@ -1189,8 +1189,11 @@ export const billingAllowanceOut = z.object({
   servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
   // D-88's pause of a cardless team's background work at its allowance: present while the plane runs it.
   backgroundPause: z.object({ pausedUntil: z.string().nullable() }).optional(),
+  // D-88 amendment (proposed, #3186): staff marked this team, or the team that pays for it, not billed.
+  // `until` is when the mark ends, null for no end. The reason staff wrote is never in it.
+  notBilled: z.object({ until: z.string().nullable() }).optional(),
 });
-export const billingCardOut = z.object({ hasCard: z.boolean() });
+export const billingCardOut = z.object({ hasCard: z.boolean(), notBilled: z.object({ until: z.string().nullable() }).optional() });
 /** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
 export const dashboardReturnPath = z.string().max(512).regex(/^\/(?![/\\])[^\s]*$/, 'a path on this dashboard');
 interface EventEffectsOut {
@@ -1782,7 +1785,8 @@ export const dashboardRoutes = defineRoutes({
     summary: "The owner seat of one of this team's app scopes",
     input: z.object({ scopeId: z.string().min(1) }),
     // #2401: `peopleChoice` is the plane's vocabulary (K-63), so a string here; the page reads unknown values as a choice owed.
-    output: ownerSeat.extend({ state: z.string(), peopleChoice: z.string().optional() }),
+    // `addressReserved` is the vertical's literal `true`, relayed by the plane, so a boolean here (#3723).
+    output: ownerSeat.extend({ state: z.string(), peopleChoice: z.string().optional(), addressReserved: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/owner-seat' },
   },
   'dashboard/app-owner-claim': {

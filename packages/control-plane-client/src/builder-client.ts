@@ -1,4 +1,4 @@
-import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
+import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
   ConnectionScopeBindingInput,
@@ -287,6 +287,22 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   /** Staff-only on the server: a tenant credential is refused (`TENANT_ROUTES` carries GET and PUT). */
   revokeEntitlement(tenantId: string, key: string): Promise<EntitlementGrant[]> {
     return this.read(`/tenants/${seg(tenantId)}/entitlements/${seg(key)}`, this.write('DELETE'));
+  }
+
+  // -- staff's mark that a team is not billed (D-88 amendment, proposed) ------
+  // Staff-only on the server, on neither allowlist. A reason is required; ending a mark keeps the
+  // month it ended in unbilled.
+
+  readNotBillable(tenantId: string): Promise<NotBillableReading> {
+    return this.read(`/tenants/${seg(tenantId)}/billing/not-billable`);
+  }
+
+  markNotBillable(tenantId: string, input: NotBillableInput): Promise<NotBillableReading> {
+    return this.read(`/tenants/${seg(tenantId)}/billing/not-billable`, this.write('PUT', input));
+  }
+
+  endNotBillable(tenantId: string): Promise<NotBillableReading> {
+    return this.read(`/tenants/${seg(tenantId)}/billing/not-billable`, this.write('DELETE'));
   }
 
   // -- one scope --------------------------------------------------------------

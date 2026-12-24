@@ -4,7 +4,7 @@ import app, { type Env } from '../src/routes.js';
 import type { AuthServerStub, ConfigEntry, InstanceMeta } from '../src/do-contract.js';
 import type { HealClaim, HealResult } from '../src/social-relay-heal.js';
 import type { SocialRelayRefusal } from '../src/social-relay.js';
-import { SOCIAL_RELAY_DELIVERY_STALE, SOCIAL_RELAY_SECRET_NEEDED, SOCIAL_RELAY_SECRET_STALE } from '@substrat-run/contracts';
+import { SOCIAL_RELAY_DELIVERY_STALE, SOCIAL_RELAY_SECRET_NEEDED, SOCIAL_RELAY_SECRET_STALE, SOCIAL_RELAY_SELF_PROVEN_HEADER } from '@substrat-run/contracts';
 
 /**
  * The platform + routing surface of the worker app (`src/routes.ts`), driven in node with a
@@ -649,7 +649,8 @@ describe('platform sign-in’s self-heal (#1544)', () => {
     const asked: unknown[] = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string, i?: RequestInit) => {
-      asked.push({ url: String(input), secret: new Headers(i?.headers).get('x-substrat-platform'), body: JSON.parse(String(i?.body)) });
+      const headers = new Headers(i?.headers);
+      asked.push({ url: String(input), secret: headers.get('x-substrat-platform'), proven: headers.get(SOCIAL_RELAY_SELF_PROVEN_HEADER), body: JSON.parse(String(i?.body)) });
       return Response.json({ status: 'delivered', providers: ['github'], rotated: false });
     }) as typeof fetch;
     try {
@@ -662,8 +663,9 @@ describe('platform sign-in’s self-heal (#1544)', () => {
       globalThis.fetch = realFetch;
     }
   }
-  // #3374 (d)(2): no credential — the platform knows the caller from the dispatch.
-  const self = { url: `${CP}/internal/social-relay/self`, secret: null, body: { tenantId: 'tenant-a', scopeId: 'scope-a', hasClient: false } };
+  // #3374 (d)(2): no credential — the platform knows the caller from the dispatch — and the mark that says so
+  // (K-58 step 7), so the control plane never lets it in on the credential and the upload counts no up-call.
+  const self = { url: `${CP}/internal/social-relay/self`, secret: null, proven: '1', body: { tenantId: 'tenant-a', scopeId: 'scope-a', hasClient: false } };
 
   it('the Connections read asks behind an administrator’s answer, and only where there is a platform to ask', async () => {
     const hosted = await run('/api/admin/providers', {});

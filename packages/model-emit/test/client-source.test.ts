@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { defineAuthRoutes } from '@substrat-run/contracts';
 import { ClientEmitError, clientConfigs, isModelFile, renderClientFrom, type ClientConfig } from '../src/index.js';
 
 /**
@@ -76,6 +77,7 @@ describe('clientConfigs', () => {
     expect(clientConfigs('acme-desk', config)).toEqual([config]);
     expect(clientConfigs('acme-desk', [config, account])).toEqual([config, account]);
     expect(clientConfigs('acme-desk', { ...config, session: true })).toEqual([{ ...config, session: true }]);
+    expect(clientConfigs('acme-desk', { ...config, session: { unbound: true } })).toEqual([{ ...config, session: { unbound: true } }]);
   });
 
   it.each([
@@ -94,7 +96,8 @@ describe('clientConfigs', () => {
     ['entities that are no name', { ...config, entities: true }, /client\.entities is/],
     ['a schema under a name no type can have', { ...config, schemas: { 'A B': 'receipt' } }, /client\.schemas is/],
     ['a type that is no text', { ...config, types: { 'a.input.b': 1 } }, /client\.types is/],
-    ['a session that is not true', { ...config, session: 'yes' }, /client\.session is "yes"; it has to be true, or absent/],
+    ['a session that is not true', { ...config, session: 'yes' }, /client\.session is "yes"; it has to be true, \{ "unbound": true \}, or absent/],
+    ['a session with a field it does not know', { ...config, session: { unbound: true, other: 1 } }, /client\.session is \{"unbound":true,"other":1\}/],
     ['a file outside the app', { ...config, out: 'app/../../api.generated.ts' }, /inside the app/],
     ['an absolute file', { ...config, out: '/tmp/api.generated.ts' }, /inside the app/],
     ['a name that hides it is generated', { ...config, out: 'app/src/api.ts' }, /\*\.generated\.ts/],
@@ -106,4 +109,26 @@ describe('clientConfigs', () => {
 it('tells a file of the app from a package', () => {
   expect(['spec/model.ts', './model', 'src/a.mts'].every(isModelFile)).toBe(true);
   expect(['@substrat-run/engine-booking', 'zod'].some(isModelFile)).toBe(false);
+});
+
+describe('substrat.client.authRoutes (#4651)', () => {
+  const routes = defineAuthRoutes({ 'claim-owner': { method: 'POST', path: '/claim-owner', summary: 'Claim', input: z.object({ token: z.string() }), output: z.object({ ok: z.literal(true) }) } });
+  const withRoutes = { label: 'src/auth.ts', exports: { deskAuthRoutes: routes, deskOperations: operations.exports.deskOperations } };
+
+  it('is read from the modules, and counts no route as an operation', () => {
+    const { content, operations: count } = renderClientFrom('acme-desk', { ...config, authRoutes: 'deskAuthRoutes' }, [entities, operations, engine, withRoutes]);
+    expect(content).toContain('claimOwner(input: { token: string }): Promise<{ ok: true }>;');
+    expect(count).toBe(2);
+  });
+
+  it.each([
+    ['a value that is not a declared auth route', { label: 'src/auth.ts', exports: { deskAuthRoutes: { 'claim-owner': read('/claim-owner', receipt) } } }, /deskAuthRoutes\.claim-owner is not a route defineAuthRoutes declared/],
+  ])('refuses %s', (_what, module, message) => {
+    expect(() => renderClientFrom('acme-desk', { ...config, authRoutes: 'deskAuthRoutes' }, [entities, operations, engine, module])).toThrow(message);
+  });
+
+  it('takes a string or a list in package.json, and refuses anything else', () => {
+    expect(clientConfigs('acme', { ...config, authRoutes: ['a', 'b'] })).toHaveLength(1);
+    expect(() => clientConfigs('acme', { ...config, authRoutes: 7 })).toThrow(/substrat.client.authRoutes is 7; it has to be a string or a list of them/);
+  });
 });

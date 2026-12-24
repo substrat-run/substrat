@@ -1436,6 +1436,21 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
         });
       });
 
+      it('grantEntitlement writes a note on its row and never on the grant, and records a note with unchanged fields (#3186)', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const t = await newTenant(host, staff);
+          const since = new Date().toISOString();
+          await host.admin.grantEntitlement(staff, t, 'audit-entitlement', { plan: null, note: 'first' });
+          await host.admin.grantEntitlement(staff, t, 'audit-entitlement', { plan: null, note: 'second' });
+          const grant = { entitlementKey: 'audit-entitlement', expiresAt: null, quota: null, plan: null };
+          expect(await rowsSince(host, staff, 'grantEntitlement', since)).toEqual([
+            { before: null, after: { ...grant, note: 'first' } },
+            { before: grant, after: { ...grant, note: 'second' } },
+          ]);
+          expect(JSON.stringify(await host.admin.listEntitlements(staff, t))).not.toContain('second');
+        });
+      });
+
       it('revokeEntitlement records nothing for a grant revoked since it was read', async () => {
         await withFixture(async (fixture, host, staff) => {
           const t = await newTenant(host, staff);

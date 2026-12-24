@@ -159,6 +159,14 @@ import {
   staffPlatformCosts,
   teamBillingAllowance,
   PAYMENT_METHOD_ENTITLEMENT,
+  NOT_BILLABLE_ENTITLEMENT,
+  NOT_BILLABLE_REASON_MAX,
+  notBillableMarkOf,
+  notBillableSpanOf,
+  payerMayBeCharged,
+  payerMayBeStopped,
+  readPayerStanding,
+  type PayerStanding,
   type TeamBillingAllowance,
   type Tenant,
   tenantPlatformUsage,
@@ -393,6 +401,7 @@ import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured,
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
+import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
@@ -669,6 +678,8 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { importSpellingWarning } from './import-spellings.js';
+import type { StoredDeployManifest } from '@substrat-run/contracts';
+import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-spellings.js';
 import { startupHeapWarning } from './startup-heap.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
@@ -692,7 +703,6 @@ import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './stora
 import { foldCostAnomalies } from './cost-anomalies.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
-  holdsCard,
   releaseServingHoldOnCard,
   SERVING_CEILING_USD_DEFAULT,
   servingCeilingCheck,
@@ -700,7 +710,7 @@ import {
   type ServingCeilingCheck,
   type ServingNotice,
 } from './serving-ceiling.js';
-import { allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_FIRST_MONTH, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
+import { NOT_BILLABLE_ELSEWHERE, allowanceWindow, foldTeamAllowance, type GateAllowanceCache, MANAGED_LIST_PAGE, MANAGED_MONTHS_MAX, OVERAGE_FIRST_MONTH, OVERAGE_MANAGED_MAX, overageLines, paymentRequiredDetail, PAYMENT_REQUIRED_REASON, type AllowanceWindow, type ManagedMonth, type OwnMonth } from './billing-allowance.js';
 import { billingCardTarget, centsDown, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 import { usageDays, utcDaysBetween, type UsageDayModels, type UsageDayRequests, type UsageDayStorage } from './metered-usage-days.js';
 import {
@@ -1039,6 +1049,12 @@ export interface ControlPlaneApiOptions {
    * unset, no upload gives anything, and each still records that it gave nothing.
    */
   wireUpload?: WireUploadSettings;
+  /**
+   * D-89 (Q5): refuse a push that still writes a spelling the one dependency replaces (`substrat.calls`,
+   * `substrat.people`, an import naming its sender), naming what replaces it. Off by default, and never
+   * before 15 March 2027: a push is warned instead. Only a push is refused; no stored version stops.
+   */
+  refuseOldSpellings?: boolean;
   /**
    * Where the wire walk and the readiness report keep the window's wire counts for
    * `WIRE_COUNTS_TTL_MS`, so a flip's passes do not each read the whole window from the log store. The
@@ -4966,6 +4982,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const plan = entitlementGrantInput.parse(await c.req.json().catch(() => ({})));
     const key = c.req.param('key');
     const p = c.get('principal');
+    if (key === NOT_BILLABLE_ENTITLEMENT) return refuse(c, 'conflict', NOT_BILLABLE_ELSEWHERE);
     if (p.kind === 'tenant') {
       // #977: a tenant credential may grant its own tenant only what an INSTALL grants —
       // a key some vertical it can see declares (or that vertical's bare slug, the key a
@@ -4986,6 +5003,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   app.delete('/tenants/:tenantId/entitlements/:key', async (c) => {
+    if (c.req.param('key') === NOT_BILLABLE_ENTITLEMENT) return refuse(c, 'conflict', NOT_BILLABLE_ELSEWHERE);
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
     await c.var.admin.revokeEntitlement(c.get('actor'), tenantId, c.req.param('key'));
@@ -5394,7 +5412,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * D-88's gate (#3186): the refusal for a change made for `tenantId` while the team is past its
    * current month's free allowance with no card on file, or null to let it through. Null when the
    * switch is off, when no team is named (a staff call: the studio asks the standing route itself),
-   * for a team holding an unexpired `payment-method`, and when anything in the read fails: a team is
+   * for a team staff marked not billable or holding an unexpired `payment-method` (`readPayerStanding`),
+   * and when anything in the read fails: a team is
    * never refused on a usage it may not have. The month is compared as a lower bound (closed days and
    * calls so far), so a refusal is never early. D-80: a managed tenant is judged by the team that
    * provisioned it, by that team's card and that team's month, which counts the managed tenant's usage.
@@ -5412,8 +5431,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const team = tenant.provisionedByTenant ? ((await payerOf(admin, actor, tenantId)) ?? tenantId) : tenantId;
       const now = new Date();
       const at = now.toISOString();
-      const grants = await admin.listEntitlements(actor, team);
-      if (grants.some((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at))) return null;
+      // The one rule every judge asks: a payer staff marked not billable, one with a card, and one
+      // whose standing cannot be read are never refused.
+      if (!payerMayBeStopped(await readPayerStanding(() => admin.listEntitlements(actor, team), at))) return null;
       const window = allowanceWindow(at.slice(0, 7), now);
       if (typeof window === 'string') return null;
       // The card above is read on every change; the month may be the one this isolate read for the
@@ -5426,6 +5446,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return null;
     }
     return detail === null ? null : refuse(c, 'forbidden', detail, { reason: PAYMENT_REQUIRED_REASON });
+  };
+
+  /**
+   * The standing of the payer `tenantId` is billed through (D-80: the root of its provisioning chain),
+   * for `month` judged at `now`, through the one rule (`readPayerStanding`). A failed read is
+   * `unreadable`, never a throw.
+   */
+  const payerStandingFor = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, now: Date, month?: string): Promise<PayerStanding> => {
+    const at = now.toISOString();
+    return readPayerStanding(async () => {
+      const tenant = await admin.getTenant(actor, tenantId);
+      const payer = tenant?.provisionedByTenant ? ((await payerOf(admin, actor, tenantId)) ?? tenantId) : tenantId;
+      return admin.listEntitlements(actor, payer);
+    }, at, month);
   };
 
   // D-88 (#3186): a team's month against its free allowance. The month's closed days of platform
@@ -5444,6 +5478,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (typeof window === 'string') return refuse(c, 'validation_failed', window);
     const allowance = await readTeamAllowance(c.var.admin, c.get('actor'), tenantId, window, now);
     if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
+    // Staff marked the payer not billable for this month: said, with when the mark ends and never why,
+    // and no ceiling or pause is offered beside it. Only a billed payer with no card is held or paused.
+    const standing = await payerStandingFor(c.var.admin, c.get('actor'), tenantId, now, window.month);
+    if (standing.kind === 'not-billable') allowance.notBilled = { until: standing.span.until === null ? null : instant.parse(standing.span.until) };
+    const stoppable = payerMayBeStopped(standing);
     // D-88's serving ceiling, for Billing's banner: the ceiling, and the team's hold while it lasts.
     // The hold is written onto every tenant the payer pays for, so the tenant's own row answers it.
     // Shown to a team that pays for itself with no card, which the ceiling applies to, and to any
@@ -5454,7 +5493,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const until = await c.var.admin.servingHoldOf(actor, tenantId);
       const heldUntil = until !== null && until > at ? instant.parse(until) : null;
       const tenant = await c.var.admin.getTenant(actor, tenantId);
-      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && stoppable;
       if (heldUntil !== null || applies) {
         allowance.servingCeiling = { ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT, heldUntil };
       }
@@ -5467,7 +5506,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const until = await c.var.admin.backgroundPauseOf(actor, tenantId);
       const pausedUntil = until !== null && until > at ? instant.parse(until) : null;
       const tenant = pausedUntil === null ? await c.var.admin.getTenant(actor, tenantId) : undefined;
-      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && stoppable;
       if (pausedUntil !== null || applies) allowance.backgroundPause = { pausedUntil };
     }
     return c.json(allowance);
@@ -5489,6 +5528,64 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (admin.setBackgroundPause) await admin.setBackgroundPause(actor, payer, null);
     await admin.recordServingNotice(actor, payer, servingNoticeFor(new Date().toISOString().slice(0, 7), 'cleared'));
     return c.json({ payer, tenants });
+  });
+
+  // Staff's mark that the platform does not bill a team (D-88 amendment, proposed, #3186). A marked team
+  // is never refused a change, held, paused, asked for a card or charged, for every month the mark
+  // touches (`payerStandingOf`), and the teams it pays for (D-80) with it. The mark is the platform key
+  // `not-billable` with its optional end as `expiresAt` and nothing else: every grant is copied into the
+  // team's scopes, so its `plan` is null. The required reason is the grant's admin-log note (`note`), which
+  // is never stored on the grant; who set it and who ended it are those rows' actors, so ending a mark never
+  // changes who set it (`notBillableMarkOf`). `GET /admin-log` gives the note to staff only. Staff only, on neither allowlist, and the
+  // one door to the key: the generic entitlement routes refuse it, no app may declare it, and the
+  // billing app's `set-payment-standing` writes only `payment-method`. A managed tenant is refused: it
+  // is billed through the team that manages it, which is the one to mark (an open question for the owner).
+  // Ending a mark keeps its row with the end set to now, so the month it ended in stays unbilled.
+  const notBillableBody = z
+    .object({ reason: z.string().trim().min(1).max(NOT_BILLABLE_REASON_MAX), until: instant.nullable().optional() })
+    .strict();
+  const notBillableOf = async (c: Context<{ Variables: Vars }>, tenantId: TenantId) => {
+    const span = notBillableSpanOf(await c.var.admin.listEntitlements(c.get('actor'), tenantId), new Date().toISOString());
+    if (!span) return { tenantId, mark: null };
+    // Oldest first; the rows of this tenant's grants, of which the mark's are read.
+    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, action: ['grantEntitlement'] });
+    return { tenantId, mark: notBillableMarkOf(span, rows.map((r) => ({ actor: r.actor, at: r.at, after: r.after }))) };
+  };
+  const notBillableTenant = async (c: Context<{ Variables: Vars }>): Promise<TenantId | Response> => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'only platform staff mark a team not billable');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const tenant = await c.var.admin.getTenant(c.get('actor'), tenantId);
+    if (!tenant) return refuse(c, 'not_found', 'no such tenant');
+    return tenant.provisionedByTenant ? refuse(c, 'conflict', 'this tenant is billed through the team that manages it; mark that team') : tenantId;
+  };
+  app.get('/tenants/:tenantId/billing/not-billable', async (c) => {
+    const tenantId = await notBillableTenant(c);
+    return tenantId instanceof Response ? tenantId : c.json(await notBillableOf(c, tenantId));
+  });
+  app.put('/tenants/:tenantId/billing/not-billable', async (c) => {
+    const tenantId = await notBillableTenant(c);
+    if (tenantId instanceof Response) return tenantId;
+    const parsed = notBillableBody.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return refuse(c, 'validation_failed', `a mark needs a reason of 1 to ${NOT_BILLABLE_REASON_MAX} characters, and may end at an instant`);
+    const until = parsed.data.until ?? null;
+    if (until !== null && until <= new Date().toISOString()) return refuse(c, 'validation_failed', 'the mark must end in the future');
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
+    await c.var.admin.grantEntitlement(c.get('actor'), tenantId, NOT_BILLABLE_ENTITLEMENT, { expiresAt: until, plan: null, note: parsed.data.reason });
+    await releaseServingHoldOnCard(c.var.admin, c.get('actor'), tenantId);
+    await deliveredIfChanged(c, tenantId, before);
+    return c.json(await notBillableOf(c, tenantId));
+  });
+  app.delete('/tenants/:tenantId/billing/not-billable', async (c) => {
+    const tenantId = await notBillableTenant(c);
+    if (tenantId instanceof Response) return tenantId;
+    const now = new Date().toISOString();
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
+    // Ended, not deleted: the row says the mark covered this month, so the month stays unbilled.
+    if (notBillableSpanOf(before, now)?.live) {
+      await c.var.admin.grantEntitlement(c.get('actor'), tenantId, NOT_BILLABLE_ENTITLEMENT, { expiresAt: now });
+      await deliveredIfChanged(c, tenantId, before);
+    }
+    return c.json(await notBillableOf(c, tenantId));
   });
 
   // D-88's gate (#3186), as the builder studio asks it before a change it makes for a team: 200
@@ -5531,10 +5628,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/tenants/:tenantId/billing/card', async (c) => {
     const team = await cardTeam(c);
     if (team instanceof Response) return team;
-    const at = new Date().toISOString();
-    const grants = await c.var.admin.listEntitlements(c.get('actor'), team.tenantId);
-    const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
-    return c.json({ hasCard: grant !== undefined });
+    // `notBilled`: staff marked the team not billable, so Billing asks it for no card. A standing that
+    // cannot be read answers as no card and not marked, as before the mark.
+    const standing = await payerStandingFor(c.var.admin, c.get('actor'), team.tenantId, new Date());
+    const hasCard = standing.kind === 'card' || (standing.kind === 'not-billable' && standing.card);
+    return c.json(standing.kind === 'not-billable' ? { hasCard, notBilled: { until: standing.span.until } } : { hasCard });
   });
   app.post('/tenants/:tenantId/billing/card', async (c) => {
     const team = await cardTeam(c);
@@ -5579,8 +5677,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-88 (#3186): charge a closed month's overage, one page of teams at a time (`?limit=&cursor=`, the
   // tenant registry's page). A team is charged only when it holds a card now, its month is settled
   // (every day read: never a lower bound) and the amount over, cut to whole cents, is more than
-  // nothing; a managed tenant (D-80) is its manager's, and a team staff exempted with an end date reads
-  // `exempt`, since no card stands behind its grant. The connector keeps one charge per team-month,
+  // nothing; a managed tenant (D-80) is its manager's, a team staff exempted with an end date reads
+  // `exempt`, since no card stands behind its grant, and a team staff marked not billable during the
+  // month (or since) reads `not-billable` and is never charged for it. The connector keeps one charge per team-month,
   // so a page run twice charges nobody twice. Staff-only: no team credential reaches it.
   // Behind `billingOverage`.
   //
@@ -5627,17 +5726,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         results.push({ tenantId: tenant.id, outcome: 'managed' });
         continue;
       }
-      const at = now.toISOString();
-      const grants = await admin.listEntitlements(actor, tenant.id);
-      const grant = grants.find((g) => g.entitlementKey === PAYMENT_METHOD_ENTITLEMENT && (g.expiresAt == null || g.expiresAt > at));
-      if (!grant) {
+      // The one rule every judge asks, for the month charged: a team staff marked not billable at any
+      // moment from the month's start until now is not charged for it, card or no card, and a team
+      // whose standing cannot be read is not charged either.
+      const standing = await readPayerStanding(() => admin.listEntitlements(actor, tenant.id), now.toISOString(), month.data);
+      if (standing.kind === 'unreadable') {
+        results.push({ tenantId: tenant.id, outcome: 'unreadable', detail: `whether the team is billed could not be read: ${standing.error}` });
+        continue;
+      }
+      if (standing.kind === 'not-billable') {
+        const ends = standing.span.until === null ? '' : standing.span.live ? `, until ${standing.span.until}` : `, until it ended at ${standing.span.until}`;
+        results.push({ tenantId: tenant.id, outcome: 'not-billable', detail: `staff marked this team not billable${ends}` });
+        continue;
+      }
+      if (standing.kind === 'none') {
         results.push({ tenantId: tenant.id, outcome: 'no-card' });
         continue;
       }
       // A saved card's grant never ends (`setPaymentStandingHandler`); one with an end date is an
       // exemption staff gave, with no card behind it.
-      if (grant.expiresAt != null) {
-        results.push({ tenantId: tenant.id, outcome: 'exempt', detail: `exempt from the charge until ${grant.expiresAt}` });
+      if (!payerMayBeCharged(standing)) {
+        results.push({ tenantId: tenant.id, outcome: 'exempt', detail: `exempt from the charge until ${standing.until}` });
         continue;
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
@@ -9382,29 +9491,45 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // version it reaches — never anything the vertical's own code names.
     const entityGrants =
       scope.vertical && ranAs ? await reviewedEntityGrants(c.var.admin, actor, scope.vertical, ranAs) : undefined;
-    const ownEnvironment = await isOwnEnvironmentScope(c.var.admin, actor, scope);
+    // D-83: a named environment's scope, whatever its effects, is seated ownerless through the deployment's
+    // own route for it: its script never ran the install that writes an owner record, so a reconcile was
+    // answered 409. Its peers are capped at what the app's install holds (`environment-reconcile.ts`), and a
+    // deployment whose packages predate the route is refused 409 with nothing seated.
+    const peerCap = await environmentPeerCap({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, scope);
+    // An environment is handed sealing keys only when its reach is `own`: its own connections' then. One
+    // given no connections keeps whatever it holds, as before it was seated at all.
+    const ownEnvironment = peerCap !== null && (await isOwnEnvironmentScope(c.var.admin, actor, scope));
     try {
       // #1674: the recorded OFF positions go back after the reconcile, before the receipt.
       const result = await reconcileThenReassert(c.var.admin, actor, { tenantId, scopeId }, (carry) =>
-        vertical.reconcileInstance({
-          tenantId,
-          scopeId,
-          entitlements,
-          identityLinks,
-          connectionGrants,
-          connectionKeys,
-          ...(entityGrants ? { entityGrants } : {}),
-          // #2263: a vertical with no owner of record still seats what its version declares, and
-          // answers `owner: null`, which the CLI reports as a lockout NOT repaired.
-          ownerless: 'seat',
-          // D-83: this is how an environment's own sealing keys are delivered again by hand.
-          ...(ownEnvironment ? { environment: true as const } : {}),
-          ...carry,
-          // Handed over exactly as at provision: a store minted HERE has never been migrated
-          // by the vertical, so the reconcile must carry it into the same ready-gate — a bound
-          // but unmigrated database fails as loudly as an absent one.
-          ...(tenantStores.length ? { tenantStores } : {}),
-        }),
+        peerCap !== null
+          ? vertical.seatEnvironment({
+              tenantId,
+              scopeId,
+              entitlements,
+              connectionGrants,
+              // D-83: this is how an environment's own sealing keys are delivered again by hand.
+              ...(ownEnvironment ? { connectionKeys } : {}),
+              peerCap,
+              ...carry,
+            })
+          : vertical.reconcileInstance({
+              tenantId,
+              scopeId,
+              entitlements,
+              identityLinks,
+              connectionGrants,
+              connectionKeys,
+              ...(entityGrants ? { entityGrants } : {}),
+              // #2263: a vertical with no owner of record still seats what its version declares, and
+              // answers `owner: null`, which the CLI reports as a lockout NOT repaired.
+              ownerless: 'seat',
+              ...carry,
+              // Handed over exactly as at provision: a store minted HERE has never been migrated
+              // by the vertical, so the reconcile must carry it into the same ready-gate — a bound
+              // but unmigrated database fails as loudly as an absent one.
+              ...(tenantStores.length ? { tenantStores } : {}),
+            }),
       );
       // #1172: the reconcile succeeded, so record WHICH version it ran against. Without
       // this the sweep would come back and do it again on the next pass — the console
@@ -14651,6 +14776,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (paused) return paused;
     input.verticalSlug = slug;
     let sentRegistry: unknown;
+    let publishedManifest: StoredDeployManifest | undefined;
     let scopeStores: readonly ScopeStoreNeed[] = [];
     // `manifestJson` is a string the schema cannot look inside, and every reader parses it
     // with `storedDeployManifest` and 500s on a row it refuses: the per-version reads below
@@ -14675,6 +14801,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         );
       const checked = storedDeployManifest.safeParse(raw);
       if (!checked.success) return refuseManifest(checked.error.issues[0]!);
+      publishedManifest = checked.data;
       if (checked.data.modules !== undefined && !checked.data.registry) {
         return refuseManifest({ path: ['registry'], message: 'required when modules are present' });
       }
@@ -14706,6 +14833,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // Target §3, first slice: a recorded dependency names only what calls and people carry.
       const dependencyProblems = pushedDependencyProblems(checked.data);
       if (dependencyProblems.length > 0) return refuseManifest({ path: ['dependencies'], message: dependencyProblems.join('; ') });
+      const oldSpelling = options.refuseOldSpellings ? oldSpellingRefusal(checked.data) : null;
+      if (oldSpelling) return refuseManifest({ path: ['dependencies'], message: oldSpelling });
       // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
@@ -15161,6 +15290,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // K-69 (rfc/tenant-scale.md §7.5): how far the provision reconcile has reached this vertical's
   // installs, idle ones included, counted per version run and per receipt. Staff-only: absent from
   // BUILDER_ROUTES and the tenant pins, since it counts other tenants' installs. The full slug.
+  // D-89 (Q5): which running versions still write a spelling the one dependency replaces, across every app,
+  // so the owner can see when `refuseOldSpellings` can go on. Staff-only, like the progress count below: it
+  // names other tenants' apps' versions, so it is absent from BUILDER_ROUTES and the tenant pins. Read-only.
+  app.get('/old-spellings', async (c) => c.json(await readOldSpellings(c.var.admin, c.get('actor'), c.req.query('vertical') || undefined)));
+
   app.get('/verticals/:slug/reconcile-progress', async (c) => {
     const slug = verticalSlug.parse(c.req.param('slug'));
     return c.json(await readReconcileProgress(c.var.admin, c.get('actor'), slug));
@@ -17236,6 +17370,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Target §3, first slice: a recorded dependency names only what calls and people carry.
     const dependencyProblems = pushedDependencyProblems(manifest);
     if (dependencyProblems.length > 0) return refuse(c, 'validation_failed', `manifest dependencies: ${dependencyProblems.join('; ')}`);
+    // D-89 (Q5): behind a switch that is off, a spelling the one dependency replaces is refused at push.
+    const oldSpelling = options.refuseOldSpellings ? oldSpellingRefusal(manifest) : null;
+    if (oldSpelling) return refuse(c, 'validation_failed', `manifest dependencies: ${oldSpelling}`);
     // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
     const scopeTypeProblems = pushedScopeTypeProblems(manifest);
     if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
@@ -17753,6 +17890,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // D-89 (row 14): an import that names its sender is a spelling the one dependency replaces.
     const importSpelling = importSpellingWarning(manifest.registry?.imports);
     if (importSpelling) warnings.push(importSpelling);
+    const callsSpelling = oldSpellingWarning(manifest);
+    if (callsSpelling) warnings.push(callsSpelling);
     const startup = startupHeapWarning(built?.startupHeapMB);
     if (startup) warnings.push(startup);
     if (manifest.digests.permission !== permissionDigest) {
@@ -19687,6 +19826,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     };
 
+    // D-83: a named environment's scope is seated with what the version it serves declares, its peers no
+    // further than the app's install holds them (`reconcileEnvironmentScope`). Without it a clean-room
+    // environment's declared peers held nothing, and a call from the same-named environment of a peer app
+    // was answered 403. A fork's copy came with production's grants, which this only tops up within the same
+    // bound. A failure leaves the environment served, and the push's notes say so.
+    let seatNote: string | null = null;
+    const seatEnvironment = async (previewId: ScopeId): Promise<void> => {
+      if (!environment) return;
+      try {
+        const scope = await c.var.admin.getScopeRecord(actor, tenantId, previewId);
+        if (!scope) return;
+        await reconcileEnvironmentScope({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, scope);
+      } catch (e) {
+        // What the deployment answered is staff's (#2540): logged, never put in the push's notes.
+        console.warn(JSON.stringify({ event: 'environment.seat.failed', tenantId, scopeId: previewId, vertical: slug, message: messageOfThrow(e) }));
+        seatNote =
+          `Grants: the environment '${opts.tag}' could not be seated with what its version declares, so a call from ` +
+          'another app may be refused. `substrat scope provision` on its scope seats it again.';
+      }
+    };
+
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
     // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
     // carry. A key the version being served does not declare, or declares a model choice, stays held and
@@ -19896,6 +20056,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ]
         : []),
       ...(servicesNote ? [servicesNote] : []),
+      ...(seatNote ? [seatNote] : []),
     ];
 
     // The `--<tag>` URL's base — the source's canonical hostname (fork) or the tenant-app
@@ -19995,6 +20156,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await carrySettings(p.previewId, p.parent);
       await carryServiceAccounts(p.previewId, p.parent, p.forked);
       await deliverOwnSettings(p.previewId);
+      await seatEnvironment(p.previewId);
       const auth = await wireLogin(p.previewId, hostname, p.parent, true);
       return {
         scopeId: p.previewId,
@@ -20098,6 +20260,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await carrySettings(existing.id, parent);
       await carryServiceAccounts(existing.id, parent, Boolean(existing.forkedFrom));
       await deliverOwnSettings(existing.id);
+      await seatEnvironment(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -20302,6 +20465,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await carrySettings(existing.id, parent);
       await carryServiceAccounts(existing.id, parent, Boolean(existing.forkedFrom));
       await deliverOwnSettings(existing.id);
+      await seatEnvironment(existing.id);
       const auth = await wireLogin(existing.id, hostname, parent, false);
       return {
         scopeId: existing.id,
@@ -20879,8 +21043,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (paused) return paused;
     const parsed = defineEnvironmentBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues[0]?.message ?? 'invalid body');
-    const out = await c.var.admin.defineEnvironment(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name: parsed.data.name });
-    return c.json(out, out.created ? 201 : 200);
+    const actor = c.get('actor');
+    const out = await c.var.admin.defineEnvironment(actor, { tenantId: gate.tenantId, vertical: gate.slug, name: parsed.data.name });
+    // D-83: the preview it names is seated as an environment's from now on (`reconcileEnvironmentScope`), so
+    // a clean-room one's declared peers hold what the install holds. Its next serve seats it again. A failure
+    // leaves the name defined, and says so.
+    const notes: string[] = [];
+    if (out.created) {
+      const preview = (await c.var.admin.listScopes(actor, { tenantId: gate.tenantId, vertical: gate.slug, status: ['active'] }))
+        .find((s) => s.kind === 'preview' && s.slug === previewScopeSlug(gate.slug, parsed.data.name));
+      if (preview) {
+        try {
+          await reconcileEnvironmentScope({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, preview);
+        } catch (e) {
+          // What the deployment answered is staff's (#2540): logged, never answered.
+          console.warn(JSON.stringify({ event: 'environment.seat.failed', tenantId: gate.tenantId, scopeId: preview.id, vertical: gate.slug, message: messageOfThrow(e) }));
+          notes.push(
+            `Grants: the environment '${parsed.data.name}' could not be seated with what its version declares, so a call from ` +
+              'another app may be refused. `substrat scope provision` on its scope seats it again.',
+          );
+        }
+      }
+    }
+    return c.json(notes.length ? { ...out, notes } : out, out.created ? 201 : 200);
   });
 
   // #3530 step 4: `?deleteData=true` deletes the environment with its data: its preview is reaped
@@ -21957,6 +22142,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #2064: each audited change's row says the outcome its operation stands at — the latest
     // outcome row wins — beside the raw row, which is returned as written.
     const resolved = await withAuditedOutcomes(c.var.admin, c.get('actor'), page.entries);
+    // #3186: a grant's note (staff's reason for a mark) is staff's: a tenant reading its own log gets the row without it.
+    if (c.get('principal').kind !== 'staff') {
+      for (const e of resolved) {
+        if (e.action !== 'grantEntitlement' || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
+        const { note: _staffOnly, ...rest } = e.after as Record<string, unknown>;
+        e.after = rest;
+      }
+    }
     // The cursor IS the last entry's id (ULID order is chronological), so the
     // page carries its own continuation and the console never assembles one.
     return c.json(historyPageOf({ entries: resolved, resume: page.resume }, filter.limit, (e) => e.id));

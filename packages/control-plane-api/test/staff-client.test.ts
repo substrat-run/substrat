@@ -59,6 +59,9 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   grantEntitlement: [(c) => c.grantEntitlement(T as never, 't-1/crm eff', { plan: 'pro' } as never), 'PUT', `/tenants/${T}/entitlements/t-1%2Fcrm%20eff`, { plan: 'pro' }],
   revokeEntitlement: [(c) => c.revokeEntitlement(T as never, 't-1/crm'), 'DELETE', `/tenants/${T}/entitlements/t-1%2Fcrm`],
   readMeters: [(c) => c.readMeters(T as never), 'GET', `/meters?tenantId=${T}`],
+  readNotBillable: [(c) => c.readNotBillable(T as never), 'GET', `/tenants/${T}/billing/not-billable`],
+  markNotBillable: [(c) => c.markNotBillable(T as never, { reason: 'pilot', until: null }), 'PUT', `/tenants/${T}/billing/not-billable`, { reason: 'pilot', until: null }],
+  endNotBillable: [(c) => c.endNotBillable(T as never), 'DELETE', `/tenants/${T}/billing/not-billable`],
   readStorage: [(c) => c.readStorage(T as never, S as never), 'GET', `/meters/storage?tenantId=${T}&cursor=${S}`],
   readRequestRollup: [
     (c) => c.readRequestRollup({ tenantId: T as never, since: '2026-09-01', until: '2026-09-30' }),
@@ -161,6 +164,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   setEmailSender: [(c) => c.setEmailSender('v', true), 'POST', '/verticals/v/email-sender', { granted: true }],
   deleteVertical: [(c) => c.deleteVertical('v'), 'DELETE', '/verticals/v'],
   readVerticalOwners: [(c) => c.readVerticalOwners('acme/crm'), 'GET', '/verticals/acme%2Fcrm/owners'],
+  readOldSpellings: [(c) => c.readOldSpellings(), 'GET', '/old-spellings'],
   readReconcileProgress: [(c) => c.readReconcileProgress('acme/crm'), 'GET', '/verticals/acme%2Fcrm/reconcile-progress'],
   readReconcileParity: [(c) => c.readReconcileParity('acme/crm', { since: '2026-12-01T00:00:00.000Z', version: 'v 5' }), 'GET', '/verticals/acme%2Fcrm/reconcile-parity?since=2026-12-01T00%3A00%3A00.000Z&version=v+5'],
   readTenantDueEvidence: [(c) => c.readTenantDueEvidence({ since: '2026-11-01', until: '2026-11-30' }), 'GET', '/tenant-due/evidence?since=2026-11-01&until=2026-11-30'],

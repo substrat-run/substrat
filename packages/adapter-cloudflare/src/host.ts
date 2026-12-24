@@ -431,6 +431,9 @@ import {
   putAttachmentBytes,
   refuseEntitlement,
   requiredEntitlementFor,
+  declaredEntitlementHeld,
+  declaredEntitlementSource,
+  type DeclaredEntitlementSource,
   assertReadsTogether,
   READ_TOGETHER_LIMITS,
   readTableSchema,
@@ -724,6 +727,7 @@ import {
   type ContractBindingsOfTarget,
   peerCallerAt,
   peerSeats,
+  type PeerSeatCap,
   connectorCallRecord,
   noopConnectorCallRecorder,
   recordConnectorCall,
@@ -885,10 +889,13 @@ import type {
 } from './control-plane-do.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import {
+  classMoveTarget,
   copyAndSeal,
   definiteMoveFailure,
   FacetMoveError,
+  FACET_MOVE_MAX_STALLS,
   servingScopeStub,
+  stalledOut,
   SUPERSEDED_TRANSITION_REFUSAL,
   type CopyAndSealAnswer,
   type FacetMoveCheck,
@@ -2512,6 +2519,8 @@ interface ScopeStubRpc {
     entitlements?: { entitlement_key: string; expires_at: string | null; quota: number | null; plan: string | null }[],
     /** D-83: a named environment's sealing keys, replaced in the same unit. */
     connectionKeys?: { connection_id: string; provider: string; key_id: string; public_key: string }[],
+    /** D-83: a named environment's peer cap, stored in the same unit; it bounds every later check. */
+    peerCap?: PeerSeatCap,
   ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }>;
   /** App contracts step 5b: the scope's bound markers converged on the directory's contract
    *  bindings to it, and each bound contract's offered keys seated, in one unit. */
@@ -2580,7 +2589,7 @@ interface ScopeStubRpc {
   /** Track B: record a rollback's copy so far, under its claim's token. */
   noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }>;
   /** Track B: the copy a rollback whose run stopped recorded, for the next rollback to continue. */
-  facetRollbackCopy(): Promise<FacetMoveCopyProgress | null>;
+  facetRollbackCopy(fence?: number): Promise<FacetMoveCopyProgress | null>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -3523,6 +3532,16 @@ export interface CloudflareScopeHostOptions {
    */
   ownRoles?: boolean;
   /**
+   * K-82, #1343 phase 2b: this host's entitlements as its code declares them. While `when()` answers
+   * true (read at every gate; omitted, always), the coordinator's §4.3 gate answers from `keys`
+   * alone: a key they name is held, and any other key is NOT, and the directory's stored grants are
+   * not read. A switch that throws refuses the call. Give the scope class the same set
+   * (`defineScopeDO`'s `declaredEntitlements`), so the scope's own gate agrees. Default: the
+   * directory's grants, as before; nothing is written while on, so off needs no copy.
+   * For the platform's own apps only (the dashboard): an app that passes it calls itself entitled to whatever it names, so it is not a supported option for a pushed app, and a generated entry never emits it (`PLATFORM_ONLY_HOST_OPTIONS` in model-emit).
+   */
+  declaredEntitlements?: { keys: readonly string[]; when?: () => boolean };
+  /**
    * K-68: this host reads a login's teams from the routing read model's KV entry first
    * (`readLoginTeams`), so each `listIdentityMemberships` it makes asks the directory to publish
    * that login (`identityMemberships(…, { publish: true })`). Off by default: nothing is published.
@@ -4365,6 +4384,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly publishLoginTeams: boolean;
   /** K-82: `CloudflareScopeHostOptions.ownRoles`. */
   private readonly ownRoles: boolean;
+  /** #1343 2b: `CloudflareScopeHostOptions.declaredEntitlements`, judged at construction. */
+  private readonly declaredEntitlements: DeclaredEntitlementSource | undefined;
   /** K-73: the summary the actor's reads are folded into, if one is open (`summarizeAccess`). */
   private readonly accessSummary: AccessSummarySlot;
   private readonly withdrawn = new Map<string, string>(); // operation → module
@@ -4416,6 +4437,9 @@ export class CloudflareScopeHost implements ScopeHost {
     this.servicePrincipals = options.servicePrincipals;
     this.publishLoginTeams = options.publishLoginTeams === true;
     this.ownRoles = options.ownRoles === true;
+    this.declaredEntitlements = options.declaredEntitlements
+      ? declaredEntitlementSource(options.declaredEntitlements.keys, options.declaredEntitlements.when ?? (() => true))
+      : undefined;
     this.accessSummary = options.accessSummary ?? new AccessSummarySlot();
     this.permissions = options.permissions;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
@@ -9278,6 +9302,15 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * The coordinator's §4.3 gate: whether the tenant holds `key`. #1343 2b: while the host's declared
+   * entitlements are on they are the whole answer, and the directory is not asked.
+   */
+  private async holdsEntitlement(tenantId: TenantId, key: string): Promise<boolean> {
+    const declared = declaredEntitlementHeld(this.declaredEntitlements, key);
+    return declared ?? (await this.cp.tenantHoldsEntitlement(tenantId, key));
+  }
+
+  /**
    * What an operation the tenant holds no SKU for is refused with. Required AND held (#691) — a second
    * CP read, but only on the denial path. The held keys go to the server-side line; the caller reads
    * the operation and the key (#3105).
@@ -9290,11 +9323,15 @@ export class CloudflareScopeHost implements ScopeHost {
     requestId: string | undefined,
   ): Promise<Error> {
     const now = new Date().toISOString();
-    const all = await this.cp.listEntitlements(tenantId).catch(() => []);
+    // #1343 2b: while the declared entitlements decide, the line names what the gate judged.
+    const declared = this.declaredEntitlements?.active() === true ? this.declaredEntitlements.keys : undefined;
+    const all = declared ? [] : await this.cp.listEntitlements(tenantId).catch(() => []);
     return refuseEntitlement({
       operation,
       requiredKey,
-      held: all.map((r) => ({ key: r.entitlement_key, expired: r.expires_at !== null && r.expires_at <= now })),
+      held: declared
+        ? declared.map((key) => ({ key, expired: false }))
+        : all.map((r) => ({ key: r.entitlement_key, expired: r.expires_at !== null && r.expires_at <= now })),
       tenantId,
       scopeId,
       requestId,
@@ -9347,7 +9384,6 @@ export class CloudflareScopeHost implements ScopeHost {
   ): ScopeStub {
     const stub = this.scopeStub(scopeId);
     const systemModuleId = door?.kind === 'system' ? (door.key as ModuleId) : undefined;
-    const cp = this.cp;
     const operationEntitlement = this.operationEntitlement;
     // The DO needs SOME principal-shaped value for `ctx.principal`; for a
     // connection it is the connection id, for a schedule the module id, and the
@@ -9412,7 +9448,7 @@ export class CloudflareScopeHost implements ScopeHost {
                 const requiredKey = requiredEntitlementFor(operation, operationEntitlement.get(operation), undefined);
                 if (!requiredKey) continue;
                 entitlements[operation] = requiredKey;
-                if (await cp.tenantHoldsEntitlement(tenantId, requiredKey)) continue;
+                if (await this.holdsEntitlement(tenantId, requiredKey)) continue;
                 refused.set(operation, await this.entitlementRefusal(operation, requiredKey, tenantId, scopeId, readOptions?.invocationId));
               }
               const session = sessionId === undefined ? undefined : await this.resolveImpersonation(sessionId, tenantId, scopeId);
@@ -9460,7 +9496,7 @@ export class CloudflareScopeHost implements ScopeHost {
         assertNoCallerPurge(invokeOptions);
         // Entitlement gate (§4.3): a module loads for a tenant only if the tenant holds its
         // SKU flag. The COORDINATOR gates the console-managed path against the shared CP
-        // (`cp.tenantHoldsEntitlement`); for a hosted/CP-less scope that call is a trusting
+        // (`holdsEntitlement`, or the host's declared set while on, #1343 2b); for a hosted/CP-less scope that call is a trusting
         // no-op, so the SAME `requiredKey` is passed to the DO, which fails closed against
         // its PROJECTED entitlements (#304). One or the other enforces, never neither.
         //
@@ -9474,7 +9510,7 @@ export class CloudflareScopeHost implements ScopeHost {
           operationEntitlement.get(operation),
           systemModuleId,
         );
-        if (requiredKey && !(await cp.tenantHoldsEntitlement(tenantId, requiredKey))) {
+        if (requiredKey && !(await this.holdsEntitlement(tenantId, requiredKey))) {
           throw await this.entitlementRefusal(operation, requiredKey, tenantId, scopeId, invokeOptions?.invocationId);
         }
         // K-42: resolved per invoke, so expiry and `endImpersonation` both bite.
@@ -13653,13 +13689,13 @@ export class CloudflareScopeHost implements ScopeHost {
         );
       },
 
-      revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant) => {
+      revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant, opts?: { revokedBy?: string }) => {
         const row = await this.cp.readConnection(id, of?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
         const now = new Date().toISOString();
         const changed = await this.directory('revokeConnectionAndAudit', id, now,
           this.adminEntry(actor, 'revokeConnection', { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
-            { status: row.status }, { id, provider: row.provider, status: 'revoked', revokedAt: now }));
+            { status: row.status }, { id, provider: row.provider, status: 'revoked', revokedAt: now, ...(opts?.revokedBy ? { revokedBy: opts.revokedBy } : {}) }));
         if (!changed) return; // idempotent, and a no-op is not audited
       },
 
@@ -15341,7 +15377,21 @@ export class CloudflareScopeHost implements ScopeHost {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
-        const resume = await to.facetRollbackCopy();
+        // Taken up under this claim, counted as one more run from where it stopped.
+        const resume = await to.facetRollbackCopy(fence);
+        // Continued from the same point as often as it may and no further: given up, which wipes the copy
+        // in the object form below while the facet serves. Never a copy the facet is sealed toward, which
+        // holds the scope: that rollback only has its route left to move, and goes on to move it.
+        if (resume && stalledOut(resume)) {
+          const facet = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck());
+          if (facet.carriedAwayTo !== classMoveTarget('object')) {
+            throw new FacetMoveError(
+              `the rollback was continued ${FACET_MOVE_MAX_STALLS} times from the same point of its copy and got no further ` +
+                `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); its copy in the object form ` +
+                'is wiped and the facet still serves the scope: roll back again to copy from the start',
+            );
+          }
+        }
         const sealed = await copyAndSeal({
           scopeId,
           tenantId,
@@ -15886,7 +15936,7 @@ export class CloudflareScopeHost implements ScopeHost {
       const { entitlement: _fromApp, ...rest } = shape;
       const key = requiredEntitlementFor(operation, this.operationEntitlement.get(operation), undefined);
       if (key !== undefined) {
-        if (!held.has(key)) held.set(key, await this.cp.tenantHoldsEntitlement(tenantId, key));
+        if (!held.has(key)) held.set(key, await this.holdsEntitlement(tenantId, key));
         if (!held.get(key)) continue;
       }
       shapes[operation] = { ...rest, ...(key === undefined ? {} : { entitlement: key }) };
@@ -16640,6 +16690,8 @@ export class CloudflareScopeHost implements ScopeHost {
     connectionGrants: readonly ProjectedConnectionGrant[] | undefined,
     /** #2993 part 3: only the modules this type runs seat their schedule and peer grants. */
     scopeType: string,
+    /** D-83: a named environment's peer seat, bounded by its install. */
+    peerCap?: PeerSeatCap,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
     return [
       ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
@@ -16649,7 +16701,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const p of this.moduleSystemKeys.get(modId) ?? []) perms.add(p);
         return [...perms].map((perm) => ({ subject: `system:${modId}`, relation: `granted:${perm}`, object: `scope:${scopeId}`, expires_at: null }));
       }),
-      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId).map((seat) => ({ ...seat, expires_at: null })),
+      ...peerSeats(collectPeers(this.peerSourcesOf(scopeType)), scopeId, peerCap).map((seat) => ({ ...seat, expires_at: null })),
       ...(connectionGrants ?? []).map((g) => ({
         subject: `connection:${g.connectionId}`,
         relation: `granted:${g.permission}`,
@@ -16686,6 +16738,13 @@ export class CloudflareScopeHost implements ScopeHost {
    * seat's own unit, after the recorded-off positions: until then every door still refuses the
    * scope, and a seat that fails records nothing.
    */
+  /**
+   * D-83: this host applies a `peerCap` handed to `seatScopeLocal`, and stores it in the scope where it
+   * bounds every later check. What `/internal/environment-seat` asks before it seats anything, so a host
+   * built before the cap is refused rather than seating every declared peer.
+   */
+  readonly appliesPeerCap = true as const;
+
   async seatScopeLocal(input: {
     tenantId: TenantId;
     scopeId: ScopeId;
@@ -16706,12 +16765,16 @@ export class CloudflareScopeHost implements ScopeHost {
     contractBindings?: readonly ContractBindingTo[];
     /** D-83: a named environment's own sealing keys. Absent ⇒ untouched. */
     connectionKeys?: ProjectedConnectionKey[];
+    /** D-83: a named environment's peers seat no more than its install holds (`peerSeatCapOf`). Absent ⇒ every declared key. */
+    peerCap?: PeerSeatCap;
   }): Promise<{
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: SkippedConnectionGrant[];
     contractBindings?: ContractBindingsApplied;
     /** D-83: how many of `connectionKeys` the scope now holds. Absent when none were handed over. */
     sealingKeys?: number;
+    /** D-83: the peer seat was bounded by `peerCap`. */
+    peerCapped?: true;
   }> {
     const stub = this.scopeStub(input.scopeId);
     if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -16721,7 +16784,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const seated = await stub.seatTuplesFor(
       input.tenantId,
       // #2993 part 3: the type the scope holds; this seat never names one.
-      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId)),
+      this.declaredSeatsLocal(input.scopeId, connections.seat, await this.scopeTypeAt(input.scopeId), input.peerCap),
       carry ? { scopeId: input.scopeId, at: new Date().toISOString(), ...carry } : undefined,
       input.entitlements?.map((e) => ({
         entitlement_key: e.entitlementKey,
@@ -16735,6 +16798,7 @@ export class CloudflareScopeHost implements ScopeHost {
         key_id: k.keyId,
         public_key: k.publicKey,
       })),
+      input.peerCap,
     );
     // Reaped or recorded for another tenant since the check: K-3's refusal, naming no other tenant.
     if ('refused' in seated) throw unknownScopeForTenant(input.tenantId, input.scopeId);
@@ -16747,6 +16811,7 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(connections.skipped.length ? { skippedConnectionGrants: connections.skipped } : {}),
       ...(contractBindings ? { contractBindings } : {}),
       ...(input.connectionKeys ? { sealingKeys: input.connectionKeys.length } : {}),
+      ...(input.peerCap ? { peerCapped: true as const } : {}),
     };
   }
 
