@@ -87,4 +87,44 @@ describe("an environment's peers are seated no further than its cap (D-83)", () 
     await hostFor().restoreScopeLocal(environment, installDump, { sourceScopeId: install, tenantId: t });
     expect(await writes(environment)).toBe('permission_denied');
   });
+
+  // A carry onto a new version lands in another script's store, which holds no cap (it is store-local).
+  // The directory marked the environment's store a copy, so no cap reads as capped to nothing: neither a
+  // carry bound before its seat nor a seat that fails answers a peer with a key the cap would withhold.
+  it('answers a carried environment with nothing until its seat, and after a seat that fails', async () => {
+    const READ = permissionKey.parse('peer:read');
+    const v1 = hostFor();
+    const v2 = new CloudflareScopeHost({ scope: env.CARRIED_SCOPE });
+    v2.registerModule(peerMod);
+    const as = (host: CloudflareScopeHost, scope: typeof s, operation: string, input?: unknown) =>
+      host.verticalInvokeLocal(board, t, scope, operation, input).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    const install = scopeId.parse(ulid());
+    await v1.provisionScopeLocal({
+      tenantId: t, scopeId: install, owner: principalId.parse(ulid()),
+      roles: [{ key: 'office-admin', permissions: [READ], source: 'vertical' }], ownerRoleKey: 'office-admin',
+    });
+    // A fork of the install: it holds the board room's `peer:write` too, which its cap withholds.
+    const fork = scopeId.parse(ulid());
+    const lineage = { kind: 'preview', forkedFrom: install };
+    await v1.restoreScopeLocal(fork, await v1.exportScopeLocal(install), { sourceScopeId: install, markCopy: lineage, tenantId: t });
+    await v1.seatScopeLocal({ tenantId: t, scopeId: fork, peerCap: { [PEER_CALLER]: ['peer:read'] } });
+    expect([await as(v1, fork, 'peer/list'), await as(v1, fork, 'peer/note', { id: ulid(), body: 'x' })]).toEqual(['admitted', 'permission_denied']);
+
+    // The carry, bound before any seat on the new version.
+    await v2.restoreScopeLocal(fork, await v1.exportScopeLocal(fork), { sourceScopeId: fork, exact: true, markCopy: lineage, tenantId: t });
+    expect(await v2.isCopyLocal(fork)).toBe(true);
+    expect(await as(v2, fork, 'peer/note', { id: ulid(), body: 'x' })).not.toBe('admitted');
+    expect(await as(v2, fork, 'peer/list')).not.toBe('admitted');
+
+    // A seat that fails (here, one for another tenant, refused) leaves it so.
+    await expect(v2.seatScopeLocal({ tenantId: tenantId.parse(ulid()), scopeId: fork, peerCap: { [PEER_CALLER]: ['peer:read', 'peer:write'] } })).rejects.toThrow();
+    expect(await as(v2, fork, 'peer/note', { id: ulid(), body: 'x' })).not.toBe('admitted');
+
+    // The seat that lands gives back what its cap names, and no more.
+    await v2.seatScopeLocal({ tenantId: t, scopeId: fork, peerCap: { [PEER_CALLER]: ['peer:read'] } });
+    expect([await as(v2, fork, 'peer/list'), await as(v2, fork, 'peer/note', { id: ulid(), body: 'x' })]).toEqual(['admitted', 'permission_denied']);
+
+    // The install was never marked a copy, so it is never capped.
+    expect(await as(v1, install, 'peer/note', { id: ulid(), body: 'x' })).toBe('admitted');
+  });
 });

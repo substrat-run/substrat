@@ -2758,12 +2758,16 @@ function scopeClass(
     }
     /**
      * D-83: the cap a named environment's seat stored (`ENVIRONMENT_PEER_CAP_META_KEY`), read on each use,
-     * so a seat that replaced it, or a load that brought another, is what the next check meets. One that
-     * does not parse caps every peer to nothing: fail closed.
+     * so a seat that replaced it is what the next check meets. One that does not parse caps every peer to
+     * nothing: fail closed. So does none at all in a store the directory marked a copy (`is_copy = 1`: a
+     * fork, a clean room, a snapshot, every store of a named environment's), since the cap is store-local
+     * and a carry onto a new version lands without one: until its seat, or for good if the seat fails, it
+     * answers its peers with nothing rather than with every declared key. An install is never marked, so
+     * it is never capped; nor is a legacy row whose `is_copy` predates the column (NULL).
      */
     private storedPeerCap(): PeerSeatCap | undefined {
       const raw = this.hasTable('_substrat_meta') ? this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY) : null;
-      if (raw === null || raw === undefined) return undefined;
+      if (raw === null || raw === undefined) return this.markedCopy() ? {} : undefined;
       try {
         const parsed = JSON.parse(raw) as unknown;
         if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -2773,6 +2777,10 @@ function scopeClass(
       } catch {
         return {};
       }
+    }
+    /** Whether the directory marked this store a copy, `is_copy = 1` alone (`storedPeerCap`). */
+    private markedCopy(): boolean {
+      return this.hasTable('_substrat_copy_origin') && this.sql.exec('SELECT 1 FROM _substrat_copy_origin WHERE id = 1 AND is_copy = 1').toArray().length > 0;
     }
     /**
      * App contracts step 5: every registered module's `offers`. A caller bound here for one of them

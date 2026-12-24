@@ -1145,6 +1145,14 @@ export class SuppliedBrokerScopeDO extends BrokerScopeBase {
 }
 
 
+/**
+ * D-83: `ScopeDO` again, under a namespace of its own: the next version's script a named environment's
+ * data is carried to (environment-peer-cap.test.ts). Two bindings to one class share one namespace.
+ */
+export const CarriedScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  personProfiles: (_env, at) => contractPersonProfiles(at),
+});
 export const NarrowedPeerScopeDO = defineScopeDO([peerModNarrowed], {});
 export const RemovedPeerScopeDO = defineScopeDO([peerModWithoutCaller], {});
 
