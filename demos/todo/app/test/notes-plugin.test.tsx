@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -65,4 +65,27 @@ it('asks again when the network comes back after a failed probe', async () => {
   await settle();
   expect(fetchMock).toHaveBeenCalledTimes(3);
   expect(seen).toBe(true);
+});
+
+it('keeps the newest item-notes answer when an older load ends after it', async () => {
+  const { useItemNotes } = await import('../src/notes-plugin.js');
+  let shown: Map<string, unknown[]> | null | undefined;
+  let reload = (_: unknown) => {};
+  function Notes() {
+    const [changed, setChanged] = useState(0);
+    reload = (n) => setChanged(n as number);
+    shown = useItemNotes('l1', true, changed).byItem;
+    return null;
+  }
+  const answer = (text: string) => new Response(JSON.stringify({ entries: [{ id: text, item_id: text, author_id: 'a', text, created_at: '2026-12-01T00:00:00.000Z' }], capped: false }));
+  let first!: (r: Response) => void;
+  fetchMock.mockReset();
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (first = r)));
+  fetchMock.mockImplementationOnce(async () => answer('new'));
+  await act(async () => root.render(<Notes />));
+  await act(async () => reload(1));
+  await settle();
+  await act(async () => first(answer('old')));
+  await settle();
+  expect([...(shown ?? new Map()).keys()]).toEqual(['new']);
 });

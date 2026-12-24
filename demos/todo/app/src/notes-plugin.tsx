@@ -27,6 +27,15 @@ import { api, reads, useLive, walk } from './api.js';
 
 const BASE = '/api/plugins/notes';
 
+/** A counter for a loader: `begin()` marks a load as the newest, and the returned check says if it still is. */
+function useNewest() {
+  const n = useRef(0);
+  return useCallback(() => {
+    const mine = ++n.current;
+    return () => mine === n.current;
+  }, []);
+}
+
 /** Run `refresh` when the tab comes back into view or the network comes back, and never on a timer. */
 function useWhenLooked(refresh: () => unknown): void {
   const latest = useRef(refresh);
@@ -88,19 +97,23 @@ async function refusal(res: Response): Promise<string> {
 /** One list's item notes, grouped by item. `null` until read, and when the plugin will not say. */
 export function useItemNotes(listId: string, on: boolean, changed?: unknown) {
   const [byItem, setByItem] = useState<Map<string, ItemNote[]> | null>(null);
+  const newest = useNewest();
   const load = useCallback(async () => {
+    const current = newest();
     if (!on) return setByItem(null);
     try {
       const res = await fetch(`${BASE}/lists/${encodeURIComponent(listId)}/item-notes`, { credentials: 'same-origin' });
+      if (!current()) return;
       if (!res.ok) return setByItem(null);
       const { entries } = (await res.json()) as { entries: ItemNote[]; capped: boolean };
+      if (!current()) return;
       const grouped = new Map<string, ItemNote[]>();
       for (const n of entries) grouped.set(n.item_id, [...(grouped.get(n.item_id) ?? []), n]);
       setByItem(grouped);
     } catch {
-      setByItem(null);
+      if (current()) setByItem(null);
     }
-  }, [listId, on]);
+  }, [listId, on, newest]);
   // `changed` is what the page shows of Todo's own data (the items of this list): when its socket
   // reports a new answer, the notes on those items are read again.
   useEffect(() => void load(), [load, changed]);
@@ -161,14 +174,20 @@ export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: 
   const [error, setError] = useState<string | null>(null);
   const [capped, setCapped] = useState(false);
 
+  const newest = useNewest();
   const load = useCallback(async () => {
+    const current = newest();
     try {
       const res = await fetch(`${BASE}/item-notes`, { credentials: 'same-origin' });
-      if (!res.ok) return setError(await refusal(res));
+      if (!current()) return;
+      if (!res.ok) {
+        const why = await refusal(res);
+        return current() ? setError(why) : undefined;
+      }
       const body = (await res.json()) as { entries: (ItemNote & { list_id: string })[]; capped: boolean };
       const { entries } = body;
-      setCapped(body.capped);
       const names = new Map((await lists()).map((l) => [l.id, l.name]));
+      if (!current()) return;
       const byList = new Map<string, Map<string, ItemNote[]>>();
       for (const n of entries) {
         const items = byList.get(n.list_id) ?? new Map<string, ItemNote[]>();
@@ -178,18 +197,20 @@ export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: 
       const next: Group[] = [];
       for (const [listId, items] of byList) {
         const states = await itemStates(listId);
+        if (!current()) return;
         next.push({
           listId,
           name: names.get(listId) ?? 'A list',
           items: [...items].map(([itemId, notes]) => ({ itemId, state: states.get(itemId) ?? 'deleted', notes })),
         });
       }
+      setCapped(body.capped);
       setGroups(next);
       setError(null);
     } catch {
-      setError('the Notes plugin is not running');
+      if (current()) setError('the Notes plugin is not running');
     }
-  }, [lists]);
+  }, [lists, newest]);
   // A share revoked or a list binned elsewhere: the next read leaves its notes out (Todo stops vouching).
   useEffect(() => void load(), [load, changed]);
   useWhenLooked(load);
