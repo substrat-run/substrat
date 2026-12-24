@@ -2,6 +2,7 @@ import { recordAuthCheck } from '@substrat-run/contracts/auth-diagnostics';
 import {
   identifyEmail,
   beginLogin,
+  failedLoginPath,
   forwardedPrompt,
   completeLogin,
   federatedLogout,
@@ -354,9 +355,10 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
           ...cleanup,
         ]);
       } catch (err) {
-        // Loud in the logs, opaque to the browser — same stance as the oidc-rp mount.
+        // Loud in the logs; the browser is told only one of our codes (#4640), back on the page
+        // the flow began on, so the page can say what happened instead of starting over.
         console.error('oidc.callback.failed', { reason: err instanceof Error ? err.message : String(err) });
-        return redirectWith('/?error=auth', [clearFlow, ...clearMarker, ...cleanup]);
+        return redirectWith(failedLoginPath(err), [clearFlow, ...clearMarker, ...cleanup]);
       }
     }
 

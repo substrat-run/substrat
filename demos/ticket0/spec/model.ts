@@ -35,6 +35,7 @@
 import {
   calendarDate,
   clientContext,
+  defineAuthRoutes,
   defineEntities,
   defineLifecycles,
   defineOperations,
@@ -5595,4 +5596,19 @@ export const ticket0Lifecycles = defineLifecycles(
 export const ticket0Model = emitModel(ticket0Entities, {
   lifecycles: ticket0Lifecycles,
   operations: ticket0Operations,
+});
+
+/**
+ * The routes the app's pages call that are not operations (#4651), declared so the generated client
+ * types them. The handlers are the platform's: the owner claim is `mountOwnerClaim`, which the door
+ * mounts (#925), and it binds whoever redeems the link, who holds no principal here until it answers.
+ */
+export const ticket0AuthRoutes = defineAuthRoutes({
+  'claim-owner': {
+    method: 'POST',
+    path: '/claim-owner',
+    summary: "Claim the desk's owner seat with the token from a dashboard-minted claim link",
+    input: z.object({ token: z.string().min(1) }),
+    output: z.object({ ok: z.literal(true), principal: z.string() }),
+  },
 });

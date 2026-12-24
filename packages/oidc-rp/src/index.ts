@@ -312,6 +312,62 @@ export async function beginLogin(
  * The ID token's own `sid`, the session at the issuer, goes into the session under another name
  * (`issuerSid` on `verifySessionEnvelope`): it is how a logout token says which session ended.
  */
+/**
+ * Why a sign-in did not complete, as a code a page may put in words (#4640). The issuer's own
+ * `error` is passed on only when it is one of the OIDC codes below; any other value, and every
+ * failure of ours after the issuer answered, is `failed`. A missing, expired or mismatched flow is
+ * `invalid_state`. The issuer's `error_description` is never carried: it is text another party
+ * wrote, and a page has no reason to show it.
+ */
+export type LoginErrorCode =
+  | 'access_denied'
+  | 'login_required'
+  | 'consent_required'
+  | 'interaction_required'
+  | 'account_selection_required'
+  | 'temporarily_unavailable'
+  | 'invalid_state'
+  | 'failed';
+
+const ISSUER_ERROR_CODES: ReadonlySet<string> = new Set<LoginErrorCode>([
+  'access_denied',
+  'login_required',
+  'consent_required',
+  'interaction_required',
+  'account_selection_required',
+  'temporarily_unavailable',
+]);
+
+/**
+ * A sign-in that did not complete. `returnTo` is the page the flow began on, read from the flow
+ * cookie we signed, and only when the callback's `state` is that flow's: a callback somebody
+ * crafted cannot choose where the browser lands. Its `message` is for the logs only.
+ */
+export class LoginError extends Error {
+  constructor(
+    readonly code: LoginErrorCode,
+    message: string,
+    readonly returnTo?: string,
+  ) {
+    super(message);
+    this.name = 'LoginError';
+  }
+}
+
+/**
+ * Where a failed sign-in sends the browser: the flow's own page when `LoginError` knows it, `/`
+ * otherwise, with `auth_error=<code>` added, and `error=auth` beside it for a page that reads the
+ * older marker. A hash stays last, so a hash-routed page keeps its screen. Same-origin only.
+ */
+export function failedLoginPath(err: unknown): string {
+  const code: LoginErrorCode = err instanceof LoginError ? err.code : 'failed';
+  const base = (err instanceof LoginError && safePath(err.returnTo)) || '/';
+  const u = new URL(base, 'http://same-origin.invalid');
+  u.searchParams.set('error', 'auth');
+  u.searchParams.set('auth_error', code);
+  return safePath(u.pathname + u.search + u.hash) ?? `/?error=auth&auth_error=${code}`;
+}
+
 export async function completeLogin(
   baseEnv: OidcEnv,
   origin: string,
@@ -320,19 +376,44 @@ export async function completeLogin(
   options: { userInfoTimeoutMs?: number; keepRefreshToken?: boolean } = {},
 ): Promise<{ user: SessionUser; session: string; returnTo?: string; idToken: string; refreshToken?: string; sid?: string }> {
   const oauthError = url.searchParams.get('error');
-  if (oauthError) throw new Error(`authorization error: ${oauthError}`);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
-  if (!code || !state) throw new Error('missing code or state');
-  if (!flowCookie) throw new Error('missing login flow cookie');
 
-  let flow: { v: string; s: string; n: string; rt?: string; i?: string };
-  try {
-    flow = (await jwtVerify(flowCookie, signingKey(baseEnv))).payload as unknown as typeof flow;
-  } catch {
-    throw new Error('invalid or expired login flow');
+  let flow: { v: string; s: string; n: string; rt?: string; i?: string } | undefined;
+  if (flowCookie) {
+    try {
+      flow = (await jwtVerify(flowCookie, signingKey(baseEnv))).payload as unknown as typeof flow;
+    } catch {
+      flow = undefined;
+    }
   }
-  if (flow.s !== state) throw new Error('state mismatch');
+  // The flow's page, only for the flow this callback answers.
+  const back = flow && state && flow.s === state && typeof flow.rt === 'string' ? flow.rt : undefined;
+
+  if (oauthError) {
+    const reason: LoginErrorCode = ISSUER_ERROR_CODES.has(oauthError) ? (oauthError as LoginErrorCode) : 'failed';
+    throw new LoginError(reason, `authorization error: ${oauthError}`, back);
+  }
+  if (!code || !state) throw new LoginError('invalid_state', 'missing code or state');
+  if (!flowCookie) throw new LoginError('invalid_state', 'missing login flow cookie');
+  if (!flow) throw new LoginError('invalid_state', 'invalid or expired login flow');
+  if (flow.s !== state) throw new LoginError('invalid_state', 'state mismatch');
+  try {
+    return await finishLogin(baseEnv, origin, code, flow, options);
+  } catch (err) {
+    if (err instanceof LoginError) throw err;
+    throw new LoginError('failed', err instanceof Error ? err.message : String(err), back);
+  }
+}
+
+/** The half of `completeLogin` after the flow is ours: the code exchange and the ID token. */
+async function finishLogin(
+  baseEnv: OidcEnv,
+  origin: string,
+  code: string,
+  flow: { v: string; s: string; n: string; rt?: string; i?: string },
+  options: { userInfoTimeoutMs?: number; keepRefreshToken?: boolean },
+): Promise<{ user: SessionUser; session: string; returnTo?: string; idToken: string; refreshToken?: string; sid?: string }> {
   const env = envForIdp(baseEnv, idpOf(flow.i));
   if (!env) throw new Error('alternate issuer is not configured');
 
