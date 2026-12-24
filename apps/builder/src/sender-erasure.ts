@@ -26,10 +26,17 @@
  * - Not files: the studio sends text only. A message listing one is refused by the engine
  *   (`sender_has_files`), and nothing in that call is erased.
  * - Not the turn rows or the usage ledger, which never held their words: amounts stay.
- * - Not the team agent's chat history (role and text, no sender, the last 24 kept for the model)
- *   or a Durable Object's point-in-time recovery, which ages out on its own.
+ * - The team agents' copies (history-erasure.ts): each chat's history, kept whole and served by
+ *   `GET /api/history`, and an automatic chat title cut from their first message. Their entries'
+ *   words are replaced, their automatic titles reset; a title a person typed stays. The pass visits
+ *   every agent the studio scope noted (`studio/note-agent`, as a turn names a sender) and each
+ *   team's own agent a turn row names, a bounded number per run (`agentsNext` goes on). An agent
+ *   mid-turn refuses the erasure until the turn ends, and the run says `more`. Entries and titles
+ *   written before senders were recorded are counted as unattributed, never guessed.
+ * - Not a Durable Object's point-in-time recovery, which ages out on its own.
  *
- * **Audit.** Each call that erases something leaves `studio.sender-erased` in the scope's outbox:
+ * **Audit.** The control plane writes one admin-log row per run (`eraseBuilderSender`), counts
+ * only. In the studio scope, each call that erases something leaves `studio.sender-erased` in the scope's outbox:
  * the run's id, the staff actor who asked, how many threads and messages, and whether it is done.
  * It names nobody erased. Every call, the dry run included, writes one log line of the same.
  */
@@ -38,10 +45,58 @@ import { studioScope, type StudioEnv } from './studio.js';
 import { studioSenderOf } from './record-retention.js';
 import type { ErasedSenderThreads, SenderFootprint } from './turns.js';
 
+/** What one team agent holds of a sender (agent.ts `/internal/sender-erasure`). */
+export interface AgentErasure {
+	projects: { projectId: string; entries: number; titles: number }[];
+	unattributedEntries: number;
+	unattributedTitles: number;
+}
+
+/** One agent to visit: by its Durable Object id when noted, else by the team it is named for. */
+export interface AgentTarget {
+	tenantId: string;
+	agentId?: string;
+}
+
+/** How the pass reaches team agents. `key` is the Durable Object id, so one agent is visited once. */
+export interface AgentDoors {
+	key(target: AgentTarget): string;
+	call(target: AgentTarget, body: { sender: string; apply: boolean }): Promise<AgentErasure | 'busy'>;
+}
+
+/** The worker's doors, over the agent namespace (a team agent is named by its team, worker.ts). */
+export function agentDoors(agents: DurableObjectNamespace): AgentDoors {
+	const idOf = (t: AgentTarget) => (t.agentId ? agents.idFromString(t.agentId) : agents.idFromName(t.tenantId));
+	return {
+		key: (t) => idOf(t).toString(),
+		async call(t, body) {
+			const res = await agents.get(idOf(t)).fetch(
+				new Request('https://agent/internal/sender-erasure', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json', 'x-substrat-tenant': t.tenantId },
+					body: JSON.stringify(body),
+				}),
+			);
+			if (res.status === 409) return 'busy';
+			if (!res.ok) throw new Error(`the agent answered ${res.status}`);
+			return (await res.json()) as AgentErasure;
+		},
+	};
+}
+
+/** Note an agent that keeps history naming a sender (agent.ts, as a turn names one). Throws when it cannot. */
+export async function noteAgentForErasure(env: StudioEnv, input: { agentId: string; tenantId: string }): Promise<void> {
+	const owner = await studioScope(env);
+	await owner.invoke('studio/note-agent', input);
+}
+
 export { studioSenderOf };
 
-/** One run's bounds: `calls` erase calls of at most `threadsPerCall` threads; a dry run reads at most `pages` pages. */
-export const ERASURE_DEFAULTS = { calls: 20, threadsPerCall: 10, pages: 40 } as const;
+/**
+ * One run's bounds: `calls` erase calls of at most `threadsPerCall` threads; a dry run reads at most
+ * `pages` pages; at most `agents` team agents are visited, the rest from `agentsNext`.
+ */
+export const ERASURE_DEFAULTS = { calls: 20, threadsPerCall: 10, pages: 40, agents: 100 } as const;
 
 export interface SenderErasureRequest {
 	/** The person's subject at the studio's issuer. */
@@ -49,13 +104,19 @@ export interface SenderErasureRequest {
 	apply: boolean;
 	/** The staff actor who asked. Required to erase. */
 	requestedBy?: string;
+	/** The last agent key a previous run visited (its `agentsNext`). */
+	agentsAfter?: string;
 }
 
 export interface ErasureProject {
 	projectId: string | null;
 	tenantId: string | null;
+	/** In the studio's record. */
 	threads: number;
 	messages: number;
+	/** In the team agent's copy: history entries, and automatic chat titles. */
+	historyEntries: number;
+	titles: number;
 }
 
 export interface SenderErasure {
@@ -64,76 +125,134 @@ export interface SenderErasure {
 	runId: string | null;
 	/** A dry run: what would be erased. An erasure: what this run erased. Per project. */
 	projects: ErasureProject[];
-	/** Messages in the record with no sender: nobody can be named for them. */
-	unattributed: number;
-	erased: { threads: number; messages: number };
-	/** Whether some of their messages are left beyond this run's bounds. */
+	/** What nobody can be named for, written before senders were recorded: never guessed. */
+	unattributed: { messages: number; historyEntries: number; titles: number };
+	erased: { threads: number; messages: number; historyEntries: number; titles: number };
+	/** Team agents: visited, mid-turn (erasure refused until it ends), or not answering. */
+	agents: { visited: number; busy: number; failed: number };
+	/** The last agent key this run visited, when agents are left for the next run; else null. */
+	agentsNext: string | null;
+	/** Whether anything may be left: record messages past the bounds, agents busy, failed or not yet visited. */
 	more: boolean;
 }
 
+type Counts = { projectId: string | null; tenantId: string | null; threads?: number; messages?: number; historyEntries?: number; titles?: number };
+
 /** Per project, in the order projects were first met, with the unknown project last. */
-function byProject(threads: { projectId: string | null; tenantId: string | null; messages: number }[]): ErasureProject[] {
+function byProject(rows: Counts[]): ErasureProject[] {
 	const at = new Map<string | null, ErasureProject>();
-	for (const t of threads) {
-		const p = at.get(t.projectId) ?? { projectId: t.projectId, tenantId: t.tenantId, threads: 0, messages: 0 };
-		p.threads += 1;
-		p.messages += t.messages;
-		at.set(t.projectId, p);
+	for (const r of rows) {
+		const p = at.get(r.projectId) ?? { projectId: r.projectId, tenantId: r.tenantId, threads: 0, messages: 0, historyEntries: 0, titles: 0 };
+		p.tenantId ??= r.tenantId;
+		p.threads += r.threads ?? 0;
+		p.messages += r.messages ?? 0;
+		p.historyEntries += r.historyEntries ?? 0;
+		p.titles += r.titles ?? 0;
+		at.set(r.projectId, p);
 	}
 	return [...at.values()].sort((a, b) => (a.projectId === null ? 1 : b.projectId === null ? -1 : 0));
+}
+
+/** The record's side: a dry run's count, or a bounded erasure. */
+async function inRecord(
+	owner: Awaited<ReturnType<typeof studioScope>>,
+	sender: string,
+	request: SenderErasureRequest,
+	runId: string | null,
+	bounds: Record<keyof typeof ERASURE_DEFAULTS, number>,
+): Promise<{ rows: Counts[]; unattributed: number; more: boolean }> {
+	const first = await owner.invoke<SenderFootprint>('studio/sender-footprint', { sender, limit: 1 });
+	const unattributed = first.unattributed ?? 0;
+	if (!runId) {
+		const rows: Counts[] = [];
+		let after: string | null = null;
+		for (let n = 0; ; n++) {
+			if (n === bounds.pages) return { rows, unattributed, more: true };
+			const page: SenderFootprint = await owner.invoke<SenderFootprint>('studio/sender-footprint', { sender, ...(after ? { after } : {}) });
+			rows.push(...page.threads.map((t) => ({ projectId: t.projectId, tenantId: t.tenantId, threads: 1, messages: t.messages })));
+			if (page.next === null) return { rows, unattributed, more: false };
+			after = page.next;
+		}
+	}
+	const rows: Counts[] = [];
+	let done = first.threads.length === 0;
+	for (let n = 0; n < bounds.calls && !done; n++) {
+		const step = await owner.invoke<ErasedSenderThreads>('studio/erase-sender', {
+			sender,
+			requestedBy: request.requestedBy,
+			runId,
+			threads: bounds.threadsPerCall,
+		});
+		rows.push(...step.threads.map((t) => ({ projectId: t.projectId, tenantId: t.tenantId, threads: 1, messages: t.messages })));
+		done = step.done;
+	}
+	return { rows, unattributed, more: !done };
 }
 
 export async function eraseStudioSender(
 	env: StudioEnv,
 	request: SenderErasureRequest,
+	doors: AgentDoors | null,
 	bounds: Partial<Record<keyof typeof ERASURE_DEFAULTS, number>> = {},
 ): Promise<SenderErasure> {
-	const { calls, threadsPerCall, pages } = { ...ERASURE_DEFAULTS, ...bounds };
+	const b = { ...ERASURE_DEFAULTS, ...bounds };
 	if (typeof request.subject !== 'string' || !request.subject.length || request.subject.length > 512) {
 		throw new TypeError('subject: the person is named by their subject at the issuer');
 	}
 	if (request.apply && !request.requestedBy) throw new TypeError('requestedBy: an erasure names the staff actor who asked');
 	const sender = await studioSenderOf(request.subject);
 	const owner = await studioScope(env);
-	const first = await owner.invoke<SenderFootprint>('studio/sender-footprint', { sender, limit: 1 });
-	const unattributed = first.unattributed ?? 0;
+	const runId = request.apply ? ulid() : null;
+	const record = await inRecord(owner, sender, request, runId, b);
 
-	if (!request.apply) {
-		const found: SenderFootprint['threads'] = [];
-		let after: string | null = null;
-		let more = false;
-		for (let n = 0; ; n++) {
-			if (n === pages) {
-				more = true;
-				break;
-			}
-			const page: SenderFootprint = await owner.invoke<SenderFootprint>('studio/sender-footprint', { sender, ...(after ? { after } : {}) });
-			found.push(...page.threads);
-			if (page.next === null) break;
-			after = page.next;
+	// The team agents' copies, a bounded share per run, in the order of their keys.
+	const agents = { visited: 0, busy: 0, failed: 0 };
+	const unattributed = { messages: record.unattributed, historyEntries: 0, titles: 0 };
+	const rows: Counts[] = [...record.rows];
+	let agentsNext: string | null = null;
+	if (doors) {
+		const listed = await owner.invoke<{ agents: { agentId: string; tenantId: string }[]; tenants: string[]; truncated: boolean }>('studio/sender-agents', {});
+		const targets = new Map<string, AgentTarget>();
+		for (const a of listed.agents) targets.set(doors.key(a), a);
+		for (const tenantId of listed.tenants) {
+			const t = { tenantId };
+			const key = doors.key(t);
+			if (!targets.has(key)) targets.set(key, t);
 		}
-		return { dryRun: true, runId: null, projects: byProject(found), unattributed, erased: { threads: 0, messages: 0 }, more };
+		const keys = [...targets.keys()].sort().filter((k) => !request.agentsAfter || k > request.agentsAfter);
+		for (const key of keys.slice(0, b.agents)) {
+			const target = targets.get(key)!;
+			try {
+				const held = await doors.call(target, { sender, apply: request.apply });
+				if (held === 'busy') {
+					agents.busy += 1;
+					continue;
+				}
+				agents.visited += 1;
+				unattributed.historyEntries += held.unattributedEntries;
+				unattributed.titles += held.unattributedTitles;
+				rows.push(...held.projects.map((p) => ({ projectId: p.projectId, tenantId: target.tenantId, historyEntries: p.entries, titles: p.titles })));
+			} catch (e) {
+				agents.failed += 1;
+				console.error(JSON.stringify({ msg: 'studio.sender-erasure.agent-failed', tenantId: target.tenantId, reason: String(e) }));
+			}
+		}
+		if (keys.length > b.agents) agentsNext = keys[b.agents - 1]!;
+		if (listed.truncated) console.error(JSON.stringify({ msg: 'studio.sender-erasure.agents-cut' }));
 	}
-
-	const runId = ulid();
-	const erased: ErasedSenderThreads['threads'] = [];
-	let done = first.threads.length === 0;
-	for (let n = 0; n < calls && !done; n++) {
-		const step = await owner.invoke<ErasedSenderThreads>('studio/erase-sender', {
-			sender,
-			requestedBy: request.requestedBy,
-			runId,
-			threads: threadsPerCall,
-		});
-		erased.push(...step.threads);
-		done = step.done;
-	}
+	const projects = byProject(rows);
+	const total = (k: 'threads' | 'messages' | 'historyEntries' | 'titles') => projects.reduce((n, p) => n + p[k], 0);
+	const erased = request.apply
+		? { threads: total('threads'), messages: total('messages'), historyEntries: total('historyEntries'), titles: total('titles') }
+		: { threads: 0, messages: 0, historyEntries: 0, titles: 0 };
 	return {
-		dryRun: false,
+		dryRun: !request.apply,
 		runId,
-		projects: byProject(erased),
+		projects,
 		unattributed,
-		erased: { threads: erased.length, messages: erased.reduce((n, t) => n + t.messages, 0) },
-		more: !done,
+		erased,
+		agents,
+		agentsNext,
+		more: record.more || agents.busy > 0 || agents.failed > 0 || agentsNext !== null,
 	};
 }

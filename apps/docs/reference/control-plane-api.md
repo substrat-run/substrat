@@ -293,16 +293,24 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers
   `404`, and a non-staff caller `403`. The studio's turns reach a team's usage through this door.
-- **Erasing one person from the builder studio's record** — `POST /builder-erasures` (staff
-  client: `eraseBuilderSender({ subject, apply })`) names a person by their subject at the
-  studio's issuer. Without `apply` it is a dry run: it counts their messages per project, and the
-  messages nobody can be named for (`unattributed`, recorded before the studio stored a sender),
-  and changes nothing. With `apply: true` it erases their messages a bounded share at a time and
-  answers `more: true` while some are left, so run it again until it answers `false`. It is
-  repeatable and safe to stop at any point. It takes their messages only: the answers written to
-  them, the turn summaries and the usage ledger stay. Each erasing call leaves a
-  `studio.sender-erased` event in the studio scope naming the run and the staff actor, never the
-  person. Staff-only; any other caller gets `403`, and a control plane with no builder `501`.
+- **Erasing one person from the builder studio** — `POST /builder-erasures` (staff client:
+  `eraseBuilderSender({ subject, apply, agentsAfter })`) names a person by their subject at the
+  studio's issuer. It reaches the two places the studio keeps their words: the studio's record
+  (their messages) and each team agent's copy of a chat (their history entries, and a chat title
+  cut automatically from their first message). Without `apply` it is a dry run: it counts all of
+  these per project, and what nobody can be named for (`unattributed`: messages, history entries
+  and titles written before the studio recorded a sender), and changes nothing. With
+  `apply: true` it erases a bounded share at a time and answers `more: true` while some may be
+  left — record messages past the run's bounds, a team agent mid-turn (`agents.busy`, which
+  refuses until its turn ends), one that did not answer (`agents.failed`), or agents not yet
+  visited (`agentsNext`, passed back as `agentsAfter`). Run it again until it answers `false`. It
+  is repeatable and safe to stop at any point. An erased history entry keeps its place with its
+  words replaced; an automatic title goes back to `New chat`, and a title a person typed stays.
+  The answers written to them, the turn summaries and the usage ledger stay. Every call, the dry
+  run included, writes one `eraseBuilderSender` row on the admin log with the run's counts, and
+  each erasing call leaves a `studio.sender-erased` event in the studio scope naming the run and
+  the staff actor: neither names the person. Staff-only; any other caller gets `403`, and a
+  control plane with no builder `501`.
 - **Source build records** — `GET /builder-builds/:tenantId/:buildId` (staff client:
   `getBuilderBuild(tenantId, buildId)`) returns the retained record of one hosted source build:
   its outcome, the steps it reached, each command's exit code, duration and output, and what

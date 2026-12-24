@@ -37,7 +37,12 @@
  * engine-assistant's in-scope erasure, which deletes exactly the rows the kernel's
  * erasure of that sender would; this scope has no control plane, so the kernel's
  * own cannot run here. Each call leaves `studio.sender-erased`: the run, who asked
- * and how much went, never whose.
+ * and how much went, never whose. The key is a system's (`holder: 'system'`), held
+ * by the recorder through its own system-held role, never by a person's. The
+ * team agents keep their own copies of the chats: each one notes itself
+ * (`studio/note-agent`, `studio_agents`) when a turn names a sender, and
+ * `studio/sender-agents` lists those and the teams the turn rows name, so the
+ * erasure can visit every agent.
  */
 import { z } from 'zod';
 import { deleteThread, eraseSenderMessages, senderMessages, unattributedMessages } from '@substrat-run/engine-assistant';
@@ -80,6 +85,10 @@ export const PROJECT_RECORD_PURGED = 'studio.project-record-purged';
 export const PROJECT_REMOVAL_KEPT = 'studio.project-removal-kept';
 /** One call of a staff erasure of a person's messages: the run, who asked, how much went. Never whose. */
 export const SENDER_ERASED = 'studio.sender-erased';
+/** A team agent noted as keeping history that names a sender (#4379). Ids only. */
+export const AGENT_NOTED = 'studio.agent-noted';
+/** The most agents, and teams, one erasure visits; past it the answer says it was cut. */
+export const AGENTS_MAX = 2_000;
 
 /** How long a removed project's record is kept after the removal, as the owner decided (#4379). */
 export const RECORD_RETENTION_DAYS = 30;
@@ -227,6 +236,25 @@ export const turnOperations = defineOperations(entities, PERMISSIONS)({
 		input: senderFootprintInput,
 		output: senderFootprint,
 	},
+	'studio/note-agent': {
+		summary: 'Note a team agent that keeps history naming a sender, so an erasure finds it — idempotent',
+		permission: 'studio:record-turns',
+		input: z.object({ agentId: z.string().min(1).max(128), tenantId: builderTurnInput.shape.tenantId }),
+		output: z.object({ noted: z.boolean() }),
+	},
+	'studio/sender-agents': {
+		summary: "The team agents an erasure visits: the ones noted, and each team a turn row names",
+		permission: 'studio:erase-senders',
+		input: z.object({}),
+		inputOptional: true,
+		output: z.object({
+			agents: z.array(z.object({ agentId: z.string(), tenantId: z.string() })),
+			/** Teams with a turn row, whose agent (named by the team) predates being noted. */
+			tenants: z.array(z.string()),
+			/** Whether either list was cut at its bound. */
+			truncated: z.boolean(),
+		}),
+	},
 	'studio/erase-sender': {
 		summary: "Erase one person's messages from a bounded share of the record's threads — repeatable",
 		permission: 'studio:erase-senders',
@@ -339,6 +367,8 @@ const manifest = moduleManifest.parse({
 		{
 			key: 'studio:erase-senders',
 			description: "Count, then erase, the messages one person sent in the studio's record, keeping everything else",
+			// Run by the studio's own code at staff's request through the control plane; never a person's.
+			holder: 'system',
 		},
 	],
 	events: {
@@ -348,6 +378,7 @@ const manifest = moduleManifest.parse({
 			{ type: PROJECT_RECORD_PURGED, schemaVersion: 1 },
 			{ type: PROJECT_REMOVAL_KEPT, schemaVersion: 1 },
 			{ type: SENDER_ERASED, schemaVersion: 1 },
+			{ type: AGENT_NOTED, schemaVersion: 1 },
 		],
 		consumes: [],
 	},
@@ -406,6 +437,15 @@ CREATE INDEX studio_turns_project ON studio_turns (project_id, id);`,
 	purge_after TEXT NOT NULL
 );
 CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after, project_id);`,
+		},
+		{
+			// #4379: a team agent holding chat history that names a sender, so an erasure visits it.
+			version: '0004-studio-agents',
+			sql: `CREATE TABLE studio_agents (
+	agent_id TEXT PRIMARY KEY,
+	tenant_id TEXT NOT NULL,
+	noted_at TEXT NOT NULL
+);`,
 		},
 	],
 	...operationsFor(turnOperations)({
@@ -604,6 +644,33 @@ CREATE INDEX studio_removed_projects_due ON studio_removed_projects (purge_after
 				threads: page.threads.map((t) => ({ ...t, projectId: projects.get(t.threadId)?.projectId ?? null, tenantId: projects.get(t.threadId)?.tenantId ?? null })),
 				next: page.next,
 				unattributed: input.after ? null : unattributedMessages(ctx).messages,
+			};
+		},
+		'studio/note-agent': async (ctx, input) => {
+			assertAllowed(await ctx.check(TURNS_PERM.record));
+			const [known] = ctx.sql.query<{ n: number }>('SELECT 1 AS n FROM studio_agents WHERE agent_id = ?', [input.agentId]);
+			if (known) return { noted: false };
+			ctx.sql.exec('INSERT INTO studio_agents (agent_id, tenant_id, noted_at) VALUES (?, ?, ?)', [input.agentId, input.tenantId, ctx.now()]);
+			ctx.emit({
+				type: AGENT_NOTED,
+				schemaVersion: 1,
+				entity: { entityType: 'studio-agent', entityId: input.agentId },
+				piiClass: 'none',
+				payload: { agentId: input.agentId, tenantId: input.tenantId },
+			});
+			return { noted: true };
+		},
+		'studio/sender-agents': async (ctx) => {
+			assertAllowed(await ctx.check(TURNS_PERM.erase));
+			const agents = ctx.sql.query<{ agent_id: string; tenant_id: string }>(
+				'SELECT agent_id, tenant_id FROM studio_agents ORDER BY agent_id LIMIT ?',
+				[AGENTS_MAX + 1],
+			);
+			const tenants = ctx.sql.query<{ tenant_id: string }>('SELECT DISTINCT tenant_id FROM studio_turns ORDER BY tenant_id LIMIT ?', [AGENTS_MAX + 1]);
+			return {
+				agents: agents.slice(0, AGENTS_MAX).map((r) => ({ agentId: r.agent_id, tenantId: r.tenant_id })),
+				tenants: tenants.slice(0, AGENTS_MAX).map((r) => r.tenant_id),
+				truncated: agents.length > AGENTS_MAX || tenants.length > AGENTS_MAX,
 			};
 		},
 		'studio/erase-sender': async (ctx, input) => {

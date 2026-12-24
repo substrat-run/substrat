@@ -96,9 +96,11 @@ describe('builder turns, relayed for the console', () => {
     const answer = {
       dryRun: true,
       runId: null,
-      projects: [{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2 }],
-      unattributed: 3,
-      erased: { threads: 0, messages: 0 },
+      projects: [{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2, historyEntries: 2, titles: 1 }],
+      unattributed: { messages: 3, historyEntries: 1, titles: 0 },
+      erased: { threads: 0, messages: 0, historyEntries: 0, titles: 0 },
+      agents: { visited: 1, busy: 0, failed: 0 },
+      agentsNext: null,
       more: false,
     };
     builder.mockImplementation(async () => Response.json(answer));
@@ -115,8 +117,19 @@ describe('builder turns, relayed for the console', () => {
     expect(await asked.json()).toEqual({ subject: 'auth0|anna', apply: false });
 
     builder.mockClear();
-    await post({ subject: 'auth0|anna', apply: true });
-    expect(await builder.mock.calls[0]![0].json()).toEqual({ subject: 'auth0|anna', apply: true });
+    builder.mockImplementation(async () =>
+      Response.json({ ...answer, dryRun: false, runId: 'RUN1', erased: { threads: 1, messages: 2, historyEntries: 2, titles: 1 }, more: true, agentsNext: 'ab12' }),
+    );
+    await post({ subject: 'auth0|anna', apply: true, agentsAfter: 'ab01' });
+    expect(await builder.mock.calls[0]![0].json()).toEqual({ subject: 'auth0|anna', apply: true, agentsAfter: 'ab01' });
+
+    // One admin-log row per run, the dry run included: who asked and how much, never whom.
+    const rows = await host.admin.auditLog(staff, { action: 'eraseBuilderSender' });
+    expect(rows.map((r) => [r.actor, r.tenantId, r.after])).toEqual([
+      [staff, null, { runId: null, dryRun: true, projects: 1, threads: 1, messages: 2, historyEntries: 2, titles: 1, unattributed: answer.unattributed, agents: answer.agents, more: false }],
+      [staff, null, { runId: 'RUN1', dryRun: false, projects: 1, threads: 1, messages: 2, historyEntries: 2, titles: 1, unattributed: answer.unattributed, agents: answer.agents, more: true }],
+    ]);
+    expect(JSON.stringify(rows)).not.toContain('anna');
 
     builder.mockClear();
     expect((await post({ apply: true })).status).toBe(400);

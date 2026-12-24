@@ -16,16 +16,32 @@ export const builderSenderErasure = z.object({
   dryRun: z.boolean(),
   runId: z.string().nullable(),
   projects: z.array(
-    z.object({ projectId: z.string().nullable(), tenantId: z.string().nullable(), threads: z.number().int(), messages: z.number().int() }),
+    z.object({
+      projectId: z.string().nullable(),
+      tenantId: z.string().nullable(),
+      threads: z.number().int(),
+      messages: z.number().int(),
+      historyEntries: z.number().int(),
+      titles: z.number().int(),
+    }),
   ),
-  unattributed: z.number().int(),
-  erased: z.object({ threads: z.number().int(), messages: z.number().int() }),
+  unattributed: z.object({ messages: z.number().int(), historyEntries: z.number().int(), titles: z.number().int() }),
+  erased: z.object({ threads: z.number().int(), messages: z.number().int(), historyEntries: z.number().int(), titles: z.number().int() }),
+  agents: z.object({ visited: z.number().int(), busy: z.number().int(), failed: z.number().int() }),
+  agentsNext: z.string().nullable(),
   more: z.boolean(),
 });
 export type BuilderSenderErasure = z.infer<typeof builderSenderErasure>;
 
-/** Who to erase, by their subject at the studio's issuer; a dry run unless `apply`. */
-export const builderSenderErasureInput = z.object({ subject: z.string().min(1).max(512), apply: z.boolean().default(false) });
+/**
+ * Who to erase, by their subject at the studio's issuer; a dry run unless `apply`. `agentsAfter` goes
+ * on from the team agents a previous run left (its `agentsNext`).
+ */
+export const builderSenderErasureInput = z.object({
+  subject: z.string().min(1).max(512),
+  apply: z.boolean().default(false),
+  agentsAfter: z.string().regex(/^[0-9a-f]{1,128}$/).optional(),
+});
 export type BuilderSenderErasureInput = z.input<typeof builderSenderErasureInput>;
 
 /**

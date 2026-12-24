@@ -20,6 +20,8 @@ export interface ChatEntry {
 	title: string;
 	/** `user` once renamed: the first message no longer names it. */
 	titleSource: 'auto' | 'user';
+	/** #4379: whose first message an automatic title was cut from (their studio sender id), so erasing them resets it. */
+	titleSender?: string;
 	branch: string;
 	createdAt: string;
 	updatedAt: string;

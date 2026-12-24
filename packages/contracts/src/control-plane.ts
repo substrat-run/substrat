@@ -327,6 +327,9 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // #4379 — staff counted (a dry run) or erased one person's messages in the builder studio: its
+  // record and the team agents' copies. Counts only: never the person, their sender id or their words.
+  'eraseBuilderSender',
   // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
   // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
   // answered and the class serving it after. No data: the move copies within the app's deployment.
@@ -446,6 +449,29 @@ export const deliveryRedriveAudit = z
   })
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
+
+const count = z.number().int().nonnegative();
+/**
+ * #4379: one staff run of the builder studio's sender erasure, as the admin log keeps it — the run's
+ * id (null for a dry run, which changes nothing), how much it found or erased, what nobody can be
+ * named for, the team agents it reached, and whether some is left. Counts only: the person, their
+ * sender id and their words are never on the log.
+ */
+export const builderSenderErasureAudit = z
+  .object({
+    runId: z.string().min(1).max(64).nullable(),
+    dryRun: z.boolean(),
+    projects: count,
+    threads: count,
+    messages: count,
+    historyEntries: count,
+    titles: count,
+    unattributed: z.object({ messages: count, historyEntries: count, titles: count }).strict(),
+    agents: z.object({ visited: count, busy: count, failed: count }).strict(),
+    more: z.boolean(),
+  })
+  .strict();
+export type BuilderSenderErasureAudit = z.infer<typeof builderSenderErasureAudit>;
 
 /**
  * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written

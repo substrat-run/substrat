@@ -22409,7 +22409,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.builderTurns) return refuseStatus(c, 501, 'the builder studio is not configured');
     const input = builderSenderErasureInput.parse(await c.req.json());
-    return c.json(await options.builderTurns.eraseSender(input, c.get('actor')));
+    const run = await options.builderTurns.eraseSender(input, c.get('actor'));
+    // The admin log keeps every run, the dry run included: who asked, and how much. Never whom.
+    const sum = (k: 'threads' | 'messages' | 'historyEntries' | 'titles') => (run.dryRun ? run.projects.reduce((n, p) => n + p[k], 0) : run.erased[k]);
+    await c.var.admin.recordBuilderSenderErasure(c.get('actor'), {
+      runId: run.runId,
+      dryRun: run.dryRun,
+      projects: run.projects.length,
+      threads: sum('threads'),
+      messages: sum('messages'),
+      historyEntries: sum('historyEntries'),
+      titles: sum('titles'),
+      unattributed: run.unattributed,
+      agents: run.agents,
+      more: run.more,
+    });
+    return c.json(run);
   });
 
   // -- source build records (#2931): how far one build got, and what stopped it ---

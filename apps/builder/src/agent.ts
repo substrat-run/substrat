@@ -26,7 +26,6 @@ import {
 	AiSdkGenerator,
 	historyMarker,
 	type BuildEvent,
-	type GeneratorTurn,
 	type VerticalGenerator,
 } from '@substrat-run/builder-generator';
 import {
@@ -94,7 +93,9 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
-import { markProjectRemoved } from './record-retention.js';
+import { markProjectRemoved, studioSenderOf } from './record-retention.js';
+import { eraseSenderInChat, plainHistory, senderInChat, type HistoryEntry } from './history-erasure.js';
+import { noteAgentForErasure, type AgentErasure } from './sender-erasure.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
 import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
@@ -171,7 +172,8 @@ interface Registry {
 }
 
 interface ProjectState {
-	history: GeneratorTurn[];
+	/** Each user entry says whose it is (history-erasure.ts); only role and text leave the agent. */
+	history: HistoryEntry[];
 	turnNo: number;
 	/** Red-gate report carried into the next turn's context (H5) — unset while green. */
 	lastGateReport?: string;
@@ -415,6 +417,68 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (next) await this.#save(next.registry);
 			},
 		};
+	}
+
+	/** Whether this agent has told the studio scope it holds attributed history, this isolate. */
+	#notedForErasure = false;
+
+	/**
+	 * #4379: tell the studio scope this agent holds history naming a sender, so an erasure finds it.
+	 * Best-effort, like the record: a turn never fails on it, and the next turn tries again.
+	 */
+	async #noteForErasure(): Promise<void> {
+		if (this.#notedForErasure) return;
+		try {
+			await noteAgentForErasure(this.env, { agentId: this.ctx.id.toString(), tenantId: this.#tenant });
+			this.#notedForErasure = true;
+		} catch (err) {
+			console.error(`agent ${this.ctx.id.toString()}: not noted for erasure: ${String(err)}`);
+		}
+	}
+
+	/**
+	 * #4379: one sender's words in this agent's chats, counted or erased. An erasure waits for a turn
+	 * to end (409): the turn holds its chat's history and title and writes them back when it ends,
+	 * which would put the words back. A count reads only. Every chat is judged whole, and a repeat
+	 * erases nothing.
+	 */
+	async #senderErasure(req: Request): Promise<Response> {
+		const { sender, apply } = (await req.json().catch(() => ({}))) as { sender?: unknown; apply?: unknown };
+		if (typeof sender !== 'string' || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(sender)) return refuse(400, 'sender is required');
+		if (apply === true && this.#busy) return this.#refuseBusy();
+		const reg = await this.#registry();
+		const answer: AgentErasure = { projects: [], unattributedEntries: 0, unattributedTitles: 0 };
+		let registryChanged = false;
+		for (const [i, found] of reg.projects.entries()) {
+			const { entry } = withChats(found);
+			const chats: ChatEntry[] = [];
+			let entries = 0;
+			let titles = 0;
+			let entryChanged = false;
+			for (const chat of entry.chats!) {
+				const state = await this.#state(chat.id);
+				const seen = senderInChat(state.history, chat, sender);
+				answer.unattributedEntries += seen.unattributedEntries;
+				if (seen.unattributedTitle) answer.unattributedTitles += 1;
+				entries += seen.entries;
+				if (seen.title) titles += 1;
+				if (apply !== true) {
+					chats.push(chat);
+					continue;
+				}
+				const out = eraseSenderInChat(state.history, chat, sender);
+				if (out.erased.entries) await this.ctx.storage.put(`state:${chat.id}`, { ...state, history: out.history });
+				if (out.chat !== chat) entryChanged = true;
+				chats.push(out.chat);
+			}
+			if (entries || titles) answer.projects.push({ projectId: entry.id, entries, titles });
+			if (entryChanged) {
+				reg.projects[i] = { ...entry, chats };
+				registryChanged = true;
+			}
+		}
+		if (registryChanged) await this.#save(reg);
+		return json(200, answer);
 	}
 
 	get #busy(): boolean {
@@ -1148,12 +1212,19 @@ export class BuilderAgent extends DurableObject<Env> {
 		this.#abort = new AbortController();
 		const signal = this.#abort.signal;
 		state.turnNo += 1;
-		if (chat.titleSource === 'auto' && state.history.length === 0) chat.title = titleFrom(message);
+		const actor = req.headers.get('x-substrat-actor');
+		// #4379: who typed it, as the record and this agent's history keep it, so erasing them reaches both.
+		const sender = actor ? await studioSenderOf(actor) : null;
+		if (sender) await this.#noteForErasure();
+		if (chat.titleSource === 'auto' && state.history.length === 0) {
+			chat.title = titleFrom(message);
+			if (sender) chat.titleSender = sender;
+			else delete chat.titleSender;
+		}
 		// The turn's identity for metering: the dedupe key that makes a replayed
 		// usage report record nothing (#646).
 		const turnId = ulid();
 		const turnStartedAt = Date.now();
-		const actor = req.headers.get('x-substrat-actor');
 		// The conversation record (record.ts), opened first thing in run(). Every
 		// event the browser is sent is also written there, so a turn nobody
 		// watched — or one that failed — can still be read back.
@@ -1270,7 +1341,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				// Same shape as the local server's handleTurn: pass → checks → capped
 				// repair loop (H5; the policy constants live in gates.ts so the hosts
 				// cannot drift). Repair prompts are recorded verbatim as user turns.
-				const transcript: GeneratorTurn[] = [];
+				const transcript: HistoryEntry[] = [];
 
 				let lastSnapshot = Date.now();
 				/** The tree as it stands, where the browser reads it and a lost container restores from. */
@@ -1308,7 +1379,7 @@ export class BuilderAgent extends DurableObject<Env> {
 						...(carriedReport ? { gateReport: carriedReport } : {}),
 						// Text-only history is lean by design; cap it so decade-long
 						// sessions do not grow the per-step bill without bound.
-						history: [...state.history.slice(-24), ...transcript],
+						history: plainHistory([...state.history.slice(-24), ...transcript]),
 						signal,
 					})) {
 						if (event.type === 'usage') {
@@ -1361,7 +1432,8 @@ export class BuilderAgent extends DurableObject<Env> {
 						if (marker) assistant += `${assistant ? '\n\n' : ''}${marker}`;
 					}
 					revoked.signal.throwIfAborted();
-					transcript.push({ role: 'user', text });
+					// The person's message names its sender; a continuation or repair prompt is the studio's.
+					transcript.push(text === message ? { role: 'user', text, ...(sender ? { sender } : {}) } : { role: 'user', text, studio: true });
 					if (assistant) transcript.push({ role: 'assistant', text: assistant });
 					record?.pass(Date.now() - passStarted);
 					await shareWork();
@@ -1653,6 +1725,9 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (!slug) return refuse(400, 'slug is required');
 			return json(200, openChanges((await this.#registry()).projects, slug));
 		}
+		// #4379: count, or erase, one sender's words in this agent's chats — their history entries and
+		// the automatic titles cut from their messages. The worker's erasure pass only (sender-erasure.ts).
+		if (url.pathname === '/internal/sender-erasure' && req.method === 'POST') return this.#senderErasure(req);
 		// #4379: whether this agent still lists a project its removal marked. The retention purge asks
 		// first, so a removal that stopped before the entry went never purges a project still in use.
 		if (url.pathname === '/internal/project-listed' && req.method === 'GET') {
@@ -1886,7 +1961,8 @@ export class BuilderAgent extends DurableObject<Env> {
 			}
 			case 'GET /api/history': {
 				const { chat } = await this.#current();
-				return json(200, (await this.#state(chat.id)).history);
+				// Role and text: whose each message is stays in the agent (history-erasure.ts).
+				return json(200, plainHistory((await this.#state(chat.id)).history));
 			}
 			case 'GET /api/projects': {
 				const reg = await this.#registry();

@@ -8,7 +8,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MARKUP_SEED } from '@substrat-run/contracts';
+import { MARKUP_SEED, permissionKey, platformActorId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
 import type { AssistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 import { startStudio, stopStudio } from './studio-shim.js';
 
@@ -99,18 +100,20 @@ describe("erasing one person's messages from the studio's record", () => {
 
 	it('a dry run counts her messages per project, reports the ones nobody can be named for, and changes nothing', async () => {
 		const { p1, p2, p3, orphan } = await world();
-		const dry = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: false });
+		const dry = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: false }, null);
 		expect(dry).toEqual({
 			dryRun: true,
 			runId: null,
 			projects: [
-				{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2 },
-				{ projectId: 'P2', tenantId: 'TEAM1', threads: 1, messages: 1 },
-				{ projectId: 'P3', tenantId: 'TEAM2', threads: 1, messages: 1 },
-				{ projectId: null, tenantId: null, threads: 1, messages: 1 },
+				{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2, historyEntries: 0, titles: 0 },
+				{ projectId: 'P2', tenantId: 'TEAM1', threads: 1, messages: 1, historyEntries: 0, titles: 0 },
+				{ projectId: 'P3', tenantId: 'TEAM2', threads: 1, messages: 1, historyEntries: 0, titles: 0 },
+				{ projectId: null, tenantId: null, threads: 1, messages: 1, historyEntries: 0, titles: 0 },
 			],
-			unattributed: 1,
-			erased: { threads: 0, messages: 0 },
+			unattributed: { messages: 1, historyEntries: 0, titles: 0 },
+			erased: { threads: 0, messages: 0, historyEntries: 0, titles: 0 },
+			agents: { visited: 0, busy: 0, failed: 0 },
+			agentsNext: null,
 			more: false,
 		});
 		expect(await messagesIn(p1)).toEqual(['Anna in P1', 'Ben in P1', 'Written before senders', 'Anna again in P1']);
@@ -121,18 +124,18 @@ describe("erasing one person's messages from the studio's record", () => {
 
 	it('the erasure takes her messages only, keeps the answers, turn rows and usage, and leaves an audit naming nobody', async () => {
 		const { p1, p2, p3, orphan } = await world();
-		const run = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF });
+		const run = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, null);
 		expect(run).toMatchObject({
 			dryRun: false,
 			runId: expect.any(String),
 			projects: [
-				{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2 },
-				{ projectId: 'P2', tenantId: 'TEAM1', threads: 1, messages: 1 },
-				{ projectId: 'P3', tenantId: 'TEAM2', threads: 1, messages: 1 },
-				{ projectId: null, tenantId: null, threads: 1, messages: 1 },
+				{ projectId: 'P1', tenantId: 'TEAM1', threads: 1, messages: 2, historyEntries: 0, titles: 0 },
+				{ projectId: 'P2', tenantId: 'TEAM1', threads: 1, messages: 1, historyEntries: 0, titles: 0 },
+				{ projectId: 'P3', tenantId: 'TEAM2', threads: 1, messages: 1, historyEntries: 0, titles: 0 },
+				{ projectId: null, tenantId: null, threads: 1, messages: 1, historyEntries: 0, titles: 0 },
 			],
-			unattributed: 1,
-			erased: { threads: 4, messages: 5 },
+			unattributed: { messages: 1, historyEntries: 0, titles: 0 },
+			erased: { threads: 4, messages: 5, historyEntries: 0, titles: 0 },
 			more: false,
 		});
 		// Ben's message and the one from before senders stay; nothing is guessed to be hers.
@@ -153,9 +156,9 @@ describe("erasing one person's messages from the studio's record", () => {
 		for (const trace of ['anna', sender, 'Anna in']) expect(all).not.toContain(trace);
 
 		// Repeatable: a second run finds nothing and erases nothing.
-		expect(await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF })).toMatchObject({
+		expect(await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, null)).toMatchObject({
 			projects: [],
-			erased: { threads: 0, messages: 0 },
+			erased: { threads: 0, messages: 0, historyEntries: 0, titles: 0 },
 			more: false,
 		});
 		expect(outbox('studio.sender-erased')).toHaveLength(1);
@@ -163,20 +166,98 @@ describe("erasing one person's messages from the studio's record", () => {
 
 	it('stopped part-way, it loses nothing and the next run finishes', async () => {
 		const { p1, p2 } = await world();
-		const first = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, { calls: 1, threadsPerCall: 2 });
+		const first = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, null, { calls: 1, threadsPerCall: 2 });
 		expect(first).toMatchObject({ erased: { threads: 2, messages: expect.any(Number) }, more: true });
-		const left = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: false });
+		const left = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: false }, null);
 		expect(left.projects.reduce((n, p) => n + p.threads, 0)).toBe(2);
-		const second = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, { calls: 1, threadsPerCall: 2 });
+		const second = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, null, { calls: 1, threadsPerCall: 2 });
 		expect(second).toMatchObject({ erased: { threads: 2 }, more: false });
 		expect(await messagesIn(p1)).toEqual(['Ben in P1', 'Written before senders']);
 		expect(await messagesIn(p2)).toEqual([]);
 		expect(outbox('studio.sender-erased').map((e) => e.done)).toEqual([false, true]);
 	});
 
+	it("the team agents' copies: counted in the dry run, erased in turn, and an agent mid-turn leaves the run unfinished", async () => {
+		await world();
+		const sender = await erasure.studioSenderOf('auth0|anna');
+		// TEAM1's team agent noted itself at a turn; a scope agent of TEAM1 did too. TEAM2's team
+		// agent never did (its turns came before agents were noted): the turn rows name its team.
+		await erasure.noteAgentForErasure(env, { agentId: 'id-TEAM1', tenantId: 'TEAM1' });
+		await erasure.noteAgentForErasure(env, { agentId: 'id-scope-x', tenantId: 'TEAM1' });
+		await erasure.noteAgentForErasure(env, { agentId: 'id-scope-x', tenantId: 'TEAM1' });
+		const held: Record<string, import('../src/sender-erasure.js').AgentErasure> = {
+			'id-TEAM1': { projects: [{ projectId: 'P1', entries: 2, titles: 1 }], unattributedEntries: 3, unattributedTitles: 1 },
+			'id-TEAM2': { projects: [{ projectId: 'P3', entries: 1, titles: 0 }], unattributedEntries: 0, unattributedTitles: 0 },
+			'id-scope-x': { projects: [{ projectId: 'P2', entries: 1, titles: 1 }], unattributedEntries: 0, unattributedTitles: 0 },
+		};
+		const calls: { key: string; tenantId: string; sender: string; apply: boolean }[] = [];
+		const busy = new Set<string>();
+		const doors: import('../src/sender-erasure.js').AgentDoors = {
+			key: (t) => t.agentId ?? `id-${t.tenantId}`,
+			async call(t, body) {
+				const key = t.agentId ?? `id-${t.tenantId}`;
+				calls.push({ key, tenantId: t.tenantId, ...body });
+				return body.apply && busy.has(key) ? 'busy' : held[key]!;
+			},
+		};
+
+		const dry = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: false }, doors);
+		expect(calls).toEqual([
+			{ key: 'id-TEAM1', tenantId: 'TEAM1', sender, apply: false },
+			{ key: 'id-TEAM2', tenantId: 'TEAM2', sender, apply: false },
+			{ key: 'id-scope-x', tenantId: 'TEAM1', sender, apply: false },
+		]);
+		expect(dry.projects.map(({ projectId, historyEntries, titles }) => ({ projectId, historyEntries, titles }))).toEqual([
+			{ projectId: 'P1', historyEntries: 2, titles: 1 },
+			{ projectId: 'P2', historyEntries: 1, titles: 1 },
+			{ projectId: 'P3', historyEntries: 1, titles: 0 },
+			{ projectId: null, historyEntries: 0, titles: 0 },
+		]);
+		expect(dry).toMatchObject({
+			unattributed: { messages: 1, historyEntries: 3, titles: 1 },
+			agents: { visited: 3, busy: 0, failed: 0 },
+			agentsNext: null,
+			more: false,
+		});
+
+		// Two agents a run; TEAM2's is mid-turn. The run is not done, and says where to go on.
+		calls.length = 0;
+		busy.add('id-TEAM2');
+		const first = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF }, doors, { agents: 2 });
+		expect(calls.map((c) => [c.key, c.apply])).toEqual([['id-TEAM1', true], ['id-TEAM2', true]]);
+		expect(first).toMatchObject({
+			erased: { historyEntries: 2, titles: 1 },
+			agents: { visited: 1, busy: 1, failed: 0 },
+			agentsNext: 'id-TEAM2',
+			more: true,
+		});
+		calls.length = 0;
+		const rest = await erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true, requestedBy: STAFF, agentsAfter: first.agentsNext! }, doors, { agents: 2 });
+		expect(calls.map((c) => c.key)).toEqual(['id-scope-x']);
+		expect(rest).toMatchObject({ agents: { visited: 1, busy: 0, failed: 0 }, agentsNext: null, more: false });
+	});
+
 	it('refuses to erase without naming who asked, and refuses an empty subject', async () => {
 		await world();
-		await expect(erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true })).rejects.toThrow(/requestedBy/);
-		await expect(erasure.eraseStudioSender(env, { subject: '', apply: false })).rejects.toThrow(/subject/);
+		await expect(erasure.eraseStudioSender(env, { subject: 'auth0|anna', apply: true }, null)).rejects.toThrow(/requestedBy/);
+		await expect(erasure.eraseStudioSender(env, { subject: '', apply: false }, null)).rejects.toThrow(/subject/);
+	});
+
+	it("the erasure key is a system's: no person's role may hold it, and the recorder's everyday role does not", async () => {
+		await studio.studioScope(env);
+		const staff = platformActorId.parse(ulid());
+		const { tenantId } = studio.STUDIO_NODE;
+		// A role a person could be seated in, holding the key: refused where roles are defined.
+		await expect(
+			shim.host.admin.defineRole(staff, tenantId, {
+				key: 'studio-staff',
+				permissions: [permissionKey.parse('studio:erase-senders')],
+				source: 'vertical',
+			} as never),
+		).rejects.toThrow(/studio:erase-senders/);
+		const roles = await shim.host.admin.listRoles(staff, { tenantId });
+		const of = (key: string) => roles.find((r: { key: string }) => r.key === key) as { permissions: string[]; holder?: string } | undefined;
+		expect(of('studio-metering')!.permissions).not.toContain('studio:erase-senders');
+		expect(of(studio.ERASER_ROLE)).toMatchObject({ permissions: ['studio:erase-senders'], holder: 'system' });
 	});
 });

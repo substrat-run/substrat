@@ -109,7 +109,7 @@ describe("engine-assistant: erasing a sender's messages in place", () => {
 
   it("pages a sender's threads, and reaches only the caller's own", async () => {
     const ada = ulid();
-    const threads = [];
+    const threads: string[] = [];
     for (let i = 0; i < 3; i++) {
       const t = await owned((ctx) => createThread(ctx, {}));
       await turn(t.id, `ada ${i}`, ada);

@@ -32,7 +32,7 @@ import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
 import { agentListing, purgeRemovedRecords } from './record-retention.js';
-import { eraseStudioSender } from './sender-erasure.js';
+import { agentDoors, eraseStudioSender } from './sender-erasure.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -243,14 +243,21 @@ app.all('/internal/*', async (c) => {
 	// request through the control plane, which names the staff actor. A dry run unless the body says
 	// `{ "apply": true }`; erases a bounded share per call and answers `more` while some are left.
 	if (c.req.method === 'POST' && path === '/internal/sender-erasure') {
-		const body = (await c.req.json().catch(() => ({}))) as { subject?: unknown; apply?: unknown };
+		const body = (await c.req.json().catch(() => ({}))) as { subject?: unknown; apply?: unknown; agentsAfter?: unknown };
 		if (typeof body.subject !== 'string' || !body.subject.length || body.subject.length > 512) return refuse(400, 'subject is required');
+		if (body.agentsAfter !== undefined && (typeof body.agentsAfter !== 'string' || !/^[0-9a-f]{1,128}$/.test(body.agentsAfter))) {
+			return refuse(400, 'agentsAfter is the agentsNext a previous run answered');
+		}
 		const apply = body.apply === true;
 		const requestedBy = c.req.header('x-substrat-actor');
 		if (apply && !requestedBy) return refuse(400, 'x-substrat-actor is required to erase');
-		const run = await eraseStudioSender(c.env, { subject: body.subject, apply, ...(requestedBy ? { requestedBy } : {}) });
+		const run = await eraseStudioSender(
+			c.env,
+			{ subject: body.subject, apply, ...(requestedBy ? { requestedBy } : {}), ...(body.agentsAfter ? { agentsAfter: body.agentsAfter as string } : {}) },
+			agentDoors(c.env.BUILDER_AGENT),
+		);
 		// Counts and who asked, never whom: the subject is not logged.
-		console.log(JSON.stringify({ msg: 'studio.sender-erasure', runId: run.runId, dryRun: run.dryRun, requestedBy: requestedBy ?? null, projects: run.projects.length, ...run.erased, unattributed: run.unattributed, more: run.more }));
+		console.log(JSON.stringify({ msg: 'studio.sender-erasure', runId: run.runId, dryRun: run.dryRun, requestedBy: requestedBy ?? null, projects: run.projects.length, erased: run.erased, unattributed: run.unattributed, agents: run.agents, more: run.more }));
 		return c.json(run);
 	}
 	// The per-build `snapshot-<buildId>` repositories from before #2952, namespace-wide: an
