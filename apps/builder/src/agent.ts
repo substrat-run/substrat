@@ -428,11 +428,12 @@ export class BuilderAgent extends DurableObject<Env> {
 	 */
 	async #noteForErasure(): Promise<void> {
 		if (this.#notedForErasure) return;
+		// Best-effort, and never a turn's failure: an agent not noted is still reached through its team.
 		try {
 			await noteAgentForErasure(this.env, { agentId: this.ctx.id.toString(), tenantId: this.#tenant });
 			this.#notedForErasure = true;
 		} catch (err) {
-			console.error(`agent ${this.ctx.id.toString()}: not noted for erasure: ${String(err)}`);
+			console.error('studio.agent.note_failed', { tenantId: this.#tenant }, err);
 		}
 	}
 
