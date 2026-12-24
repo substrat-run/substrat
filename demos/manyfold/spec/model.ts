@@ -35,8 +35,11 @@
  * fact, and #889 found exactly that defect in the reference vertical. These are
  * one description, read by the kit and applied by the host.
  */
-import { defineOperations, timelineEntry, z } from '@substrat-run/contracts';
-import { manyfoldEntities } from './entities.js';
+import { defineLifecycles, defineOperations, emitModel, timelineEntry, z } from '@substrat-run/contracts';
+import { manyfoldEntities } from '../src/entities.js';
+
+/** The entity registry is declared in `src/entities.ts` (`schemas.ts` reads it too); the client names it from here. */
+export { manyfoldEntities };
 import {
   archiveSiteInput,
   createEntryInput,
@@ -51,7 +54,7 @@ import {
   saveDraftInput,
   saveTypeInput,
   timelineInput,
-} from './schemas.js';
+} from '../src/schemas.js';
 
 /**
  * Every permission key a Manyfold scope declares — all six of them Manyfold's own, since
@@ -126,6 +129,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/create-entry': {
     summary: 'Create a draft entry of a content type',
     permission: 'content:author',
+    http: { method: 'POST', path: '/entries' },
     input: createEntryInput,
     output: entry,
   },
@@ -133,6 +137,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/save-draft': {
     summary: 'Save a new revision of a draft or unpublished entry',
     permission: 'content:author',
+    http: { method: 'PUT', path: '/entries/{entryId}/draft' },
     input: saveDraftInput,
     output: entry,
   },
@@ -140,6 +145,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/restore-revision': {
     summary: 'Copy an old revision forward as a new draft revision',
     permission: 'content:author',
+    http: { method: 'POST', path: '/entries/{entryId}/restore' },
     input: restoreRevisionInput,
     output: entry,
   },
@@ -147,6 +153,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/submit-for-review': {
     summary: 'Hand a draft to the review queue',
     permission: 'content:author',
+    http: { method: 'POST', path: '/entries/{entryId}/submit' },
     input: entryIdInput,
     output: entry,
   },
@@ -154,6 +161,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/approve': {
     summary: 'Approve a submitted entry',
     permission: 'content:review',
+    http: { method: 'POST', path: '/entries/{entryId}/approve' },
     input: entryIdInput,
     output: entry,
   },
@@ -161,6 +169,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/reject': {
     summary: 'Send a submitted entry back, with a note',
     permission: 'content:review',
+    http: { method: 'POST', path: '/entries/{entryId}/reject' },
     input: rejectInput,
     output: entry,
   },
@@ -168,6 +177,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/publish': {
     summary: 'Freeze the current revision and publish it',
     permission: 'content:publish',
+    http: { method: 'POST', path: '/entries/{entryId}/publish' },
     input: entryIdInput,
     output: entry,
   },
@@ -175,6 +185,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/unpublish': {
     summary: 'Withdraw a published entry from delivery',
     permission: 'content:publish',
+    http: { method: 'POST', path: '/entries/{entryId}/unpublish' },
     input: entryIdInput,
     output: entry,
   },
@@ -182,6 +193,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/archive': {
     summary: 'Archive an entry',
     permission: 'content:publish',
+    http: { method: 'POST', path: '/entries/{entryId}/archive' },
     input: entryIdInput,
     output: entry,
   },
@@ -189,6 +201,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/list-entries': {
     summary: 'Entries, optionally filtered by type and status',
     permission: 'content:read',
+    http: { method: 'GET', path: '/entries' },
     input: listEntriesInput,
     inputOptional: true,
     output: entryListItem,
@@ -204,6 +217,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/review-queue': {
     summary: 'Entries waiting for review',
     permission: 'content:review',
+    http: { method: 'GET', path: '/review-queue' },
     output: entryListItem,
     // Same list as `list-entries`, filtered to `in_review` — see its cursor note.
     paged: { sortKey: 'updated_at', order: 'desc' },
@@ -212,6 +226,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/get-entry': {
     summary: 'One entry with its current body and revision history',
     permission: 'content:read',
+    http: { method: 'GET', path: '/entries/{entryId}' },
     input: entryIdInput,
     output: entryDetail,
   },
@@ -219,6 +234,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/list-types': {
     summary: 'The content types, each with the table it compiles to',
     permission: 'content:read',
+    http: { method: 'GET', path: '/types' },
     output: z.object({ key: z.string(), def: contentTypeDef, sql: z.string() }),
     // Handler-composed (#1833; Copilot review, PR #1843): `save-type` takes any
     // caller-chosen `key` and enforces no cap, so this grows exactly like every
@@ -233,6 +249,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/save-type': {
     summary: 'Create or update a content type — modelling is an admin act',
     permission: 'content:admin',
+    http: { method: 'PUT', path: '/types/{key}' },
     input: saveTypeInput,
     output: contentTypeDef,
   },
@@ -240,6 +257,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/delete-type': {
     summary: 'Delete a content type no entry uses',
     permission: 'content:admin',
+    http: { method: 'DELETE', path: '/types/{key}' },
     input: deleteTypeInput,
     output: z.object({ deleted: z.string() }),
   },
@@ -263,6 +281,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/deliver': {
     summary: 'The published, frozen body for one (type, slug)',
     permission: 'content:read',
+    http: { method: 'GET', path: '/delivery/{typeKey}/{slug}' },
     input: deliverInput,
     output: deliveryPayload,
   },
@@ -270,6 +289,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/list-delivery': {
     summary: 'What is currently published, newest first',
     permission: 'content:read',
+    http: { method: 'GET', path: '/delivery' },
     input: listDeliveryInput,
     inputOptional: true,
     output: z.object({
@@ -292,6 +312,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/whoami': {
     summary: 'Who am I in this site, and what may I do',
     permission: 'content:read',
+    http: { method: 'GET', path: '/whoami' },
     // The app gates its chrome on this: every key is present, `read` is `true`
     // by construction (the operation itself checked it), and the rest are the
     // decisions `ctx.check` gave — never a role name the client has to interpret.
@@ -317,6 +338,7 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
   'manyfold/timeline': {
     summary: 'What happened to one entity, newest-first or oldest-first',
     permission: 'content:read',
+    http: { method: 'GET', path: '/timeline' },
     input: timelineInput,
     output: timelineEntry,
     // #1833 (the #811 side-step): this used to hand-splice `limit`/`cursor`/
@@ -326,3 +348,58 @@ export const manyfoldOperations = defineOperations(manyfoldEntities, MANYFOLD_PE
     paged: { sortKey: 'id' },
   },
 });
+
+/**
+ * The entry's editorial lifecycle, declared (#844).
+ *
+ * A **vertical-owned** machine: there is no engine lifecycle beneath it to
+ * refine, which is why it declares states outright rather than substates. The
+ * format permits that deliberately — not every machine belongs to an engine.
+ *
+ * Every non-terminal state can be archived, so `manyfold/archive` appears on
+ * five of the six. That repetition is the honest shape: an edge per source
+ * state is what a reviewer needs to see, and collapsing it into a wildcard would
+ * hide which states an entry can leave.
+ */
+export const manyfoldLifecycles = defineLifecycles(
+  manyfoldEntities,
+  manyfoldOperations,
+)({
+  'manyfold-entry': {
+    field: 'status',
+    initial: 'draft',
+    states: {
+      draft: {
+        on: { 'manyfold/submit-for-review': 'in_review', 'manyfold/archive': 'archived' },
+      },
+      in_review: {
+        on: {
+          'manyfold/approve': 'approved',
+          'manyfold/reject': 'draft',
+          'manyfold/archive': 'archived',
+        },
+      },
+      approved: {
+        on: {
+          'manyfold/publish': 'published',
+          'manyfold/submit-for-review': 'in_review',
+          'manyfold/archive': 'archived',
+        },
+      },
+      published: {
+        on: { 'manyfold/unpublish': 'unpublished', 'manyfold/archive': 'archived' },
+      },
+      unpublished: {
+        on: { 'manyfold/submit-for-review': 'in_review', 'manyfold/archive': 'archived' },
+      },
+      /** Terminal, and the only state an entry cannot leave. */
+      archived: { terminal: true },
+    },
+  },
+});
+
+/**
+ * The artifact of record for this vertical (#697/#844): `pnpm lint:model` emits `model.json` from
+ * it, and `substrat.client` generates the browser client from the same entities and operations.
+ */
+export const manyfoldModel = emitModel(manyfoldEntities, { lifecycles: manyfoldLifecycles, operations: manyfoldOperations });
