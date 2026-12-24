@@ -243,6 +243,7 @@ describe('reservedRoleDefinitionRefusal against the stored row of the same key (
     expect(refusal).toMatch(/^role 'r' is held by a principal \(stored with no holder, from before holders were recorded \(#2480\)\), so it cannot be declared holder: 'system'/);
     expect(refusal).not.toMatch(/stored as a person's role/);
     expect(refusal).toMatch(/Take that seat back first, wherever it is held \(a scope, or the tenant;/);
+    expect(refusal).toContain('`substrat scope seats <scopeId>` lists who holds which role in a scope, and `substrat scope unseat` takes one seat back');
     // #3721: it says why the platform refuses rather than guessing, and offers only the remedies that
     // fit a legacy row: a dropped system-held role's "keep it defined" is not one of them.
     expect(refusal).toMatch(/a host principal the app seats itself and a person are stored alike, and the platform does not decide/);

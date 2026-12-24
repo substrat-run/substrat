@@ -132,6 +132,11 @@ import {
   capabilityRevokeAnswer,
   capabilityRevokeRequest,
   entityGrantRevokeAnswer,
+  roleSeatTakeBack,
+  roleSeatTakeBackInput,
+  roleSeats,
+  type RoleSeatTakeBack,
+  type RoleSeats,
   entityGrantRevokeRequest,
   type EntityGrantRevokeRequest,
   type CapabilityFilter,
@@ -1316,6 +1321,58 @@ export class VerticalClient {
     return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
       this.parsedAnswer(verb, rule, entityGrantRevokeAnswer, () =>
         this.options.fetch(`${base}/internal/entity-grants/revoke`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          body,
+          signal,
+        }),
+      ),
+    );
+  }
+
+  /**
+   * #3721: who holds which scope role in the scope this deployment serves — vertical-host's
+   * `/internal/role-seats` — with what each role's stored definition says of its holder. A
+   * deployment from before the route answers 404, read as an app to push again (501).
+   */
+  async listRoleSeats(tenantId: TenantId, scopeId: ScopeId): Promise<RoleSeats> {
+    const verb = 'role-seats';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const q = new URLSearchParams({ tenantId, scopeId });
+    const rule = {
+      legacy501: false,
+      lost: 'nothing was changed; retry the read.',
+      predates: `the app serving scope ${scopeId} predates the seat read (#3721) — push the app again, then retry.`,
+      shape: `app answered ${verb} with an unexpected shape`,
+    };
+    return this.parsedAnswer(verb, rule, roleSeats, () =>
+      this.options.fetch(`${base}/internal/role-seats?${q}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret } }),
+    );
+  }
+
+  /**
+   * #3721: take back ONE named scope seat in the deployment that holds the scope —
+   * `/internal/role-seats/take-back`. Its refusals (the seat is not held, or it is the owner of
+   * record's last) are relayed as the app's 409. An app from before the route answers 404, read
+   * as one to push again (501), nothing taken. Audited around the call by the caller.
+   */
+  async takeBackRoleSeat(input: { tenantId: TenantId; scopeId: ScopeId; principal: PrincipalId; roleKey: string; systemHeld?: true }): Promise<RoleSeatTakeBack> {
+    const verb = 'role-seat-take-back';
+    const lost = `the seat of ${input.principal} in role '${input.roleKey}' may or may not be taken back. Read the seats, then retry if it is still held.`;
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const rule = {
+      legacy501: false,
+      lost,
+      predates:
+        `the app serving scope ${input.scopeId} predates the seat take-back (#3721) — push the app again, then retry. ` +
+        'Nothing was taken back.',
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
+    };
+    const seat = roleSeatTakeBackInput.parse({ principal: input.principal, roleKey: input.roleKey, ...(input.systemHeld ? { systemHeld: true } : {}) });
+    const body = JSON.stringify({ tenantId: input.tenantId, scopeId: input.scopeId, ...seat });
+    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
+      this.parsedAnswer(verb, rule, roleSeatTakeBack, () =>
+        this.options.fetch(`${base}/internal/role-seats/take-back`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
           body,

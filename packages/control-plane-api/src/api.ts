@@ -40,6 +40,7 @@ import {
   ownerTransferInput,
   memberInviteInput,
   memberRoleInput,
+  roleSeatTakeBackInput,
   type MemberChangeAudit,
   type PrincipalId,
   ASSET_PART_PREFIX,
@@ -10686,6 +10687,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       (removal) => ({ revoked: removal.revoked }),
     );
     return auditedAnswer(c, done, 'the removal', (removal, audit) => c.json({ ...removal, ...audit }));
+  });
+
+  // -- role SEATS: staff read, and take back one (#3721) ---------------------
+  //
+  // A release may declare a role `holder: 'system'` only while nobody but a system principal holds
+  // a seat in it, and a seat made before holders were recorded (#2480) cannot be told from a
+  // person's (K-55). These two routes are how staff see who holds which role in an app's scope and
+  // take back ONE named seat, in the deployment that holds the scope; a host principal the app's own
+  // provision hook seats is seated again by that hook, under the release that is then admitted.
+  //
+  // - **One seat per call, named.** The body is a strict `{ principal, roleKey }`; there is no list
+  //   form, so nothing is taken in bulk, and the CLI reads the seats before it takes one.
+  // - **Never the owner of record's seat in the owner's role, nor their last seat**: the app
+  //   refuses both (409); the owner hand-over is how an owner leaves.
+  // - **A seat in a role stored holder: 'system'** only with the body's `systemHeld: true`, which
+  //   the audit rows carry; without it the app refuses (409).
+  // - An app pushed before the route answers 404, read as 501: audited `failed` (only a status
+  //   under 500 is a refusal), and nothing is taken.
+  // - **A deploy touches nothing here**: nothing but this route takes a seat back.
+  // - Audited as a member change (`manageScopeMember`, change `take-back`, no caller: the admin
+  //   row's actor is who asked), intent first, then the outcome, paired by `operationId`.
+  //
+  // **Staff and the platform service token ONLY.** A builder is refused by BUILDER_ROUTES
+  // (default-deny); a tenant-scoped credential is in no TENANT_ROUTES entry for these paths, and is
+  // refused again here by `confinedTenant`. Whether the workspace's owner gets a door is open (#3721).
+  const seatTarget = async (c: Context<{ Variables: Vars }>) => {
+    if (confinedTenant(c.get('principal')) !== null) {
+      return { refusal: refuse(c, 'forbidden', 'forbidden: reading or taking back a role seat is staff-only') } as const;
+    }
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    // K-3 first, so a scope of another tenant reads as absent before anything is reached.
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return { refusal: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return { refusal: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope)) } as const;
+    return { tenantId, scopeId, vertical } as const;
+  };
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/role-seats', async (c) => {
+    const target = await seatTarget(c);
+    if ('refusal' in target) return target.refusal;
+    try {
+      return c.json(await target.vertical.listRoleSeats(target.tenantId, target.scopeId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/role-seats/take-back', async (c) => {
+    const target = await seatTarget(c);
+    if ('refusal' in target) return target.refusal;
+    const body = roleSeatTakeBackInput.parse(await c.req.json());
+    const { tenantId, scopeId } = target;
+    const done = await auditedMemberChange(
+      c,
+      { tenantId, scopeId, change: 'take-back', principal: body.principal, roleKey: body.roleKey, ...(body.systemHeld ? { systemHeld: true as const } : {}) },
+      () => target.vertical.takeBackRoleSeat({ tenantId, scopeId, ...body }),
+      (taken) => ({ revoked: [taken.roleKey] }),
+    );
+    return auditedAnswer(c, done, 'the seat take-back', (taken, audit) => c.json({ ...taken, ...audit }));
   });
 
   // The owner HAND-OVER (#1665). The move runs in the VERTICAL, behind `/internal/owner-transfer`

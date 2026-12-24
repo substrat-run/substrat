@@ -792,6 +792,48 @@ export const memberRemoval = z.object({
 export type MemberRemoval = z.infer<typeof memberRemoval>;
 
 /**
+ * #3721: what the stored definition of a seated role says about who may hold it. `person` and
+ * `system` are recorded holders; `unrecorded` is a row stored before holders were recorded (#2480),
+ * whose seats a person and a vertical's host principal made alike; `none`, no definition stored.
+ */
+export const roleSeatHolder = z.enum(['person', 'system', 'unrecorded', 'none']);
+export type RoleSeatHolder = z.infer<typeof roleSeatHolder>;
+
+/**
+ * #3721: one live scope-level role seat, with what the role's stored definition says of its holder
+ * and whether the principal is the scope's owner of record. Staff read it before taking one back.
+ */
+export const roleSeat = z.object({
+  principal: principalId,
+  roleKey: z.string().min(1),
+  holder: roleSeatHolder,
+  owner: z.boolean(),
+}).strict();
+export const roleSeats = z.object({ seats: z.array(roleSeat) }).strict();
+export type RoleSeat = z.infer<typeof roleSeat>;
+export type RoleSeats = z.infer<typeof roleSeats>;
+
+/**
+ * #3721: the one seat a take-back names. Never a list: a take-back takes one seat, never in bulk.
+ * `systemHeld` is the caller's explicit word that it means to take a seat in a role stored
+ * `holder: 'system'` — the app's own automation working — which is refused without it.
+ */
+export const roleSeatTakeBackInput = z.object({
+  principal: principalId,
+  roleKey: z.string().min(1),
+  systemHeld: z.literal(true).optional(),
+}).strict();
+export type RoleSeatTakeBackInput = z.infer<typeof roleSeatTakeBackInput>;
+
+/** #3721: what a take-back left: the scope roles the principal still holds there. */
+export const roleSeatTakeBack = z.object({
+  principal: principalId,
+  roleKey: z.string().min(1),
+  remaining: z.array(z.string()),
+}).strict();
+export type RoleSeatTakeBack = z.infer<typeof roleSeatTakeBack>;
+
+/**
  * What the control plane's answer to an AUDITED change carries beside its result (#2064): the
  * owner hand-over and the member changes. `operationId` pairs the change's admin-log rows.
  * `auditWarning` is present only when the change went through but its outcome row could not be
@@ -915,16 +957,24 @@ export const memberChangeAudit = z
     tenantId,
     scopeId,
     operationId: auditOperationId,
-    change: z.enum(['invite', 'role', 'remove']),
-    caller: principalId,
+    // #3721: `take-back` is staff taking back one named scope seat, made by no person in the scope,
+    // so it is the one change with no `caller`; the admin row's actor says who asked.
+    change: z.enum(['invite', 'role', 'remove', 'take-back']),
+    caller: principalId.optional(),
     principal: principalId.optional(),
     roleKey: z.string().optional(),
     from: z.string().optional(),
     to: z.string().optional(),
     revoked: z.array(z.string()).optional(),
+    /** #3721: on a take-back, the caller acknowledged the seat is in a role stored `holder: 'system'`. */
+    systemHeld: z.literal(true).optional(),
     error: z.string().max(AUDIT_ERROR_MAX).optional(),
   })
-  .strict();
+  .strict()
+  .refine((row) => (row.change === 'take-back') === (row.caller === undefined), {
+    message: "a member change names its caller, and only a staff take-back ('take-back') names none",
+    path: ['caller'],
+  });
 export type MemberChangeAudit = z.infer<typeof memberChangeAudit>;
 
 /** Intent and outcome of one tenant's explicit peer-instance choice (#1720). */
