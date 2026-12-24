@@ -10699,8 +10699,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   //
   // - **One seat per call, named.** The body is a strict `{ principal, roleKey }`; there is no list
   //   form, so nothing is taken in bulk, and the CLI reads the seats before it takes one.
-  // - **Never the owner of record's last seat**: the app refuses it (409); the owner hand-over is
-  //   how an owner leaves.
+  // - **Never the owner of record's seat in the owner's role, nor their last seat**: the app
+  //   refuses both (409); the owner hand-over is how an owner leaves.
+  // - **A seat in a role stored holder: 'system'** only with the body's `systemHeld: true`, which
+  //   the audit rows carry; without it the app refuses (409).
+  // - An app pushed before the route answers 404, read as 501: audited `failed` (only a status
+  //   under 500 is a refusal), and nothing is taken.
   // - **A deploy touches nothing here**: nothing but this route takes a seat back.
   // - Audited as a member change (`manageScopeMember`, change `take-back`, no caller: the admin
   //   row's actor is who asked), intent first, then the outcome, paired by `operationId`.
@@ -10741,8 +10745,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const { tenantId, scopeId } = target;
     const done = await auditedMemberChange(
       c,
-      { tenantId, scopeId, change: 'take-back', principal: body.principal, roleKey: body.roleKey },
-      () => target.vertical.takeBackRoleSeat({ tenantId, scopeId, principal: body.principal, roleKey: body.roleKey }),
+      { tenantId, scopeId, change: 'take-back', principal: body.principal, roleKey: body.roleKey, ...(body.systemHeld ? { systemHeld: true as const } : {}) },
+      () => target.vertical.takeBackRoleSeat({ tenantId, scopeId, ...body }),
       (taken) => ({ revoked: [taken.roleKey] }),
     );
     return auditedAnswer(c, done, 'the seat take-back', (taken, audit) => c.json({ ...taken, ...audit }));

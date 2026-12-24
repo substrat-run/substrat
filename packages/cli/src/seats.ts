@@ -52,18 +52,33 @@ export function formatSeats(seats: readonly RoleSeat[], role?: string): string[]
  */
 export async function unseat(
   t: SeatTarget,
-  seat: { principal: string; roleKey: string },
+  seat: { principal: string; roleKey: string; systemHeld?: true },
   log: (line: string) => void = console.log,
 ): Promise<RoleSeatTakeBack & { operationId: string; auditWarning?: string }> {
   const principal = principalId.parse(seat.principal);
   const seats = await readSeats(t);
   for (const line of formatSeats(seats, seat.roleKey)) log(line);
-  if (!seats.some((s) => s.principal === seat.principal && s.roleKey === seat.roleKey)) {
-    throw new Error(`${seat.principal} holds no seat in role '${seat.roleKey}' in scope ${t.scopeId}: nothing was taken back`);
+  const read = seats.find((s) => s.principal === principal && s.roleKey === seat.roleKey);
+  if (!read) {
+    throw new Error(`${principal} holds no seat in role '${seat.roleKey}' in scope ${t.scopeId}: nothing was taken back`);
   }
-  return viaPlane(
-    () => planeFor(t.controlPlaneUrl, t.header).takeBackRoleSeat(t.tenantId, t.scopeId, { principal, roleKey: seat.roleKey }),
+  const taken = await viaPlane(
+    () =>
+      planeFor(t.controlPlaneUrl, t.header).takeBackRoleSeat(t.tenantId, t.scopeId, {
+        principal,
+        roleKey: seat.roleKey,
+        ...(seat.systemHeld ? { systemHeld: true as const } : {}),
+      }),
     refusing('unseat'),
     t,
   );
+  if (read.holder === 'unrecorded') {
+    // The one case the window matters: under the release the scope runs now, the app's provision
+    // hook seats its host principal in this role again at the next reconcile.
+    log(
+      `  ⚠ '${seat.roleKey}' records no holder (before #2480): if the app's own provision hook seats this principal, the next reconcile ` +
+        'seats it again under the release the scope runs now. Run the preview or promote that needed it gone next.',
+    );
+  }
+  return taken;
 }

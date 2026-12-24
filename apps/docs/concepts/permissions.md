@@ -159,12 +159,19 @@ Roles a host defines and seats itself are held to the same rule:
   each role's stored definition records (`unrecorded` for a row from before holders were
   recorded). `substrat scope unseat <scopeId> --principal <id> --role <key>` reads that list,
   prints the role's seats, and takes back the one named, in the deployment that holds the scope.
-  It never takes the owner of record's last seat (hand the owner seat over first), and every
-  take-back is in the admin log as a member change (`take-back`), intent then outcome. A deploy
-  never takes a seat back. An app pushed before this operation answers that it must be pushed
-  again. Take the seat back just before the preview or promote that needs it gone: the app's own
+  It never takes the owner of record's seat in the owner's role, whatever else they hold, nor
+  their last seat: hand the owner seat over first. An app that keeps no owner of record has no
+  such rule, as on the dashboard's member routes. A seat in a role already stored
+  `holder: 'system'` is the app's own automation, and is taken only with `--system-held`; to
+  stop an app's scheduled work, use the schedule switch, which a reconcile keeps. Every
+  take-back is in the admin log as a member change (`take-back`), intent then outcome, with
+  `systemHeld` when it was said. A deploy never takes a seat back. An app pushed before this
+  operation answers that it must be pushed again; nothing is taken, and the attempt is logged
+  `failed`. The read and the take-back are two steps, so two take-backs at once could both pass
+  the last-seat check. Take the seat back just before the preview or promote that needs it gone: the app's own
   provision hook seats its host principal again at the next reconcile, which, under the old
-  release, recreates the same seat. Tenant-level seats are taken back with the existing
+  release, recreates the same seat; `unseat` says so after taking a seat whose role records no
+  holder. Tenant-level seats are taken back with the existing
   `DELETE /tenants/:tenantId/role-assignments`; a hosted promote judges scope seats only.
 - **Nothing is revoked.** A refused definition or seat writes nothing, so a seat that already
   holds a key reserved after it was seated keeps working. A directory fan-out of a stored

@@ -1356,7 +1356,7 @@ export class VerticalClient {
    * record's last) are relayed as the app's 409. An app from before the route answers 404, read
    * as one to push again (501), nothing taken. Audited around the call by the caller.
    */
-  async takeBackRoleSeat(input: { tenantId: TenantId; scopeId: ScopeId; principal: PrincipalId; roleKey: string }): Promise<RoleSeatTakeBack> {
+  async takeBackRoleSeat(input: { tenantId: TenantId; scopeId: ScopeId; principal: PrincipalId; roleKey: string; systemHeld?: true }): Promise<RoleSeatTakeBack> {
     const verb = 'role-seat-take-back';
     const lost = `the seat of ${input.principal} in role '${input.roleKey}' may or may not be taken back. Read the seats, then retry if it is still held.`;
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
@@ -1368,8 +1368,8 @@ export class VerticalClient {
         'Nothing was taken back.',
       shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
-    const { principal, roleKey } = roleSeatTakeBackInput.parse({ principal: input.principal, roleKey: input.roleKey });
-    const body = JSON.stringify({ tenantId: input.tenantId, scopeId: input.scopeId, principal, roleKey });
+    const seat = roleSeatTakeBackInput.parse({ principal: input.principal, roleKey: input.roleKey, ...(input.systemHeld ? { systemHeld: true } : {}) });
+    const body = JSON.stringify({ tenantId: input.tenantId, scopeId: input.scopeId, ...seat });
     return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
       this.parsedAnswer(verb, rule, roleSeatTakeBack, () =>
         this.options.fetch(`${base}/internal/role-seats/take-back`, {

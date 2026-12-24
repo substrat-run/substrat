@@ -400,9 +400,10 @@ Usage:
   substrat scope seats <scopeId> [--role <key>]
                                               who holds which role in an app's scope, with
                                               the holder its role records (staff)
-  substrat scope unseat <scopeId> --principal <id> --role <key>
+  substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held]
                                               take back ONE named seat, after listing the
-                                              role's seats; never the owner's last (staff)
+                                              role's seats; never the owner's role or last
+                                              seat; a system-held role's needs --system-held
   substrat scope pull <scopeId> [--full] [--out <dir>]
                                               pull a scope's data to a local SQLite file
                                               (pseudonymized by default; --full is
@@ -1616,7 +1617,7 @@ async function cmdScope(): Promise<void> {
     '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--tenant <id-or-slug>]\n' +
     '       substrat scope status <scopeId> [--tenant <id-or-slug>]\n' +
     '       substrat scope seats <scopeId> [--role <key>] [--json] [--tenant <id-or-slug>]\n' +
-    '       substrat scope unseat <scopeId> --principal <id> --role <key> [--tenant <id-or-slug>]\n' +
+    '       substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held] [--tenant <id-or-slug>]\n' +
     '       substrat scope provision <scopeId> [--tenant <id-or-slug>]\n' +
     '       substrat scope adopt-serving <scopeId> [--ack-export-break] [--tenant <id-or-slug>]\n' +
     '       substrat scope adopt-serving --vertical <slug> [--ack-export-break]\n' +
@@ -1670,7 +1671,11 @@ async function cmdScope(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    const taken = await unseat({ controlPlaneUrl, header, tenantId, scopeId: scope }, { principal, roleKey });
+    // --system-held: the explicit word a seat in a role stored holder: 'system' needs (the app refuses it otherwise).
+    const taken = await unseat(
+      { controlPlaneUrl, header, tenantId, scopeId: scope },
+      { principal, roleKey, ...(argv.includes('--system-held') ? { systemHeld: true as const } : {}) },
+    );
     console.log(`✓ took back ${taken.principal}'s seat in role '${taken.roleKey}' in scope ${scope} (operation ${taken.operationId}).`);
     console.log(`  still held there: ${taken.remaining.length ? taken.remaining.join(', ') : 'nothing'}`);
     if (taken.auditWarning) console.log(`  ⚠ ${taken.auditWarning}`);

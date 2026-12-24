@@ -813,8 +813,16 @@ export const roleSeats = z.object({ seats: z.array(roleSeat) }).strict();
 export type RoleSeat = z.infer<typeof roleSeat>;
 export type RoleSeats = z.infer<typeof roleSeats>;
 
-/** #3721: the one seat a take-back names. Never a list: a take-back takes one seat, never in bulk. */
-export const roleSeatTakeBackInput = z.object({ principal: principalId, roleKey: z.string().min(1) }).strict();
+/**
+ * #3721: the one seat a take-back names. Never a list: a take-back takes one seat, never in bulk.
+ * `systemHeld` is the caller's explicit word that it means to take a seat in a role stored
+ * `holder: 'system'` — the app's own automation working — which is refused without it.
+ */
+export const roleSeatTakeBackInput = z.object({
+  principal: principalId,
+  roleKey: z.string().min(1),
+  systemHeld: z.literal(true).optional(),
+}).strict();
 export type RoleSeatTakeBackInput = z.infer<typeof roleSeatTakeBackInput>;
 
 /** #3721: what a take-back left: the scope roles the principal still holds there. */
@@ -958,6 +966,8 @@ export const memberChangeAudit = z
     from: z.string().optional(),
     to: z.string().optional(),
     revoked: z.array(z.string()).optional(),
+    /** #3721: on a take-back, the caller acknowledged the seat is in a role stored `holder: 'system'`. */
+    systemHeld: z.literal(true).optional(),
     error: z.string().max(AUDIT_ERROR_MAX).optional(),
   })
   .strict()

@@ -53,10 +53,16 @@ function appWith(host: VerticalScopeHost, owner: string | null = OWNER) {
 const headers = { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: SECRET };
 const list = (host: VerticalScopeHost, owner?: string | null) =>
   appWith(host, owner).request(`/internal/role-seats?tenantId=${TENANT}&scopeId=${SCOPE}`, { headers }, ENV);
-const takeBack = (host: VerticalScopeHost, principal: string, roleKey: string, extra: Record<string, string> = {}) =>
+const takeBack = (
+  host: VerticalScopeHost,
+  principal: string,
+  roleKey: string,
+  extra: Record<string, string> = {},
+  body: Record<string, unknown> = {},
+) =>
   appWith(host).request(
     '/internal/role-seats/take-back',
-    { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, principal, roleKey }) },
+    { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, principal, roleKey, ...body }) },
     ENV,
   );
 
@@ -87,12 +93,40 @@ describe('/internal/role-seats/take-back — one named seat (#3721)', () => {
     expect([...host.seats].sort()).toEqual([`${HOST_PRINCIPAL}|encoder`, `${OWNER}|admin`].sort());
   });
 
-  it("refuses the owner's last seat, and takes nothing", async () => {
-    const host = seatedHost([`${OWNER}|admin`]);
-    const res = await takeBack(host, OWNER, 'admin');
+  it("refuses the owner's last seat, in any role, and takes nothing", async () => {
+    const host = seatedHost([`${OWNER}|listener`]);
+    const res = await takeBack(host, OWNER, 'listener');
     expect(res.status).toBe(409);
-    expect(JSON.stringify(await res.json())).toContain('owner');
+    expect(JSON.stringify(await res.json())).toContain('last seat');
+    expect(host.seats.has(`${OWNER}|listener`)).toBe(true);
+  });
+
+  it("always refuses the owner's seat in the owner's role, whatever else they hold, and takes their other seats", async () => {
+    const host = seatedHost([`${OWNER}|admin`, `${OWNER}|listener`]);
+    const refused = await takeBack(host, OWNER, 'admin');
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await refused.json())).toContain('hand the owner seat over first');
     expect(host.seats.has(`${OWNER}|admin`)).toBe(true);
+    const taken = await takeBack(host, OWNER, 'listener');
+    expect(taken.status).toBe(200);
+    expect(roleSeatTakeBack.parse(await taken.json()).remaining).toEqual(['admin']);
+  });
+
+  it("reads the owner's role from the scope's type when the host knows it", async () => {
+    const host = Object.assign(seatedHost([`${OWNER}|lead`, `${OWNER}|listener`]), { ownerRoleOf: async () => 'lead' });
+    expect((await takeBack(host, OWNER, 'lead')).status).toBe(409);
+    expect(host.seats.has(`${OWNER}|lead`)).toBe(true);
+  });
+
+  it("refuses a seat in a role stored holder: 'system' unless the take-back says systemHeld, then takes it", async () => {
+    const host = seatedHost([`${HOST_PRINCIPAL}|encoder`, `${HOST_PRINCIPAL}|listener`]);
+    const refused = await takeBack(host, HOST_PRINCIPAL, 'encoder');
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await refused.json())).toContain('systemHeld');
+    expect(host.seats.has(`${HOST_PRINCIPAL}|encoder`)).toBe(true);
+    const taken = await takeBack(host, HOST_PRINCIPAL, 'encoder', {}, { systemHeld: true });
+    expect(taken.status).toBe(200);
+    expect(host.seats.has(`${HOST_PRINCIPAL}|encoder`)).toBe(false);
   });
 
   it('refuses a seat the principal does not hold with 409, never the 404 an app from before the route answers', async () => {

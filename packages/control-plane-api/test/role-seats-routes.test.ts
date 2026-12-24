@@ -126,6 +126,25 @@ describe('/tenants/:t/scopes/:s/role-seats — staff read and take back one seat
     expect(rows.map((r) => r.phase).sort()).toEqual(['intent', 'refused']);
   });
 
+  it("carries the caller's systemHeld word to the app and onto both audit rows", async () => {
+    asked.length = 0;
+    const before = (await takeBackRows()).length;
+    const res = await takeBack(tA, sA, staffHeaders, { principal: hostPrincipal, roleKey: 'encoder', systemHeld: true });
+    expect(res.status).toBe(200);
+    expect(asked).toEqual([
+      { verb: 'take-back', input: { tenantId: tA, scopeId: sA, principal: hostPrincipal, roleKey: 'encoder', systemHeld: true } },
+    ]);
+    const rows = (await takeBackRows()).slice(before);
+    expect(rows.map((r) => [r.phase, r.systemHeld]).sort()).toEqual([['applied', true], ['intent', true]]);
+  });
+
+  it('an app from before the route (its 404, read as 501) is audited failed, not refused', async () => {
+    refuseNext = new ControlPlaneError(501, 'the app serving scope predates the seat take-back (#3721) — push the app again');
+    const before = (await takeBackRows()).length;
+    expect((await takeBack(tA, sA, staffHeaders)).status).toBe(501);
+    expect((await takeBackRows()).slice(before).map((r) => r.phase).sort()).toEqual(['failed', 'intent']);
+  });
+
   it('refuses a tenant credential, even one naming a person, and asks the app nothing', async () => {
     asked.length = 0;
     for (const headers of [await mint(tA), await mint(tA, ann)]) {

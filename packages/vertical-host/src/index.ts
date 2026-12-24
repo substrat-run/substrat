@@ -2961,8 +2961,12 @@ export function mountPlatformSurface<Env extends object>(
   // a host principal the app's own provision hook seats is seated again by that hook. Not bounded by
   // a person (staff act from outside the scope, and a role of reserved keys is in no person's bound):
   // the control plane decides who may ask, checks the scope is the tenant's (K-3) and audits the
-  // take-back around this call. Never the owner of record's last seat here: the owner hand-over
-  // (`/internal/owner-transfer`) is how an owner leaves. One seat per call; there is no bulk form.
+  // take-back around this call. Never the owner of record's seat in the owner's role, nor their last
+  // seat: the owner hand-over (`/internal/owner-transfer`) is how an owner leaves. A seat in a role
+  // stored holder: 'system' only with `systemHeld`. An app with no owner of record has no owner rule,
+  // as on the member routes. The read and the tombstone are two steps, not one scope task, so two
+  // take-backs at once could both pass the last-seat check; staff-only and rare, so it is said here
+  // rather than closed. One seat per call; there is no bulk form.
   const seatHost = (env: Env, verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[]) => {
     const host = deps.hostFor(env);
     if (verbs.some((v) => typeof host[v] !== 'function')) {
@@ -2992,9 +2996,10 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/role-seats/take-back', async (c) => {
     const body = roleSeatTakeBackBody.parse(await c.req.json());
-    const host = seatHost(c.env, ['listScopeRoleHolders', 'revokeScopeRole']);
-    const [held, owner] = await Promise.all([
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole']);
+    const [held, state, owner] = await Promise.all([
       host.listScopeRoleHolders(body.tenantId, body.scopeId, body.principal).then((hs) => hs.map((h) => h.roleKey)),
+      host.roleStateLocal(body.tenantId, body.scopeId),
       ownerOf(c.env, body),
     ]);
     if (!held.includes(body.roleKey)) {
@@ -3003,11 +3008,34 @@ export function mountPlatformSurface<Env extends object>(
       throw new HTTPException(409, { message: `${body.principal} holds no seat in role '${body.roleKey}' in scope ${body.scopeId}: nothing was taken back` });
     }
     const remaining = held.filter((r) => r !== body.roleKey);
-    if (owner === body.principal && remaining.length === 0) {
+    if (owner === body.principal) {
+      // The owner of record's seat in the owner's role is never taken here, whatever else they hold:
+      // the scope would keep an owner of record without the owner's role, and the lockout repair
+      // re-seats it only when nobody holds an effective grant. The owner hand-over moves it. The
+      // owner's role is a person's (#2447), so the case this route exists for never needs it.
+      const ownerRole = host.ownerRoleOf ? await host.ownerRoleOf(body.scopeId, deps.ownerRoleKey) : deps.ownerRoleKey;
+      if (body.roleKey === ownerRole) {
+        throw new HTTPException(409, {
+          message: `${body.principal} is the owner of record — hand the owner seat over first, then take back their seat in '${body.roleKey}'. Nothing was taken back`,
+        });
+      }
+      if (remaining.length === 0) {
+        throw new HTTPException(409, {
+          message:
+            `${body.principal} is the owner of record of scope ${body.scopeId}, and '${body.roleKey}' is their last seat there: ` +
+            'hand the owner seat over first (owner-transfer), then take it back. Nothing was taken back',
+        });
+      }
+    }
+    // A seat in a role already stored system-held is the app's own automation working, and the K-55
+    // refusal this route clears is never about such a role. Taken only on the caller's explicit word;
+    // the way to stop an app's scheduled work is the schedule switch (#1666), which a reconcile keeps.
+    if (state.roles.find((r) => r.key === body.roleKey)?.holder === 'system' && body.systemHeld !== true) {
       throw new HTTPException(409, {
         message:
-          `${body.principal} is the owner of record of scope ${body.scopeId}, and '${body.roleKey}' is their last seat there: ` +
-          'hand the owner seat over first (owner-transfer), then take it back. Nothing was taken back',
+          `role '${body.roleKey}' is stored holder: 'system': this seat is the app's own automation, and its provision hook seats it ` +
+          'again at the next reconcile. To stop scheduled work, use the schedule switch; to take the seat anyway, say systemHeld ' +
+          '(substrat scope unseat --system-held). Nothing was taken back',
       });
     }
     await host.revokeScopeRole(body.scopeId, body.principal, body.roleKey);

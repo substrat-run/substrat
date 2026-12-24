@@ -52,6 +52,21 @@ describe('unseat', () => {
     expect(JSON.parse(calls[1]!.init!.body as string)).toEqual({ principal: HOST, roleKey: 'listener' });
     expect(printed.join('\n')).toContain(HOST);
     expect(taken.operationId).toBe('op1');
+    // The seat's role records no holder: the old release's provision hook seats it again at the next reconcile.
+    expect(printed.join('\n')).toMatch(/next reconcile.*seats it again/);
+  });
+
+  it('sends systemHeld only when asked to', async () => {
+    const calls = recording();
+    await unseat(target, { principal: HOST, roleKey: 'listener', systemHeld: true }, () => {});
+    expect(JSON.parse(calls[1]!.init!.body as string)).toEqual({ principal: HOST, roleKey: 'listener', systemHeld: true });
+  });
+
+  it('prints no reconcile warning for a person-held seat', async () => {
+    recording();
+    const printed: string[] = [];
+    await unseat(target, { principal: OWNER, roleKey: 'admin' }, (l) => printed.push(l));
+    expect(printed.join('\n')).not.toMatch(/next reconcile/);
   });
 
   it('takes nothing when the seat is not in the list it read', async () => {
