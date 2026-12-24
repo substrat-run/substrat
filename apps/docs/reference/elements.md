@@ -107,6 +107,41 @@ The same identity without the menu: the picture, or initials (by grapheme, so `M
 García` is MG) on a colour that follows the principal. `show="name"` or `show="email"` puts the
 text beside it. It reads the same session as the menu, or draws the `session` property.
 
+## `<sub-date-input>`
+
+A date, a date and time, or a range of dates, typed or picked from a calendar popover. It is what
+the free core of Web Awesome lacks, since its date picker is Pro: the popup is `wa-popup`, the
+calendar is drawn here, and it follows the page's theme and language.
+
+```html
+<sub-date-input name="due" label="Due" min="2026-01-01"></sub-date-input>
+<sub-date-input type="datetime" name="starts" label="Starts"></sub-date-input>
+<sub-date-input type="range" name="stay" label="Stay"></sub-date-input>
+```
+
+- **Values.** `date` is `2026-03-04`, a calendar date with no zone. `datetime` is the wall clock,
+  `2026-03-04T14:30`, or an instant (`2026-03-04T13:30:00Z`, read in the browser's zone); the
+  element's `instant` and the event's `instant` are the UTC instant an API takes, and that is what a
+  form submits. `range` is the ISO interval `2026-03-01/2026-03-07`, and it fires `sub-change`
+  `{ value, start, end }` once both ends are picked.
+- **Typing.** The field reads a date in the page's language (`3/4/2026` is 4 March in `en-US`, 3
+  April in `en-GB`) and always as ISO, when the person leaves it or presses Enter. What is not a
+  date stays as typed and says so, and sets `badInput`.
+- **A form control.** It submits `name=value`, takes part in `required`, `min` and `max`
+  (`YYYY-MM-DD`) validation, and resets and restores with the form. Days outside `min` and `max`
+  are not offered.
+- **Keyboard and screen readers.** The ARIA date-picker dialog: the calendar button has
+  `aria-haspopup="dialog"`, opening focuses a day in a `grid`, and ↓ in the field opens it. Arrows
+  move by a day or a week, Home and End to the week's ends, PageUp and PageDown by a month (Shift: a
+  year), Enter or Space picks, Escape closes and returns to the field. A range's first pick is
+  announced and the second ends it. A datetime's pick keeps the time and moves focus to it.
+- **Language.** `lang` decides the date order, month and weekday names and the week's first day
+  (`week-start` overrides it). Words are `labels`, resolved by `lang` like the table's
+  (`registerDateInputLabels('sv', {…})`).
+
+`/date-input-model` holds the calendar arithmetic, the typed-date reading and the range rules with no
+DOM (`parseDate`, `formatDate`, `monthGrid`, `pickInRange`, `instantOf`, …).
+
 ## `<sub-reference-picker>`
 
 A searchable combobox for a reference field: a task's list, an order's customer. It reads the same
@@ -560,6 +595,8 @@ import '@substrat-run/elements/user-menu';
 | `/user-menu` | `<sub-user-menu>`, and the `<sub-avatar>` it draws |
 | `/entity-table` | `<sub-entity-table>` |
 | `/entity-table-model` | `EntityTableModel` and the table's helpers, with no element |
+| `/date-input` | `<sub-date-input>` |
+| `/date-input-model` | The date input's calendar and date-reading helpers, with no element |
 | `/reference-picker` | `<sub-reference-picker>` |
 | `/reference-picker-model` | `ReferencePickerModel` and its source types, with no element |
 | `/session` | `sessionAt` and the session helpers, with no element |

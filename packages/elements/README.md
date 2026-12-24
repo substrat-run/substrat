@@ -1,7 +1,7 @@
 # @substrat-run/elements
 
 Web components for a vertical's screens, built so a project gets a table that is good and
-looks like *its* theme without writing either. Six components so far, dogfooded in
+looks like *its* theme without writing either. Seven components so far, dogfooded in
 `demos/todo/app` (`#/table`, and its header). Still `0.x`: a minor release may change an
 element's attributes or slots.
 
@@ -39,6 +39,11 @@ element's attributes or slots.
   dragging several selected cards at once (GitHub, Jira), swimlanes (GitHub, Linear, Jira),
   collapsing a column (Trello, Linear, Jira), reordering columns by drag (Trello), hiding
   empty columns (Linear), and virtualising a very long column — every card is drawn today.
+- **`<sub-date-input>`** — a date, a date and time, or a range, typed or picked from a calendar
+  popover (Web Awesome's date picker is Pro; this is on its free `wa-popup`). `type="date|datetime|range"`;
+  reads a typed date in the page's language and as ISO, and offers `min`/`max`, the week's first day,
+  and the instant of a datetime. Form-associated, and the ARIA date-picker dialog: a grid with the
+  arrow, Home/End and PageUp/PageDown keys. Its logic is `date-input-model.ts`, with no DOM.
 - **`<sub-reference-picker>`** — a searchable combobox for a reference field (a task's list, an
   order's customer). It reads a table's `source` (`read`, `follow`, optionally `search`, and `get`
   for the label of a value not loaded), reads as you type, pages on scroll and shows the row's
@@ -83,7 +88,7 @@ import '@substrat-run/elements/themes/ledger.css';
 
 The package root registers every element, and a bundler cannot remove them. An app that uses only
 some imports those by subpath: `@substrat-run/elements/assistant`, `/avatar`, `/user-menu`,
-`/entity-table`, `/kanban` or `/reference-picker`. `/assistant-model`, `/entity-table-model`, `/kanban-model`, `/reference-picker-model` and `/session` carry the helpers with
+`/entity-table`, `/kanban`, `/date-input` or `/reference-picker`. `/assistant-model`, `/entity-table-model`, `/kanban-model`, `/date-input-model`, `/reference-picker-model` and `/session` carry the helpers with
 no element.
 
 ## How it is built

@@ -53,6 +53,14 @@
       "types": "./dist/kanban-model.d.ts",
       "default": "./dist/kanban-model.js"
     },
+    "./date-input": {
+      "types": "./dist/date-input.d.ts",
+      "default": "./dist/date-input.js"
+    },
+    "./date-input-model": {
+      "types": "./dist/date-input-model.d.ts",
+      "default": "./dist/date-input-model.js"
+    },
     "./reference-picker": {
       "types": "./dist/reference-picker.d.ts",
       "default": "./dist/reference-picker.js"
