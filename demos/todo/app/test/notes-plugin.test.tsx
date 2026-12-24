@@ -52,3 +52,17 @@ it('asks once while idle, and again when the tab is looked at', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(seen).toBe(true);
 });
+
+it('asks again when the network comes back after a failed probe', async () => {
+  fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+  await act(async () => void window.dispatchEvent(new Event('focus')));
+  await settle();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(seen).toBe(false);
+
+  installed = true;
+  await act(async () => void window.dispatchEvent(new Event('online')));
+  await settle();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(seen).toBe(true);
+});

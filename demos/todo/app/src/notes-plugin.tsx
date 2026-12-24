@@ -27,7 +27,7 @@ import { api, reads, useLive, walk } from './api.js';
 
 const BASE = '/api/plugins/notes';
 
-/** Run `refresh` when the tab comes back into view, and never on a timer. */
+/** Run `refresh` when the tab comes back into view or the network comes back, and never on a timer. */
 function useWhenLooked(refresh: () => unknown): void {
   const latest = useRef(refresh);
   latest.current = refresh;
@@ -36,9 +36,12 @@ function useWhenLooked(refresh: () => unknown): void {
       if (document.visibilityState === 'visible') void Promise.resolve(latest.current()).catch(() => {});
     };
     window.addEventListener('focus', look);
+    // A read that failed offline is asked again when the network is back.
+    window.addEventListener('online', look);
     document.addEventListener('visibilitychange', look);
     return () => {
       window.removeEventListener('focus', look);
+      window.removeEventListener('online', look);
       document.removeEventListener('visibilitychange', look);
     };
   }, []);
