@@ -394,8 +394,27 @@ the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-mo
 with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
 write landed after the final batch …); the source still serves it, whole". The wake tries again after the
 failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals or the move
-is withdrawn: nothing stops it for good. A scope never quiet for one load, check and seal does not move,
-and costs a full copy an hour while registered; that is a condition before the switch goes on anywhere.
+is withdrawn: nothing stops it for good.
+
+So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
+last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
+`FACET_MOVE_CALL_HOLD_MAX_MS`, 10 s). The door is the object form's `serveCall` and `serveSigned`, which
+every call the app's route sends passes (`servingScopeStub`): a call that arrives waits there, once, and is
+never refused for it. The hold counts only once the calls already inside have answered, and it ends at the
+seal, at any other end of the attempt, or at its bound, which the source keeps with a timer of its own, so a
+run that stops holding it (evicted, its request lost) delays no call longer. A held call then runs where the
+scope is served: on the source if it did not seal, and in the facet if it did, since the source's tombstone
+answers "moved" at the door before anything runs. While the hold lasts the copy does not pause at a
+boundary, since a pause would end it; that runs a wake past its budget by at most the bound. The hold is a
+way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
+that reaches the source past the door (a caller addressing the object form directly) or after the bound
+still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
+again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
+isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
+move holds the same way; a rollback holds nothing (its source is a facet behind its supervisor). Shown in
+local workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
+attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
+stage, its next wake finishing and a rollback after; and the source reset with a write held.
 
 **A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
 stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
@@ -478,7 +497,8 @@ continued by the next run in its first attempt.
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge
 index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in
-one call on each side. A scope never quiet for one load, check and seal (above). And the cost of the
+one call on each side. A scope whose load, check and seal take longer than the call hold's bound and that is
+written within every one of them (above). And the cost of the
 record's read on every call, which a cache would have to bound without letting a route outlive a move.
 And a caller that addresses one class directly, as a release that runs the object form alone does, reads a
 whole load the other class has not yet routed to, either way.
