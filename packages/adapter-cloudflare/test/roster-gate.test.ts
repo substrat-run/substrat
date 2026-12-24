@@ -51,6 +51,10 @@ const served = async () => {
   const s = await provision();
   expect(await host.noteServedLocal(tenant, s)).toEqual({ noted: true });
   await vi.waitFor(async () => expect(await ticks(s)).toBe(1), { timeout: 5_000, interval: 50 });
+  // The tick is counted inside the run, which then writes its record (with `notBefore`) and re-arms. Held off
+  // only once that is over, or its tail lands after the hold and beside the alarm a test fires itself.
+  await vi.waitFor(async () => expect(((await record(s)) as PurgeAlarmState | undefined)?.notBefore).toBeDefined(), { timeout: 5_000, interval: 50 });
+  await vi.waitFor(async () => expect(await alarmAt(s)).not.toBeNull(), { timeout: 5_000, interval: 50 });
   await runInDurableObject(scopeDo(s), (_i, state) => state.storage.deleteAlarm());
   await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - 2 * HOUR).toISOString());
   return s;
