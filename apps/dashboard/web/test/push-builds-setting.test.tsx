@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split('?')[0];
     if (path === '/api/teams/team-a/github/repo-link') {
-      const read = { slug: 'helpdesk', previews: 'on-request', ...link };
+      const read = { slug: 'helpdesk', apps: [{ slug: 'helpdesk', path: null }], previews: 'on-request', ...link };
       await slowRead;
       return Response.json(read);
     }
