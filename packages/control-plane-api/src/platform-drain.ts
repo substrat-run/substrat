@@ -323,43 +323,52 @@ export function allowancePauseHolds(kind: string): boolean {
 /** What {@link drainScopePlatformRequests} asks about the tenant's allowance pause (D-88). */
 export interface DrainBackgroundPause {
   /**
-   * When the drained scope's tenant's pause lapses if its background work is paused now, else null.
-   * Asked before each intent of a kind {@link allowancePauseHolds} names, so a pause written while a
-   * drain runs holds what that drain has not reached yet. A read that fails must answer null.
+   * When the drained scope's tenant's pause lapses if its background work is paused, else null. Asked
+   * before each intent of a kind {@link allowancePauseHolds} names; {@link drainAllowancePause} reads
+   * the directory on the first ask only and keeps that answer for the whole drain. A read that fails
+   * must answer null.
    */
   pausedUntil: () => Promise<string | null>;
 }
 
 /**
  * The allowance pause one drain of one scope reads (D-88), or undefined when there is nothing to read:
- * the host cannot say whose background work is paused, or the scope's app is one the pause never
- * reaches (`exempt`: the sign-in issuer, whose mail is how a person signs in to read, and the billing
- * app, through which a card lifts the pause). The tenant's OWN row is read, once per held intent until
- * it answers paused, which it then keeps for the rest of the drain. A read that fails, or a pause
- * that has lapsed, answers not paused: the pause fails open, as every reader of it does.
+ * the control plane's `BILLING_ALLOWANCE_PAUSE` switch is off (`on: false`), so no pause can have been
+ * written; the host cannot say whose background work is paused; or the scope's app is one the pause
+ * never reaches (`exempt`: the sign-in issuer, whose mail is how a person signs in to read, and the
+ * billing app, through which a card lifts the pause).
+ *
+ * The tenant's OWN row is read once per drain, when the drain first reaches an intent of a kind the
+ * pause holds, and that answer, paused or not, stands for the rest of the drain: one directory read per
+ * drain, and none for a drain that meets no such intent. So a pause written after the drain asked holds
+ * from the next drain on, and one lifted after it asked releases from the next drain on; neither runs an
+ * intent twice. A read that fails, or a pause that has lapsed, answers not paused: the pause fails open,
+ * as every reader of it does.
  */
 export function drainAllowancePause(
   admin: Partial<Pick<ScopeHost['admin'], 'backgroundPauseOf'>>,
   actor: PlatformActorId,
   tenantId: TenantId,
   vertical: string,
-  opts: { now?: () => Date; exempt?: (vertical: string) => boolean } = {},
+  opts: { on: boolean; now?: () => Date; exempt?: (vertical: string) => boolean },
 ): DrainBackgroundPause | undefined {
   const read = admin.backgroundPauseOf?.bind(admin);
-  if (!read || opts.exempt?.(vertical)) return undefined;
+  if (!opts.on || !read || opts.exempt?.(vertical)) return undefined;
   const now = opts.now ?? (() => new Date());
-  let paused: string | null = null;
+  let answer: Promise<string | null> | undefined;
   return {
-    pausedUntil: async () => {
-      if (paused !== null) return paused;
-      const until = await read(actor, tenantId).catch((err: unknown) => {
-        console.warn(JSON.stringify({ event: 'background-pause.read-failed', tenantId, work: 'platform-requests', error: err instanceof Error ? err.message : String(err) }));
-        return null;
-      });
-      if (until === null || until <= now().toISOString()) return null;
-      console.log(JSON.stringify({ event: 'background-pause.skipped', tenantId, pausedUntil: until, work: 'platform-requests' }));
-      return (paused = until);
-    },
+    pausedUntil: () =>
+      (answer ??= read(actor, tenantId).then(
+        (until) => {
+          if (until === null || until <= now().toISOString()) return null;
+          console.log(JSON.stringify({ event: 'background-pause.skipped', tenantId, pausedUntil: until, work: 'platform-requests' }));
+          return until;
+        },
+        (err: unknown) => {
+          console.warn(JSON.stringify({ event: 'background-pause.read-failed', tenantId, work: 'platform-requests', error: err instanceof Error ? err.message : String(err) }));
+          return null;
+        },
+      )),
   };
 }
 
