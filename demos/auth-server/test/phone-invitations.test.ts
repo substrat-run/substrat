@@ -14,6 +14,7 @@ const ORIGIN = 'http://localhost:8877';
 const PHONE = '+46701234567';
 const EMAIL = 'invitee@example.test';
 const PASSWORD = 'invited-user-password';
+const BUCKET_MS = 10 * 60_000; // phone-plugin's FRESH_MS: the attempt budget's bucket
 const PNR = '198001019876';
 const POLICY = { providers: ['bankid'], password: true, passwordSecondFactor: 'sms' } satisfies SignInPolicy;
 let db: Database.Database;
@@ -212,12 +213,18 @@ describe('password plus SMS', () => {
     expect((await authorize(cookieOf(login))).headers.get('location')).toContain('/login');
   });
   it('limits SMS sends and verification attempts across sessions', async () => {
+    // The attempt budget is counted in a fixed ten-minute bucket of the wall clock, so a run
+    // that straddled a bucket edge got a fresh five (CI went red at every :x0:00). Pin the clock
+    // to the middle of a bucket: nothing below can cross an edge, whatever time the suite runs.
+    vi.useFakeTimers({ toFake: ['Date'], now: Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS + BUCKET_MS / 2 });
+    try {
     const cookie = await passwordSession();
     expect((await post('/phone/send', { phoneNumber: PHONE }, cookie)).status).toBe(200);
     expect((await post('/phone/send', { phoneNumber: PHONE }, cookie)).status).toBe(429);
     for (let i = 0; i < 5; i++) expect((await post('/phone/verify', { code: '000000' }, cookie)).status).toBe(400);
     expect((await post('/phone/verify', { code: '123456' }, cookie)).status).toBe(429);
     expect(check).toHaveBeenCalledTimes(5);
+    } finally { vi.useRealTimers(); }
   });
   it('rejects phone replacement, forged input fields, stale and unverified enrollment', async () => {
     const signup = await post('/sign-up/email', { email: 'unverified@example.test', name: 'New', password: PASSWORD });
