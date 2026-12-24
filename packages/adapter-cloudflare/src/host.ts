@@ -889,10 +889,13 @@ import type {
 } from './control-plane-do.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import {
+  classMoveTarget,
   copyAndSeal,
   definiteMoveFailure,
   FacetMoveError,
+  FACET_MOVE_MAX_STALLS,
   servingScopeStub,
+  stalledOut,
   SUPERSEDED_TRANSITION_REFUSAL,
   type CopyAndSealAnswer,
   type FacetMoveCheck,
@@ -2586,7 +2589,7 @@ interface ScopeStubRpc {
   /** Track B: record a rollback's copy so far, under its claim's token. */
   noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }>;
   /** Track B: the copy a rollback whose run stopped recorded, for the next rollback to continue. */
-  facetRollbackCopy(): Promise<FacetMoveCopyProgress | null>;
+  facetRollbackCopy(fence?: number): Promise<FacetMoveCopyProgress | null>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -15374,7 +15377,21 @@ export class CloudflareScopeHost implements ScopeHost {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
-        const resume = await to.facetRollbackCopy();
+        // Taken up under this claim, counted as one more run from where it stopped.
+        const resume = await to.facetRollbackCopy(fence);
+        // Continued from the same point as often as it may and no further: given up, which wipes the copy
+        // in the object form below while the facet serves. Never a copy the facet is sealed toward, which
+        // holds the scope: that rollback only has its route left to move, and goes on to move it.
+        if (resume && stalledOut(resume)) {
+          const facet = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck());
+          if (facet.carriedAwayTo !== classMoveTarget('object')) {
+            throw new FacetMoveError(
+              `the rollback was continued ${FACET_MOVE_MAX_STALLS} times from the same point of its copy and got no further ` +
+                `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); its copy in the object form ` +
+                'is wiped and the facet still serves the scope: roll back again to copy from the start',
+            );
+          }
+        }
         const sealed = await copyAndSeal({
           scopeId,
           tenantId,
