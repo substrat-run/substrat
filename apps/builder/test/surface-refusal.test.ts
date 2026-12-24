@@ -30,8 +30,10 @@ describe('a surface refusal', () => {
 		expect(runner.indexOf('checkSurface(dir, committedRevision(dir))')).toBeGreaterThan(runner.indexOf("'run', 'build'"));
 		expect(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)')).toBeLessThan(runner.indexOf('await buildRelease('));
 		// A declared worker entry is judged the same way and refuses through the same hand-over (#3525).
-		const entry = runner.indexOf('await entryVerdict(dir, committedRevision(dir), { scopeFacets: input.scopeFacets === true })');
+		const entry = runner.indexOf('await entryVerdict(dir, committedRevision(dir), {');
 		expect(entry).toBeGreaterThan(runner.indexOf("'run', 'build'"));
+		// Told what the agent's switches say, each only from its own field of the request (RFC §6.4).
+		expect(runner).toContain('scopeFacets: input.scopeFacets === true, routesFacets: input.routesFacets === true, platformHost: input.platformHost === true,');
 		expect(entry).toBeLessThan(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)'));
 		// So is a declared browser client (D-95).
 		const client = runner.indexOf('await clientVerdict(dir, committedRevision(dir))');

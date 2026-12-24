@@ -75,12 +75,14 @@ function world(
     root?: unknown;
     verified?: boolean | 'throws';
     sign?: () => { ok: true; answer: SourcePresignAnswer } | { ok: false };
+    capped?: boolean;
   } = {},
 ) {
   const redeems: unknown[] = [];
   const settled: SourceReadSettleBody[] = [];
   const signs: SourcePresignRequest[] = [];
   const faults: string[] = [];
+  const installs: unknown[] = [];
   const host = {
     admin: {
       getScopeRecord: async () => ({ id: SCOPE, tenantId: TENANT, vertical: 'files', status: 'active', kind: over.kind ?? 'install', forkedFrom: null }),
@@ -125,10 +127,11 @@ function world(
     isActive: (t) => t === 'text/html',
     now: () => NOW,
     linkRefused: (_, why) => void faults.push(why),
+    ...(over.capped !== undefined ? { withinInstallCap: async (install) => (installs.push(install), !over.capped) } : {}),
   };
   const body = (itemId = ITEM) => ({ tenantId: TENANT, scopeId: SCOPE, proof: PROOF, connectionId: 'conn-1', itemId });
   const run = (itemId?: string) => relaySourceItemPresign(host, actor, body(itemId), options);
-  return { run, redeems, settled, signs, faults };
+  return { run, redeems, settled, signs, faults, installs };
 }
 
 const refusedWith = async (p: Promise<unknown>) => {
@@ -145,6 +148,23 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
     // The platform chose the headers: by name, never the stored (active) type the connector reported.
     expect(w.signs).toEqual([{ itemId: ITEM, method: 'GET', expiresInSeconds: 60, respond: { contentType: 'application/pdf', contentDisposition: DISPOSITION } }]);
     expect(w.settled).toEqual([{ scopeId: SCOPE, readId: 'R1', outcome: 'issued', linkExpiresAt: '2026-12-24T12:01:00.000Z', size: 2048 }]);
+  });
+
+  it("refuses a proof minted for the app's server ('process'), settling it, and signs nothing", async () => {
+    const w = world({ redeemed: { audience: 'process' } });
+    expect((await refusedWith(w.run())).extensions?.reason).toBe('source_read_refused');
+    expect(w.settled).toEqual([{ scopeId: SCOPE, readId: 'R1', outcome: 'source_read_refused' }]);
+    expect(w.signs).toEqual([]);
+  });
+
+  it("counts each call against the install's hourly cap, and over it answers rate_limited, redeeming nothing (§4.14)", async () => {
+    const counted = world({ capped: false });
+    await counted.run();
+    expect(counted.installs).toEqual([{ tenantId: TENANT, vertical: 'files' }]);
+    const over = world({ capped: true });
+    expect(errorCodeOf(await refusedWith(over.run()))).toBe('rate_limited');
+    expect(over.redeems).toEqual([]);
+    expect(over.settled).toEqual([]);
   });
 
   it('2: refuses a caller not proven to be the scope, and a preview, redeeming nothing', async () => {
@@ -183,11 +203,6 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
     expect(e.extensions?.reason).toBe(reason);
     expect(w.signs).toEqual([]);
     expect(w.settled).toEqual([{ scopeId: SCOPE, readId: 'R1', outcome: reason }]);
-  });
-
-  it('6: a process read is not held to the header check', async () => {
-    const w = world({ verified: false, redeemed: { audience: 'process' } });
-    expect(await w.run()).toMatchObject({ url: link() });
   });
 
   it('7: an item outside the grammar is gone, and the provider is never asked', async () => {

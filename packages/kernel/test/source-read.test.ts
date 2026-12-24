@@ -1,6 +1,14 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { errorCodeOf, instant, permissionKey, principalId, type CheckSubject } from '@substrat-run/contracts';
-import { SOURCE_READS_PER_PERSON_PER_MINUTE, mintSourceRead, type SourceReadVerbDeps } from '../src/source-read.js';
+import {
+  SOURCE_PROCESS_PER_PERSON_PER_HOUR,
+  SOURCE_READ_DDL,
+  SOURCE_READS_PER_PERSON_PER_HOUR,
+  SOURCE_READS_PER_PERSON_PER_MINUTE,
+  mintSourceRead,
+  type SourceReadVerbDeps,
+} from '../src/source-read.js';
 import { ulid } from '../src/ulid.js';
 
 /**
@@ -22,7 +30,7 @@ function deps(over: Partial<SourceReadVerbDeps> = {}, recent = 0): { deps: Sourc
     touched,
     deps: {
       sql: {
-        query: <T>(q: string) => (q.includes('COUNT(*)') ? [{ n: recent }] : []) as T[],
+        query: <T>(q: string) => (q.includes('COUNT(*)') ? [{ minute: recent, hour: recent }] : []) as T[],
         exec: (q) => {
           touched.push(q.trim().split(/\s+/).slice(0, 3).join(' '));
           return { changes: 1 };
@@ -106,5 +114,39 @@ describe('ctx.sourceItems.mintRead', () => {
     const refused = await refusalOf(mintSourceRead(over.deps, input));
     expect(errorCodeOf(refused)).toBe('rate_limited');
     expect(over.touched.filter((t) => t.startsWith('INSERT'))).toEqual([]);
+  });
+});
+
+describe("one person's hourly share (§4.14)", () => {
+  it('stops one person at their share of the hour, in the real table, while another person of the scope is still served', async () => {
+    // A tenth of the install's hourly line each, so one member alone cannot bring the install to it.
+    expect(SOURCE_READS_PER_PERSON_PER_HOUR * 10).toBeLessThanOrEqual(6000);
+    expect(SOURCE_PROCESS_PER_PERSON_PER_HOUR * 10).toBeLessThanOrEqual(3000);
+    const db = new DatabaseSync(':memory:');
+    db.exec(SOURCE_READ_DDL);
+    const now = Date.parse('2026-12-24T12:00:00.000Z');
+    const heavy = principalId.parse(ulid());
+    const other = principalId.parse(ulid());
+    // The heavy person's share, planted over the last hour, never more than a few in any one minute.
+    const plant = db.prepare(
+      `INSERT INTO _substrat_source_reads (id, token_hash, provider, connection_id, item_hash, entity_type, entity_id, minted_by, audience, inline, minted_at, expires_at)
+       VALUES (?, ?, 'acme.files', 'conn-1', 'h', 'file', 'f1', ?, 'browser', 0, ?, ?)`,
+    );
+    for (let i = 0; i < SOURCE_READS_PER_PERSON_PER_HOUR; i++) {
+      const at = new Date(now - 90_000 - i * 5_000).toISOString();
+      plant.run(ulid(), `t${i}`, heavy, at, at);
+    }
+    const sql: SourceReadVerbDeps['sql'] = {
+      query: <T>(q: string, p: readonly unknown[] = []) => db.prepare(q).all(...(p as string[])) as T[],
+      exec: (q: string, p: readonly unknown[] = []) => ({ changes: Number(db.prepare(q).run(...(p as (string | number)[])).changes) }),
+    };
+    const as = (id: typeof heavy) => deps({ sql, subject: { kind: 'principal', id }, now: instant.parse(new Date(now).toISOString()) }).deps;
+
+    const refused = await refusalOf(mintSourceRead(as(heavy), input));
+    expect(errorCodeOf(refused)).toBe('rate_limited');
+    expect((refused as Error).message).toContain('an hour');
+    await expect(mintSourceRead(as(other), input)).resolves.toBeDefined();
+    // Another use has a share of its own: the heavy person's links do not spend their process calls.
+    await expect(mintSourceRead(as(heavy), { ...input, audience: 'process' })).resolves.toBeDefined();
   });
 });

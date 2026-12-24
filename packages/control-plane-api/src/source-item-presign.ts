@@ -32,7 +32,9 @@ import type { SourcePresignPrepared } from './vertical-connectors.js';
  * 1. **The caller** is proven to be the scope it names, and the scope is not a preview or a fork
  *    (the binding relays' gate, `effectScope`).
  * 2. **The proof** is redeemed in that scope, once, matching the provider, the connection and the item,
- *    and its minter's key is checked again there. Every failure is one refusal, `source_read_refused`.
+ *    and its minter's key is checked again there. Every failure is one refusal, `source_read_refused`,
+ *    and so is a proof minted for `process`, which is never a browser's link. Before it, the install's
+ *    hourly cap (§4.14) answers `rate_limited` and spends nothing.
  * 3. **The connection** is live, usable by the scope, and bound to it.
  * 4. **The connector** declares `presign`, and the connection's server passed the header check (§4.9).
  * 5. **The item id** is in the grammar, checked here before the provider is asked.
@@ -46,13 +48,7 @@ import type { SourcePresignPrepared } from './vertical-connectors.js';
  * Each outcome after the redemption settles the read's audit row. No refusal names the item, a path
  * or a link, and the link is returned to the worker only.
  */
-export interface SourceItemPresignRelayOptions {
-  /** Whether the caller was established as the scope it names. */
-  proven: boolean;
-  /** Redeem the proof in the scope's deployment: the redemption, or null when the scope refused it. */
-  redeem(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadRedeemBody): Promise<SourceReadRedeemed | null>;
-  /** Settle the read's audit row in the scope's deployment. */
-  settle(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadSettleBody): Promise<void>;
+export interface SourceItemPresignRelayOptions extends SourceReadRelayOptions {
   /** The binding, declaration and typed host of a vertical-defined connection, and its signer (`verticalConnectorPresigner`). */
   presigner(connection: Connection, scopeId: ScopeId): Promise<SourcePresignPrepared>;
   /**
@@ -95,15 +91,42 @@ export function sourceReadRefusal(reason: SourceReadReason) {
   return substratError(CODE_OF[reason], SAID[reason], { reason });
 }
 
-export async function relaySourceItemPresign(
+/** What both read relays share: the proven caller, the redemption and its audit row (§4.3, §4.13). */
+export interface SourceReadRelayOptions {
+  /** Whether the caller was established as the scope it names. */
+  proven: boolean;
+  /** Redeem the proof in the scope's deployment: the redemption, or null when the scope refused it. */
+  redeem(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadRedeemBody): Promise<SourceReadRedeemed | null>;
+  /** Settle the read's audit row in the scope's deployment. */
+  settle(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadSettleBody): Promise<void>;
+  /**
+   * §4.14: counts one call against the install's (tenant, app) hourly cap for this path; false when the
+   * cap is reached. Asked before the proof is redeemed, so a refused call spends no proof. Absent:
+   * nothing is counted.
+   */
+  withinInstallCap?(install: { tenantId: TenantId; vertical: string }): Promise<boolean>;
+}
+
+/** The redeemed read, its connection and scope, and the two ways out that settle its row. */
+export interface RedeemedRead {
+  scope: Awaited<ReturnType<typeof effectScope>>;
+  connection: Connection;
+  redeemed: SourceReadRedeemed;
+  settle(outcome: SourceReadSettleBody['outcome'], more?: Pick<SourceReadSettleBody, 'linkExpiresAt' | 'size'>): Promise<void>;
+  refuse(reason: SourceReadReason): Promise<never>;
+}
+
+/**
+ * Steps 1 and 2 of both relays, and the install's cap between them: the caller proven as the scope,
+ * the connection the scope's app holds, then the proof redeemed once in the scope, which checks its
+ * minter's key again. Every refusal after the redemption settles the row.
+ */
+export async function redeemedSourceRead(
   host: ScopeHost,
   actor: PlatformActorId,
-  body: unknown,
-  options: SourceItemPresignRelayOptions,
-): Promise<SourceItemPresignResult> {
-  const parsed = sourceItemPresignRequest.safeParse(body);
-  if (!parsed.success) throw substratError('validation_failed', `invalid presign request: ${parsed.error.issues[0]?.path.join('.') || '(root)'}`);
-  const input = parsed.data;
+  input: { tenantId: TenantId; scopeId: ScopeId; proof: string; connectionId: string; itemId: string },
+  options: SourceReadRelayOptions,
+): Promise<RedeemedRead> {
   const scope = await effectScope(host, actor, input, options);
   const at = { tenantId: input.tenantId, scopeId: input.scopeId };
   // The connection names the provider the proof is checked against. An unknown one cannot match a
@@ -112,6 +135,9 @@ export async function relaySourceItemPresign(
     (c) => c.id === input.connectionId,
   );
   if (!connection) throw sourceReadRefusal(SOURCE_READ_REASON.readRefused);
+  if (options.withinInstallCap && !(await options.withinInstallCap({ tenantId: scope.tenantId, vertical: scope.vertical }))) {
+    throw substratError('rate_limited', "this app's hourly count of reads at the customer's storage is reached; ask again later");
+  }
   const redeemed = await options.redeem(at, {
     tenantId: input.tenantId,
     scopeId: input.scopeId,
@@ -121,20 +147,39 @@ export async function relaySourceItemPresign(
     itemId: input.itemId,
   });
   if (!redeemed) throw sourceReadRefusal(SOURCE_READ_REASON.readRefused);
-
-  const settle = (outcome: SourceReadSettleBody['outcome'], more: Pick<SourceReadSettleBody, 'linkExpiresAt' | 'size'> = {}) =>
+  const settle: RedeemedRead['settle'] = (outcome, more = {}) =>
     options.settle(at, { scopeId: input.scopeId, readId: redeemed.readId, outcome, ...more });
-  const refuse = async (reason: SourceReadReason): Promise<never> => {
-    await settle(reason);
-    throw sourceReadRefusal(reason);
+  return {
+    scope,
+    connection,
+    redeemed,
+    settle,
+    refuse: async (reason) => {
+      await settle(reason);
+      throw sourceReadRefusal(reason);
+    },
   };
+}
+
+export async function relaySourceItemPresign(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: SourceItemPresignRelayOptions,
+): Promise<SourceItemPresignResult> {
+  const parsed = sourceItemPresignRequest.safeParse(body);
+  if (!parsed.success) throw substratError('validation_failed', `invalid presign request: ${parsed.error.issues[0]?.path.join('.') || '(root)'}`);
+  const input = parsed.data;
+  const { scope, connection, redeemed, settle, refuse } = await redeemedSourceRead(host, actor, input, options);
+  // A proof minted for the app's server is never a link for a browser, which would skip the header check.
+  if (redeemed.audience !== 'browser') return refuse(SOURCE_READ_REASON.readRefused);
 
   if (connection.status !== 'active' || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
   // v1 signs through an app-defined connector only; a first-party one declares no presign yet.
   if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.presigner(connection, scope.id);
   if (!prepared.ok) return refuse(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
-  if (redeemed.audience === 'browser' && !(await options.headersVerified(connection, prepared).catch(() => false))) {
+  if (!(await options.headersVerified(connection, prepared).catch(() => false))) {
     return refuse(SOURCE_READ_REASON.presignUnsupported);
   }
   if (sourceItemIdRefusal(input.itemId) !== null) return refuse(SOURCE_READ_REASON.itemGone);

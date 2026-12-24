@@ -9,7 +9,7 @@ import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
-import { sourcePresignDeclaration, sourcePresignRequest } from './source-item.js';
+import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
 import { connectorOAuth } from './connector-oauth.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
@@ -124,6 +124,8 @@ export const verticalConnectorDeclaration = z
     // the platform knows how to judge the link. Optional and present only when the code supplies the
     // hook, so a manifest without it reads as it did before the field existed.
     presign: sourcePresignDeclaration.optional(),
+    // #4315 §4.11: the code answers a `process` call for one item of a binding, for the tasks named here.
+    process: sourceProcessDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
     // #4806: the platform runs the connector's consent round and refreshes its token
@@ -166,6 +168,14 @@ export const verticalConnectorDeclaration = z
     }
     if (typed.length > 1) {
       ctx.addIssue({ code: 'custom', path: ['fields', typed[1]!.i, 'reaches'], message: `a connector reaches one typed address, and ${typed.map(({ f }) => `'${f.key}'`).join(' and ')} both declare it` });
+    }
+    // #4315: a link is signed with the credential, so a connector whose code holds none cannot sign one.
+    if (d.presign && (d.credential === 'injected' || !d.fields.some((f) => f.secret && injectionSchemeOf(f) === null))) {
+      ctx.addIssue({ code: 'custom', path: ['presign'], message: 'a connector that signs read links holds the secret it signs with, and this one is handed none' });
+    }
+    // #4315 §4.11: a `process` call reads an item under a binding's folder, so the connector binds one.
+    if (d.process && !d.binds) {
+      ctx.addIssue({ code: 'custom', path: ['process'], message: 'a connector that processes an item reads it under a binding (binds: true)' });
     }
     if (d.injectsConnectionCalls && d.credential !== 'injected') {
       ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
@@ -618,6 +628,21 @@ function connectorCallRequestOf<
           connection,
           scopeId,
           binding: verticalConnectorBinding,
+          state: connectorCallState,
+        })
+        .strict(),
+      // #4315 (source-item-presign.md §4.11): one task on one item of the scope's binding, asked by the
+      // platform after it redeemed a proof minted for `process`. Handed `fetch`, as a sweep is, and no
+      // landing: the answer's `result` is `sourceProcessAnswer`, whose `land` the platform lands through
+      // the binding's operation only once `resolved` is judged inside the root.
+      z
+        .object({
+          role: z.literal('process'),
+          provider,
+          connection,
+          scopeId,
+          binding: verticalConnectorBinding,
+          request: sourceProcessRequest,
           state: connectorCallState,
         })
         .strict(),
