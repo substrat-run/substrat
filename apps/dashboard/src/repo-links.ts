@@ -120,6 +120,63 @@ export function workflowPathFor(links: readonly StoredLink[], slug: string): str
   return links.length === 0 ? DEPLOY_WORKFLOW_PATH : `.github/workflows/substrat-deploy-${slug}.yml`;
 }
 
+/** A setup's hold on a workflow file between choosing it and writing its link. */
+export interface PathClaim {
+  tenantId: string;
+  path: string;
+  until: number;
+}
+
+/** How long a claim holds a file. A setup commits within seconds; this only covers a slow one. */
+export const PATH_CLAIM_MS = 120_000;
+
+/**
+ * The workflow file a setup should commit, chosen in the link object, which runs one call at a
+ * time (#2949). Two setups of one team started together each read the repo's links before either
+ * wrote its own, so each saw no link and picked the shared file; the second then met the first's
+ * file and was refused, or lost the race at GitHub. A claim held in the object's memory, not its
+ * storage, closes that window: a second asker sees the first's claim as if it were a link. It is
+ * a hold between two steps of one setup, so it lapses, and an object restarted in between loses
+ * it, which only brings the old, rare collision back, as the guard at GitHub still refuses it.
+ * Throws for another team's link or live claim, as {@link writeLink} does.
+ */
+export async function claimWorkflowPath(
+  storage: LinkStorage,
+  claims: Map<string, PathClaim>,
+  tenantId: string,
+  slug: string,
+  now: number,
+  ttl: number = PATH_CLAIM_MS,
+): Promise<string> {
+  const held = await readLinks<StoredLink>(storage);
+  for (const [who, claim] of claims) if (claim.until <= now) claims.delete(who);
+  const others = [...claims.entries()].filter(([who]) => who !== slug);
+  if (held.some((l) => l.tenantId !== tenantId) || others.some(([, c]) => c.tenantId !== tenantId)) {
+    throw new Error('this repository is linked for another team; its deploy credential is shared');
+  }
+  if (held.some((l) => l.slug === slug)) return workflowPathFor(held, slug);
+  const own = claims.get(slug);
+  if (own) {
+    own.until = now + ttl;
+    return own.path;
+  }
+  const pending: StoredLink[] = others.map(([who, c]) => ({ tenantId: c.tenantId, slug: who, repo: '', workflowPath: c.path }));
+  const path = workflowPathFor([...held, ...pending], slug);
+  claims.set(slug, { tenantId, path, until: now + ttl });
+  return path;
+}
+
+/**
+ * The app a link's preview comments name in their marker, or undefined for the repo-wide marker.
+ * Which marker the generated workflow writes follows from which file it is: the shared file's
+ * keeps the repo-wide one (a comment already on a PR is still found), any other app's own file
+ * names its app. Read from the same stored path the setup committed, so the platform and the
+ * workflow agree with nothing new stored.
+ */
+export function commentAppOf(link: StoredLink): string | undefined {
+  return (link.workflowPath ?? DEPLOY_WORKFLOW_PATH) === DEPLOY_WORKFLOW_PATH ? undefined : link.slug;
+}
+
 const OUTCOME_RANK = ['unauthenticated', 'failed', 'accepted', 'duplicate', 'skipped', 'ignored'];
 
 /**

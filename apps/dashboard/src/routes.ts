@@ -2617,6 +2617,9 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       linked: z.boolean(),
       slug: z.string().nullable(),
+      // This team's apps on the repository, by slug, for the card's picker (#2949). With several and none
+      // named, `linked` is false and `slug` null: the answer is about no one app until one is picked.
+      apps: z.array(z.object({ slug: z.string(), path: z.string().nullable() })),
       previews: previewMode,
       pushBuilds: pushBuildConsent.nullable(),
       pushBuildsOn: z.boolean(),

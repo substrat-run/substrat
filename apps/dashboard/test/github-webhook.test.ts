@@ -6,6 +6,7 @@ import {
   buildPreviewTagPrefix,
   parsePullRequestWebhook,
   previewCommentBody,
+  previewCommentMarker,
   previewActionFor,
   previewReapedBody,
   previewRequestBody,
@@ -171,6 +172,31 @@ describe('the Build preview ownership gate', () => {
     expect(ownedByBareName(owned, 'acme-x1y2z3/helpdesk')).toBe(owned[0]);
     expect(ownedByBareName(owned, 'desk')).toBeUndefined();
     expect(ownedByBareName(owned, 'shop')).toBeUndefined();
+  });
+});
+
+describe('one sticky comment per app (#2949)', () => {
+  const cpUrl = 'https://console.substrat.net/api';
+
+  it('an app with its own workflow file marks its comment with its name; the repo-wide marker stays for the first', () => {
+    const a = previewCommentMarker('helpdesk');
+    const b = previewCommentMarker('tools');
+    expect(previewCommentMarker()).toBe(PREVIEW_COMMENT_MARKER);
+    // Neither is a prefix of the other, nor of the repo-wide one: `startsWith` finds only its own.
+    for (const [x, y] of [[a, b], [b, a], [a, PREVIEW_COMMENT_MARKER], [PREVIEW_COMMENT_MARKER, a]] as const) expect(x.startsWith(y)).toBe(false);
+    expect(previewCommentBody({ sticky: 'https://x' }, 'helpdesk').startsWith(a)).toBe(true);
+    expect(previewReapedBody('helpdesk').startsWith(a)).toBe(true);
+    expect(previewRequestBody('https://x', 'helpdesk').startsWith(a)).toBe(true);
+    expect(previewCommentBody({ sticky: 'https://x' }).startsWith(PREVIEW_COMMENT_MARKER)).toBe(true);
+  });
+
+  it('the generated workflow finds and writes the comment under the marker the platform uses for that app', () => {
+    const shared = deployWorkflowYaml({ branch: 'main', slug: 'helpdesk', cpUrl });
+    expect(shared).toContain(`startswith("${PREVIEW_COMMENT_MARKER}")`);
+    const own = deployWorkflowYaml({ branch: 'main', slug: 'tools', cpUrl, commentApp: 'tools' });
+    expect(own).toContain(`startswith("${previewCommentMarker('tools')}")`);
+    expect(own).toContain(previewCommentMarker('tools'));
+    expect(own).not.toContain(PREVIEW_COMMENT_MARKER);
   });
 });
 
