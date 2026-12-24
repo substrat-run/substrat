@@ -1056,11 +1056,17 @@ decision.line;                                    // send it, as for run
 - **Only on the Workers AI binding**, like `transcribe`: a host without `aiBinding` refuses. Clef
   (`clef-2`, `clef`, `clef-flash`, `clef-omni`) is the decision-model family the platform knows; the
   state is text or JSON, not images or audio.
-- **Testing without a model.** `scriptedDecisionBinding(script)` stands in for `env.AI` and answers
-  from a script, through the real host, so the guard runs and a line is recorded:
+- **A reply with no token count is still billed.** Its line counts the bytes of the request the host
+  sent (`unit: 'request-byte'`) and is priced as an estimate from the model's input rate, at four
+  bytes a token, as `transcribe` prices audio from its bytes.
+- **Testing without a model.** `scriptedDecisionBinding(script)`, from the separate
+  `@substrat-run/vertical-host/model/testing` entry so a production entry cannot pick it up, stands
+  in for `env.AI` and answers from a script, through the real host, so the guard runs and a line is
+  recorded:
 
 ```ts
-import { createModelHost, scriptedDecisionBinding } from '@substrat-run/vertical-host/model';
+import { createModelHost } from '@substrat-run/vertical-host/model';
+import { scriptedDecisionBinding } from '@substrat-run/vertical-host/model/testing';
 const models = createModelHost({
   env: {},
   aiBinding: scriptedDecisionBinding(({ state }) => ({

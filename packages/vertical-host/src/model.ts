@@ -71,17 +71,13 @@ export { ProviderError };
 export {
   DecisionReplyError,
   MAX_DECISION_QUESTIONS,
-  scriptedDecisionBinding,
   type ChoiceQuestion,
   type DecisionAnswer,
   type DecisionAnswers,
   type DecisionQuestion,
   type DecisionQuestions,
-  type DecisionScript,
   type DecisionState,
   type ScoreQuestion,
-  type ScriptedAnswer,
-  type ScriptedDecisionBinding,
   type YesNoQuestion,
 } from './decision.js';
 
@@ -217,7 +213,8 @@ export interface Transcription {
 
 /**
  * A decision (#4821): a state and typed questions in, a probability per allowed answer out,
- * governed like `run`. The line counts the input tokens the provider reports; output is free.
+ * governed like `run`. The line counts the input tokens the provider reports; output is free. A
+ * reply that reports none is a `request-byte` line: the bytes sent, priced as an estimate.
  */
 export interface DecisionRequest<Q extends DecisionQuestions = DecisionQuestions> extends ModelIntent {
   readonly state: DecisionState;
@@ -595,9 +592,10 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     const binding = options.aiBinding as { run: (model: string, input: unknown, options: unknown) => Promise<unknown> };
     const started = now();
     // One request is one call: a retry could bill twice for one recorded line.
+    const input = { model: decision.wireModel, state: request.state, questions: clefQuestionsOf(request.questions) };
     const reply = await binding.run(
       modelId,
-      { model: decision.wireModel, state: request.state, questions: clefQuestionsOf(request.questions) },
+      input,
       { ...(gateway ? { gateway } : {}), ...(request.abortSignal ? { signal: request.abortSignal } : {}) },
     );
     const finished = now();
@@ -608,17 +606,28 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     const reported = isCount(usage?.input_tokens);
     const inputTokens = reported ? (usage!.input_tokens as number) : 0;
     const outputTokens = reported && isCount(usage?.output_tokens) ? usage!.output_tokens : 0;
+    // A reply that reports no tokens is still a call the provider billed. Its line counts the bytes
+    // of the request the host sent instead, as `transcribe` counts audio: an exact count, priced as
+    // an estimate at the basis the decision models' table states. Never free, never invented tokens.
+    const bytes = reported ? 0 : new TextEncoder().encode(JSON.stringify(input)).byteLength;
     const line = modelUsageLine.parse({
       attribution,
       model,
       provider,
       modelId,
-      reported,
+      reported: true,
       inputTokens,
       outputTokens,
       cachedInputTokens: 0,
       cacheWriteTokens: 0,
-      listUsd: reported ? listCostOfSteps(model, [{ inputTokens, outputTokens }]) : null,
+      ...(reported
+        ? { listUsd: listCostOfSteps(model, [{ inputTokens, outputTokens }]) }
+        : {
+            unit: 'request-byte',
+            quantity: bytes,
+            listUsd: listCostOfUnits(model, 'request-byte', bytes),
+            listUsdPer1TUnits: listRateOfUnits(model, 'request-byte'),
+          }),
       at: finished.toISOString(),
       elapsedMs: Math.max(0, finished.getTime() - started.getTime()),
     });

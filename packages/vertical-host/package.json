@@ -21,6 +21,10 @@
       "types": "./dist/model.d.ts",
       "default": "./dist/model.js"
     },
+    "./model/testing": {
+      "types": "./dist/model-testing.d.ts",
+      "default": "./dist/model-testing.js"
+    },
     "./connectors": {
       "types": "./dist/connectors.d.ts",
       "default": "./dist/connectors.js"
