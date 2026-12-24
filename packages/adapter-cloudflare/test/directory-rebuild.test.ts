@@ -340,11 +340,11 @@ describe('deleteVertical across a mixed-version deploy (#2501)', () => {
   it("a caller from before `until`, sending (slug, audit), still closes the period on the DO's clock", async () => {
     await warmControlPlane(env.CONTROL_PLANE);
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`owners-skew-${ulid()}`));
-    const result = await runInDurableObject(stub, (raw, state) => {
+    const result = await runInDurableObject(stub, async (raw, state) => {
       const instance = raw as unknown as ControlPlaneDO;
       const before = new Date().toISOString();
       instance.insertVertical('old-caller', 'Old', 'builtin', null, null, null, 0, '2026-04-01T00:00:00.000Z');
-      instance.deleteVertical('old-caller', audit('old-caller'));
+      await instance.deleteVertical('old-caller', audit('old-caller'));
       const after = new Date().toISOString();
       const audited = state.storage.sql
         .exec("SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE action = 'deleteVertical' AND vertical = 'old-caller'")
@@ -361,18 +361,18 @@ describe('deleteVertical across a mixed-version deploy (#2501)', () => {
   it("the new caller's `until` is the one kept; anything but an instant is refused and changes nothing", async () => {
     await warmControlPlane(env.CONTROL_PLANE);
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`owners-until-${ulid()}`));
-    const result = await runInDurableObject(stub, (raw, state) => {
+    const result = await runInDurableObject(stub, async (raw, state) => {
       const instance = raw as unknown as ControlPlaneDO;
       instance.insertVertical('new-caller', 'New', 'builtin', null, null, null, 0, '2026-04-01T00:00:00.000Z');
       let refused = '';
       try {
-        instance.deleteVertical('new-caller', audit('new-caller'), { not: 'an instant' } as unknown as string);
+        await instance.deleteVertical('new-caller', audit('new-caller'), { not: 'an instant' } as unknown as string);
       } catch (e) {
         refused = String(e);
       }
       const afterRefusal = periodsOf(state, 'new-caller');
       const stillRegistered = instance.readVertical('new-caller') !== undefined;
-      instance.deleteVertical('new-caller', audit('new-caller'), '2026-04-02T00:00:00.000Z');
+      await instance.deleteVertical('new-caller', audit('new-caller'), '2026-04-02T00:00:00.000Z');
       return { refused, afterRefusal, stillRegistered, periods: periodsOf(state, 'new-caller') };
     });
     expect(result.refused).not.toBe('');

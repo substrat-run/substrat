@@ -382,7 +382,12 @@ import {
   compareInstallPage,
   installIndexReadsOf,
   installIntentsOn,
+  installIndexWalksOn,
   DIRECTORY_INSTALL_INTENTS_SWITCH,
+  DIRECTORY_INSTALL_INDEX_WALKS_SWITCH,
+  type InstallIntent,
+  type InstallsHeld,
+  type IntentTruth,
   installProjectionConfigOf,
   scopeTypesHeldIn,
   scopesBetweenIn,
@@ -3058,6 +3063,10 @@ export class ControlPlaneDO extends DurableObject {
         return { refused: `tenant ${object.tenantId} is cut over (${flag.state}): its object holds writes a rewind would lose; force if that loss is intended` };
       }
     }
+    if (object.tenantId !== null) {
+      const refused = await this.registerCopyInstalls(object.tenantId, 'rewind');
+      if (refused) return refused;
+    }
     this.recordAdmin({
       id: ulid(), actor, action: 'rewindDirectoryObject', tenantId: object.tenantId, scopeId: null, vertical: null, before: null,
       after: { object: object.tenantId === null ? 'registry' : 'tenant', bookmark: input.bookmark ?? null, at: input.at ?? null, force: input.force ?? false },
@@ -3208,6 +3217,57 @@ export class ControlPlaneDO extends DurableObject {
     return last;
   }
 
+  /**
+   * K-68 step 3f: the install index's ask about one tenant's overdue intents (`IntentSettleAsk`). Which of
+   * `scopeIds` are not rows of app `vertical` where the tenant's rows are true: its object once its scopes
+   * are cut over, this copy before (`getScopeRecord`), never the object's mirror of this copy, which can be
+   * any time behind. The index settles those; for the rest the tenant object is asked once to send the app
+   * again, whose rows settle them by their presence. A read that fails throws, and the index asks again.
+   */
+  async installIntentTruth(tenantId: string, vertical: string, scopeIds: readonly string[]): Promise<IntentTruth> {
+    const asked = scopeIds.slice(0, 100);
+    const absent: string[] = [];
+    for (const scopeId of asked) {
+      const row = await this.getScopeRecord(tenantId, scopeId);
+      if (!row || row.vertical !== vertical) absent.push(scopeId);
+    }
+    if (absent.length === asked.length) return { absent, outcome: 'settled' };
+    try {
+      return { absent, outcome: (await this.tenantObjectStub(tenantId).reprojectInstalls([vertical])).outcome };
+    } catch (err) {
+      return { absent, outcome: `failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` };
+    }
+  }
+
+  /**
+   * K-68 step 3f, the second condition: before the object of a tenant not cut over is rewound or restored,
+   * every install this copy holds for it (not reaped) is registered in its app's index, since the object's
+   * resend afterwards can lack installs the copy holds, which no write registered. The intents settle as any
+   * does: by the rows' presence once the object is level again, or by the copy's answer that one has left.
+   * With intents off, or for a tenant cut over (its object is its truth), nothing is registered. An index
+   * that cannot be reached refuses the rewind or restore, before it is audited or asked.
+   */
+  private async registerCopyInstalls(tenantId: string, what: string): Promise<{ refused: string } | null> {
+    if (!installIntentsOn(this.env) || this.scopesCutOver(tenantId)) return null;
+    const byApp = new Map<string, InstallIntent[]>();
+    for (const r of this.sql.exec(
+      `SELECT scope_id, vertical FROM scopes WHERE tenant_id = ? AND vertical IS NOT NULL AND status <> 'reaped' ORDER BY vertical, scope_id`, tenantId,
+    ).toArray() as { scope_id: string; vertical: string }[]) {
+      (byApp.get(r.vertical) ?? byApp.set(r.vertical, []).get(r.vertical)!).push({ intentId: ulid(), tenantId, scopeId: r.scope_id, vertical: r.vertical });
+    }
+    const ns = appInstallIndexNamespaceOf(this.env);
+    for (const [vertical, intents] of byApp) {
+      try {
+        if (!ns) throw new Error(`${DIRECTORY_INSTALL_INTENTS_SWITCH} is on and no install index is bound`);
+        await appInstallIndexStub(ns, vertical).registerInstallIntents(intents);
+      } catch (err) {
+        console.error(`install index: the installs of '${vertical}' could not be registered before a ${what}, which was refused`, err);
+        return { refused: `the install index of app '${vertical}' could not be reached, so tenant ${tenantId}'s object was not ${what === 'rewind' ? 'rewound' : 'restored'} and nothing was written. Try again.` };
+      }
+    }
+    return null;
+  }
+
   /** A new stub of one tenant's directory object: never one held across its restart. */
   private tenantObjectStub(tenantId: string): InstallProjectingStub {
     const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO>;
@@ -3252,6 +3312,8 @@ export class ControlPlaneDO extends DurableObject {
     if ('refused' in object) return object;
     const flag = cutoverFlagIn(this.sql, tenantId);
     if (flag && flag.state !== 'off') return { refused: `tenant ${tenantId} is cut over (${flag.state}): flip it off first` };
+    const refused = await this.registerCopyInstalls(tenantId, 'restore');
+    if (refused) return refused;
     const owner = tenantOwnerOf(tenantId);
     this.directoryVerify?.forget(owner);
     this.recordAdmin({
@@ -3348,6 +3410,8 @@ export class ControlPlaneDO extends DurableObject {
     }
     const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname), {
       peopleMaster: this.peopleMasterEnforced,
+      // K-68 step 3f: the peer re-evaluation reads each changed app's install index too, beside the copy.
+      ...(installIndexWalksOn(this.env) ? { installTenants: (vertical: string) => this.installTenantsOfIndex(vertical) } : {}),
     });
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
@@ -3369,6 +3433,13 @@ export class ControlPlaneDO extends DurableObject {
         await this.armRouteReadModelRetry().catch(() => undefined);
       }
     })();
+  }
+
+  /** One app's tenants as its install index holds them, for the peer re-evaluation; throws where none is bound. */
+  private async installTenantsOfIndex(vertical: string): Promise<string[]> {
+    const ns = appInstallIndexNamespaceOf(this.env);
+    if (!ns) throw new Error(`${DIRECTORY_INSTALL_INDEX_WALKS_SWITCH} is on and no install index is bound`);
+    return appInstallIndexStub(ns, vertical).installTenants();
   }
 
   /** The ledger has been checked against the bound namespace (`verifyNamespace`). */
@@ -7300,42 +7371,83 @@ export class ControlPlaneDO extends DurableObject {
    * restorable scope is bound (`countScopesForVertical`): a deleted registry row would strand
    * those scopes' version pins and routing. That refusal and `audit`'s `before` are read in the
    * unit that deletes (#2528).
+   *
+   * K-68 step 3f: where `DIRECTORY_INSTALL_INDEX_WALKS` is on, the app's install index is read first
+   * (`installsHeld`) and the delete is refused too while the index holds an install, live or archived,
+   * or one being added (an open intent), or cannot be read. The copy is still read in the deleting unit
+   * and refuses as before, so the index only adds refusals: an app is never deleted on one side's word
+   * while the other holds an install. A difference between the two is logged as counts only.
    */
-  deleteVertical(slug: string, audit?: AdminEntryInput, until?: string): void {
+  deleteVertical(slug: string, audit?: AdminEntryInput, until?: string): void | Promise<void> {
     // #2501: one transaction, so the row and its ownership period close together. `until` is the
     // host's stamp, on the clock the period's `since` (the row's created_at) was read on. It is
     // optional and trailing so a caller from before it, sending (slug, audit), still closes the
     // period, on this DO's own reading of that clock; anything but an instant is refused.
     const closedAt = until === undefined ? verticalOwnerNow() : instant.parse(until);
-    let before: unknown = null;
-    this.writeAndAudit(() => {
-      const existing = this.readVertical(slug);
-      if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
-      // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
-      // refusal names reap/restore, because the app itself is already gone.
-      const bound = this.countScopesForVertical(slug);
-      if (bound.live > 0) {
-        throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
-      }
-      if (bound.archived > 0) {
-        throw substratError('conflict',
-          `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
-      }
-      before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
-      this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
-      this.sql.exec('DELETE FROM vertical_channel_history WHERE vertical_slug = ?', slug);
-      this.sql.exec(
-        `DELETE FROM vertical_version_migrations
-          WHERE version_id IN (SELECT id FROM vertical_versions WHERE vertical_slug = ?)`,
-        slug,
-      );
-      forgetVerticalScopeStores(this.kernelSql, slug);
-      forgetVerticalWireAuth(this.kernelSql, slug);
-      this.sql.exec('DELETE FROM vertical_versions WHERE vertical_slug = ?', slug);
-      const changed = this.sql.exec('DELETE FROM verticals WHERE slug = ?', slug).rowsWritten > 0;
-      if (changed) closeVerticalOwnerRow(doRedactionSql(this.sql), slug, closedAt);
-      return changed;
-    }, audit && (() => ({ ...audit, before })));
+    // The deleting unit, in this method so the directory-split inventory finds its `writeAndAudit` here.
+    const deleteNow = (index?: InstallsHeld): void => {
+      let before: unknown = null;
+      this.writeAndAudit(() => {
+        const existing = this.readVertical(slug);
+        if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
+        // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
+        // refusal names reap/restore, because the app itself is already gone.
+        const bound = this.countScopesForVertical(slug);
+        if (index) {
+          logInstallDiff('app delete', {
+            copyOnly: Math.max(0, bound.live - index.live) + Math.max(0, bound.archived - index.archived),
+            indexOnly: Math.max(0, index.live - bound.live) + Math.max(0, index.archived - bound.archived),
+          }, Date.now());
+        }
+        if (bound.live > 0) {
+          throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
+        }
+        if (bound.archived > 0) {
+          throw substratError('conflict',
+            `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
+        }
+        if (index && index.live + index.archived > 0) {
+          throw substratError('conflict',
+            `app '${slug}': its install index holds ${index.live + index.archived} install(s) (${index.archived} archived) the directory's copy does not — ` +
+              'delete, rebind or reap them first');
+        }
+        if (index && index.adding > 0) {
+          throw substratError('conflict', `app '${slug}' has ${index.adding} install(s) being added — try again once they have settled`);
+        }
+        before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
+        this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
+        this.sql.exec('DELETE FROM vertical_channel_history WHERE vertical_slug = ?', slug);
+        this.sql.exec(
+          `DELETE FROM vertical_version_migrations
+            WHERE version_id IN (SELECT id FROM vertical_versions WHERE vertical_slug = ?)`,
+          slug,
+        );
+        forgetVerticalScopeStores(this.kernelSql, slug);
+        forgetVerticalWireAuth(this.kernelSql, slug);
+        this.sql.exec('DELETE FROM vertical_versions WHERE vertical_slug = ?', slug);
+        const changed = this.sql.exec('DELETE FROM verticals WHERE slug = ?', slug).rowsWritten > 0;
+        if (changed) closeVerticalOwnerRow(doRedactionSql(this.sql), slug, closedAt);
+        return changed;
+      }, audit && (() => ({ ...audit, before })));
+    };
+    if (!installIndexWalksOn(this.env)) return deleteNow();
+    return this.installsHeldByIndex(slug).then(deleteNow);
+  }
+
+  /**
+   * The app's installs as its index holds them, for its delete. An index that cannot be read, or none bound
+   * with the switch on, refuses the delete: it is never decided on the copy alone once the index is asked.
+   */
+  private async installsHeldByIndex(slug: string): Promise<InstallsHeld> {
+    const ns = appInstallIndexNamespaceOf(this.env);
+    try {
+      if (!ns) throw new Error(`${DIRECTORY_INSTALL_INDEX_WALKS_SWITCH} is on and no install index is bound`);
+      return await appInstallIndexStub(ns, slug).installsHeld();
+    } catch (err) {
+      console.error(`install index: the installs of '${slug}' could not be read for its delete, which was refused`, err);
+      throw substratError('unavailable',
+        `the install index of app '${slug}' could not be read, so the app was not deleted and nothing was written. Try again.`);
+    }
   }
 
   /** #2501: every period of a slug's ownership, oldest first — kernel `vertical-owners.ts`. */
