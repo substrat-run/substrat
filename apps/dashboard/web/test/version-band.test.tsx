@@ -9,6 +9,8 @@ import { api, teamApi, type AppRow, type ReleaseMarker, type TrafficSeries } fro
 import { liveSpans } from '../src/lib/log-links';
 import { resetOverlayPrefs, setOverlayVisible } from '../src/lib/overlay-prefs';
 import { bandBoxes, boxAt } from '../src/lib/version-band';
+import { goLive } from '../src/lib/live';
+import { settle } from './settle';
 
 const HOUR = 3_600_000;
 const day = { from: '2026-09-01T00:00:00.000Z', to: '2026-09-02T00:00:00.000Z' };
@@ -63,6 +65,7 @@ const series: TrafficSeries = {
 
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
+  goLive(teamApi('team-a') as never, { retryAfterMs: 1 });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);
@@ -73,10 +76,10 @@ beforeEach(() => {
   vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue(series);
   vi.spyOn(teamApi('team-a'), 'getAppOverlays').mockResolvedValue({ markers: [], spans: [], truncated: false });
   vi.spyOn(api, 'appTenantMetrics').mockResolvedValue([]);
-  vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [] });
-  vi.spyOn(api, 'businessVolumes').mockRejectedValue(new Error('unavailable'));
-  vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-  vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  vi.spyOn(teamApi('team-a'), 'connectorCalls').mockResolvedValue({ available: true, buckets: [] });
+  vi.spyOn(teamApi('team-a'), 'businessVolumes').mockRejectedValue(new Error('unavailable'));
+  vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+  vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
   vi.spyOn(api, 'appSchedules').mockRejectedValue(new Error('unavailable'));
 });
 afterEach(() => {
@@ -87,8 +90,8 @@ afterEach(() => {
 });
 
 const card = (scopeId = 'app-a') => act(async () => root.render(<AppTraffic teamId="team-a" scopeId={scopeId} surfaces={[]} />));
-const overview = (scopeId = 'app-a') =>
-  act(async () =>
+const overview = async (scopeId = 'app-a') => {
+  await act(async () =>
     root.render(
       <Pulse
         teamId="team-a"
@@ -109,6 +112,8 @@ const overview = (scopeId = 'app-a') =>
       />,
     ),
   );
+  await settle();
+};
 
 const boxes = () => [...container.querySelectorAll<HTMLButtonElement>('[data-version-band] button')];
 const panel = () => container.querySelector('[data-period-panel]');
@@ -195,7 +200,7 @@ describe('the version band', () => {
     phone();
     // jsdom lays nothing out, and a tap on a chart of no width chooses nothing.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
-    vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [{ provider: 'example', start: iso(3), calls: 5, errors: 0, durationP95: 10 }] } as never);
+    vi.spyOn(teamApi('team-a'), 'connectorCalls').mockResolvedValue({ available: true, buckets: [{ provider: 'example', start: iso(3), calls: 5, errors: 0, durationP95: 10 }] } as never);
     await act(async () =>
       root.render(
         <Pulse teamId="team-a" apps={requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow])} scopeId="app-a" hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
@@ -226,12 +231,14 @@ describe('the version band', () => {
       return { ...series, runsProdHead: false, liveAtStart: undefined };
     });
     const apps = requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow, { app_scope_id: 'app-b', name: 'App B' } as AppRow]);
-    const show = (scopeId: string) =>
-      act(async () =>
+    const show = async (scopeId: string) => {
+      await act(async () =>
         root.render(
           <Pulse teamId="team-a" apps={apps} scopeId={scopeId} hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
         ),
       );
+      await settle();
+    };
     await show('app-a');
     expect(container.textContent).toContain('No versions named');
     await show('app-b');
@@ -247,6 +254,7 @@ describe('the version band', () => {
         <Pulse teamId="team-a" apps={requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow])} scopeId="app-a" hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
       ),
     );
+    await settle();
     expect(boxes().map((b) => b.getAttribute('aria-label'))).toEqual(['Version 1.0.2, Tue 00:00–Wed 00:00 UTC']);
     press(boxes()[0]!);
     expect(panel()!.textContent).toContain('live before this window');
