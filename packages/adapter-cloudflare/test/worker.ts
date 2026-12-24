@@ -54,6 +54,7 @@ import {
   STORE_PROOF_TEST_KEYS,
   READ_SIGNALS_SUITE_LIMITS,
   DECLARED_ROLES_FIXTURE,
+  DECLARED_ENTITLEMENTS_FIXTURE,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -351,10 +352,15 @@ export class OwnRolesScopeDO extends OwnRolesBase {
  * functions and classes), so one scope can be switched off and on again.
  */
 const declaredRolesSwitch = ((globalThis as { __declaredRolesSwitch?: { on: boolean } }).__declaredRolesSwitch ??= { on: true });
-const DeclaredRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string; DECLARED_ROLES?: string }>(contractTestModules, contractTestBareOps, {
+// #1343 2b: the same class also declares `DECLARED_ENTITLEMENTS_FIXTURE`, behind a switch of its own that
+// starts OFF, so the declared-roles suite reads its projected entitlements as before. The
+// declared-entitlements suite turns it on (`globalThis.__declaredEntitlementsSwitch`).
+const declaredEntitlementsSwitch = ((globalThis as { __declaredEntitlementsSwitch?: { on: boolean } }).__declaredEntitlementsSwitch ??= { on: false });
+const DeclaredRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string; DECLARED_ROLES?: string; DECLARED_ENTITLEMENTS?: string }>(contractTestModules, contractTestBareOps, {
   permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
   ownRoles: (env) => env.OWN_ROLES === 'on',
   declaredRoles: { roles: DECLARED_ROLES_FIXTURE, when: (env) => env.DECLARED_ROLES === 'on' },
+  declaredEntitlements: { keys: DECLARED_ENTITLEMENTS_FIXTURE, when: (env) => env.DECLARED_ENTITLEMENTS === 'on' },
 });
 export class DeclaredRolesScopeDO extends DeclaredRolesBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
@@ -363,6 +369,9 @@ export class DeclaredRolesScopeDO extends DeclaredRolesBase {
       OWN_ROLES: 'on',
       get DECLARED_ROLES() {
         return declaredRolesSwitch.on ? 'on' : 'off';
+      },
+      get DECLARED_ENTITLEMENTS() {
+        return declaredEntitlementsSwitch.on ? 'on' : 'off';
       },
     } as ScopeDoEnv);
   }
@@ -1145,6 +1154,14 @@ export class SuppliedBrokerScopeDO extends BrokerScopeBase {
 }
 
 
+/**
+ * D-83: `ScopeDO` again, under a namespace of its own: the next version's script a named environment's
+ * data is carried to (environment-peer-cap.test.ts). Two bindings to one class share one namespace.
+ */
+export const CarriedScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  personProfiles: (_env, at) => contractPersonProfiles(at),
+});
 export const NarrowedPeerScopeDO = defineScopeDO([peerModNarrowed], {});
 export const RemovedPeerScopeDO = defineScopeDO([peerModWithoutCaller], {});
 

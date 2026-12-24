@@ -35,6 +35,7 @@ export {
 export {
   platformHostDataOf,
   renderEntry,
+  PLATFORM_ONLY_HOST_OPTIONS,
   renderRoutesFacet,
   renderScopeFacet,
   EntryEmitError,

@@ -19,6 +19,7 @@ import {
   type HandlerMap,
   type ModuleRegistration,
   type OperationHandler,
+  type SearchWhere,
 } from '@substrat-run/kernel';
 import { testOperations } from './test-operations.js';
 
@@ -127,8 +128,11 @@ export const stateMod: ModuleRegistration = {
       });
     }) as Handler,
     'state/search': (async (ctx, input) => {
-      const i = input as { term: string; view?: 'active' | 'archived' };
-      return ctx.search('stdoc', i.term, i.view ? { view: i.view } : undefined);
+      const i = input as { term: string; view?: 'active' | 'archived'; where?: SearchWhere };
+      return ctx.search('stdoc', i.term, {
+        ...(i.view ? { view: i.view } : {}),
+        ...(i.where ? { where: i.where } : {}),
+      });
     }) as Handler,
     'state/search-trashed': (async (ctx, input) =>
       ctx.searchTrashed('stdoc', (input as { term: string }).term)) as Handler,

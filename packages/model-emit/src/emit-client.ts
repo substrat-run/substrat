@@ -100,8 +100,11 @@ export interface ClientConfig {
    * which every app signing in through it has): the client gets \`me()\` and the \`Session\` and
    * \`NeedsSetup\` it answers. It is the call every app made by hand before (RFC live-client §11),
    * and the model cannot say it, since the route is the host's and not an operation.
+   *
+   * \`{ unbound: true }\` is for a route mounted with \`mountSession\`'s \`unbound\` (#4640, #4651):
+   * \`me()\` also answers \`SignedOut\` and \`NoAccess\` (signed in, no seat here) in place of \`null\`.
    */
-  readonly session?: true;
+  readonly session?: true | { readonly unbound: true };
 }
 
 
@@ -564,6 +567,23 @@ export interface NeedsSetup {
   ownerAddressReserved?: true;
 }`;
 
+/** The two answers \`mountSession\`'s \`unbound\` adds, in place of a 401. */
+const UNBOUND_TYPES = `/** Nobody is signed in. */
+export interface SignedOut {
+  status: 'signed-out';
+}
+
+/** The issuer signed this person in, and they hold no seat here. */
+export interface NoAccess {
+  status: 'no-access';
+  principal: null;
+  /** The name to show: the person's name, else their address. */
+  display: string;
+  email?: string;
+}`;
+
+const isUnbound = (config: ClientConfig): boolean => typeof config.session === 'object';
+
 /** The reads as data. Input and answer are read off the client's own method, so the two cannot disagree. */
 function readsBlock(client: string, reads: readonly string[]): string {
   return `/** What a read answers: the rows of a page, and anything else as its method answers it. */
@@ -1017,7 +1037,7 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
       ? `
     me: async () => {
       const res = await raw(\`\${baseUrl}/me\`, 'GET', undefined);
-      return res.status === 401 ? null : await parse(res);
+      return res.status === 401 ? ${isUnbound(config) ? "{ status: 'signed-out' }" : 'null'} : await parse(res);
     },`
       : ''
   }${anyGuarded ? '\n    versions,' : ''}${
@@ -1065,16 +1085,26 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
 `
     : '';
 
-  const sessionSignature = config.session
-    ? `
+  const sessionSignature = !config.session
+    ? ''
+    : isUnbound(config)
+      ? `
+  /**
+   * Who is signed in, \`GET /me\` (the session route \`@substrat-run/vertical-auth\` mounts, with \`unbound\`).
+   * \`SignedOut\` when nobody is (a 401 reads the same), \`NoAccess\` when the person is signed in and
+   * holds no seat here, and \`NeedsSetup\` when nobody holds the app's owner seat yet. \`Extra\` is the
+   * app's own fields for a signed-in person, \`Unbound\` those its route adds to \`NoAccess\`.
+   */
+  me<Extra extends object = Record<never, never>, Unbound extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | SignedOut | (NoAccess & Unbound)>;
+`
+      : `
   /**
    * Who is signed in, \`GET /me\` (the session route \`@substrat-run/vertical-auth\` mounts).
    * \`null\` when nobody is (401), and \`NeedsSetup\` when nobody holds the app's owner seat yet.
    * \`Extra\` is the app's own fields, which its route adds and the model does not declare.
    */
   me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;
-`
-    : '';
+`;
 
   const followSignature = anyPaged
     ? `
@@ -1098,7 +1128,7 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
   }
 
   if (config.session) {
-    for (const name of ['Session', 'NeedsSetup']) {
+    for (const name of ['Session', 'NeedsSetup', ...(isUnbound(config) ? ['SignedOut', 'NoAccess'] : [])]) {
       const holder = claimedBy.get(name);
       if (holder) {
         fail(
@@ -1120,6 +1150,7 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
     ),
     entityBlocks.join('\n\n'),
     ...(config.session ? [SESSION_TYPES] : []),
+    ...(isUnbound(config) ? [UNBOUND_TYPES] : []),
     `/** Every operation this app binds to HTTP, one method each. */\nexport interface ${config.name}Client {\n${methods.join('\n\n')}\n${versionsSignature}${followSignature}${askReadsSignature}${sessionSignature}}`,
     ...(anyReads
       ? [readsBlock(`${config.name}Client`, reads)]

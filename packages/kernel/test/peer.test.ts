@@ -22,6 +22,9 @@ import {
   contractBindingsToIn,
   PEER_BINDINGS_DDL,
   peerGrantsStatus,
+  capPeerDeclarations,
+  peerSeatCapOf,
+  type PeerSeatCap,
   peerSeats,
   resolveNamedPeerScopeFrom,
   PERSON_CONTRACT_OFFER,
@@ -138,6 +141,33 @@ describe('peerSeats + admitPeer (#1706)', () => {
       { subject: 'vertical:acme/board-room', relation: 'granted:doc:write', object: `scope:${S}` },
       { subject: 'vertical:acme/listener', relation: 'granted:doc:read', object: `scope:${S}` },
     ]);
+  });
+
+  // D-83: a named environment's scope is seated with what its own version declares, bounded by what
+  // the app's install holds: never a key the install lacks, never a peer it holds switched off or not
+  // at all, and never an undeclared caller, whatever the cap names.
+  it("a capped seat hands an environment only keys both declared and held by its install", () => {
+    const install = [
+      { vertical: CALLER, calls: 'on', held: ['doc:read'] },
+      { vertical: 'acme/listener', calls: 'off', held: [] },
+      { vertical: 'acme/stranger', calls: 'on', held: ['doc:read'] },
+    ];
+    const cap = peerSeatCapOf(install);
+    expect(cap).toEqual({ [CALLER]: ['doc:read'], 'acme/stranger': ['doc:read'] });
+    expect(peerSeats(peers, S, cap)).toEqual([
+      { subject: 'vertical:acme/board-room', relation: 'granted:doc:read', object: `scope:${S}` },
+    ]);
+    expect(peerSeats(peers, S, {})).toEqual([]);
+  });
+
+  // A slug is a name a manifest picks, and a stored cap is parsed JSON: only the cap's own entry counts.
+  it('reads a cap entry only as its own: a peer named `constructor` the cap leaves out holds nothing', () => {
+    const named = new Map([...peers].map(([key, peer]) => [key, { ...peer, vertical: 'constructor' }]));
+    for (const cap of [{}, JSON.parse('{}') as PeerSeatCap]) {
+      expect(peerSeats(named, S, cap)).toEqual([]);
+      expect(capPeerDeclarations(named, cap).size).toBe(0);
+    }
+    expect(peerSeats(named, S, { constructor: ['doc:read'] }).map((seat) => seat.relation)).toEqual(['granted:doc:read', 'granted:doc:read']);
   });
 
   it('admits a declared peer on an allowlisted operation, as the subject the spine records', () => {
@@ -512,11 +542,11 @@ describe('the directory’s contract bindings converge a target scope’s marker
       applyContractBindings(other.sql, { scopeId: S, bindings: [b], peers: new Map(), offers, at });
     applyOther(binding, 't1');
     expect([...boundOfferedKeys(other.sql, offers, caller)]).toEqual(['person:read']);
-    expect(peerGrantsStatus(other.sql, 't1', new Map(), offers)).toEqual([{ vertical: 'acme/notes', calls: 'on' }]);
+    expect(peerGrantsStatus(other.sql, 't1', new Map(), offers)).toEqual([{ vertical: 'acme/notes', calls: 'on', held: ['person:read'] }]);
     applyOther({ ...binding, person: [CONTRACT] }, 't2');
     expect(other.db.prepare("SELECT revoked_at FROM _substrat_tuples WHERE relation = 'granted:person:read'").get()).toEqual({ revoked_at: null });
     expect([...boundOfferedKeys(other.sql, offers, caller)]).toEqual([]);
-    expect(peerGrantsStatus(other.sql, 't2', new Map(), offers)).toEqual([{ vertical: 'acme/notes', calls: 'ungranted' }]);
+    expect(peerGrantsStatus(other.sql, 't2', new Map(), offers)).toEqual([{ vertical: 'acme/notes', calls: 'ungranted', held: [] }]);
     // The use back as the app: the mark goes, and the key it kept counts again.
     applyOther(binding, 't3');
     expect([...boundOfferedKeys(other.sql, offers, caller)]).toEqual(['person:read']);
@@ -547,14 +577,14 @@ describe('the directory’s contract bindings converge a target scope’s marker
     expect(admitPeer(sql, peers, peerCallerAt(peers, caller), 'person/list', offers)).toEqual({ kind: 'vertical', id: 'notes', scope: live });
     expect([...boundOfferedKeys(sql, offers, peerCallerAt(peers, caller))]).toEqual(['person:read']);
     // Its declared key was never seated here; the bound contract's alone makes its calls answer.
-    expect(peerGrantsStatus(sql, 't2', peers, offers)).toEqual([{ vertical: 'notes', calls: 'on' }]);
+    expect(peerGrantsStatus(sql, 't2', peers, offers)).toEqual([{ vertical: 'notes', calls: 'on', held: ['person:read'] }]);
     // #4631: a version that drops the entry keeps the name the binding recorded, at the door and in
     // the reconcile, so the install's markers, keys and switch stay where they were written.
     applyContractBindings(sql, {
       scopeId: S, bindings: [{ callerScopeId: live, vertical: 'acme/notes', tenantSlug: 'acme', contracts: [CONTRACT] }], peers: new Map(), offers, at: 't3',
     });
     expect(admitPeer(sql, new Map(), peerCallerAt(new Map(), caller), 'person/list', offers)).toMatchObject({ id: 'notes' });
-    expect(peerGrantsStatus(sql, 't4', new Map(), offers)).toEqual([{ vertical: 'notes', calls: 'on' }]);
+    expect(peerGrantsStatus(sql, 't4', new Map(), offers)).toEqual([{ vertical: 'notes', calls: 'on', held: ['person:read'] }]);
     // The name is the install's: another install of the same app is read under its own and refused.
     expect(() => admitPeer(sql, new Map(), { ...caller, scope: scopeIdOf.parse(ulid()) }, 'person/list', offers)).toThrow(/not a declared peer/);
     // A person question (D-96) is read under the same name, so a switch pulled under it refuses that too.
@@ -846,23 +876,23 @@ describe('#2263: the status read is bounded by the running declaration, as the c
 
   it('a declared key held live reads on', () => {
     expect(peerGrantsStatus(seated(['doc:read', 'doc:write']), NOW, declaredWith(['doc:read']), NO_OFFERS)).toEqual([
-      { vertical: CALLER, calls: 'on' },
+      { vertical: CALLER, calls: 'on', held: ['doc:read'] },
     ]);
   });
 
   it('a peer whose only live grants are keys the declaration dropped reads ungranted', () => {
     expect(peerGrantsStatus(seated(['doc:write']), NOW, declaredWith(['doc:read']), NO_OFFERS)).toEqual([
-      { vertical: CALLER, calls: 'ungranted' },
+      { vertical: CALLER, calls: 'ungranted', held: [] },
     ]);
   });
 
   it('a peer the running code no longer declares reads ungranted, though its grants remain', () => {
-    expect(peerGrantsStatus(seated(['doc:read']), NOW, new Map(), NO_OFFERS)).toEqual([{ vertical: CALLER, calls: 'ungranted' }]);
+    expect(peerGrantsStatus(seated(['doc:read']), NOW, new Map(), NO_OFFERS)).toEqual([{ vertical: CALLER, calls: 'ungranted', held: [] }]);
   });
 
   it('a switched-off peer reads off whatever the declaration says', () => {
     const sql = seated(['doc:read']);
     switchPeer(sql, { vertical: CALLER, scopeId: S, to: 'off', at: NOW });
-    expect(peerGrantsStatus(sql, NOW, new Map(), NO_OFFERS)).toEqual([{ vertical: CALLER, calls: 'off' }]);
+    expect(peerGrantsStatus(sql, NOW, new Map(), NO_OFFERS)).toEqual([{ vertical: CALLER, calls: 'off', held: [] }]);
   });
 });

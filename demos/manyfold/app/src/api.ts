@@ -1,17 +1,12 @@
-// Typed client over Manyfold. Identity is the session cookie — the same in dev and in
-// production, because both entrypoints run the same relying-party flow. The active site rides
-// in `x-site` (localStorage-backed) and is SELECTION, not auth: it says which of the tenant's
-// scopes to run against, and the kernel re-checks your authority there regardless.
-// Every op goes through /api/op/<name>, so the generic transport is exactly as safe.
-import type { Page } from '@substrat-run/contracts';
+// The seam over Manyfold's generated client (`api.generated.ts`, emitted from `spec/model.ts`).
+// Identity is the session cookie — the same in dev and in production, because both entrypoints
+// run the same relying-party flow. The active site rides in `x-site` (localStorage-backed) and is
+// SELECTION, not auth: it says which of the tenant's scopes to run against, and the kernel
+// re-checks your authority there regardless. That header, and the walk over a paged read, are all
+// this file adds to the generated methods.
+import { createClient, ApiError, type Paged } from './api.generated.js';
 
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
+export { ApiError };
 
 const SITE_KEY = 'manyfold.site';
 
@@ -24,38 +19,32 @@ function headers(): Record<string, string> {
   return h;
 }
 
-export async function op<T>(name: string, input: unknown = {}): Promise<T> {
-  // boundary-lint-allow R14 manyfold's generic operation route; it has no app model to generate a client from yet (#4571)
-  const res = await fetch(`/api/op/${name}`, { method: 'POST', headers: headers(), credentials: 'same-origin', body: JSON.stringify(input) });
-  // boundary-lint-end R14
-  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new ApiError((body as { error?: string }).error ?? `${res.status}`, res.status);
-  return body;
-}
+const fetchWithSession: typeof fetch = (input, init) => fetch(input, { credentials: 'same-origin', ...init });
+
+/** The generated client, as the active site. */
+const client = createClient({ fetch: fetchWithSession, headers: () => ({ 'x-site': getSite() }) });
 
 /**
- * Walk every page of a paged operation and hand back the whole list.
+ * Walk every page of a paged read and hand back the whole list.
  *
- * The screens this feeds have no pagination UI of their own — they render "all
- * entries", the same thing they rendered when these operations answered with a
- * bare array. Walking the cursor here keeps that true now that the wire answers
- * with a page at a time instead of the whole table.
+ * The screens this feeds have no pagination UI of their own — they render "all entries", the
+ * same thing they rendered when these operations answered with a bare array. Following the
+ * page's `next` link here keeps that true now that the wire answers a page at a time.
  */
-async function walkAll<T>(name: string, input: Record<string, unknown> = {}): Promise<T[]> {
-  const out: T[] = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await op<Page<T>>(name, cursor ? { ...input, cursor } : input);
+async function walkAll<T>(first: Paged<T>): Promise<T[]> {
+  const out = [...first.entries];
+  for (let next = first.next; next; ) {
+    const page = await client.follow<T>(next);
     out.push(...page.entries);
-    if (page.nextCursor === null) return out;
-    cursor = page.nextCursor;
+    next = page.next;
   }
+  return out;
 }
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path, { headers: headers(), credentials: 'same-origin' });
   const body = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new ApiError((body as { error?: string }).error ?? `${res.status}`, res.status);
+  if (!res.ok) throw new ApiError(res.status, (body as { error?: string }).error ?? `${res.status}`, body);
   return body;
 }
 
@@ -80,10 +69,10 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     parsed = text ? JSON.parse(text) : undefined;
   } catch {
     // A non-JSON body (a proxy page, a cold start) still carries a status worth acting on.
-    if (!res.ok) throw new ApiError(`${res.status}`, res.status);
-    throw new ApiError('unexpected non-JSON response', res.status);
+    if (!res.ok) throw new ApiError(res.status, `${res.status}`, text);
+    throw new ApiError(res.status, 'unexpected non-JSON response', text);
   }
-  if (!res.ok) throw new ApiError(parsed?.detail ?? parsed?.error ?? `${res.status}`, res.status);
+  if (!res.ok) throw new ApiError(res.status, parsed?.detail ?? parsed?.error ?? `${res.status}`, parsed);
   return parsed as T;
 }
 
@@ -131,48 +120,43 @@ export const api = {
   // entrypoints now answer identically. It used to also accept a `{principal,name,role}`
   // variant that only the dev server produced.
   me: async (): Promise<Me> => {
-    // boundary-lint-allow R14 the session read; manyfold has no generated client until it has an app model (#4571)
-    const res = await fetch('/api/me', { headers: headers(), credentials: 'same-origin' });
-    // boundary-lint-end R14
-    if (res.status === 401) return { mode: 'anon' };
-    const b = (await res.json().catch(() => ({}))) as {
-      status?: string; firstSignInOpen?: boolean; ownerAddressReserved?: boolean; can?: Caps; principal?: string; display?: string; site?: string;
-    };
-    if (b.status === 'needs-setup') {
-      return { mode: 'needs-setup', firstSignInOpen: b.firstSignInOpen === true, ownerAddressReserved: b.ownerAddressReserved === true };
-    }
-    if (b.can) return { mode: 'authed', principal: b.principal ?? '', display: b.display ?? 'You', site: b.site ?? null, can: b.can, role: roleLabel(b.can) };
+    const b = await client.me<{ site?: string; can?: Caps }>();
+    if (b === null) return { mode: 'anon' };
+    if ('status' in b) return { mode: 'needs-setup', firstSignInOpen: b.firstSignInOpen === true, ownerAddressReserved: b.ownerAddressReserved === true };
+    if (b.can) return { mode: 'authed', principal: b.principal, display: b.display || 'You', site: b.site ?? null, can: b.can, role: roleLabel(b.can) };
     return { mode: 'anon' };
   },
   /** `me` resolved against a specific site — powers the "roles are per site" rail (K-22):
    *  the same login is a different authority in each scope. */
   meForSite: async (slug: string): Promise<{ role: string | null }> => {
-    // boundary-lint-allow R14 the session read for one site (x-site); manyfold has no generated client until it has an app model (#4571)
-    const res = await fetch('/api/me', { headers: { 'content-type': 'application/json', 'x-site': slug }, credentials: 'same-origin' });
-    // boundary-lint-end R14
-    if (!res.ok) return { role: null };
-    const b = (await res.json().catch(() => ({}))) as { can?: Caps; role?: string };
-    if (b.role) return { role: b.role };
-    if (b.can) return { role: roleLabel(b.can) };
+    try {
+      const b = await createClient({ fetch: fetchWithSession, headers: () => ({ 'x-site': slug }) }).me<{ can?: Caps; role?: string }>();
+      if (b === null || 'status' in b) return { role: null };
+      if (b.role) return { role: b.role };
+      if (b.can) return { role: roleLabel(b.can) };
+    } catch {
+      // A site the caller cannot reach answers an error status: no role there.
+    }
     return { role: null };
   },
-  listTypes: () => walkAll<{ key: string; def: ContentTypeDef; sql: string }>('list-types'),
-  saveType: (def: { key: string; title: string; titleField: string; slugField?: string; fields: Record<string, FieldDef> }) => op<ContentTypeDef>('save-type', def),
-  deleteType: (key: string) => op<{ deleted: string }>('delete-type', { key }),
-  listEntries: (input: { typeKey?: string; status?: EntryStatus } = {}) => walkAll<EntryListItem>('list-entries', input),
-  reviewQueue: () => walkAll<EntryListItem>('review-queue'),
-  getEntry: (entryId: string) => op<EntryDetail>('get-entry', { entryId }),
-  createEntry: (typeKey: string, body: Record<string, unknown>) => op<EntryDetail['entry']>('create-entry', { typeKey, body }),
-  saveDraft: (entryId: string, body: Record<string, unknown>) => op<EntryDetail['entry']>('save-draft', { entryId, body }),
-  restore: (entryId: string, revNo: number) => op<EntryDetail['entry']>('restore-revision', { entryId, revNo }),
-  submit: (entryId: string) => op('submit-for-review', { entryId }),
-  approve: (entryId: string) => op('approve', { entryId }),
-  reject: (entryId: string, note: string) => op('reject', { entryId, note }),
-  publish: (entryId: string) => op('publish', { entryId }),
-  unpublish: (entryId: string) => op('unpublish', { entryId }),
-  archive: (entryId: string) => op('archive', { entryId }),
-  deliver: (typeKey: string, slug: string) => op<{ type: string; slug: string | null; hash: string; publishedAt: string; body: Record<string, unknown> }>('deliver', { typeKey, slug }),
-  listDelivery: (input: { typeKey?: string } = {}) => walkAll<DeliveryItem>('list-delivery', input),
+  listTypes: async () => walkAll(await client.listTypes()) as Promise<{ key: string; def: ContentTypeDef; sql: string }[]>,
+  saveType: (def: { key: string; title: string; titleField: string; slugField?: string; fields: Record<string, FieldDef> }) =>
+    client.saveType(def as Parameters<typeof client.saveType>[0]) as Promise<ContentTypeDef>,
+  deleteType: (key: string) => client.deleteType({ key }),
+  listEntries: async (input: { typeKey?: string; status?: EntryStatus } = {}) => walkAll<EntryListItem>(await client.listEntries(input)),
+  reviewQueue: async () => walkAll<EntryListItem>(await client.reviewQueue()),
+  getEntry: (entryId: string) => client.getEntry({ entryId }) as Promise<EntryDetail>,
+  createEntry: (typeKey: string, body: Record<string, unknown>) => client.createEntry({ typeKey, body }) as Promise<EntryDetail['entry']>,
+  saveDraft: (entryId: string, body: Record<string, unknown>) => client.saveDraft({ entryId, body }) as Promise<EntryDetail['entry']>,
+  restore: (entryId: string, revNo: number) => client.restoreRevision({ entryId, revNo }) as Promise<EntryDetail['entry']>,
+  submit: (entryId: string) => client.submitForReview({ entryId }),
+  approve: (entryId: string) => client.approve({ entryId }),
+  reject: (entryId: string, note: string) => client.reject({ entryId, note }),
+  publish: (entryId: string) => client.publish({ entryId }),
+  unpublish: (entryId: string) => client.unpublish({ entryId }),
+  archive: (entryId: string) => client.archive({ entryId }),
+  deliver: (typeKey: string, slug: string) => client.deliver({ typeKey, slug }),
+  listDelivery: async (input: { typeKey?: string } = {}) => walkAll<DeliveryItem>(await client.listDelivery(input)),
   // Members & invites (worker routes; 404 on the dev server).
   listInvites: () => get<InvitesResult>('/api/invites'),
   createInvite: (email: string | undefined, roleKey: string) => postJson<CreatedInvite>('/api/invites', { email, roleKey }),

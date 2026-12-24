@@ -10,7 +10,7 @@ import {
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import { manyfoldModule } from './module.js';
 import { MF_PERM } from './manifest.js';
-import { MANYFOLD_PERMISSIONS } from './operations.js';
+import { MANYFOLD_PERMISSIONS } from '../spec/model.js';
 
 // The manifest's config surface rides the same import `substrat push` already makes for
 // `permissions` (#1206): this export is what the push uploads, so `src/manifest.ts` is the

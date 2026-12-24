@@ -6,8 +6,9 @@
  *     one (M3); `/api/sites/:slug/archive` retires one. The list is the tenant's registry, read
  *     for the ROUTED tenant before any site is selected; the two writes run an operation as the
  *     caller in their selected site, whose permission check decides.
- *   - `/api/op/*`: every operation by name (`routes.ts`), the transport the app is written
- *     against. The declared operations carry no `http`, so this is the one way the app reaches them.
+ *
+ * Every other operation is bound to HTTP on its declaration (`spec/model.ts`), and the generated
+ * entry mounts those after these routes: the app calls them through its generated client.
  *
  * Written against the `Env` and `EntryRoutes` the generated entry exports, so this file is
  * compiled with the entry (`tsconfig.worker.json`) and left out of the node program.
@@ -17,7 +18,6 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from '@substrat-run/contracts';
 import { externalJson } from '@substrat-run/vertical-host';
 import type { EntryRoutes, Env } from './worker.generated.js';
-import { mountApi } from './routes.js';
 
 const requestSiteBody = z.object({ slug: z.string().min(1), name: z.string().min(1) });
 
@@ -46,6 +46,4 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
     await directory.forgetSite(target);
     return externalJson(c, result, 202);
   });
-
-  mountApi(app, stub);
 }

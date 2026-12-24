@@ -478,9 +478,9 @@ describe('what rendering refuses', () => {
 
 describe('the session read, substrat.client.session (RFC live-client §11)', () => {
   const withSession = renderClient('demos/demo', { ...config, session: true }, 'model.ts', entities, operations, {});
-  const load = async (respond: () => Response) => {
+  const load = async (respond: () => Response, rendered = withSession) => {
     const { stripTypeScriptTypes } = await import('node:module');
-    const url = `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(withSession, { mode: 'transform' })).toString('base64')}`;
+    const url = `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(rendered, { mode: 'transform' })).toString('base64')}`;
     const { createClient } = (await import(url)) as {
       createClient(o: { fetch: typeof fetch }): { me(): Promise<unknown> };
     };
@@ -498,6 +498,20 @@ describe('the session read, substrat.client.session (RFC live-client §11)', () 
     expect(await (await load(() => new Response('', { status: 401 }))).client.me()).toBeNull();
     await expect((await load(() => Response.json({ error: 'down' }, { status: 500 }))).client.me()).rejects.toMatchObject({ status: 500, message: 'down' });
     expect(withSession).toContain('me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;');
+  });
+
+  it('with unbound (#4640, #4651): signed-out and no-access are answers, and a 401 from a route that has not opted in reads as signed-out', async () => {
+    const unbound = renderClient('demos/demo', { ...config, session: { unbound: true } }, 'model.ts', entities, operations, {});
+    const noAccess = { status: 'no-access', principal: null, display: 'Ada', email: 'ada@example.com', sites: [] };
+    expect(await (await load(() => Response.json(noAccess), unbound)).client.me()).toEqual(noAccess);
+    expect(await (await load(() => Response.json({ status: 'signed-out' }), unbound)).client.me()).toEqual({ status: 'signed-out' });
+    expect(await (await load(() => new Response('', { status: 401 }), unbound)).client.me()).toEqual({ status: 'signed-out' });
+    expect(unbound).toContain(
+      'me<Extra extends object = Record<never, never>, Unbound extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | SignedOut | (NoAccess & Unbound)>;',
+    );
+    expect(unbound).toMatch(/export interface NoAccess \{\n  status: 'no-access';\n  principal: null;/);
+    // Declaring plain `true` keeps today's types: no new member in a union an app narrows.
+    expect(withSession).not.toMatch(/SignedOut|NoAccess/);
   });
 
   it('is emitted only when declared, and refuses a name it would take from the model', () => {

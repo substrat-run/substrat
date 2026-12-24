@@ -116,6 +116,8 @@
       // #2263: peerMod narrowed / without the caller, over storage the wider version seated.
       { "name": "NARROWED_PEER_SCOPE", "class_name": "NarrowedPeerScopeDO" },
       { "name": "REMOVED_PEER_SCOPE", "class_name": "RemovedPeerScopeDO" },
+      // D-83: ScopeDO under its own namespace, the next version an environment is carried to.
+      { "name": "CARRIED_SCOPE", "class_name": "CarriedScopeDO" },
       // #2349: scopes held to a stored migration set digest the test sets — migration-set-check.test.ts.
       { "name": "SET_CHECK_SCOPE", "class_name": "SetCheckScopeDO" },
       // K-69: scopes whose version identity the test moves — reconcile-on-wake.test.ts.
@@ -407,6 +409,10 @@
     {
       "tag": "v54",
       "new_sqlite_classes": ["FirstDueScopeDO"]
+    },
+    {
+      "tag": "v55",
+      "new_sqlite_classes": ["CarriedScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
