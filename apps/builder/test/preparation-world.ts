@@ -15,7 +15,7 @@ export /** Where a step is in a command, matched before the command runs. */
 const STEPS = [
 	["'clone'", 'clone'], ["'ls-remote'", 'lookup'], ["'fetch'", 'fetch'], ['reset -q', 'reset'],
 	['checkout -B', 'checkout'], ['symbolic-ref HEAD', 'orphan'], ['read-tree --empty', 'clean'], ["rm -f -- 'deleted'", 'deletion'],
-	['Merge the remote', 'merge'], ['-kept-', 'set-aside'],
+	['Merge the remote', 'merge'], [':refs/heads/builder/a-kept-', 'set-aside'], [":refs/heads/builder/a'", 'publish'],
 ] as const;
 
 export const SAVED = { a: 'saved', extra: 'local' };
@@ -84,12 +84,16 @@ export function world(name: World) {
 		delete: async (key: string | string[]) => { for (const k of [key].flat()) kept.delete(k); },
 	};
 
-	/** A process that stops (every later call throws) before `step`, or fails only `park-failed`. */
+	/**
+	 * A process that stops (every later call throws) before `step`, or fails only `park-failed`.
+	 * `<step>:refused` fails that step every time, as a refused push does, and the process lives on.
+	 */
 	const process = (step?: string) => {
 		let stopped = false;
 		let reached = false;
 		const at = async (point: string) => {
 			if (stopped) throw new Error('process stopped');
+			if (point && step === `${point}:refused`) { reached = true; throw new Error('refused'); }
 			if (point !== step || reached) return;
 			reached = true;
 			if (point === 'park-failed') throw new Error('storage write failed');
@@ -121,6 +125,7 @@ export function world(name: World) {
 			put: async (key: string, value: unknown) => {
 				await at('');
 				if (key === 'snapshot:a') { await at('park'); await at('park-failed'); }
+				if (key === 'state:a') await at('notice');
 				await storage.put(key, value);
 			},
 			delete: async (key: string | string[]) => { await at(''); await storage.delete(key); },

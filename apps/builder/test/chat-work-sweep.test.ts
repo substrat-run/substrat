@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { world } from './preparation-world.js';
@@ -51,4 +51,11 @@ it.each(sweep)('loses no edit, $remote: $order', async ({ remote, order }) => {
 	}
 	expect(await p.open('a')).toBe(200);
 	expect(reachable()).toEqual([]);
+	// Then the sandbox goes, after the edits are parked and the chat opened again: everything made
+	// is on the remote or back in the tree of a fresh checkout.
+	expect(await p.open('b')).toBe(200);
+	expect(await p.open('a')).toBe(200);
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	expect(reachable(), 'after the sandbox was emptied').toEqual([]);
 }, 15_000);

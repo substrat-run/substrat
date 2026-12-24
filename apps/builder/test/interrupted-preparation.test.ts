@@ -66,7 +66,8 @@ it('keeps a chat’s unpushed local commit, and its older mid-turn work off it, 
 // from the remote's. Either way every later request on the chat still opens it.
 const diverged = [
 	...(['rejected push', 'pushed apart'] as const).flatMap((name) => (['switch', 'same chat'] as const).map((route) => ({ name, route, stop: 'none', step: undefined as string | undefined }))),
-	...['merge', 'set-aside', 'checkout'].map((step) => ({ name: 'rejected push' as const, route: 'same chat' as const, stop: step, step })),
+	...[['rejected push', 'merge'], ['rejected push', 'set-aside'], ['rejected push', 'checkout'], ['rejected push', 'notice'], ['pushed apart', 'publish'], ['pushed apart', 'notice']]
+		.map(([n, step]) => ({ name: n as 'rejected push' | 'pushed apart', route: 'same chat' as const, stop: step!, step })),
 ];
 it.each(diverged)('settles a $name local commit opened from $route (stopped at: $stop)', async ({ name, route, step }) => {
 	const w = world(name);
@@ -87,6 +88,8 @@ it.each(diverged)('settles a $name local commit opened from $route (stopped at: 
 			expect(w.git('-C', w.root, 'rev-parse', 'HEAD^1', 'HEAD^2').trim().split('\n')).toEqual([local, elsewhere]);
 			expect(w.tree()).toEqual({ branch: 'builder/a', files: { ...COMMITTED, other: 'pushed elsewhere' }, staged: '' });
 			expect(history(w).filter((t) => t.text.includes('were combined'))).toHaveLength(1);
+			// Published to the chat's own branch: a fast forward of the other writer's commit.
+			expect(remoteTip()).toBe(head);
 			continue;
 		}
 		const kept = `builder/a-kept-${local.slice(0, 12)}`;
@@ -94,8 +97,25 @@ it.each(diverged)('settles a $name local commit opened from $route (stopped at: 
 		expect(w.git('--git-dir', w.remote, 'rev-parse', kept).trim()).toBe(local);
 		expect(w.tree()).toEqual({ branch: 'builder/a', files: { a: 'pushed elsewhere', deleted: 'original' }, staged: '' });
 		expect(history(w).filter((t) => t.text.includes(kept))).toEqual([{ role: 'assistant', text: expect.stringContaining('Nothing was deleted') }]);
+		expect(remoteTip()).toBe(elsewhere);
 	}
-	expect(remoteTip()).toBe(elsewhere);
+}, 15_000);
+
+it('keeps a chat that cannot set its commit aside open as it is, and tells the person', async () => {
+	const w = world('rejected push');
+	const local = w.git('-C', w.root, 'rev-parse', 'HEAD').trim();
+	// The kept branch's push is refused every time (no write access, say).
+	const refusing = w.process('set-aside:refused');
+	for (let i = 0; i < 2; i++) {
+		expect(await refusing.open('a')).toBe(200);
+		expect(w.git('-C', w.root, 'rev-parse', 'HEAD').trim()).toBe(local);
+		expect(w.tree()).toEqual({ branch: 'builder/a', files: COMMITTED, staged: '' });
+	}
+	expect(refusing.reached()).toBe(true);
+	expect(history(w)).toEqual([{ role: 'assistant', text: expect.stringContaining('could not be put on a branch of its own yet') }]);
+	// Once the push goes through, the commit is set aside as usual.
+	expect(await w.process().open('a')).toBe(200);
+	expect(w.git('--git-dir', w.remote, 'rev-parse', `builder/a-kept-${local.slice(0, 12)}`).trim()).toBe(local);
 }, 15_000);
 
 it('puts a commit that went with a lost container back as work, from the snapshot saved before its push', async () => {
@@ -124,4 +144,12 @@ it.each(['rejected push', 'pushed apart'] as const)('carries edits parked on a %
 	expect(history(w).at(-1)?.text).toContain('Your unsaved edits were saved with it.');
 	expect(w.tree().staged).toBe('');
 	expect(await p.open('a')).toBe(200);
+	// The stored copy went only once a remote branch held the edits: a sandbox that comes back
+	// empty still finds them there, and a merged chat has them in its tree again.
+	expect(w.kept.has('snapshot:a')).toBe(false);
+	rmSync(w.root, { recursive: true, force: true });
+	expect(await w.process().open('a')).toBe(200);
+	const remoteAt = name === 'pushed apart' ? 'builder/a^1' : at;
+	expect(w.git('--git-dir', w.remote, 'show', `${remoteAt}:unsaved`)).toBe('edit');
+	if (name === 'pushed apart') expect(w.tree().files).toMatchObject({ unsaved: 'edit' });
 }, 15_000);

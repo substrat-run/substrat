@@ -222,6 +222,9 @@ function settledNotice(outcome: Settled): string {
 	if (outcome.how === 'set-aside') {
 		return `Your work in this chat could not be combined with a change made to the same chat elsewhere. Nothing was deleted: your work is kept on the branch "${outcome.branch}", and this chat now goes on from the other version.${work}`;
 	}
+	if (outcome.why === 'set-aside') {
+		return 'Changes made to this chat elsewhere could not be combined with your work, and your work could not be put on a branch of its own yet, so nothing was changed. Your work is still here and nothing was lost; this is tried again the next time the chat is opened.';
+	}
 	return 'Changes were made to this chat elsewhere, and your unsaved edits could not be saved to combine them yet. Your edits are still here, and nothing was lost; they are combined the next time the chat opens with everything saved.';
 }
 
@@ -598,7 +601,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					throw new Error(`the unsaved work of chat "${left.title}" could not be saved, so it stays open`);
 				}
 			},
-			setAside: async (commit, name) => {
+			publish: async (commit, name) => {
 				const access = await this.#access(entry, 'write', this.#tenant);
 				await repositoryGit(pair.sb, access, ['push', access.remote, `${commit}:refs/heads/${name}`], root);
 			},
