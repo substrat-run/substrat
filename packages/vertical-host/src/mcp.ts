@@ -102,6 +102,7 @@ import { isOperationSurface, readOperationSurface, type OperationSurface } from 
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
 import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
 import { MCP_LEGACY_VERSIONS, MCP_PROTOCOL_VERSIONS, mcpEraOf, mcpLineOf, modernReply } from './mcp-protocol.js';
+import { clientOfInitialize, clientOfRequest, MCP_SESSION_HEADER, newSessionId, type McpClient } from './mcp-session.js';
 import { UNREAD, waitForRun, WAIT_POLL_MS } from './run-wait.js';
 import {
   keywordToolIndex,
@@ -145,6 +146,7 @@ interface McpInvocation {
 export type McpInstructions = string | ((c: Context) => string | undefined | Promise<string | undefined>);
 
 export { MCP_PROTOCOL_HEADER, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
+export { MCP_SESSION_HEADER, type McpClient } from './mcp-session.js';
 
 /** The `http` + tool fragment this derivation reads, structurally (see `HttpDecl`). */
 interface McpDecl {
@@ -165,6 +167,7 @@ interface McpDecl {
         readonly images?: readonly string[];
         readonly destructive?: boolean;
         readonly idempotent?: boolean;
+        readonly readOnly?: boolean;
       };
 }
 
@@ -347,15 +350,19 @@ function project(value: unknown, walk: OutputWalk | undefined, fields: readonly 
 
 /**
  * What a tool does to the world, from its method and what the declaration adds (`mcp.destructive`,
- * `mcp.idempotent`). Read-only is the method's alone: a `GET` reads and nothing else does. A
+ * `mcp.idempotent`, `mcp.readOnly`). A `GET` reads; a write method reads only when it says so. A
  * declaration speaks only for a write, and never takes away the caution a `DELETE` has, so a
  * declaration `defineOperations` would refuse changes nothing here.
  */
 function hintsOf(
   method: NonNullable<McpDecl['http']>['method'],
-  declared: { readonly destructive?: boolean; readonly idempotent?: boolean } | undefined,
+  declared: { readonly destructive?: boolean; readonly idempotent?: boolean; readonly readOnly?: boolean } | undefined,
 ): McpTool['annotations'] {
-  if (method === 'GET') return { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
+  // `readOnly` is a write method's word that it only reads (#4710). A `DELETE` never takes it, nor a write
+  // that also says it destroys: a declaration `defineOperations` would refuse changes nothing here.
+  if (method === 'GET' || (declared?.readOnly === true && method !== 'DELETE' && declared.destructive !== true)) {
+    return { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
+  }
   return {
     readOnlyHint: false,
     destructiveHint: method === 'DELETE' || declared?.destructive === true,
@@ -887,6 +894,21 @@ function clientAdmits(policy: McpClientPolicy, tool: McpTool): boolean {
  * not exported: nothing but `mountMcp` sets it, and a request cannot reach a context variable.
  */
 const MCP_CHANNEL_KEY = 'substratMcpChannel';
+/** The same, for the client the request names (`mcpClientOf`). */
+const MCP_CALLER_KEY = 'substratMcpCaller';
+
+/**
+ * Who is calling and which session this is (#4736), as `resolveStub` reads it: what the client said in
+ * `initialize` (its name, version and protocol revision), carried by the `Mcp-Session-Id` the endpoint
+ * issued, or by `_meta` on a 2026-07-28 request. `null` outside `mountMcp`'s own `resolveStub` call.
+ *
+ * **Untrusted: the client's own word, bounded in size and stripped of control characters, and not
+ * signed.** For logs; never for deciding what a caller may do.
+ */
+export function mcpClientOf(c: Context): McpClient | null {
+  const client = (c as { get?: (k: string) => unknown }).get?.(MCP_CALLER_KEY);
+  return client !== null && typeof client === 'object' ? (client as McpClient) : null;
+}
 
 /** The MCP endpoint a request is being served by, as `mcpChannelOf` reports it. */
 export interface McpChannel {
@@ -1499,12 +1521,22 @@ export function mountMcp(
          * #1824: the channel a delegated token is admitted through (`mcpChannelOf`) exists for
          * this call alone — set as it starts, cleared as it returns, whatever it does.
          */
-        const set = (c as unknown as { set(key: string, value: McpChannel | undefined): void }).set.bind(c);
+        const set = (c as unknown as { set(key: string, value: unknown): void }).set.bind(c);
         set(MCP_CHANNEL_KEY, { resource: resourceFor(c) });
+        // #4736: an `initialize` is answered with a session id carrying what it said; a later call echoes it.
+        const hello = messages.find((m) => m && typeof m === 'object' && m.method === 'initialize');
+        let client = clientOfRequest(header(MCP_SESSION_HEADER), body);
+        if (hello) {
+          const said = clientOfInitialize(hello.params);
+          client = { ...said, sessionId: newSessionId(said) };
+        }
+        set(MCP_CALLER_KEY, client);
         let stub: ScopeStub;
         try {
           stub = await resolveStub(c);
           recordAuthCheck({ stage: 'mcp-caller', outcome: 'accepted', reason: 'caller-resolved' });
+          // Only a caller that signed in is handed a session.
+          if (hello && client.sessionId) c.header(MCP_SESSION_HEADER, client.sessionId);
         } catch (error) {
           const status = statusOf(error);
           const refused = status === 401 || status === 403;
@@ -1514,6 +1546,7 @@ export function mountMcp(
           throw error;
         } finally {
           set(MCP_CHANNEL_KEY, undefined);
+          set(MCP_CALLER_KEY, undefined);
         }
         // #4841: only now, with the caller known, is the revision judged; still before any dispatch.
         const era = mcpEraOf(body, header);

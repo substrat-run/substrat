@@ -718,8 +718,12 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    *   interaction for a hint. `idempotent` says whether calling it again with the same input
    *   changes anything more. Both describe a write: a `GET` is read-only and declares neither.
    *   `destructive: false` on a `DELETE` is refused, since it would take away the hint the method
-   *   gives. Whether a tool is read-only is the method's alone, so no declaration can make a write
-   *   look like a read.
+   *   gives.
+   * - `readOnly: true` — a `POST` (or `PUT`/`PATCH`) that only reads, such as a search whose input is
+   *   too long for a query string. The tool says `readOnlyHint: true, destructiveHint: false`, so a
+   *   client that asks before a write does not ask before this. It is a promise the platform does not
+   *   check, as the other hints are; it is refused beside `destructive: true` and on a `DELETE`.
+   *   A `GET` needs none: the method already says it.
    */
   readonly mcp?:
     | false
@@ -728,6 +732,7 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
         readonly images?: readonly McpImageKeys<O>[];
         readonly destructive?: boolean;
         readonly idempotent?: boolean;
+        readonly readOnly?: boolean;
       };
   /**
    * This read returns a PAGE, not the whole table (#811, #129).
@@ -1671,10 +1676,10 @@ function assertJoinTakesNoAddress(operations: Record<string, unknown>): void {
 function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
   for (const [name, value] of Object.entries(operations)) {
     const op = value as { http?: { method?: string }; mcp?: unknown };
-    const mcp = op.mcp as { destructive?: unknown; idempotent?: unknown } | false | undefined;
-    if (!mcp || (mcp.destructive === undefined && mcp.idempotent === undefined)) continue;
+    const mcp = op.mcp as { destructive?: unknown; idempotent?: unknown; readOnly?: unknown } | false | undefined;
+    if (!mcp || (mcp.destructive === undefined && mcp.idempotent === undefined && mcp.readOnly === undefined)) continue;
     // A client reads each as a boolean, so `destructive: 'true'` from untyped code would be no caution at all.
-    for (const hint of ['destructive', 'idempotent'] as const) {
+    for (const hint of ['destructive', 'idempotent', 'readOnly'] as const) {
       if (mcp[hint] !== undefined && typeof mcp[hint] !== 'boolean') {
         throw new Error(`model: '${name}' declares \`mcp.${hint}\` as ${JSON.stringify(mcp[hint])}; it is true or false`);
       }
@@ -1682,6 +1687,17 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
     // No `http` here: an engine's operation, judged when a vertical binds its route
     // (`defineEngineRoutes`).
     const method = op.http?.method;
+    if (mcp.readOnly === true) {
+      const refusal =
+        mcp.destructive === true
+          ? 'declares `mcp.destructive: true` beside `mcp.readOnly: true`, which contradict each other'
+          : method === 'DELETE'
+            ? 'is served as DELETE, which removes, and declares `mcp.readOnly: true`'
+            : method === 'GET'
+              ? 'is served as GET, which is already read-only, and declares `mcp.readOnly: true`'
+              : undefined;
+      if (refusal) throw new Error(`model: '${name}' ${refusal}; drop one of them`);
+    }
     if (method === 'GET') {
       throw new Error(
         `model: '${name}' is served as GET, which is read-only, and declares \`mcp.${mcp.destructive !== undefined ? 'destructive' : 'idempotent'}\`, ` +
