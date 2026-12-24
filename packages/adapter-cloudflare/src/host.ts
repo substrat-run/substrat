@@ -5934,6 +5934,18 @@ export class CloudflareScopeHost implements ScopeHost {
    * the repair of a copy that predates the marker, which a CP-less coordinator reads for primacy.
    * The control plane decides which scopes (its directory says they are not primary) and audits.
    */
+  /**
+   * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
+   * itself (`ScopeDO.noteServed`), so its own alarm needs no sweeper's roster to tell (`ownPathHeld`).
+   * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
+   * and reconcile. Made on the scope's object, whose alarm it gates; where a facet serves the scope,
+   * the object refuses it and its supervisor keeps asking the sweeper.
+   */
+  async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
+    const stub = this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as { noteServed(tenantId: TenantId): Promise<{ noted: boolean }> };
+    return stub.noteServed(tenantId);
+  }
+
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
     assertCopyLineage(lineage);
     return { marked: await this.scopeStub(scopeId).markCopy() };
