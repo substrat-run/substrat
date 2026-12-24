@@ -3,4 +3,4 @@
 '@substrat-run/control-plane': patch
 ---
 
-A tenant's directory object restored from its export answers `refill`: whether the backfill was asked to send again what the directory wrote after the export, and why not where `DIRECTORY_BACKFILL` or `DIRECTORY_MIRROR` is off (D-78).
+A tenant's directory object restored from its export, and a directory object rewound, answers `refill`: the tables the backfill will send again after the point, or why it will not and what a person must do (`DIRECTORY_BACKFILL` or `DIRECTORY_MIRROR` off, or the mirror stopped until staff resume it) (D-78).

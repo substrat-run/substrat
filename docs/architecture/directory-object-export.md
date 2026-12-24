@@ -108,10 +108,16 @@ audited in the directory's admin log before it acts (`directory-object-restore.t
    what the directory wrote since the export.
 4. **The answer is not the end.** The object now holds what the export held and nothing written since. The
    restore asks the backfill to fill the tenant again from the directory, on the directory's alarm, a second
-   or so later. Only the backfill does that, and only where `DIRECTORY_BACKFILL` is on beside
-   `DIRECTORY_MIRROR`: with either off, the answer says `"refill": {"asked": false, …}`, nothing is sent,
-   and the object stays at the export. Turn the backfill on (a deploy) and restore the same export again
-   with `force`. With `"asked": true`, the restore is complete when both hold:
+   or so later. Only the backfill does that, and the answer's `refill` says whether it will:
+   - `"asked": true` names the `tables` it sends again: the ones `DIRECTORY_BACKFILL` names that the
+     mirror copies. A table outside them stays as the export held it.
+   - `"asked": false` says why, and the object stays at the export until a person acts. With
+     `DIRECTORY_BACKFILL` or `DIRECTORY_MIRROR` off, turn it on (a deploy) and restore the same export
+     again with `force`. With the mirror stopped by staff, the refill is recorded and waits: resume the
+     mirror (`POST /api/directory-split/mirror` with `{"to": "resume"}`), and the backfill fills the
+     tenant from the directory's alarm a second or so later.
+
+   The restore is complete when both hold:
    - `GET /api/directory-split/backfill` shows the run back at `done`, with the tenant (`tenant:<id>` in
      `backfill.owners`) filled in the current run and no failure;
    - the next comparison, `GET /api/directory-split/verify`, shows the tenant verified. The restore forgets
@@ -139,7 +145,7 @@ A rewind (`POST /api/directory-split/objects/:tenantId/rewind`) refuses a tenant
 `off` unless it is forced. Flip it off first, as in step 1, whenever there is time to: a rewind of a tenant
 that is `off` loses nothing the refill cannot send again. Forced while the tenant is `on`, the rewind takes
 the object's whole storage back to the point, the split's bookkeeping included, and then asks for the same
-refill a restore does:
+refill a restore does, and its answer carries the same `refill` (step 4 says how to read it):
 
 - **Refilled:** every row the directory holds for the tenant, sent again by the backfill. That covers the
   object's own first writes that the directory had already applied before the rewind, since the directory

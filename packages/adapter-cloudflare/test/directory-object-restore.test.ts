@@ -221,10 +221,24 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
     expect(await orgsInObject()).toEqual(orgs);
 
     await reading(object, bucket);
-    expect(await directory.restoreDirectoryObject(tenantId, { key, force: true }, 'staff')).toMatchObject({ key, rows: { tenants: 1 }, refill: { asked: true } });
+    expect(await directory.restoreDirectoryObject(tenantId, { key, force: true }, 'staff')).toMatchObject({
+      key, rows: { tenants: 1 }, refill: { asked: true, tables: expect.arrayContaining(['orgs']) },
+    });
     expect(await orgsInObject()).toEqual([]);
     await directory.settleDirectoryBackfill();
     expect(await orgsInObject()).toEqual(orgs);
     expect(await directory.directoryBackfillStatus()).toMatchObject({ phase: 'done', filled: 4, failing: 0 });
+
+    // With the mirror stopped, the refill is recorded but no pass runs: the answer says so, and what lifts it.
+    expect(await directory.setDirectoryMirrorStopped(true, 'staff')).not.toHaveProperty('refused');
+    await reading(object, bucket);
+    expect(await directory.restoreDirectoryObject(tenantId, { key, force: true }, 'staff')).toMatchObject({
+      refill: { asked: false, why: expect.stringContaining('POST /api/directory-split/mirror {"to": "resume"}') },
+    });
+    await directory.settleDirectoryBackfill();
+    expect(await orgsInObject()).toEqual([]);
+    expect(await directory.setDirectoryMirrorStopped(false, 'staff')).not.toHaveProperty('refused');
+    await directory.settleDirectoryBackfill();
+    expect(await orgsInObject()).toEqual(orgs);
   });
 });

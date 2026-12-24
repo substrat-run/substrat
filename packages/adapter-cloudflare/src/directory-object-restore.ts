@@ -120,11 +120,12 @@ export interface DirectoryObjectRestored {
 }
 
 /**
- * Whether a restore asked the backfill to send again what the directory wrote after the export (the
- * directory adds it to the answer). `asked: false` says why: the object then holds the export alone, short
- * of every later write, until the backfill is on and the tenant is restored again.
+ * Whether a restore or a rewind will have the backfill send again what the directory wrote after the point
+ * (the directory adds it to the answer). `asked: true` names the tables it sends, the ones
+ * `DIRECTORY_BACKFILL` names that the mirror copies; a table outside them stays at the point. `asked: false`
+ * says why and what a person must do: until then the object holds the point alone, short of every later write.
  */
-export type DirectoryRefill = { asked: true } | { asked: false; why: string };
+export type DirectoryRefill = { asked: true; tables: string[] } | { asked: false; why: string };
 
 interface ExportBody {
   format: string;
