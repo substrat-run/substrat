@@ -901,16 +901,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				await log.lost(interruptionOf(error));
 				throw error;
 			}
-			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : null;
+			// Every container for builds is taken: a wait the caller retries, as for a busy vertical (#2954).
+			const full = !accepted && isNoCapacity(error);
+			const occupant = error instanceof BuildWaitExpired ? error.occupant ?? this.#occupant : full ? { what: 'every container for builds' } : null;
 			const now = Date.now();
-			const detail = errorDetail(log, error instanceof BuildWaitExpired ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
+			const detail = errorDetail(log, error instanceof BuildWaitExpired || full ? busyDetail(occupant, now) : sourceBuildFailure(error), error);
 			// The error as its own argument: nested in an object it serialises to `{}`.
 			// `cause` too: Workers Logs keeps that argument's stack and drops its message.
 			const cause = interruptionOf(error);
 			console.error('source.build.failed', { buildId, step: log.step, cause }, error);
 			await log.finish('failed', detail).catch(() => undefined);
 			// The CLI retries on this sentence's first words, which stay as the queue words them.
-			if (error instanceof BuildWaitExpired) return busyRefusal(occupant, now);
+			if (error instanceof BuildWaitExpired || full) return busyRefusal(occupant, now);
 			// A try, not `.catch`: a storage write can throw before it returns a promise. Escaping
 			// here would answer the caller with neither the sentence nor the build id.
 			try {
@@ -1536,7 +1538,15 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const build = await this.#requestedBuild(req);
 					if (build instanceof Response) return build;
-					return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
+					// One count of the team's running builds serves both routes (#2954): past it the caller is
+					// told what the CLI already retries on, not failed.
+					const slot = this.#accepted.claimSlot(buildId);
+					if (!slot) return busyRefusal({ what: `${this.#accepted.tenantLimit} builds of this team` }, Date.now());
+					try {
+						return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
+					} finally {
+						slot();
+					}
 				} finally {
 					staged();
 				}

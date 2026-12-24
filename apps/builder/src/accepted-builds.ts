@@ -467,6 +467,26 @@ export class AcceptedBuilds {
 		if (back.length) await this.storage.setAlarm(this.#now() + Math.min(...back));
 	}
 
+	/**
+	 * A slot of the team's count for a waited-for build (#2954): the same count the accepted builds are
+	 * held to, so the two routes share one limit. Null when the team's builds fill it; otherwise the
+	 * release, to be called when the build ends. A reset empties the count, as it does the build.
+	 */
+	claimSlot(buildId: string): (() => void) | null {
+		if (this.#building.size >= this.#tenantLimit) return null;
+		this.#building.add(buildId);
+		return () => {
+			if (!this.#building.delete(buildId)) return;
+			// What was held behind it may start. A ring that fails leaves the alarm's own next one.
+			void this.#ring().catch((error) => console.error('source.build.accepted.ring_failed', { buildId }, error));
+		};
+	}
+
+	/** Builds of one team that may run at once, whichever route they came by. */
+	get tenantLimit(): number {
+		return this.#tenantLimit;
+	}
+
 	/** Keeps and says why a build waits for a container, once per reason. */
 	async #queue(build: AcceptedBuild, reason: string): Promise<void> {
 		if (build.queued === reason) return;
