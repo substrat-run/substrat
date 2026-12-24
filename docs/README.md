@@ -115,7 +115,7 @@ These are recorded rather than fixed:
 
 ## The decision log
 
-[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->182 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
+[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->183 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
 generated from [`decisions/`](decisions/), one file per decision. The tables in master plan
 §12 and kernel design §14 are generated from the same source and must not be hand-edited.
 
@@ -199,7 +199,7 @@ How the platform works **today** — present tense. A document here may not open
 | [scope-local-permissions.md](architecture/scope-local-permissions.md) | `built` | Permission checks off the control-plane hot path. |
 | [self-serve-deploy.md](architecture/self-serve-deploy.md) | `built` | The untrusted trust model and the sandbox contract. |
 | [signature-contact-carrier.md](architecture/signature-contact-carrier.md) | `built` | Reaching a signatory without putting them in the spine. |
-| [store-existing-data.md](architecture/store-existing-data.md) | `proposed` | What happens to the store objects that exist when a store driver's code moves into a loaded isolate (D-70) — the options for their data, what each risks, how each is undone, and the recommendation the owner decides on. |
+| [store-existing-data.md](architecture/store-existing-data.md) | `accepted` | What happens to the store objects that exist when a store driver's code moves into a loaded isolate (D-70) — the options for their data, what each risks, how each is undone, and the recommendation the owner decides on. |
 | [sub-transactions.md](architecture/sub-transactions.md) | `built` | Sub-transactions at the module seam: ctx.atomic. |
 | [vertical-auth-detach.md](architecture/vertical-auth-detach.md) | `built` | Pick your issuer at install. All four phases implemented. |
 | [vertical-connectors.md](architecture/vertical-connectors.md) | `built` | An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker. |

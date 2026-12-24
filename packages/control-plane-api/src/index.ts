@@ -172,6 +172,20 @@ export {
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
+export {
+  STORE_SCRIPT_RETENTION_HOLD_MS,
+  STORE_SCRIPT_RETENTION_PER_PASS,
+  STORE_SCRIPT_RETENTION_SETTING,
+  pruneStoreScripts,
+  storeScriptDeleteRefusal,
+  storeScriptHold,
+  storeScriptHoldsOf,
+  storeScriptOwner,
+  storeScriptRetentionMode,
+  type StoreScriptHolds,
+  type StoreScriptPass,
+  type StoreScriptRetentionMode,
+} from './store-script-retention.js';
 export { PRUNED_MARKS_MAX, type ListNamespaceScriptsFn, type PrunedMarksResult, type PrunedMarksUndoResult } from './pruned-marks.js';
 export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,

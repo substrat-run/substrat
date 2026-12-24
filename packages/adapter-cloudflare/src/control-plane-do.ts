@@ -252,6 +252,10 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -5636,6 +5640,31 @@ export class ControlPlaneDO extends DurableObject {
 
   releaseStoreDriverHold(input: { driver: string; holder: string }): void {
     releaseStoreDriverHoldIn(this.kernelSql, input);
+  }
+
+  /** D-70, option 1: the store-script retention's quiet record of a script (`store_script_quiet`). */
+  storeScriptQuiet(input: { scriptName: string }): StoreScriptQuietRecord | null {
+    return storeScriptQuietIn(this.kernelSql, input.scriptName);
+  }
+
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): StoreScriptQuietRecord {
+    return this.ctx.storage.transactionSync(() => noteStoreScriptQuietIn(this.kernelSql, { ...input, at: new Date().toISOString() }));
+  }
+
+  clearStoreScriptQuiet(input: { scriptName: string }): void {
+    clearStoreScriptQuietIn(this.kernelSql, input.scriptName);
+  }
+
+  /** The retention deleted the script: its record goes, with the delete's admin row in the same unit. */
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntryInput): void {
+    this.writeAndAudit(() => {
+      clearStoreScriptQuietIn(this.kernelSql, input.scriptName);
+      return true;
+    }, () => ({
+      ...audit,
+      before: { quietSince: input.quietSince },
+      after: { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical },
+    }));
   }
 
   beginStoreDriverRollout(input: {

@@ -1285,6 +1285,11 @@ export {
   type StoreDriverRolloutState,
   type StoreDriverRolloutTarget,
   type StoreDriverState,
+  STORE_SCRIPT_QUIET_DAYS,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
 } from './store-driver-releases.js';
 export type { SplitManifest } from './version-migrations.js';
 export {

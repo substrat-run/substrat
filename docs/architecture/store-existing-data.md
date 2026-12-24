@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 layer: plan
 description: What happens to the store objects that exist when a store driver's code moves into a loaded isolate (D-70) — the options for their data, what each risks, how each is undone, and the recommendation the owner decides on.
 ---
@@ -23,8 +23,12 @@ With the switch on, only a script's first upload takes the supervised entry, so 
 serves is new. A script that exists keeps the importing entry, and its objects' data stays where it
 is, read and written as today. Its isolation keeps resting on the reviewed release under
 [D-67](../decisions/D-067-the-graph-driver-is-admitted-under-a-reviewed-release-isolation-lift.md)'s
-lift. This document is the plan for those scripts. **It is an owner's decision, and nothing in it is
-built.**
+lift. This document is the plan for those scripts.
+
+> **Decided by the owner, 2026-12-24: option 1**, with the deletion of a store script whose app has
+> nothing left built beside it ([D-99](../decisions/D-099-existing-store-scripts-stay-where-they-are-and-one-whose-app-has-nothing-left-is-deleted.md)).
+> Options 2, 3 and 4 are not built. The deletion is the store-script retention below, behind a switch
+> that is off.
 
 ## Before choosing: count them
 
@@ -52,9 +56,9 @@ Three facts bound every option below.
   cannot read it. No rollout, rollback or fleet rebuild uploads `entry.ts` over a supervised script.
   And the importing entry refuses an object that carries the supervisor's marker, which is never
   cleared.
-- **Nothing deletes a store script.** No code in the control plane removes a `substrat-store-*`
-  script. A script is one per (driver, app), so neither a tenant's deletion nor an uninstall reaches
-  it.
+- **Only the store-script retention deletes a store script.** A script is one per (driver, app), so
+  neither a tenant's deletion nor an uninstall reaches it. Until D-99 nothing removed one; the
+  retention below is the one path that does, and it is off unless `STORE_SCRIPT_RETENTION` is set.
 
 ## The options
 
@@ -172,3 +176,31 @@ be built.
 
 Whichever is chosen, deleting an existing store's data is a decision of its own, taken after the move
 it follows has been seen to hold.
+
+## The store-script retention (built, off)
+
+The control plane's scheduled pass (`pruneStoreScripts`, `packages/control-plane-api/src/store-script-retention.ts`)
+reads the dispatch namespace's app store scripts, a few a pass, and deletes one only when
+`storeScriptDeleteRefusal` lets it go. What counts as left, each held by its own test
+(`packages/control-plane-api/test/store-script-retention.test.ts`):
+
+| Holds the script | Why |
+|---|---|
+| Not an app's store script for a registered driver (a canary, another script) | Never the retention's to judge. |
+| Production serves the app, or an earlier major does | A served app can be installed at any moment, and the install's store data lands here. |
+| A scope of the app in any status but reaped: an install, a preview, a fork, a child scope, one provisioning or restored into, archived, archiving or suspended | Its store data is in this script's objects. |
+| A named environment of the app | It serves previews whose stores are here. |
+| No backup store to read backups from | Unknown holds. |
+| A backup of a scope of the app with no end, or whose end has not passed | A restore lands its pages here. |
+| Nothing has held it for less than 30 days | K-84's window for a deleted app's backups and a Durable Object's point-in-time recovery, counted from the first pass that found nothing holding it, which is after the last reap. |
+| Another holder holds the driver: a push, a serve, a rollout or a rebuild | Judged again on a later pass. |
+
+The 30-day record is `store_script_quiet` in the directory, one row per script, written only in
+`delete` mode under the driver's exclusive hold. Every push and serve of the app clears it under the
+driver's shared hold, which that exclusive hold excludes, so a push or serve can never land between
+the judgement and the delete. `report` mode reads only. The delete is audited as `deleteStoreScript`.
+
+Not judged, on purpose: the backups of a scope whose directory row is already gone. Their end (K-84)
+has passed by the time the window has, and a backup's bytes live outside the store script in any case;
+a restore needs the app served, and a serve puts its store script in place first.
+

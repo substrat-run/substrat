@@ -838,6 +838,7 @@ import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
   StoreDriverHoldMode,
+  StoreScriptQuietRecord,
   StoreDriverRebuildFailure,
   StoreDriverRebuildRecord,
   StoreDriverReleaseRecord,
@@ -1086,6 +1087,10 @@ export interface ControlPlaneStub {
   storeDriverRolloutWalked(input: { driver: string; seq: number; limit: number }): Promise<{ verticals: StoreDriverRolloutTarget[]; walked: number }>;
   holdStoreDriver(input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number }): Promise<boolean>;
   releaseStoreDriverHold(input: { driver: string; holder: string }): Promise<void>;
+  storeScriptQuiet(input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  clearStoreScriptQuiet(input: { scriptName: string }): Promise<void>;
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntry): Promise<void>;
   beginStoreDriverRollout(input: {
     driver: string;
     sha256: string;
@@ -12591,6 +12596,15 @@ export class CloudflareScopeHost implements ScopeHost {
       holdStoreDriver: async (_actor, input) => this.directory('holdStoreDriver', input),
       releaseStoreDriverHold: async (_actor, input) => {
         await this.cp.releaseStoreDriverHold(input);
+      },
+      // D-70, option 1: the store-script retention's quiet records, bookkeeping as a hold is; the delete is audited.
+      storeScriptQuiet: async (_actor, input) => this.cp.storeScriptQuiet(input),
+      noteStoreScriptQuiet: async (_actor, input) => this.cp.noteStoreScriptQuiet(input),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        await this.cp.clearStoreScriptQuiet(input);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        await this.cp.recordStoreScriptDeleted(input, this.adminEntry(actor, 'deleteStoreScript', { tenantId: null }, null, null));
       },
       beginStoreDriverRollout: async (actor, input) => {
         const row = await this.directory('beginStoreDriverRolloutAndAudit', { ...input, actor, at: new Date().toISOString() },

@@ -75,6 +75,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('storeDriverRolloutPending', DRIVERS, 'registry'),
   row('storeDriverRolloutWalked', DRIVERS, 'registry'),
   row('holdStoreDriver', DRIVERS, 'registry'),
+  row('noteStoreScriptQuiet', DRIVERS, 'registry'),
   row('claimStoreDriverRebuild', DRIVERS, 'registry'),
   row('advanceStoreDriverRebuild', DRIVERS, 'registry'),
 
@@ -166,6 +167,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
+  row('recordStoreScriptDeleted', 'writeAndAudit → G', 'registry', 'none', 'D-70 option 1: the store-script retention’s delete, its quiet record removed with the admin row, in G beside the store driver.'),
   row('clearVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention’s undo of its own mark, a compare-and-set on the version’s row in G.'),
   row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',

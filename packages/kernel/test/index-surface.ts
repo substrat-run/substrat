@@ -503,6 +503,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
+  'STORE_SCRIPT_QUIET_DAYS',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
@@ -786,6 +787,7 @@ export const INDEX_VALUE_EXPORTS = [
   'clearSettledEmailIn',
   // #3374: every kind a settle clears — a mail-in address request's allowlist beside the email's message.
   'clearSettledIntentIn',
+  'clearStoreScriptQuietIn',
   'clearSwitchOwed',
   'clearedEmailPayload',
   'clearedIntentPayload',
@@ -1273,6 +1275,7 @@ export const INDEX_VALUE_EXPORTS = [
   'noteReservedKeys',
   // #3540: `ctx.scheduleDue`, one write both adapters wire.
   'noteScheduleDue',
+  'noteStoreScriptQuietIn',
   'noteTransitionInto',
   'noteUncheckedCompletion',
   'observeFinding',
@@ -1787,6 +1790,7 @@ export const INDEX_VALUE_EXPORTS = [
   'storeDumpPages',
   // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
   'storeOnBehalfUnverifiable',
+  'storeScriptQuietIn',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'streamPosition',

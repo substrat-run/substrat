@@ -920,6 +920,9 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -15828,6 +15831,22 @@ export class SqliteScopeHost implements ScopeHost {
         )(),
       releaseStoreDriverHold: async (_actor, input) => {
         releaseStoreDriverHoldIn(switchSqlOf(this.directory), input);
+      },
+      // D-70, option 1: the store-script retention's quiet records. Bookkeeping, as a hold is, so not
+      // audited; the delete they lead to is.
+      storeScriptQuiet: async (_actor, input) => storeScriptQuietIn(switchSqlOf(this.directory), input.scriptName),
+      noteStoreScriptQuiet: async (_actor, input) =>
+        this.directory.transaction(() => noteStoreScriptQuietIn(switchSqlOf(this.directory), { ...input, at: this.clock() }))(),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        clearStoreScriptQuietIn(switchSqlOf(this.directory), input.scriptName);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        this.directoryWriteAndAudit(() => {
+          clearStoreScriptQuietIn(switchSqlOf(this.directory), input.scriptName);
+          return true;
+        }, () => this.recordAdmin(actor, 'deleteStoreScript', { tenantId: null },
+          { quietSince: input.quietSince },
+          { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical }));
       },
       beginStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
