@@ -159,7 +159,7 @@ describe('#3707: under `on`, each read says where its answer came from', () => {
         kv: routes as never, cache: new RouteMemoryCache(), mode: 'on', observe: (r) => reads.push(r), now: () => AT,
       });
       await resolve(caller, 'acme/crm');
-      expect(reads, name).toEqual([{ mode: 'on', key, at: '2026-12-05T10:00:00.000Z', ...expected }]);
+      expect(reads, name).toEqual([{ mode: 'on', key, at: '2026-12-05T10:00:00.000Z', durationMs: 0, ...expected }]);
     }
   });
 
@@ -191,7 +191,7 @@ describe('#3707: under `on`, each read says where its answer came from', () => {
       const [A, B] = ['01JZ0000000000000000CA11R3', '01JZ0000000000000000CA11R4'];
       expect(await run(false, A)).toEqual([]);
       expect((await run(true, B)).map((l) => JSON.parse(l))).toEqual([
-        { router: 'peer-read-model', mode: 'on', key: { ...key, callerScopeId: B }, source: 'kv', outcome: 'dispatch', at: '2026-12-05T10:00:00.000Z' },
+        { router: 'peer-read-model', mode: 'on', key: { ...key, callerScopeId: B }, source: 'kv', outcome: 'dispatch', at: '2026-12-05T10:00:00.000Z', durationMs: 0 },
       ]);
     } finally {
       logged.mockRestore();
