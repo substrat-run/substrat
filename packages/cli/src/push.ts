@@ -1392,7 +1392,7 @@ export function assertUiIsServed(
       '',
       '    "substrat": {',
       '      "runtimeNeeds": {',
-      '        "build": "npm --prefix app install && npm --prefix app run build",',
+      '        "build": "vite build app",',
       '        "assets": {',
       '          "directory": "app/dist",',
       '          "notFoundHandling": "single-page-application",',
@@ -1405,9 +1405,58 @@ export function assertUiIsServed(
       '  single-page-application handling, a prefix missing from it answers index.html,',
       '  so the app reports parse errors where it should report denials.',
       '',
+      '  `app/` is part of this app\'s one package: its dependencies sit in the root',
+      '  package.json, so the root `pnpm install` installs them, and never in a project',
+      '  with its own lockfile (#4656).',
+      '',
       '  If the app is deliberately not part of this deploy — a mock, a fixture, or built',
       '  elsewhere — push with --allow-unserved-ui to say so.',
       ...(needs ? [] : ['', '  (This app authors wrangler.jsonc; the assets block goes there instead.)']),
+    ].join('\n'),
+  );
+}
+
+/** The lockfiles that make the directory holding one a package manager project of its own. */
+const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']);
+
+/**
+ * A vertical is one pnpm package with one lockfile (#4656). A lockfile BELOW the vertical's root
+ * makes its directory a separate project: the root `pnpm install` leaves it empty, so the next
+ * machine fails on a missing dependency, its install follows none of the root's pnpm policy, and
+ * a build that installs it by hand (`npm --prefix app install`) passes on the platform, so nothing
+ * else says it is wrong. The root's own lockfile is the push's to judge (#2959), not this one's.
+ *
+ * Skipped: `node_modules` (dependencies ship their own) and every dot directory (`.git`, a tool's
+ * cache). Symlinks are not followed, so a linked package elsewhere is not read as part of the tree.
+ */
+export function assertNoNestedLockfile(dir: string): void {
+  const found: string[] = [];
+  const walk = (at: string, nested: boolean): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        walk(join(at, entry.name), true);
+      } else if (nested && entry.isFile() && LOCKFILES.has(entry.name)) {
+        found.push(relative(dir, join(at, entry.name)).split('\\').join('/'));
+      }
+    }
+  };
+  walk(dir, false);
+  if (found.length === 0) return;
+  found.sort();
+  const lines = found.map((file) => {
+    const owner = dirname(file);
+    return `  ${file} makes ${owner}/ a separate project that the app's root \`pnpm install\` does not install.`;
+  });
+  throw new Error(
+    [
+      `an app is one pnpm package with one lockfile, and this one has ${found.length === 1 ? 'a second' : 'more'}:`,
+      '',
+      ...lines,
+      '',
+      "  Move its dependencies into the root package.json and build it from the root (for an app/,",
+      '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
+      '  Then delete its lockfile and run `pnpm install` at the root.',
     ].join('\n'),
   );
 }
