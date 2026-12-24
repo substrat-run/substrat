@@ -321,8 +321,15 @@ const refused = (reason: RelayRefusal, message: string): RelayAnswer => ({ outco
  * past the retention still keeps its window once it settles. An event with no subscribers has only
  * the resolution row, whose time is the fallback.
  */
-const HOPS_SETTLED = `SELECT message_id, MAX(updated_at) AS last FROM broker_relay_hops
-   GROUP BY message_id HAVING SUM(state = 'owed') = 0`;
+/**
+ * A settled hop (`h`) of an event with no hop still owed: what the prune and the wake read, each from
+ * the settled hops' own index (`broker_relay_hops_settled`), never by grouping every hop kept.
+ */
+const SETTLED_HOP = `h.state != 'owed'
+  AND NOT EXISTS (SELECT 1 FROM broker_relay_hops o WHERE o.message_id = h.message_id AND o.state = 'owed')`;
+
+/** When the event of hop `h` settled: its last hop's. */
+const EVENT_SETTLED_AT = '(SELECT MAX(x.updated_at) FROM broker_relay_hops x WHERE x.message_id = h.message_id)';
 
 const REFUSAL_TEXT: Record<RelayRefusal, string> = {
   late: 'the reply arrived after its request’s deadline, and is refused (K-62)',
@@ -982,12 +989,30 @@ export class BrokerRelay {
       one('SELECT MIN(resume_next_at) AS at FROM broker_waits WHERE resume_next_at IS NOT NULL AND resumed_at IS NULL'),
       settled('SELECT MIN(settled_at) AS at FROM broker_relay_outgoing WHERE next_at IS NULL'),
       settled('SELECT MIN(settled_at) AS at FROM broker_relay_inbox WHERE next_at IS NULL'),
-      settled('SELECT MIN(resumed_at) AS at FROM broker_waits'),
-      // Only an event whose every hop is settled, counted from its last settlement (`HOPS_SETTLED`):
-      // one still owed is the store's to retry, and a wake for a row the prune keeps would fire again.
-      settled(`SELECT MIN(last) AS at FROM (${HOPS_SETTLED})`),
+      settled('SELECT MIN(resumed_at) AS at FROM broker_waits WHERE resumed_at IS NOT NULL'),
+      // Only an event whose every hop is settled, counted from its last settlement: one still owed is
+      // the store's to retry, and a wake for a row the prune keeps would fire again.
+      ((at) => (at === null ? null : at + keep))(this.hopsSettledAt()),
     ].filter((t): t is number => t !== null);
     return times.length ? Math.min(...times) : null;
+  }
+
+  /**
+   * The earliest an event whose every hop is settled settled (its last hop's time), or null. Read from
+   * the oldest settled hop up: the first such event's time bounds the answer, since an event whose
+   * earliest settled hop is later than that cannot have settled before it. So the read is the hops
+   * kept behind an owed one and those settled inside that window, never the day of history after it.
+   */
+  private hopsSettledAt(): number | null {
+    const first = this.sql.all<{ at: number }>(
+      `SELECT ${EVENT_SETTLED_AT} AS at FROM broker_relay_hops h WHERE ${SETTLED_HOP} ORDER BY h.updated_at LIMIT 1`,
+    )[0];
+    if (!first) return null;
+    const row = this.sql.all<{ at: number | null }>(
+      `SELECT MIN(${EVENT_SETTLED_AT}) AS at FROM broker_relay_hops h WHERE ${SETTLED_HOP} AND h.updated_at <= ?`,
+      first.at,
+    )[0];
+    return Number(row?.at ?? first.at);
   }
 
   /**
@@ -999,7 +1024,15 @@ export class BrokerRelay {
     this.sql.run('DELETE FROM broker_relay_outgoing WHERE next_at IS NULL AND settled_at <= ?', before);
     this.sql.run('DELETE FROM broker_relay_inbox WHERE next_at IS NULL AND settled_at <= ?', before);
     this.sql.run('DELETE FROM broker_waits WHERE resumed_at IS NOT NULL AND resumed_at <= ?', before);
-    this.sql.run(`DELETE FROM broker_relay_hops WHERE message_id IN (SELECT message_id FROM (${HOPS_SETTLED}) WHERE last <= ?)`, before);
+    // An event's hops go once every one is settled and none since `before`.
+    this.sql.run(
+      `DELETE FROM broker_relay_hops WHERE message_id IN (
+         SELECT h.message_id FROM broker_relay_hops h
+          WHERE h.state != 'owed' AND h.updated_at <= ?
+            AND NOT EXISTS (SELECT 1 FROM broker_relay_hops o WHERE o.message_id = h.message_id AND (o.state = 'owed' OR o.updated_at > ?)))`,
+      before,
+      before,
+    );
   }
 }
 

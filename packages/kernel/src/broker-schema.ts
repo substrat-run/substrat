@@ -310,6 +310,32 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
       'CREATE INDEX broker_deliveries_started ON broker_deliveries (message_id, receiver) WHERE attempt_started = 1',
     ],
   },
+  {
+    by: 'K-74: a wake reads the pending work, not the history',
+    // A broker keeps each settled message a day, and each settled relay row as long. Until this step
+    // the prune, the next wake and the state read found what was settled or held by walking every
+    // message and delivery, on every handoff and every alarm. Each is now a seek on its own index.
+    statements: [
+      // 1 while the message is owed no delivery (held), NULL once it is owed one. Set where the
+      // deliveries are owed (`BrokerStore.owe`), so a held message is found without a walk.
+      'ALTER TABLE broker_messages ADD COLUMN held INTEGER',
+      // When its last delivery settled (the greatest `settled_at`), once none is pending or dead;
+      // NULL while one is. Set where a delivery settles. The prune and the wake read only this.
+      'ALTER TABLE broker_messages ADD COLUMN settled_at INTEGER',
+      `UPDATE broker_messages SET held = 1
+        WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id)`,
+      `UPDATE broker_messages SET settled_at = (SELECT MAX(d.settled_at) FROM broker_deliveries d WHERE d.message_id = broker_messages.id)
+        WHERE held IS NULL
+          AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id AND d.state IN ('pending', 'dead'))`,
+      'CREATE INDEX broker_messages_held ON broker_messages (received_at) WHERE held = 1',
+      'CREATE INDEX broker_messages_settled ON broker_messages (settled_at) WHERE settled_at IS NOT NULL',
+      // The relay's settled rows, each by the time its retention counts from.
+      'CREATE INDEX broker_relay_outgoing_settled ON broker_relay_outgoing (settled_at) WHERE next_at IS NULL',
+      'CREATE INDEX broker_relay_inbox_settled ON broker_relay_inbox (settled_at) WHERE next_at IS NULL',
+      'CREATE INDEX broker_waits_resumed ON broker_waits (resumed_at) WHERE resumed_at IS NOT NULL',
+      "CREATE INDEX broker_relay_hops_settled ON broker_relay_hops (updated_at) WHERE state != 'owed'",
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */
