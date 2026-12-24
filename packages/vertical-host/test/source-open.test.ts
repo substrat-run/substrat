@@ -117,7 +117,9 @@ describe('mountSourceItemOpen (#4315, §4.12)', () => {
       ['another session', () => token({ sessionId: 'session-2' })],
       ['an expired one', () => token({ now: NOW - 61_000 })],
       ['one signed with another key', () => token({ key: 'another-key-0123456789abcdef0000' })],
-      ['an altered one', async () => (await token()).replace(/.$/, (ch) => (ch === 'A' ? 'B' : 'A'))],
+      // The signature's first character: every bit of it is data, where the last one's low bits are
+      // padding, so an altered last character can decode to the same signature.
+      ['an altered one', async () => (await token()).replace(/\.(.)/, (_, ch: string) => `.${ch === 'A' ? 'B' : 'A'}`)],
       ['a made-up one', async () => 'sbot_e30.' + 'A'.repeat(43)],
     ])('refuses %s, minting nothing', async (_, make) => {
       const { open, minted } = harness();
