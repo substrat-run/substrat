@@ -290,16 +290,22 @@ export async function personToken(deps: PersonTokenDeps, request: PersonTokenReq
 /** How many person tokens a {@link personTokenCache} holds unless told otherwise. */
 export const PERSON_TOKEN_CACHE_SIZE = 1000;
 
+/** The longest a {@link personTokenCache} reuses one token, in seconds, whatever its lifetime. */
+export const PERSON_TOKEN_REUSE_SECONDS = 60;
+
 /**
- * {@link personToken}, reusing a token for the same bearer, app and scope until shortly before it
- * expires (#3360). A master's MCP endpoint asks for one per app a person reaches on every request;
- * with this, a person searching their apps again within a few minutes costs the issuer nothing.
+ * {@link personToken}, reusing a token for the same bearer, app and scope for at most
+ * {@link PERSON_TOKEN_REUSE_SECONDS}, and never past shortly before it expires (#3360). A master's
+ * MCP endpoint asks for one per app a person reaches on every request; with this, a person
+ * searching their apps again within the minute costs the issuer nothing.
+ *
+ * The bound is what a change at the issuer waits for: without the cache every request exchanges
+ * anew, so a person banned or a grant removed is refused at the next request; with it, a token
+ * already held may go on being used for up to {@link PERSON_TOKEN_REUSE_SECONDS} after that.
  *
  * In this isolate's memory only, and never logged or written anywhere: keyed by a SHA-256 digest of
  * the bearer (the bearer itself is not held), holding at most `maxEntries` tokens and dropping the
- * one used longest ago. A refusal is not kept. A token is never used past its own expiry, which is
- * never past the bearer's, so a grant revoked or a person removed at the target ends its use within
- * one token lifetime, as it does without the cache. Calls for the same key made together share one
+ * one used longest ago. A refusal is not kept. Calls for the same key made together share one
  * exchange. One cache per app's own client: its deps are not part of the key.
  */
 export function personTokenCache(options: { maxEntries?: number } = {}): (deps: PersonTokenDeps, request: PersonTokenRequest) => Promise<DelegatedToken> {
@@ -321,7 +327,7 @@ export function personTokenCache(options: { maxEntries?: number } = {}): (deps: 
     if (inFlight) return inFlight;
     const asked = personToken(deps, request)
       .then((token) => {
-        const until = Date.parse(token.expiresAt) - EXPIRY_MARGIN_MS;
+        const until = Math.min(Date.parse(token.expiresAt) - EXPIRY_MARGIN_MS, clock() + PERSON_TOKEN_REUSE_SECONDS * 1000);
         if (until > clock()) {
           kept.set(key, { token, until });
           for (const oldest of kept.keys()) {

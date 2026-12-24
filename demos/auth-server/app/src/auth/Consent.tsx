@@ -45,8 +45,8 @@ export function Consent({ request, theme }: { request: ConsentRequest; theme: Cl
   }, [request.clientId, request.oauthQuery]);
 
   useEffect(() => {
-    if (request.resource) void reachesOtherApps(request.resource).then(setReaches);
-  }, [request.resource]);
+    if (request.resource) void reachesOtherApps(request.oauthQuery).then(setReaches);
+  }, [request.resource, request.oauthQuery]);
 
   const answer = async (accept: boolean) => {
     setErr(null);

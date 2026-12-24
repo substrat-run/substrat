@@ -318,26 +318,34 @@ export const SHARED_WORKER_ADDRESS = '2a06:98c0:3600::103';
 export const CLIENT_AUTH_RULE: LimitRule = { window: 10, max: 100 };
 
 /**
- * The person exchange (#3360) is counted per person, never in its client's count. The client
- * there is a master app acting for each person who reached its MCP endpoint, so each person's
- * exchanges get a limit of their own. `admitPersonExchange` counts each (client, person) on its own, BEFORE the client
- * is authenticated, and that client check is then left out of the client's count
- * (`uncountedForClient`). A refused credential still counts by address, as any other does.
+ * The person exchange (#3360) has a limit of its own per (client, person), apart from its client's
+ * count. The client there is a master app acting for each person who reached its MCP endpoint, so
+ * each person's exchanges get a limit of their own. `personExchangeLimit` checks the pair BEFORE
+ * the client is authenticated and counts it only AFTER, so a caller that cannot authenticate as
+ * the client spends nothing of the person's; that client check is then left out of the client's
+ * count (`uncountedForClient`). A refused credential still counts by address, as any other does.
  *
  * Kept in the same exact store as the client count: the object that runs Better Auth is one per
- * issuer, so the count is the issuer's, not an isolate's. The window is long enough, and the
- * limit high enough, for one person to reach every app of a large register at once.
+ * issuer, so the count is the issuer's, not an isolate's. It lives in that object's memory, so a
+ * deploy or an eviction of the object starts every count afresh; that is accepted, since the limit
+ * is a load limit and a restart is rare beside its window. The window is long enough, and the
+ * limit high enough, for one person to reach every app of a large register at once. Requests in
+ * flight together can pass it by as many as are in flight, as with the client count.
  */
 export const PERSON_EXCHANGE_RULE: LimitRule = { window: 60, max: 300 };
 
-/**
- * Count one person exchange by `clientId` for `sub` (a verified subject token's), and answer
- * whether it may go on, with the seconds to wait when it may not. The client is not yet
- * authenticated: a caller that holds a person's bearer can spend that person's count with this
- * client, and nobody else's.
- */
-export async function admitPersonExchange(store: ExactStore, clientId: string, sub: string): Promise<LimitDecision> {
-  return store.consume(`person-exchange|${clientId}|${sub}`, PERSON_EXCHANGE_RULE);
+/** The person exchange's limit over `store`: `over` checks without counting, `count` counts one. */
+export function personExchangeLimit(store: ExactStore): {
+  over(clientId: string, sub: string): number | null;
+  count(clientId: string, sub: string): Promise<void>;
+} {
+  const key = (clientId: string, sub: string) => `person-exchange|${clientId}|${sub}`;
+  return {
+    over: (clientId, sub) => (store.over(key(clientId, sub), PERSON_EXCHANGE_RULE) ? PERSON_EXCHANGE_RULE.window : null),
+    count: async (clientId, sub) => {
+      await store.consume(key(clientId, sub), PERSON_EXCHANGE_RULE);
+    },
+  };
 }
 
 /** Requests the issuer built itself for a person exchange's client check. Only code here can add one. */
@@ -441,7 +449,7 @@ export function limitClientAuth(
     const { clientId, credential } = await claimedClient(request);
     const address = callerAddress(request.headers.get(limits.clientIpHeader));
     const addressKey = address ? `address|${address}|${which}` : null;
-    // A person exchange's client check was counted for its person already (`admitPersonExchange`).
+    // A person exchange's client check is held to its person's own limit (`personExchangeLimit`).
     const clientKey = clientId && credential && !personCheck ? `client|${clientId}|${which}` : null;
     if (clientKey && limits.exact.over(clientKey, rule)) return tooMany(rule.window);
     if (addressKey && limits.exact.over(addressKey, rule)) return tooMany(rule.window);

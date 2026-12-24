@@ -311,10 +311,13 @@ Each request asks for one token per app however many calls it makes, and reaches
 a bounded number of times (`MCP_APPS_LINE_CALLS_MAX`): a search counts once per app it searches, a
 call once. Past that, the tool answers that the request may reach no more and to ask again; a
 search wider than what is left is refused whole, and naming one `app` searches that one alone.
-`personTokenCache` reuses a token for the same bearer and app until shortly before it expires. It
-keeps tokens in memory only, keyed by a digest of the bearer, and holds a bounded number. The team
-auth server limits the person exchange for each person on its own, so one person's calls never use
-up what the app needs for anyone else.
+`personTokenCache` reuses a token for the same bearer and app for at most 60 seconds
+(`PERSON_TOKEN_REUSE_SECONDS`), and never close to its expiry. That is also how long a change at
+the auth server can wait: a person removed or a grant withdrawn is refused at the next exchange,
+so a token already held may go on working for up to a minute after it. It keeps tokens in memory
+only, keyed by a digest of the bearer, and holds a bounded number. The team auth server limits the
+person exchange for each person on its own, so one person's calls never use up what the app needs
+for anyone else. That count is kept in the auth server's memory, so a deploy starts it afresh.
 
 The person exchange behind `personToken` is off at the team auth server until the platform turns
 it on, and while it is off every call answers that no token was issued.

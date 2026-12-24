@@ -85,11 +85,13 @@ import { platformOwnerOf } from './resources.js';
  * grants, or which resources exist (the same reasoning as `places-http.ts`). A refusal is an
  * RFC 6749 §5.2 error whose description names nothing the caller did not send.
  *
- * One read comes first: the person exchange is counted for its person before the client
- * authenticates (`limitPerson`), so one person's exchanges are limited on their own and never
- * spend the client's own count, which every other person it acts for and its peer calls share.
- * That needs only the subject token's signature and expiry, read against this issuer's keys, and
- * no registry: a caller learns nothing it could not learn from the token it sent. Each refusal
+ * One read comes first: the person exchange's own limit (`personLimit`) is checked before the
+ * client authenticates, so a person at their limit is answered without the client check, and the
+ * client's own count, which every other person it acts for and its peer calls share, is not spent.
+ * It is only CHECKED there: the exchange is counted once the client has authenticated, so a caller
+ * that cannot authenticate as the client spends nothing of the person's. The check needs only the
+ * subject token's signature and expiry, read against this issuer's keys, and no registry: a caller
+ * learns nothing it could not learn from the token it sent. Each refusal
  * also writes one log line — the stage it was reached in, the error code and the authenticated
  * client, and nothing else: no token, no subject, no description.
  *
@@ -103,6 +105,12 @@ export const EXCHANGED_TOKEN_TTL_SECONDS = 300;
 
 /** The subject token types A and C accept: a JWT this issuer signed for the requesting client. */
 const HOST_SUBJECT_TYPES: ReadonlySet<string> = new Set([TOKEN_TYPE.idToken, TOKEN_TYPE.jwt, TOKEN_TYPE.accessToken]);
+
+/** The person exchange's own limit, as `TokenExchangeDeps.personLimit` describes it. */
+export interface PersonLimit {
+  over(clientId: string, sub: string): number | null;
+  count(clientId: string, sub: string): Promise<void>;
+}
 
 export interface TokenExchangeDeps {
   sql: SqlExec;
@@ -127,15 +135,17 @@ export interface TokenExchangeDeps {
   nowSeconds: number;
   /**
    * The token endpoint's own client authentication (`authenticateClient` in the DO). `count` is
-   * `'person'` for a person exchange already counted for its person (`limitPerson`): the client's
+   * `'person'` for a person exchange, held to its person's own limit (`personLimit`): the client's
    * own count then leaves this check out. Anything else counts as every client check does.
    */
   authenticate(clientId: string, clientSecret: string, count?: 'client' | 'person'): Promise<boolean>;
   /**
-   * Count one person exchange by `clientId` for `sub` and answer whether it may go on
-   * (`admitPersonExchange` in `rate-limits.ts`). Absent, nothing is counted.
+   * The person exchange's own limit by `clientId` for `sub` (`personExchangeLimit` in
+   * `rate-limits.ts`): `over` answers, without counting, the seconds to wait when the pair is at
+   * its limit and null when it is not; `count` counts one, and is called only once the client has
+   * authenticated. Absent, nothing is limited.
    */
-  limitPerson?(clientId: string, sub: string): Promise<{ allowed: boolean; retryAfter: number | null }>;
+  personLimit?: PersonLimit;
   /**
    * The payload of a JWS signed by one of this issuer's own keys, or null. Signature ONLY:
    * `iss`, `exp` and `nbf` are judged here, against `nowSeconds`, so one clock decides.
@@ -416,8 +426,9 @@ async function decide(
   if ('status' in credentials) return credentials;
   const basic = credentials.method === 'client_secret_basic';
 
-  // The person exchange is counted for its person first (see the header): the form C's MCP form
-  // takes below, with a subject that is a live token of this issuer and no product of an exchange.
+  // The person exchange's own limit is checked first, and counted only once the client has
+  // authenticated (see the header): the form C's MCP form takes below, with a subject that is a
+  // live token of this issuer and no product of an exchange.
   let early: Record<string, unknown> | null = null;
   if (deps.personExchange === true && form.get('requested_token_type') === TOKEN_TYPE.accessToken && form.has('resource')) {
     const token = form.get('subject_token');
@@ -425,12 +436,12 @@ async function decide(
     if (verified && verified['substrat_delegation'] === undefined) {
       early = verified;
       progress.stage = 'person';
-      const admitted = deps.limitPerson ? await deps.limitPerson(credentials.clientId, verified['sub'] as string) : null;
-      if (admitted && !admitted.allowed) {
+      const wait = deps.personLimit?.over(credentials.clientId, verified['sub'] as string) ?? null;
+      if (wait !== null) {
         return {
           status: 429,
           body: { error: 'slow_down', error_description: 'too many exchanges for this person; try again later' },
-          retryAfter: admitted.retryAfter ?? 1,
+          retryAfter: wait,
         };
       }
     }
@@ -448,6 +459,8 @@ async function decide(
     return refuse('invalid_client', `this client authenticates with ${registeredMethod ?? 'another method'}`, basic);
   }
   progress.client = credentials.clientId;
+  // Counted now that the client is who it says it is (see the header).
+  if (early && deps.personLimit) await deps.personLimit.count(credentials.clientId, early['sub'] as string);
   const client = registrationOfClient(deps.sql, credentials.clientId);
   if (!client) return refuse('unauthorized_client', 'this client is not registered for token exchange');
 
@@ -748,6 +761,27 @@ async function peerFor(
       scope: scope.join(' '),
     },
   };
+}
+
+/**
+ * What the consent screen's read answers (#3360): whether the app a pending consent is for may call
+ * other apps of its team as the person. Only for a pending authorize request this issuer signed
+ * and that has not expired (`verifyQuery`, the plugin's own check), and only for the one client and
+ * the one resource that request names: the caller chooses neither.
+ */
+export async function consentReach(
+  sql: SqlExec,
+  oauthQuery: unknown,
+  personExchange: boolean,
+  verifyQuery: (oauthQuery: string) => Promise<boolean>,
+): Promise<boolean> {
+  if (!personExchange || typeof oauthQuery !== 'string' || oauthQuery.length === 0) return false;
+  const params = new URLSearchParams(oauthQuery);
+  const clients = params.getAll('client_id');
+  const resources = params.getAll('resource');
+  if (clients.length !== 1 || !clients[0] || resources.length !== 1 || !resources[0]) return false;
+  if (!(await verifyQuery(oauthQuery))) return false;
+  return reachesOtherAppsAsPerson(sql, resources[0], personExchange);
 }
 
 /**

@@ -2,6 +2,7 @@ import { secretMatches } from '@substrat-run/contracts/wire-auth';
 import { DurableObject } from 'cloudflare:workers';
 import type { DBAdapter } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
@@ -27,7 +28,7 @@ import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
 import {
-  admitPersonExchange,
+  personExchangeLimit,
   bindingsOf,
   carryAddress,
   memoryStore,
@@ -103,7 +104,7 @@ import {
   type SocialRelayRefusal,
 } from './social-relay.js';
 import { claimHeal, recordHealResult, type HealClaim, type HealResult } from './social-relay-heal.js';
-import { exchangeToken, reachesOtherAppsAsPerson } from './token-exchange.js';
+import { consentReach, exchangeToken } from './token-exchange.js';
 import { backfillActivity } from './user-activity.js';
 import { forgetThenRemove, localPeople, type People } from './people.js';
 import { PersonLocks } from './person-locks.js';
@@ -1324,7 +1325,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         // The audience Better Auth adds for `openid`, read off the same context it mints from.
         userinfoAudience: `${(await auth.$context).baseURL}/oauth2/userinfo`,
         nowSeconds: Math.floor(Date.now() / 1000),
-        // A person exchange's check is counted for its person (`limitPerson`), never in the client's count.
+        // A person exchange's check is held to its person's own limit (`personLimit`), never in the client's count.
         authenticate: (clientId, secret, count) =>
           authenticateClient(
             this.ctx.storage.sql,
@@ -1336,7 +1337,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
             clientId,
             secret,
           ),
-        limitPerson: (clientId, sub) => admitPersonExchange(this.#exactLimits, clientId, sub),
+        personLimit: personExchangeLimit(this.#exactLimits),
         verify: async (token) => {
           try {
             const { payload } = await compactVerify(token, keys);
@@ -1472,13 +1473,18 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       });
     if (url.pathname === '/__session') return Response.json(await session(request.headers));
     // #3360: whether the app a consent is for may call the team's other apps as the person, so the
-    // consent screen says so. Only for a signed-in person, the one the screen asks; one boolean.
+    // consent screen says so. Only for a signed-in person, and only for the pending authorize
+    // request this issuer signed: its own client and resource, never ones the body names. One boolean.
     if (url.pathname === '/__consent-reach' && request.method === 'POST') {
-      const body = (await request.json().catch(() => null)) as { resource?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { oauthQuery?: unknown } | null;
       const reaches =
         (await session(request.headers)) !== null &&
-        typeof body?.resource === 'string' &&
-        reachesOtherAppsAsPerson(this.ctx.storage.sql, body.resource, this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on');
+        (await consentReach(
+          this.ctx.storage.sql,
+          body?.oauthQuery,
+          this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
+          async (query) => verifyOAuthQueryParams(query, (await auth.$context).secret),
+        ));
       return Response.json({ reachesOtherApps: reaches }, { headers: { 'cache-control': 'no-store' } });
     }
     // A login's places (#1670, `places.ts`). The read takes its subject from the session and

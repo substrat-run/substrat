@@ -479,16 +479,17 @@ export function pendingConsent(url: URL): ConsentRequest | null {
 }
 
 /**
- * Whether the app `resource` belongs to may call the team's other apps as the signed-in person
- * (#3360), which the consent screen then says. Anything but a clear yes reads as no.
+ * Whether the app the pending consent is for may call the team's other apps as the signed-in
+ * person (#3360), which the consent screen then says. The issuer reads the client and the resource
+ * from the signed authorize request alone. Anything but a clear yes reads as no.
  */
-export async function reachesOtherApps(resource: string): Promise<boolean> {
+export async function reachesOtherApps(oauthQuery: string): Promise<boolean> {
   try {
     // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
     const res = await fetch('/api/consent-reach', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ resource }),
+      body: JSON.stringify({ oauthQuery }),
     });
     // boundary-lint-end R14
     return res.ok && ((await res.json()) as { reachesOtherApps?: unknown }).reachesOtherApps === true;

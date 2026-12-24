@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { SignJWT, generateKeyPair } from 'jose';
 import { TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
-import { DelegatedTokenError, delegatedToken, personToken, personTokenCache, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
+import { DelegatedTokenError, delegatedToken, PERSON_TOKEN_REUSE_SECONDS, personToken, personTokenCache, sessionToken, type DelegatedTokenDeps } from '../src/delegate.js';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshStore } from '../src/session-refresh.js';
 import type { RegistrySql } from '../src/site-registry.js';
 
@@ -359,12 +359,12 @@ describe("personToken: the person's bearer at this app's MCP endpoint, for anoth
   });
 });
 
-describe('personTokenCache: a person token reused for one bearer and one app until shortly before it expires (#3360)', () => {
+describe('personTokenCache: a person token reused for one bearer and one app for at most a minute (#3360)', () => {
   const CRM = 'https://crm.acme.example/api/mcp';
   const DESK = 'https://desk.acme.example/api/mcp';
   const exchanges = () => w.state.seen.filter((s) => s.form['grant_type'] === TOKEN_EXCHANGE_GRANT_TYPE).length;
 
-  it('reuses it for the same bearer and app, and asks again for another bearer, another app, or near its expiry', async () => {
+  it('reuses it for the same bearer and app, and asks again for another bearer, another app, or once the reuse bound has passed', async () => {
     const tokens = personTokenCache();
     const a = await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM });
     expect(await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM })).toEqual(a);
@@ -372,8 +372,12 @@ describe('personTokenCache: a person token reused for one bearer and one app unt
     await tokens(w.deps, { bearer: 'bearer-bob', resource: CRM });
     await tokens(w.deps, { bearer: 'bearer-ada', resource: DESK });
     expect(exchanges()).toBe(3);
-    // Within the margin before it expires, it is not handed out.
-    w.state.now = NOW + 300_000 - 20_000;
+    // The token lives five minutes; a ban or a removed grant at the issuer waits on reuse no longer than the bound.
+    expect(PERSON_TOKEN_REUSE_SECONDS).toBe(60);
+    w.state.now = NOW + 59_000;
+    await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM });
+    expect(exchanges()).toBe(3);
+    w.state.now = NOW + 60_000;
     await tokens(w.deps, { bearer: 'bearer-ada', resource: CRM });
     expect(exchanges()).toBe(4);
   });

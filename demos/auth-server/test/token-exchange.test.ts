@@ -16,8 +16,8 @@ import type { SqlExec } from '../src/introspect.js';
 import { grantFor, parseDelegationsEntry, syncDelegations } from '../src/delegations.js';
 import { syncPlaceRegistrations } from '../src/places.js';
 import { syncPlatformResources } from '../src/resources.js';
-import { admitPersonExchange, limitClientAuth, memoryStore, PERSON_EXCHANGE_RULE, uncountedForClient, type ExactStore } from '../src/rate-limits.js';
-import { EXCHANGED_TOKEN_TTL_SECONDS, exchangeToken, reachesOtherAppsAsPerson, type TokenExchangeDeps } from '../src/token-exchange.js';
+import { limitClientAuth, memoryStore, PERSON_EXCHANGE_RULE, personExchangeLimit, uncountedForClient, type ExactStore } from '../src/rate-limits.js';
+import { consentReach, EXCHANGED_TOKEN_TTL_SECONDS, exchangeToken, reachesOtherAppsAsPerson, type TokenExchangeDeps } from '../src/token-exchange.js';
 
 /**
  * Token exchange (#1824): the platform's delegation grants and the decision the token
@@ -940,6 +940,31 @@ describe('what the consent screen says an MCP connection reaches (#3360)', () =>
     delegate(ELSEWHERE, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp', 'peer'] }]);
     expect(reachesOtherAppsAsPerson(sql, HELP_MCP, true)).toBe(false);
   });
+
+  it('answers only for a pending authorize request the issuer signed, and only for its own client and resource', async () => {
+    delegate(DESK, [{ actor: HELP, permissions: ['tickets.read'], channels: ['mcp', 'peer'] }]);
+    const query = (resource: string | string[], client: string | null = 'mcp-client') => {
+      const params = new URLSearchParams({ response_type: 'code', exp: String(now + 600), sig: 'signed' });
+      if (client !== null) params.set('client_id', client);
+      for (const r of [resource].flat()) params.append('resource', r);
+      return params.toString();
+    };
+    // The plugin's check, standing in: exactly the queries this issuer signed.
+    const signed = new Set([query(HELP_MCP), query(DESK_MCP), query([HELP_MCP, DESK_MCP]), query(HELP_MCP, null)]);
+    const verify = async (q: string) => signed.has(q);
+    expect(await consentReach(sql, query(HELP_MCP), true, verify)).toBe(true);
+    expect(await consentReach(sql, query(DESK_MCP), true, verify)).toBe(false);
+    // Not signed by the issuer (or expired): no answer, whatever the resource.
+    expect(await consentReach(sql, query(HELP_MCP, 'another-client'), true, verify)).toBe(false);
+    expect(await consentReach(sql, query(HELP_MCP).replace('sig=signed', 'sig=forged'), true, verify)).toBe(false);
+    // Signed, but not naming exactly one client and one resource.
+    expect(await consentReach(sql, query([HELP_MCP, DESK_MCP]), true, verify)).toBe(false);
+    expect(await consentReach(sql, query(HELP_MCP, null), true, verify)).toBe(false);
+    // A bare resource, as the read once took it, is not an authorize request; nor is the switch off.
+    expect(await consentReach(sql, HELP_MCP, true, verify)).toBe(false);
+    expect(await consentReach(sql, { resource: HELP_MCP }, true, verify)).toBe(false);
+    expect(await consentReach(sql, query(HELP_MCP), false, verify)).toBe(false);
+  });
 });
 
 describe("the person exchange's own limit (#3360)", () => {
@@ -972,7 +997,7 @@ describe("the person exchange's own limit (#3360)", () => {
         const r = check(id, secret);
         return (await counted((count === 'person' ? uncountedForClient(r as never) : r) as never)).status === 200;
       },
-      limitPerson: (client, sub) => admitPersonExchange(store, client, sub),
+      personLimit: personExchangeLimit(store),
     };
   });
 
@@ -1005,6 +1030,15 @@ describe("the person exchange's own limit (#3360)", () => {
     expect(refused.retryAfter).toBeGreaterThan(0);
     expect((await person('user-bob')).status).toBe(200);
     expect((await peerAsPerson()).status).toBe(200);
+  });
+
+  it("spends nothing of the person's limit for a caller that cannot authenticate as the client", async () => {
+    const bearer = await bearerOf('user-ann');
+    const form = { subject_token: bearer, subject_token_type: TOKEN_TYPE.accessToken, requested_token_type: TOKEN_TYPE.accessToken, resource: DESK_MCP };
+    for (let i = 0; i <= PERSON_EXCHANGE_RULE.max; i++) {
+      expect((await exchange({ id: CLIENT.help.id, secret: 'not-the-secret' }, form)).body['error']).toBe('invalid_client');
+    }
+    expect((await person('user-ann')).status).toBe(200);
   });
 });
 
