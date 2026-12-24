@@ -1,5 +1,45 @@
 # @substrat-run/console
 
+## 0.16.13
+
+### Patch Changes
+
+- 3e20984: A retire that fails partway reads the app's scopes again, so the next try does not archive twice. Deleting an app archives it before its record goes, so an app bound in between keeps its record, and a delete whose scope cannot be read fails before the record goes instead of reporting done; releasing the bindings on an app whose scope cannot be read fails instead of reporting done; and a team delete logs every app it could not remove.
+- 33f1325: Staff can take back one per-entity grant from the control plane (#4586): `HostAdmin.revokeEntityGrant` on both hosts, `DELETE /tenants/:tenantId/scopes/:scopeId/entity-grants` (staff and the platform service only), and the staff client's `revokeEntityGrant`. On the shared control plane the revoke is made in the app's own deployment over `/internal/entity-grants/revoke`; an app built before it is refused `unavailable` until it is pushed again. A K-21 tombstone, idempotent, and audited as `revokeEntityGrant`, which the console's review queue and the dashboard's activity now show.
+- Updated dependencies [1dc613c]
+- Updated dependencies [7a83f97]
+- Updated dependencies [0353743]
+- Updated dependencies [db39f7e]
+- Updated dependencies [364ca9d]
+- Updated dependencies [823d9c7]
+- Updated dependencies [f996fbd]
+- Updated dependencies [744db73]
+- Updated dependencies [52b7dda]
+- Updated dependencies [b177de0]
+- Updated dependencies [f51e41b]
+- Updated dependencies [17ef104]
+- Updated dependencies [f8706e1]
+- Updated dependencies [e5d8d49]
+- Updated dependencies [3f108ef]
+- Updated dependencies [91c16d6]
+- Updated dependencies [fe6bf0c]
+- Updated dependencies [6a50d9b]
+- Updated dependencies [f8dac6c]
+- Updated dependencies [1b41c5d]
+- Updated dependencies [c5c3d70]
+- Updated dependencies [7f75584]
+- Updated dependencies [1edbb2a]
+- Updated dependencies [33f1325]
+- Updated dependencies [860a552]
+- Updated dependencies [c6bf630]
+- Updated dependencies [56792c3]
+- Updated dependencies [19675b5]
+- Updated dependencies [9605f74]
+- Updated dependencies [4115155]
+  - @substrat-run/control-plane-api@0.286.0
+  - @substrat-run/kernel@0.286.0
+  - @substrat-run/contracts@0.277.0
+
 ## 0.16.12
 
 ### Patch Changes
