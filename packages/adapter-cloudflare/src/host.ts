@@ -9520,6 +9520,18 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // #3140: a person's files ride the stub they act through: a person acting as themselves only.
+      // The lifecycle gate and the blob store are the ones `attachments(principal, …)` meets.
+      ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
+        ? {
+            attachments: async (): Promise<ScopeAttachments> => {
+              await this.assertLive(tenantId, scopeId, 'attachments');
+              await this.migrateAndRecord(tenantId, scopeId);
+              const store = await this.resolveAttachmentStore(tenantId);
+              return this.buildAttachmentSurface({ principal }, tenantId, scopeId, store);
+            },
+          }
+        : {}),
       // D-90: a person following a process they may read, acting as themselves: neither an
       // impersonation session nor a delegated call starts one (`process_start_not_own`).
       ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined

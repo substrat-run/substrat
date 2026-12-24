@@ -1312,6 +1312,18 @@ export interface ScopeStub {
    * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
    */
   runStatus?(runId: string): Promise<ProcessRunStatus | null>;
+  /**
+   * The files surface for the subject this stub already acts as (#3140): the person is the stub's,
+   * never a bare argument, so code holding only a stub cannot name another. The same surface
+   * `ScopeHost.attachments(principal, …)` mints, under the same gate; bytes go straight to the blob
+   * store and never ride `invoke`.
+   *
+   * Optional because a stub is an interface a vertical may implement or wrap: a wrapper that drops
+   * it reads as "no files". Present only on a stub minted for a person acting as themselves; absent
+   * on a delegated, impersonated, system, connection, capability or peer stub, whose ceilings and
+   * narrowing a files surface minted another way would not carry.
+   */
+  attachments?(): Promise<ScopeAttachments>;
 }
 
 /**
@@ -7108,11 +7120,16 @@ export interface ScopeHost {
    * every read is `check(target.readPermission, entity)` — proof path included — before a
    * single byte is served, and every mutation checks the target's write key the same way.
    *
-   * Deliberately NOT on `ScopeStub`: bytes must never ride the structured-clone invoke
-   * pipe through the scope's strict serialization. Metadata facts go inside the scope
-   * (serialized, transactional, spine event included); bytes go to the per-tenant blob
-   * store the platform minted. Throws when no blob store is configured/provisioned for
-   * the scope's vertical rather than pretending — the K-31 fail-closed posture.
+   * Bytes never ride the structured-clone invoke pipe through the scope's strict
+   * serialization. Metadata facts go inside the scope (serialized, transactional, spine
+   * event included); bytes go to the per-tenant blob store the platform minted. Throws when
+   * no blob store is configured/provisioned for the scope's vertical rather than pretending
+   * — the K-31 fail-closed posture.
+   *
+   * @deprecated Take the files from the stub the door minted: `(await host.getScope(principal,
+   * tenantId, scopeId)).attachments?.()` (#3140). A bare `principal` argument lets any code
+   * holding the host read and remove files as anyone; the stub path cannot be spoofed that way.
+   * Kept, unchanged, until the next major, which drops it from the public host surface.
    */
   attachments(
     principal: PrincipalId,
