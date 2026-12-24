@@ -525,6 +525,9 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformHostDecision,
+  type PlatformHostSupply,
+  TEXT_MODULE,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
@@ -893,6 +896,8 @@ export {
 } from './carried-connector-state.js';
 // connector-scripts.md §5.2: a send's nonce over a hop, claimed, consumed and closed in the connection's own state.
 export { claimConnectorNonce, closeConnectorNonce, consumeConnectorNonce, purgeConnectorNonces } from './connector-send-nonce.js';
+// connector-scripts.md §5.1: a reconcile's signed callback door, opened, used and closed in the connection's own state.
+export { closeLandingDoor, landThroughDoor, openLandingDoor, purgeLandingDoors, type LandingDoorTargets } from './connector-landing-door.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

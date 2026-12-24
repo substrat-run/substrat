@@ -8,8 +8,12 @@ import {
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_FEATURE_PLATFORM_HOST,
   PLATFORM_FEATURE_ROUTES_FACET,
   PLATFORM_FEATURES_HEADER,
+  PLATFORM_HOST_DATA_MODULE,
+  PLATFORM_HOST_DATA_VERSION,
+  PLATFORM_HOST_MODULE,
   PLATFORM_ROUTES_DOOR_KEY,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_KEY,
@@ -33,6 +37,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
   let off: ReturnType<typeof createControlPlaneApi>;
   let on: ReturnType<typeof createControlPlaneApi>;
   let routesOn: ReturnType<typeof createControlPlaneApi>;
+  let hostOn: ReturnType<typeof createControlPlaneApi>;
   const auth = { [DEV_ACTOR_HEADER]: platformActorId.parse(ulid()) };
   const deployVertical = vi.fn(async (_ref: string, _bundle: VerticalBundle) => {});
 
@@ -43,6 +48,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     off = createControlPlaneApi(common);
     on = createControlPlaneApi({ ...common, scopeFacets: true });
     routesOn = createControlPlaneApi({ ...common, scopeFacets: true, routesFacets: true });
+    hostOn = createControlPlaneApi({ ...common, scopeFacets: true, routesFacets: true, platformHost: true });
   });
   afterAll(async () => {
     await host.close();
@@ -135,5 +141,44 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     const [, uploaded] = deployVertical.mock.calls.at(-1)!;
     expect(uploaded).toMatchObject({ supplyScopeFacet: true, supplyRoutesFacet: true });
     expect(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_FACET_MODULE)?.contentType).toBe('text/plain');
+  });
+
+  // RFC §6.4 (scope-facets.md §9): the platform's own host as the release's entry, the app's data beside it.
+  const pushHost = (app: typeof on, extra?: string) => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify({
+      version: '0.1.0',
+      entry: PLATFORM_HOST_MODULE,
+      compatibilityDate: '2025-01-01',
+      doClasses: ['ScopeDO'],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      digests: { manifest: 'm', permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    }));
+    fd.set(PLATFORM_HOST_MODULE, new Blob([ROUTED], { type: 'application/javascript+module' }), PLATFORM_HOST_MODULE);
+    fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
+    fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
+    fd.set(PLATFORM_ROUTES_FACET_MODULE, new Blob(['export default {}'], { type: 'text/plain' }), PLATFORM_ROUTES_FACET_MODULE);
+    if (extra) fd.set(extra, new Blob(['export const app = 1'], { type: 'application/javascript+module' }), extra);
+    return app.request(`/verticals/desk-${ulid().toLowerCase()}/deploy`, { method: 'POST', headers: auth, body: fd });
+  };
+
+  it('a release on the platform\'s host is refused by a plane without its own switch and with script of the app\'s own, and uploaded where the switch is on', async () => {
+    const calls = deployVertical.mock.calls.length;
+    const off_ = await pushHost(routesOn);
+    expect(off_.status).toBe(422);
+    expect(await off_.text()).toMatch(/does not upload one yet: remove substrat\.entry\.platformHost/);
+    expect(off_.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).not.toContain(PLATFORM_FEATURE_PLATFORM_HOST);
+    const added = await pushHost(hostOn, 'app.js');
+    expect(added.status).toBe(422);
+    expect(await added.text()).toMatch(/script of its own beside the host \(app\.js\)/);
+    expect(deployVertical.mock.calls.length).toBe(calls);
+
+    const taken = await pushHost(hostOn);
+    expect(taken.status, await taken.clone().text()).toBe(201);
+    expect(taken.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).toContain(PLATFORM_FEATURE_PLATFORM_HOST);
+    const [, uploaded] = deployVertical.mock.calls.at(-1)!;
+    expect(uploaded).toMatchObject({ supplyScopeFacet: true, supplyRoutesFacet: true });
+    expect(uploaded.modules.find((m) => m.name === PLATFORM_HOST_DATA_MODULE)?.contentType).toBe('text/plain');
   });
 });

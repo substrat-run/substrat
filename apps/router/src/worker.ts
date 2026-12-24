@@ -97,6 +97,7 @@ import {
   scopeId as scopeIdSchema,
   substratError,
   toProblem,
+  type ConnectorLandingDoor,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
@@ -105,6 +106,7 @@ import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js'
 import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
 import { legacyWithheldFor, routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
+import { signLandingDoor } from './connector-landing-door.js';
 
 export interface Env {
   /**
@@ -236,6 +238,13 @@ export interface Env {
    * unset or unusable then, nothing is signed and an alarm line is written per request.
    */
   WIRE_ROUTER_KEY?: string;
+  /**
+   * §5.1 (docs/rfc/connector-scripts.md, owner decision 2026-12-08): the control plane's
+   * `ConnectorLandingCalls` entrypoint, which lands what a connector script's reconcile lands through the
+   * door this router signed and verified (`connector-landing-door.ts`). Unbound, every landing is
+   * `unavailable`; and a reconcile reaches a script only once the control plane places one there.
+   */
+  CONNECTOR_LANDINGS?: { land(verified: unknown, landing: unknown, bytes?: Uint8Array): Promise<unknown> };
   /**
    * Tenant-keyed request metering (design/observability.md §4.2). The router is the
    * one place that knows which TENANT a request belonged to — Cloudflare's own
@@ -1886,8 +1895,24 @@ export async function handleConnectorScriptCall(
   if (request.role === 'send' && request.nonce === undefined) {
     return refused({ status: 400, body: { error: 'connector call refused: a send to a connector script carries the nonce the platform claimed for it (nonce)' } });
   }
-  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection' && request.role !== 'dispatch' && request.role !== 'send') {
-    return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls and a dispatch only, not ${request.role}` } });
+  // §5.1 (owner decision 2026-12-08): a reconcile crosses only with the door the control plane opened for it,
+  // which this router signs. A door is the router's to sign, so a request carrying one already is refused,
+  // and so is a door asked for any other call.
+  if (request.role === 'reconcile' && (target.door === undefined || request.door !== undefined)) {
+    return refused({ status: 400, body: { error: 'connector call refused: a reconcile to a connector script carries the door the platform opened for it (target.door), and no door of its own' } });
+  }
+  if (request.role !== 'reconcile' && target.door !== undefined) {
+    return refused({ status: 400, body: { error: `connector call refused: a door is opened for a reconcile only, not ${request.role}` } });
+  }
+  if (
+    request.role !== 'probe' &&
+    request.role !== 'probe-candidate' &&
+    request.role !== 'sweep-connection' &&
+    request.role !== 'dispatch' &&
+    request.role !== 'send' &&
+    request.role !== 'reconcile'
+  ) {
+    return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls, a dispatch, a send and a reconcile only, not ${request.role}` } });
   }
   // A send's attachments come beside it as a dispatch's opened ones do, one stream per attachment its message names.
   const declared = request.role === 'send' ? request.message.attachments.map((a) => ({ length: a.size })) : (opened?.attachments ?? []);
@@ -1905,14 +1930,29 @@ export async function handleConnectorScriptCall(
   if (target.script !== connectorScriptName(request.provider)) {
     return refused({ status: 400, body: { error: `connector call refused: ${target.script} is not the script of ${request.provider}` } });
   }
+  // §5.1: the door the script lands through, signed here for this script, tenant, scope, connection and record.
+  let door: ConnectorLandingDoor | undefined;
+  if (request.role === 'reconcile') {
+    const signed = await signLandingDoor(env, {
+      script: target.script,
+      tenantId: request.connection.tenantId,
+      scopeId: request.scopeId,
+      vertical: request.connection.vertical,
+      connection: request.connection.id,
+      record: request.record,
+      ask: target.door!,
+    });
+    if (!signed) return refused({ status: 503, body: { error: 'this router cannot sign a landing door (WIRE_SIGN is off, or its key is unset or unusable). Nothing was sent.' } });
+    door = signed;
+  }
   const policy: OutboundPolicy = {
     slug: target.script,
     tenant: target.tenantId ?? '',
     hosts: target.hosts,
     scope: '',
-    // §5.2: the one connection a send is made for, which the egress worker hands the platform as the
-    // caller of the script's nonce consume, so the script cannot name another connection's nonce.
-    ...(request.role === 'send' ? { connection: request.connection.id } : {}),
+    // §5.2, §5.1: the one connection a send or a reconcile is made for, which the egress worker hands the
+    // platform as the caller of the script's nonce consume and landings, so the script cannot name another's.
+    ...(request.role === 'send' || request.role === 'reconcile' ? { connection: request.connection.id } : {}),
     calls: [],
     stores: null,
     depth: 0,
@@ -1920,14 +1960,14 @@ export async function handleConnectorScriptCall(
   };
   const script = env.DISPATCH.get(target.script, {}, { outbound: { OUTBOUND_POLICY: policy } });
   // The exact bytes a send's nonce is bound to (§5.2): the parsed call, serialized as the control plane digested it.
-  const body = connectorScriptCallBody(request);
+  const body = connectorScriptCallBody(door ? { ...request, door } : request);
   const framed = attachments.length > 0;
   const headers = {
     'content-type': framed ? CONNECTOR_CALL_FRAME_CONTENT_TYPE : 'application/json',
     [TRACEPARENT_HEADER]: traceparentFor(rawContext),
   };
   // A scoped role takes the call path and a connection-level one the probe path, as a vertical's do.
-  const path = request.role === 'dispatch' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
+  const path = request.role === 'dispatch' || request.role === 'reconcile' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
   const call = () =>
     script.fetch(
       new Request(`https://connector${path}`, {

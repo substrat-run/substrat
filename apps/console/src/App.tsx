@@ -310,7 +310,7 @@ export function App() {
   }, [api, authed]);
 
   const tenantMap = useMemo(() => new Map(tenants.map((t) => [t.id, t])), [tenants]);
-  // D-88 amendment (proposed): the tenants whose payer staff marked not billable, by the plane's one rule.
+  // D-88 amendment (2026-12-24): the tenants whose payer staff marked not billable, by the plane's one rule.
   const notBilled = useMemo(() => notBilledTenants(tenants, entitlements, new Date().toISOString()), [tenants, entitlements]);
   const notify = useCallback(
     (title: string, detail?: string, status: 'success' | 'danger' = 'success') =>

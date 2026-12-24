@@ -84,6 +84,11 @@
 import {
   CONNECTOR_SCRIPT_PREFIX,
   CONNECTOR_SEND_NONCE_CONSUME_PATH,
+  CONNECTOR_LANDING_HEADER,
+  CONNECTOR_LANDING_INVOKE_PATH,
+  CONNECTOR_LANDING_UPLOAD_PATH,
+  CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES,
+  CONNECTOR_LANDING_INVOKE_MAX_BYTES,
   isConnectorPlatformHost,
   CREDENTIAL_REF_HEADER,
   errorCode,
@@ -123,6 +128,7 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
@@ -244,6 +250,14 @@ export interface Env extends InjectionEnv {
    * `unavailable`, so a script's door sends nothing.
    */
   CONNECTOR_NONCES?: { consume(caller: unknown, ask: unknown): Promise<unknown> };
+  /**
+   * connector-scripts.md §5.1: the router's `ConnectorLandings` entrypoint, which verifies the door a
+   * reconcile carries (the envelope the router signed) against this dispatch's policy and hands the
+   * landing on to the control plane. Absent (bound in no environment yet): every landing is `unavailable`.
+   */
+  CONNECTOR_LANDINGS?: {
+    land(caller: unknown, token: { envelope: string | null; signature: string | null }, landing: unknown, bytes?: Uint8Array): Promise<unknown>;
+  };
   /**
    * The control plane's `RelayGateway` entrypoint — the relay, reached with the caller this
    * dispatch was made for (see `relay`). Absent (an environment deployed before it) ⇒ relay
@@ -1048,7 +1062,11 @@ async function connectorPlatformLine(request: Request, env: Env): Promise<Respon
   if (!policy?.slug?.startsWith(CONNECTOR_SCRIPT_PREFIX) || !policy.tenant || !policy.connection) {
     return answer({ ok: false, reason: 'caller' }, 403);
   }
-  if (request.method !== 'POST' || new URL(request.url).pathname !== CONNECTOR_SEND_NONCE_CONSUME_PATH) {
+  const pathname = new URL(request.url).pathname;
+  if (request.method === 'POST' && (pathname === CONNECTOR_LANDING_INVOKE_PATH || pathname === CONNECTOR_LANDING_UPLOAD_PATH)) {
+    return landingLine(request, env, { script: policy.slug, tenantId: policy.tenant, connectionId: policy.connection }, pathname === CONNECTOR_LANDING_UPLOAD_PATH);
+  }
+  if (request.method !== 'POST' || pathname !== CONNECTOR_SEND_NONCE_CONSUME_PATH) {
     return answer({ ok: false, reason: 'unknown' }, 404);
   }
   if (!env.CONNECTOR_NONCES) return answer({ ok: false, reason: 'unavailable' }, 503);
@@ -1058,6 +1076,77 @@ async function connectorPlatformLine(request: Request, env: Env): Promise<Respon
     return Response.json(consumed);
   } catch {
     return answer({ ok: false, reason: 'unavailable' }, 503);
+  }
+}
+
+/**
+ * A body's bytes, counted as they are read, or null as soon as they pass `limit`: the read stops there and
+ * the rest is never buffered. An absent body is no bytes.
+ */
+async function readAtMost(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
+ * connector-scripts.md §5.1: one landing a script's reconcile makes through its door. An invoke's landing is
+ * the body; an upload's is the `x-substrat-landing` header and its bytes the body, read only up to the most
+ * one buffered connector upload may carry. The token travels in the K-58 envelope headers, as the router
+ * signed it. The router judges the token against `caller`, which is this dispatch's policy.
+ */
+async function landingLine(request: Request, env: Env, caller: { script: string; tenantId: string; connectionId: string }, upload: boolean): Promise<Response> {
+  const refused = (reason: string, status: number) => Response.json({ outcome: 'refused', reason }, { status });
+  if (!env.CONNECTOR_LANDINGS) return refused('unavailable', 503);
+  let landing: unknown;
+  let bytes: Uint8Array | undefined;
+  // Either body is bounded: a declared length is held to the limit before anything is read; with none, the read itself is.
+  const limit = upload ? CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES : CONNECTOR_LANDING_INVOKE_MAX_BYTES;
+  const header = request.headers.get('content-length');
+  const declared = header === null ? null : Number(header);
+  if (declared !== null && (!Number.isSafeInteger(declared) || declared < 0)) return refused('door', 400);
+  if (declared !== null && declared > limit) return refused('door', 413);
+  if (upload) {
+    try {
+      landing = JSON.parse(request.headers.get(CONNECTOR_LANDING_HEADER) ?? 'null');
+    } catch {
+      return refused('door', 400);
+    }
+  }
+  const read = await readAtMost(request.body, limit);
+  if (read === null) return refused('door', 413);
+  if (declared !== null && read.byteLength !== declared) return refused('door', 400);
+  if (upload) bytes = read;
+  else {
+    try {
+      landing = JSON.parse(new TextDecoder().decode(read));
+    } catch {
+      landing = null;
+    }
+  }
+  const token = { envelope: request.headers.get(WIRE_ENVELOPE_HEADER), signature: request.headers.get(WIRE_SIGNATURE_HEADER) };
+  try {
+    return Response.json(await env.CONNECTOR_LANDINGS.land(caller, token, landing, bytes));
+  } catch {
+    return refused('unavailable', 503);
   }
 }
 

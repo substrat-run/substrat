@@ -222,6 +222,7 @@ describe('platformHostDataOf (RFC §6.4)', () => {
       join: 'todo/join',
       signUp: { role: 'member', admits: 'todo/invited' },
       refreshTokens: true,
+      mcpDelegations: true,
       supervisor: { app: 'todo', routesFacet: true, broker: true },
     });
     expect(data).toEqual({
@@ -235,6 +236,7 @@ describe('platformHostDataOf (RFC §6.4)', () => {
       join: 'todo/join',
       signUp: { role: 'member', admits: 'todo/invited' },
       refreshTokens: true,
+      mcpDelegations: true,
       broker: true,
     });
     // No module specifier of the app's survives into the data.
