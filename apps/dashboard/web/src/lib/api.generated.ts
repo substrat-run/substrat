@@ -1015,7 +1015,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
    */
-  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; roles: { key: string; permissions: string[] }[]; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number; unreadable: string[] } | null }>;
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionDefs: { key: string; description: string; system: boolean }[]; roles: { key: string; permissions: string[] }[]; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
 
   /**
    * Migration, failure and stale markers over one app's traffic

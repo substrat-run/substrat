@@ -14285,6 +14285,29 @@
                             "digest": {
                               "type": "string"
                             },
+                            "permissionDefs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "description": {
+                                    "type": "string"
+                                  },
+                                  "system": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "key",
+                                  "description",
+                                  "system"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "roles": {
                               "type": "array",
                               "items": {
@@ -14392,7 +14415,14 @@
                               }
                             },
                             "migrations": {
-                              "type": "number"
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             },
                             "unreadable": {
                               "type": "array",
@@ -14406,6 +14436,7 @@
                             "version",
                             "major",
                             "digest",
+                            "permissionDefs",
                             "roles",
                             "registry",
                             "ownerGrants",

@@ -44,6 +44,7 @@ let host: SqliteScopeHost;
 let planeCalls: string[];
 let restoreBodies: unknown[];
 let reviewOfVersion = 'v2';
+let reviewOutage = false;
 let adoptBodies: unknown[];
 let env: Record<string, unknown>;
 const store = { binding: 'GRAPH', driver: 'counter', tables: [{
@@ -102,6 +103,7 @@ beforeAll(async () => {
       }
       // D-84 (#3614): the plane's install review, made by its own functions over a stored manifest.
       if (path.endsWith('/install-review')) {
+        if (reviewOutage) return new Response('down', { status: 503 });
         const manifestJson = JSON.stringify({
           registry: { permissions: [], roles: [{ key: 'member', permissions: ['note:read', 'note:write'], source: 'vertical' }] },
           ownerGrants: ['note:read'], outbound: ['files.example.com'], calls: ['todo'], dependencies: [{ app: 'todo' }],
@@ -245,7 +247,7 @@ it('shows the install review of the newer major, and only when it is the review 
       version: '2.0.0', major: 2, digest: expect.stringMatching(/^[0-9a-f]{64}$/),
       roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
       outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar) — asks for URL'], publicReadMaxBytes: null, apps: ['todo (calls)'], migrations: 0,
-      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [],
+      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [], permissionDefs: [],
     },
   });
   // A review of another version is not shown as this one's.
@@ -275,4 +277,18 @@ it('refuses a move without a review, one on another version or digest, and one w
   expect(problemDetail(await none.json())).toContain('cannot be read');
   reviewOfVersion = 'v2';
   expect(planeCalls.filter((c) => c.includes('/adopt-major')).length).toBe(before);
+});
+
+// An outage of the plane's review read is an outage, not "no review": it is not told as an empty answer.
+it('lets an outage of the review read through, instead of answering no review or a refusal to move', async () => {
+  reviewOfVersion = 'v2';
+  reviewOutage = true;
+  try {
+    const shown = await send('viewer', 'GET', path('move-review'));
+    expect(shown.status).toBeGreaterThanOrEqual(500);
+    const moved = await send('member', 'POST', path('move-major'), { major: 2, review: { versionId: 'v2', digest: 'x' } });
+    expect(moved.status).toBeGreaterThanOrEqual(500);
+  } finally {
+    reviewOutage = false;
+  }
 });

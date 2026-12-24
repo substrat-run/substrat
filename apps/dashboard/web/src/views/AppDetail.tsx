@@ -1264,6 +1264,10 @@ export function Deployments({
   // No notice read (an older plane) → simply no notice.
   const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
+  // A read of the move's review in flight: one at a time, and cancelling drops its answer.
+  const [readingReview, setReadingReview] = useState(false);
+  const reading = useRef(0);
+  const readSeq = useRef(0);
   // D-84 (#3614): the install review of the newer major, shown again before the move (plugin-listing.md §6).
   const [moveAsk, setMoveAsk] = useState<{ major: number; review: AppMoveReview | null; note?: string } | null>(null);
   // Held past the promote itself, until this tab's own list says what prod is now.
@@ -1456,13 +1460,23 @@ export function Deployments({
   // K-65 (#3539 part 3): the team's move to the newer major. Its data is copied onto the new major's
   // script, a snapshot of it is kept on the old one, and only then does the app run the new major.
   const askMoveMajor = async (major: number) => {
+    if (reading.current !== 0) return;
     setNote(null);
+    const mine = ++readSeq.current;
+    reading.current = mine;
+    setReadingReview(true);
     // A review that cannot be read is no reason to hide the move; the dialog says so.
     const review = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((r) => r.review, () => null);
-    setMoveAsk({ major, review });
+    if (reading.current !== mine) return; // cancelled or superseded: an old answer opens nothing
+    reading.current = 0;
+    setReadingReview(false);
+    // The pair shown is the pair confirmed: if a newer major came out meanwhile, the review is of that one.
+    const shown = review?.major ?? major;
+    setMoveAsk({ major: shown, review, ...(shown !== major ? { note: `A newer major (${shown}) was published since you asked: its review is shown, not major ${major}'s.` } : {}) });
   };
+  const closeMoveAsk = () => { reading.current = 0; setReadingReview(false); setMoveAsk(null); };
   const doMoveMajor = async (major: number, review: AppMoveReview) => {
-    setMoveAsk(null);
+    closeMoveAsk();
     setMoving(true);
     setNote(null);
     try {
@@ -1480,7 +1494,7 @@ export function Deployments({
       setNote(message);
       // A release published since the review was read: read it again and show it, never move on the old one.
       const fresh = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((x) => x.review, () => null);
-      if (fresh && fresh.digest !== review.digest) setMoveAsk({ major, review: fresh, note: 'A newer version was published since you last read this review. It is shown again below; nothing was moved.' });
+      if (fresh && fresh.digest !== review.digest) setMoveAsk({ major: fresh.major ?? major, review: fresh, note: 'A newer version was published since you last read this review. It is shown again below; nothing was moved.' });
     } finally {
       setMoving(false);
     }
@@ -1535,8 +1549,8 @@ export function Deployments({
           </div>
         )}
       </div>
-      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving} onMove={(major) => void askMoveMajor(major)} />
-      <MoveReviewDialog ask={moveAsk} onCancel={() => setMoveAsk(null)} onConfirm={(major, review) => void doMoveMajor(major, review)} />
+      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving || readingReview} onMove={(major) => void askMoveMajor(major)} />
+      <MoveReviewDialog ask={moveAsk} onCancel={closeMoveAsk} onConfirm={(major, review) => void doMoveMajor(major, review)} />
       {/* Directly under "Running": the last question before pressing Update, with the
           button that answers it in its own header. */}
       <ReleaseComparisonCard
@@ -4577,7 +4591,7 @@ function MoveReviewDialog({
   const lines = (title: string, items: readonly string[]) => (
     <div style={{ ...row, flexDirection: 'column', alignItems: 'flex-start', gap: 0 }}>
       <span>{title}: {items.length === 0 && 'none'}</span>
-      {items.map((x) => <span key={x} style={{ ...mono, paddingLeft: 12 }}>{x}</span>)}
+      {items.map((x) => <span key={x} style={{ ...mono, paddingLeft: 12, overflowWrap: 'anywhere' }}>{x}</span>)}
     </div>
   );
   return (
@@ -4605,6 +4619,7 @@ function MoveReviewDialog({
                 Could not be read, so not shown here: {r.unreadable.join(', ')}. That is not the same as declaring nothing.
               </div>
             )}
+            {r.permissionDefs.length > 0 && lines('Permissions declared', r.permissionDefs.map((d) => `${d.key} — ${d.description}${d.system ? ' (held by the system, never a person)' : ''}`))}
             {r.roles.map((role) => (
               <div key={role.key} style={row}>
                 <span>Role {role.key}:</span> <span style={mono}>{list(role.permissions)}</span>
@@ -4618,7 +4633,9 @@ function MoveReviewDialog({
             {lines('Apps it names', r.apps)}
             {lines('Dependencies', r.dependencies)}
             {r.contracts.map((part) => lines(`Contracts: ${part.name}`, part.rows))}
-            <div style={row}>{r.migrations} migration{r.migrations === 1 ? '' : 's'} in its stored set</div>
+            <div style={row}>
+              {r.migrations === null ? 'Its migrations are not available to show here.' : `${r.migrations} migration${r.migrations === 1 ? '' : 's'} in its stored set`}
+            </div>
             <div style={{ color: 'var(--text-tertiary)' }}>The move is made on this review (digest {r.digest.slice(0, 12)}…) and is refused if what it shows changes before you press Move.</div>
           </div>
         ) : (

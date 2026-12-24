@@ -3282,14 +3282,22 @@ async function moveReviewRead(ctx: TeamContext, appScopeId: string) {
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const notice = await cp.releaseNotice(scopeId.parse(appRow.app_scope_id));
   if (!notice?.newerMajor || !notice.vertical) return null;
-  const review = await cp.installReview(notice.vertical).catch(() => null);
+  // installReview answers null for the expected codeless 404/409; a transport error or a 5xx is an outage, not "no review".
+  const review = await cp.installReview(notice.vertical);
   return review && review.version.versionId === notice.newerMajor.versionId ? review : null;
 }
 
-/** A registry row or declaration as one short line of its own words. */
-const lineOf = (v: unknown): string => {
-  const s = typeof v === 'string' ? v : JSON.stringify(v);
-  return s.length > 200 ? `${s.slice(0, 197)}...` : s;
+/** A registry row or declaration as one line of its own words, whole: what is bound is what is shown. */
+const lineOf = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/** A contract's members by name, so a member added under an existing contract shows. */
+const contractLine = (name: string, members: unknown): string => {
+  const m = (members ?? {}) as Record<string, unknown>;
+  const parts = ['operations', 'events', 'entities']
+    .map((kind) => [kind, Object.keys((m[kind] ?? {}) as object).sort()] as const)
+    .filter(([, names]) => names.length > 0)
+    .map(([kind, names]) => `${kind} ${names.join(', ')}`);
+  return parts.length ? `${name}: ${parts.join('; ')}` : name;
 };
 
 /** A connector declaration as one line a person can read: who it is, what it asks for, what it may do. */
@@ -3309,13 +3317,15 @@ const connectorLine = (c: unknown): string => {
 async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
   const review = await moveReviewRead(ctx, appScopeId);
   if (!review) return { review: null };
-  const { roles, permissions: _keys, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & { roles?: { key: string; permissions: string[] }[] };
+  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
+    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
+  };
   const registry = Object.entries(otherRegistry)
     .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
     .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
   const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
     name,
-    rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.keys((value ?? {}) as object).sort(),
+    rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
   }));
   return {
     review: {
@@ -3323,6 +3333,7 @@ async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
       version: review.version.version,
       major: review.version.major,
       digest: review.review.digest,
+      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
       roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
       registry,
       ownerGrants: [...(review.ownerGrants ?? [])],
@@ -3332,7 +3343,8 @@ async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
       apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
       dependencies: (review.dependencies ?? []).map(lineOf),
       contracts,
-      migrations: review.migrations?.length ?? 0,
+      // null is "not available", never "none" (InstallReviewFacts).
+      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
       unreadable: [...review.unreadable],
     },
   };

@@ -1040,6 +1040,8 @@ export const appMoveReviewView = z.object({
   review: z
     .object({
       versionId: z.string(), version: z.string(), major: z.number().nullable(), digest: z.string(),
+      // Every permission key the version declares, with its description and whether it is held by the system.
+      permissionDefs: z.array(z.object({ key: z.string(), description: z.string(), system: z.boolean() })),
       roles: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
       // The registry beyond its roles: entity-grant shapes, exports, imports, delegations, connection
       // landings, connectors' grants, stores, scope types, issuer scopes, each row as one line.
@@ -1051,7 +1053,8 @@ export const appMoveReviewView = z.object({
       apps: z.array(z.string()),
       dependencies: z.array(z.string()),
       contracts: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
-      migrations: z.number(),
+      // null: the plane holds no migration set for it, which is not the same as none.
+      migrations: z.number().nullable(),
       // The manifest fields the plane could not read: absent from this view, never "declares none".
       unreadable: z.array(z.string()),
     })
