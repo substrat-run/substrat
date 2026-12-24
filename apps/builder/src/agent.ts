@@ -630,7 +630,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				// Read on a commit this checkout does not have (it went with its container), and put
 				// back whole over one committed after it was read: where both changed a file, the copy
 				// wins, so the other writer's change looks undone among the person's edits.
-				if (restored && work.head && work.generatedAt && !readOn
+				if (restored && work?.head && work.generatedAt && !readOn
 					&& (await pair.sb.exec(`git cat-file -e ${shellQuote(`${work.head}^{commit}`)}`, { cwd: root })).exitCode !== 0) {
 					const at = (await pair.sb.exec('git log -1 --format=%cI', { cwd: root })).stdout.trim();
 					if (at && Date.parse(at) > Date.parse(work.generatedAt)) await notify(RESTORED_OVER_NEWER);
