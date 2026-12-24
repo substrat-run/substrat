@@ -110,6 +110,20 @@ it('reads what the control plane answered a broker’s ask for the drain: not li
   expect(got).toEqual(['not-live', 'kept', 'driven', 'driven']);
 });
 
+it('D-90 (§5): names a queued peer call it delivers by the drain, the way back from the peer receiver, and no other intent', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const door = { fetch: async (_url: string, init: RequestInit) => (bodies.push(JSON.parse(String(init.body))), Response.json({ brokerKept: true })) };
+  const env0 = { SUBSTRAT_SCOPE_PROMPTS: door };
+  const ask = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
+  const call = ulid();
+  await askControlPlaneToDrain(env0, { ...ask, id: call, type: 'peer-invoke' });
+  await askControlPlaneToDrain(env0, { ...ask, id: ulid(), type: 'send-email' });
+  expect(bodies).toEqual([
+    { ...ask, platformRequests: true, events: false, broker: true, peerCall: call },
+    { ...ask, platformRequests: true, events: false, broker: true },
+  ]);
+});
+
 it('asks over the drain door where the script is given one, every ask of the four, and then never with the credential', async () => {
   const origin = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
   const asked: { url: string; headers: [string, string][]; body: Record<string, unknown> }[] = [];

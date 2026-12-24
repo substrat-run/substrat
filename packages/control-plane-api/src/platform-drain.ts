@@ -285,6 +285,12 @@ export interface PlatformDrainReport {
   /** Young live intents left for the broker, independent of the scope's wake. */
   leftToBroker?: number;
   /**
+   * D-90 (§5), with `PlatformDrainOptions.brokerPeerHold`: young queued peer calls a drain with no hold of
+   * its own left to the broker's peer receiver, which owns their delivery and their retries. Counted in
+   * `pending` and `leftToBroker` as well. Absent when none were.
+   */
+  peerLeftToBroker?: number;
+  /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
    */
@@ -477,6 +483,17 @@ export interface PlatformDrainOptions {
   holdFrom?: string;
   /** A non-broker drain leaves live intents at or after this instant for the broker. */
   brokerHoldFrom?: string;
+  /**
+   * D-90 (§5): the scope's queued peer calls are the broker's own to deliver (`DELIVERY_BROKER_PEER`), and
+   * this drain holds nothing for the broker otherwise (the broker's kick, the drain object's return for
+   * what one left pending). A `peer-invoke` intent requested at or after `from` is left to the broker's
+   * peer receiver, which owns its delivery and its retries, and counted `peerLeftToBroker`. Except the
+   * calls in `returned`: the live receiver's ask named them, which is the recorded way back (the peer
+   * receiver handed the call back, or it was handed off before the scope was told `peer`). An older call
+   * is run, as the hold every other drain keeps (`brokerHoldFrom`) runs it: the backstop. Yields at
+   * {@link PLATFORM_REQUEST_HOLD_CEILING}, as that hold does.
+   */
+  brokerPeerHold?: { from: string; returned?: ReadonlySet<string> };
   /**
    * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
    * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
@@ -959,7 +976,18 @@ export async function drainScopePlatformRequests(
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
         ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
         : null;
-      const due = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      const heldDue = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
+      const peerHold = opts?.brokerPeerHold;
+      const peerHeld = peerHold && page.pending < PLATFORM_REQUEST_HOLD_CEILING
+        ? new Set(heldDue.filter((e) => brokerOwnsPeerCall(e, peerHold)))
+        : null;
+      const due = peerHeld?.size ? heldDue.filter((e) => !peerHeld.has(e)) : heldDue;
+      if (round === 0 && peerHeld?.size) {
+        report.pending += peerHeld.size;
+        report.leftToBroker = (report.leftToBroker ?? 0) + peerHeld.size;
+        report.peerLeftToBroker = (report.peerLeftToBroker ?? 0) + peerHeld.size;
+      }
       // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
       const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];
       if (round === 0 && hold) {
@@ -1052,6 +1080,12 @@ async function holdOf(
   // Without a reader nothing says the scope wakes itself, so an old intent is just old.
   if (wokeAt === undefined) out.overdue = 0;
   return out;
+}
+
+/** D-90 (§5): a decoded, young `peer-invoke` intent the live receiver did not name: the broker's peer receiver's. */
+function brokerOwnsPeerCall(e: PlatformRequestEntry, hold: { from: string; returned?: ReadonlySet<string> }): boolean {
+  if (isUndecodablePlatformRequest(e) || e.decodeError !== undefined || e.kind !== PEER_INVOKE_KIND) return false;
+  return e.requestedAt >= hold.from && !hold.returned?.has(e.id);
 }
 
 function issuerMailOwned(intent: PlatformRequest, after: string | undefined): boolean {
