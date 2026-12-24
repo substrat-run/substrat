@@ -1183,6 +1183,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ROUTES_FACETS?: string;
   /**
+   * RFC §6.4 (scope-facets.md §9): `on` uploads a release whose main module is the platform's own host
+   * (`substrat.entry.platformHost`): its bundle holds the host, the app's data and its facets, and no
+   * script of the app's own. The plane lists `platform-host`. Unset, or anything else, refuses such a
+   * push. Its own switch, set in no environment.
+   */
+  PLATFORM_HOST?: string;
+  /**
    * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
    * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
    * accepts it, and it keeps the drain. Set in no environment.
@@ -8814,6 +8821,7 @@ export default {
         askStudioBuilder: askStudioBuilder(env),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
+        ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
         ...scopeFacetMoveUploadOptions(env),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),

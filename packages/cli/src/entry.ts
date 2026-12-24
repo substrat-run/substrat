@@ -83,6 +83,13 @@ export interface EntryDeclaration {
    * ships one.
    */
   routesFacet?: true;
+  /**
+   * `true`: the release's main module is the platform's own host (`@substrat-run/platform-host`), the
+   * published build the app pins, reading this declaration as data; the script runs none of the app's
+   * code (RFC §6.4, scope-facets.md §9). Only beside `scopes: "supervised"` and `routesFacet`. A push
+   * carries the host and its data only to a plane that says it uploads one.
+   */
+  platformHost?: true;
 }
 
 interface Pkg {
@@ -103,6 +110,7 @@ export interface EntryEmitter {
   renderEntry?: (config: unknown) => string;
   renderScopeFacet?: (config: { name: string; provision: string }) => string;
   renderRoutesFacet?: (config: { name: string; routes: string; door?: string; world?: string }) => string;
+  platformHostDataOf?: (config: unknown) => unknown;
   EntryEmitError?: new (...args: never[]) => Error;
 }
 
@@ -117,6 +125,11 @@ export interface EntryResult {
   readonly status: 'written' | 'unchanged' | 'clean' | 'drifted';
   /** `drifted`: the first line that is not the same, 1-based, and both sides of it. */
   readonly diff?: { readonly line: number; readonly committed: string | null; readonly emitted: string | null };
+  /**
+   * With `substrat.entry.platformHost`: the data the platform's host reads in place of the emitted entry
+   * (RFC §6.4), made by the same model-emit from the same declaration. What a push ships as the host's data.
+   */
+  readonly hostData?: unknown;
 }
 
 const list = (v: string | string[] | undefined): string[] => (v === undefined ? [] : typeof v === 'string' ? [v] : v);
@@ -477,6 +490,15 @@ export async function emitEntry(
   const routesFacetWhy = routesFacetDeclarationRefusal(decl);
   if (routesFacetWhy) throw new CannotRun(routesFacetWhy);
   if (decl.routesFacet && supervisor) supervisor = { ...supervisor, routesFacet: true };
+  // RFC §6.4: the platform's own host in place of the entry, over the same declaration as data.
+  const platformHostWhy = platformHostDeclarationRefusal(decl);
+  if (platformHostWhy) throw new CannotRun(platformHostWhy);
+  const { platformHostDataOf } = emit;
+  if (decl.platformHost && typeof platformHostDataOf !== 'function') {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} has no platformHostDataOf.\n  Remedy: upgrade it to a release that makes the data the platform's host reads.`,
+    );
+  }
 
   // 25d A (scope-facets.md §9): with every scope and the routes in their facets, no scope class over the
   // modules runs in the script, and the entry holds them as their declarations, made by the app's kernel.
@@ -495,37 +517,40 @@ export async function emitEntry(
   const declaredStores = s.runtimeNeeds?.scopeStores;
   const storeCalls = Array.isArray(declaredStores) && declaredStores.length > 0 && routes !== undefined;
 
+  const config = {
+    name: s.name ?? (pkg as { name?: string }).name ?? '.',
+    sources: ['package.json', ...models, s.permissions],
+    provision: specifierFor(out, s.permissions),
+    envSpec: 'envSpec' in provision,
+    operations: operationSurface !== undefined ? [] : [...imports].map(([from, names]) => ({ from, names })),
+    ownerRole: decl.ownerRole!,
+    ...(decl.join !== undefined ? { join: decl.join } : {}),
+    ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
+    ...(decl.document !== undefined && operationSurface === undefined ? { document: specifierFor(out, decl.document) } : {}),
+    ...(decl.attachments ? { attachments: true } : {}),
+    ...(routes !== undefined ? { routes } : {}),
+    ...(door !== undefined ? { door } : {}),
+    ...(host !== undefined ? { host } : {}),
+    ...(decl.services !== undefined ? { services: decl.services } : {}),
+    ...(people !== undefined ? { people } : {}),
+    ...(delegated ? { delegations: true } : {}),
+    ...(mcpDelegated ? { mcpDelegations: true } : {}),
+    ...(offered ? { offers: true } : {}),
+    ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+    // K-67: a route's store call follows the platform's switch, for an app with a store to call.
+    ...(storeCalls ? { storeCalls: true } : {}),
+    ...(signUp !== undefined ? { signUp } : {}),
+    ...(supervisor !== undefined ? { supervisor } : {}),
+    ...(declarations !== undefined ? { declarations } : {}),
+    ...(operationSurface !== undefined ? { operationSurface } : {}),
+    ...(doorDeclaration !== undefined ? { doorDeclaration } : {}),
+    ...(worldDeclaration !== undefined ? { worldDeclaration } : {}),
+  };
   let content: string;
+  let hostData: unknown;
   try {
-    content = renderEntry({
-      name: s.name ?? (pkg as { name?: string }).name ?? '.',
-      sources: ['package.json', ...models, s.permissions],
-      provision: specifierFor(out, s.permissions),
-      envSpec: 'envSpec' in provision,
-      operations: operationSurface !== undefined ? [] : [...imports].map(([from, names]) => ({ from, names })),
-      ownerRole: decl.ownerRole!,
-      ...(decl.join !== undefined ? { join: decl.join } : {}),
-      ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
-      ...(decl.document !== undefined && operationSurface === undefined ? { document: specifierFor(out, decl.document) } : {}),
-      ...(decl.attachments ? { attachments: true } : {}),
-      ...(routes !== undefined ? { routes } : {}),
-      ...(door !== undefined ? { door } : {}),
-      ...(host !== undefined ? { host } : {}),
-      ...(decl.services !== undefined ? { services: decl.services } : {}),
-      ...(people !== undefined ? { people } : {}),
-      ...(delegated ? { delegations: true } : {}),
-      ...(mcpDelegated ? { mcpDelegations: true } : {}),
-      ...(offered ? { offers: true } : {}),
-      ...(decl.refreshTokens ? { refreshTokens: true } : {}),
-      // K-67: a route's store call follows the platform's switch, for an app with a store to call.
-      ...(storeCalls ? { storeCalls: true } : {}),
-      ...(signUp !== undefined ? { signUp } : {}),
-      ...(supervisor !== undefined ? { supervisor } : {}),
-      ...(declarations !== undefined ? { declarations } : {}),
-      ...(operationSurface !== undefined ? { operationSurface } : {}),
-      ...(doorDeclaration !== undefined ? { doorDeclaration } : {}),
-      ...(worldDeclaration !== undefined ? { worldDeclaration } : {}),
-    });
+    content = renderEntry(config);
+    if (decl.platformHost) hostData = platformHostDataOf!(config);
   } catch (err) {
     const isEmitError =
       (typeof EntryEmitError === 'function' && err instanceof EntryEmitError) ||
@@ -661,16 +686,17 @@ export async function emitEntry(
   // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
   // `\n` file as `\r\n`, which is the same entry, not a hand edit.
   const current = raw?.replace(/\r\n/g, '\n');
+  const withData = hostData !== undefined ? { hostData } : {};
   if (opts.check) {
     if (current === undefined) {
       throw new CannotRun(`${out} does not exist.\n  A missing artifact is a broken setup, not drift.\n  Remedy: run \`substrat entry\` and commit the result.`);
     }
     const diff = firstDifference(current, content);
-    return diff ? { code: 1, out, version, status: 'drifted', diff } : { code: 0, out, version, status: 'clean' };
+    return diff ? { code: 1, out, version, status: 'drifted', diff, ...withData } : { code: 0, out, version, status: 'clean', ...withData };
   }
-  if (current === content) return { code: 0, out, version, status: 'unchanged' };
+  if (current === content) return { code: 0, out, version, status: 'unchanged', ...withData };
   writeFileSync(artifact, content);
-  return { code: 0, out, version, status: 'written' };
+  return { code: 0, out, version, status: 'written', ...withData };
 }
 
 /**
@@ -872,6 +898,24 @@ export function routesFacetDeclarationRefusal(decl: EntryDeclaration | undefined
   }
   if (decl.routes === undefined) {
     return "substrat.entry.routesFacet is true, and substrat.entry.routes names no routes module to run in it.\n  Remedy: name the app's routes module, or remove substrat.entry.routesFacet.";
+  }
+  return null;
+}
+
+/**
+ * Why `substrat.entry.platformHost` cannot be read, or null when it is absent or well formed (RFC §6.4).
+ * The platform's host reads an app whose every scope and whose routes run in their facets, as data, so it
+ * rides on `scopes: "supervised"` and `routesFacet`; what else the data form refuses (a `host` or `people`
+ * module, which are code) the pinned model-emit says.
+ */
+export function platformHostDeclarationRefusal(decl: EntryDeclaration | undefined): string | null {
+  if (decl?.platformHost === undefined) return null;
+  if (decl.platformHost !== true) return 'substrat.entry.platformHost is true or absent';
+  if (decl.scopes !== 'supervised' || decl.routesFacet !== true) {
+    return (
+      "substrat.entry.platformHost is true, and the platform's host serves only an app whose every scope and whose routes run in their facets.\n" +
+      '  Remedy: declare substrat.entry.scopes: "supervised" and substrat.entry.routesFacet: true beside it, or remove substrat.entry.platformHost.'
+    );
   }
   return null;
 }
