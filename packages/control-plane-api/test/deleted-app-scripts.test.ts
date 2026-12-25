@@ -146,19 +146,27 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(namespace.has(ref)).toBe(true);
   });
 
-  it('keeps the script a promote of the same slug creates while the guard reads the directory', async () => {
-    const a = await push('raced', '0.1.0');
+  it.each([
+    ['its first read', 'raced', 1],
+    // #5265: the last read before the delete. The registry is read after the holds, so a promote that lands
+    // while the holds are read is in it.
+    ['the read immediately before the delete', 'raced-last', 2],
+  ] as const)('keeps the script a promote of the same slug creates during %s of the directory', async (_name, name, call) => {
+    const a = await push(name, '0.1.0');
     const ref = stableDeploymentRefFor(a.verticalSlug);
     expect(namespace.has(ref)).toBe(false);
-    // The same slug pushed again and promoted while the guard walks the tenants, after its first read
-    // of the registry: that first promote creates the script, and nothing about it is in that read.
-    const list = host.admin.listScopeScriptCopies.bind(host.admin);
-    const spy = vi.spyOn(host.admin, 'listScopeScriptCopies').mockImplementationOnce(async (...args) => {
-      const again = await push('raced', '0.1.0');
+    // The same slug pushed again and promoted while the guard reads the directory: that first promote
+    // creates the script, and nothing about it is in the holds the read answers.
+    const list = host.admin.scriptHolds.bind(host.admin);
+    const race = async (...args: Parameters<typeof list>) => {
+      const again = await push(name, '0.1.0');
       const promoted = await promote(again.verticalSlug, again.id);
       expect(promoted.status, await promoted.clone().text()).toBe(200);
       return list(...args);
-    });
+    };
+    const spy = vi.spyOn(host.admin, 'scriptHolds');
+    if (call === 2) spy.mockImplementationOnce(list);
+    spy.mockImplementationOnce(race);
     try {
       const gone = await del(a.verticalSlug);
       expect(gone.status, await gone.clone().text()).toBe(200);
@@ -167,6 +175,96 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  // #5265: one case per holder the read by script name answers for, each in a tenant other than the app's,
+  // planted in the directory as another app's scope, copy or environment would leave it.
+  const directory = () => (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+  const otherTenant = (): string => {
+    const id = ulid();
+    directory().prepare("INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, ?, 'other', 'active', ?)")
+      .run(id, `other-${id.toLowerCase()}`, new Date().toISOString());
+    return id;
+  };
+  const scopeIn = (tenant: string, status: string, servingRef: string | null): string => {
+    const id = ulid();
+    directory().prepare("INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, status, serving_ref, created_at) VALUES (?, ?, ?, 'install', 'n', 'acme/other', ?, ?, ?)")
+      .run(id, tenant, `s-${id.toLowerCase()}`, status, servingRef, new Date().toISOString());
+    return id;
+  };
+  const doneCopy = (tenant: string, scope: string, ref: string) =>
+    directory().prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'done')").run(tenant, scope, ref, ulid());
+  it.each([
+    ['an active scope of another app served from it', 'holder-active', (ref: string) => { scopeIn(otherTenant(), 'active', ref); }, /\(active\) is served from it/],
+    ['an archived scope of another app served from it', 'holder-archived', (ref: string) => { scopeIn(otherTenant(), 'archived', ref); }, /\(archived\) is served from it/],
+    ['an environment in another tenant serving from it', 'holder-env', (ref: string) => {
+      directory().prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, serving_ref) VALUES (?, 'acme/other', 'staging', ?, 'x', ?)")
+        .run(otherTenant(), new Date().toISOString(), ref);
+    }, /registered app/],
+    ['a done copy of a live scope', 'holder-done-live', (ref: string) => { const t = otherTenant(); doneCopy(t, scopeIn(t, 'active', null), ref); }, /has a copy on it and is active/],
+    ['a done copy of a reaped scope', 'holder-done-reaped', (ref: string) => { const t = otherTenant(); doneCopy(t, scopeIn(t, 'reaped', ref), ref); }, null],
+    // An environment's earlier majors that do not read as a list: a hold where the text may name the script,
+    // and nothing anywhere else, so one bad record cannot keep every app's scripts.
+    ['an unreadable earlier-majors record naming it', 'holder-unread-named', (ref: string) => {
+      directory().prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)")
+        .run(otherTenant(), new Date().toISOString(), `[{"major":1,"ref":"${ref}"`);
+    }, /could not be read: .*earlier majors naming the scripts/],
+    ['an unreadable earlier-majors record naming another script', 'holder-unread-other', () => {
+      directory().prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)")
+        .run(otherTenant(), new Date().toISOString(), `[{"major":1,"ref":"elsewhere-${ulid().toLowerCase()}"`);
+    }, null],
+  ] as const)('the delete judges %s (#5265)', async (_name, app, plant, kept) => {
+    const a = await push(app, '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    namespace.set(ref, 'v1');
+    plant(ref);
+    const gone = await del(a.verticalSlug);
+    expect(gone.status, await gone.clone().text()).toBe(200);
+    if (kept === null) {
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [ref], kept: [] } });
+      expect(namespace.has(ref)).toBe(false);
+    } else {
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(kept) }] } });
+      expect(namespace.has(ref)).toBe(true);
+    }
+  });
+
+  it('reads the directory by script name, whatever the number of tenants (#5265)', async () => {
+    // More tenants than a walk of two reads per tenant fits in one request, written in one batch.
+    const now = new Date().toISOString();
+    const db = (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+    const insert = db.prepare("INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, ?, ?, 'active', ?)");
+    for (let i = 0; i < 250; i++) insert.run(ulid(), `many-${i}`, `many-${i}`, now);
+    const a = await push('many', '0.1.0');
+    expect((await promote(a.verticalSlug, a.id)).status).toBe(200);
+    const perTenant = [vi.spyOn(host.admin, 'listScopes'), vi.spyOn(host.admin, 'listScopeScriptCopies'), vi.spyOn(host.admin, 'listTenants')];
+    try {
+      const gone = await del(a.verticalSlug);
+      expect(gone.status, await gone.clone().text()).toBe(200);
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [stableDeploymentRefFor(a.verticalSlug)], kept: [] } });
+      for (const spy of perTenant) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of perTenant) spy.mockRestore();
+    }
+  });
+
+  it('keeps a script an environment in any tenant records, and keeps every script on a read that fills its page', async () => {
+    const a = await push('env-held', '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    namespace.set(ref, 'v1');
+    const db = (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+    const other = ulid();
+    db.prepare("INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, 'env-other', 'env-other', 'active', ?)").run(other, new Date().toISOString());
+    db.prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)")
+      .run(other, new Date().toISOString(), JSON.stringify([{ major: 1, ref }]));
+    expect((await host.admin.scriptHolds(staff, { refs: [ref], vertical: a.verticalSlug, limit: 10 })).environmentRefs).toEqual([ref]);
+    // A statement answering as many rows as the page holds is refused, never read as the whole answer.
+    await expect(host.admin.scriptHolds(staff, { refs: [ref], vertical: a.verticalSlug, limit: 1 })).rejects.toThrow(/1 or more environments/);
+
+    const gone = await del(a.verticalSlug);
+    expect(gone.status, await gone.clone().text()).toBe(200);
+    expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(/registered app/) }] } });
+    expect(namespace.has(ref)).toBe(true);
   });
 
   it('refuses a promote onto a script the platform has no record of, in words a builder can act on', async () => {

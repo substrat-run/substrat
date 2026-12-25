@@ -1604,6 +1604,27 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await directory.backfillScopeScriptCopy(t, world.scope, 'script-old', entry(t, 'backfillScopeCopy') as never)).toBe('reaping');
   });
 
+  it('a read by script name drains a tenant behind first, and refuses rather than answer from a copy that may lack a write (#5265)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    const read = () => directory.scriptHolds({ refs: ['script-held'], vertical: 'meridian', limit: 10 });
+    expect((await read()).scopes).toEqual([]);
+    // A scope served from the script, committed in the tenant's object only; the copy is marked behind.
+    const b = ulid();
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t,
+      op: { kind: 'scope', op: { kind: 'provision', scopeId: b, record: scopeRecord('held'), createdAt: NOW, servingRef: 'script-held' } },
+    });
+    expect((await read()).scopes).toEqual([expect.objectContaining({ id: b, tenantId: t, servingRef: 'script-held' })]);
+    // More tenants behind than one read drains: refused, to be tried again.
+    await runInDurableObject(directory, (_i, state) => {
+      for (let i = 0; i < 11; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW);
+    });
+    await expect(() => read()).rejects.toThrow(/hold writes not yet applied here/);
+  });
+
   it('a route an earlier failed provision left is released when the retry is refused, so another tenant can provision that id (#4122)', async () => {
     const { directory, world } = await verified();
     const t = world.t;
