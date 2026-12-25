@@ -280,6 +280,8 @@ export interface UploadOptions {
   linkMarginMs?: number;
   /** A part that sends no byte for this long is dropped and tried again, 60 s by default; 0 turns it off. Only the default `XMLHttpRequest` transport can tell. */
   stallMs?: number;
+  /** The most the clean-up after a cancel or a plan error may take, 10 s by default: the abort is asked again within it, and given up at it. */
+  abortTimeoutMs?: number;
   /** Send one body. The default is `XMLHttpRequest` (it reports progress), or `fetch` where there is none. */
   put?: SourcePut;
   /** Wait. Cut short, with the signal's reason, when the signal fires. */
@@ -429,6 +431,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
   const maxBackoffMs = num(options.maxBackoffMs, 8000, 0);
   const linkMarginMs = num(options.linkMarginMs, 20_000, 0);
   const stallMs = num(options.stallMs, 60_000, 0);
+  const abortTimeoutMs = num(options.abortTimeoutMs, 10_000, 1);
   const outside = options.signal;
 
   const info: SourceUploadFile = { ...sourceUploadFingerprint(file, options.name), type: file.type || 'application/octet-stream' };
@@ -516,19 +519,22 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
 
   const abortQuietly = async () => {
     if (sessionId === undefined) return;
-    // The upload's own signal is spent; the abort has a signal of its own, and is asked again a few times.
-    const own = new AbortController();
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await steps.abort(sessionId, { signal: own.signal });
-        return;
-      } catch (err) {
-        const r = refusalOf(err);
-        // A session that is already gone is what an abort wants.
-        if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused' || !isTransient(r) || attempt === 3) return;
-        await defaultSleep(delayFor(attempt), own.signal).catch(() => undefined);
+    const id = sessionId;
+    // The upload's own signal is spent; the abort has a signal of its own, asked again a few times, and the
+    // whole of it is bounded: a callback that never settles must not hold the upload (or a queue's slot) open.
+    await withDeadline(abortTimeoutMs, async (own) => {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await steps.abort(id, { signal: own });
+          return;
+        } catch (err) {
+          const r = refusalOf(err);
+          // A session that is already gone is what an abort wants.
+          if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused' || !isTransient(r) || attempt === 3) return;
+          await defaultSleep(delayFor(attempt), own).catch(() => undefined);
+        }
       }
-    }
+    }).catch(() => undefined);
   };
 
   try {
@@ -740,10 +746,35 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
   }
 }
 
-/** End a session the app holds a record of and will not resume (a stored one the person dismissed, say). */
-export async function abortSourceUpload(steps: Pick<SourceUploadSteps, 'abort'>, sessionId: string, options: { signal?: AbortSignal } = {}): Promise<void> {
+/**
+ * Run `run` with a signal that fires at `ms`, and stop waiting for it then, whether or not it heeds the
+ * signal. The timer is cleared when `run` settles first.
+ */
+async function withDeadline<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+  const own = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      own.abort();
+      resolve(undefined);
+    }, ms);
+  });
   try {
-    await steps.abort(sessionId, { signal: options.signal ?? new AbortController().signal });
+    return await Promise.race([run(own.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** End a session the app holds a record of and will not resume (a stored one the person dismissed, say). */
+export async function abortSourceUpload(
+  steps: Pick<SourceUploadSteps, 'abort'>,
+  sessionId: string,
+  options: { signal?: AbortSignal; /** Give up waiting after this long (the request's signal fires too). Not bounded by default. */ timeoutMs?: number } = {},
+): Promise<void> {
+  try {
+    if (options.timeoutMs === undefined) await steps.abort(sessionId, { signal: options.signal ?? new AbortController().signal });
+    else await withDeadline(options.timeoutMs, (signal) => steps.abort(sessionId, { signal }));
   } catch (err) {
     const r = refusalOf(err);
     if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused') return;
