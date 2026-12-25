@@ -137,6 +137,12 @@ describe('mountSourceUpload: what each step does', () => {
     expect(limited.headers.get('cache-control')).toBe('no-store');
     expect(JSON.stringify(await limited.json())).not.toMatch(/store\.example|X-Amz|source_secret/);
 
+    // A reason the contracts do not name falls back to the code, however well formed.
+    const unknown = controlPlane(() => new Response(JSON.stringify({ code: 'not_found', reason: 'source_made_up_later' }), { status: 404 }));
+    const plain = await (await harness({ cp: unknown }).post('status', { sessionId: 'S1' })).json();
+    expect(plain).toMatchObject({ code: 'not_found' });
+    expect(plain).not.toHaveProperty('reason');
+
     const gone = controlPlane(() => new Response(JSON.stringify({ code: 'not_found', reason: 'source_upload_expired', detail: 'secret detail' }), { status: 404 }));
     const res = await harness({ cp: gone }).post('status', { sessionId: 'S1' });
     expect(res.status).toBe(404);

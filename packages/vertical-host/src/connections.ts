@@ -1,4 +1,4 @@
-import { problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, sourceItemPresignResult, sourceItemProcessResult, sourceUploadRelayPath, sourceUploadRelayResult, type SourceUploadRelayRequest, type SourceUploadRelayResult, type SourceUploadStep, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
+import { SOURCE_READ_REASON, SOURCE_UPLOAD_REASON, problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, sourceItemPresignResult, sourceItemProcessResult, sourceUploadRelayPath, sourceUploadRelayResult, type SourceUploadRelayRequest, type SourceUploadRelayResult, type SourceUploadStep, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
 import type {
   ConnectionBindResult,
   ConnectionBindingsRequest,
@@ -59,7 +59,7 @@ export class ConnectionRequestError extends Error {
     readonly problemCode?: ErrorCode,
     /**
      * The `source_*` reason the refusal named (#4315), such as `source_upload_expired`, or `undefined`.
-     * Read only when it has that shape, so a reason carrying text is never kept.
+     * Kept only when the contracts name it, so an unknown reason, or one carrying text, falls back to the code.
      */
     readonly problemReason?: string,
     /** The refusal's `Retry-After`, in seconds, or `undefined`. */
@@ -70,9 +70,11 @@ export class ConnectionRequestError extends Error {
   }
 }
 
+/** The reasons the platform names for reads and uploads. Fail closed: any other reason is dropped, and the code stands alone. */
+const KNOWN_SOURCE_REASONS: ReadonlySet<string> = new Set([...Object.values(SOURCE_READ_REASON), ...Object.values(SOURCE_UPLOAD_REASON)]);
 const sourceReasonOf = (answer: unknown): string | undefined => {
   const reason = (answer as { reason?: unknown } | null)?.reason;
-  return typeof reason === 'string' && /^source_[a-z_]{1,60}$/.test(reason) ? reason : undefined;
+  return typeof reason === 'string' && KNOWN_SOURCE_REASONS.has(reason) ? reason : undefined;
 };
 const retryAfterOf = (res: Response): number | undefined => {
   const seconds = Number(res.headers.get('retry-after'));
