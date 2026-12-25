@@ -5496,6 +5496,12 @@ export class ControlPlaneDO extends DurableObject {
       { background_paused_until: string | null; serving_held_until: string | null } | undefined);
   }
 
+  /** A tenant's status on its own row (`HostAdmin.tenantStatusOf`), its object's where the row is cut over; null for none. */
+  tenantStatusOf(tenantId: string): string | null | Promise<string | null> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.status ?? null);
+    return (this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { status: string } | undefined)?.status ?? null;
+  }
+
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
     const where: string[] = [];
     const params: (string | number)[] = [];

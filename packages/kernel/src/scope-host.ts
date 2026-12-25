@@ -4188,6 +4188,12 @@ export interface HostAdmin {
    */
   backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
+   * A tenant's status on its own row, or null for an unknown tenant. Unaudited, like `backgroundHoldOf`:
+   * a machine read the connector sweep makes for each team it sweeps, which an access row a run would
+   * only repeat. Optional: a host without it has every team's connections swept, as before.
+   */
+  tenantStatusOf?(actor: PlatformActorId, tenantId: TenantId): Promise<TenantStatus | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
