@@ -584,6 +584,18 @@ export interface SourceBuildService {
     /** Delete it, its source and chats included. */
     remove(tenantId: string, scopeId: string): Promise<void>;
   };
+  /**
+   * #4379: a tenant's own studio workspace, which goes once the tenant is reaped. The builder asks the
+   * control plane itself whether the tenant is reaped and refuses any other, so a wrong or replayed
+   * call deletes nothing. Absent where the control plane was given no build service, which then keeps
+   * no workspace to delete.
+   */
+  tenantWorkspace?: {
+    /** The dry run: what a removal would take, read and nothing else. Any tenant. */
+    contents(tenantId: string): Promise<unknown>;
+    /** Delete it, its source and chats included. Throws while anything runs there, or the builder refuses or cannot be reached. */
+    remove(tenantId: string): Promise<void>;
+  };
 }
 
 /**

@@ -371,6 +371,7 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
+import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
@@ -1138,6 +1139,12 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /**
+   * #4379: arms the removal of a tenant's own studio workspace (`tenant-studio-end.ts`) before a staff
+   * reap's last step, so the tenant never ends with nothing left to remove it. A throw stops the reap,
+   * whose scopes are already reaped, and a retry finishes it. Absent: no studio, nothing armed.
+   */
+  tenantStudioEnd?: TenantStudioEnd;
   /**
    * D-66: `'refuse'` retires the waited-for deploy. A client of `POST /verticals/:slug/deploy` that
    * does not send `Prefer: respond-async` is answered 426 naming the CLI that asks by default, and
@@ -4712,6 +4719,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(backup ? { backupRef: backupRefOf(backup) } : {}),
           }));
       }
+      // #4379: before the tenant ends, never after, so a failure to arm leaves it `deleting` for a retry.
+      await options.tenantStudioEnd?.arm(tenantId);
       await c.var.admin.reapTenant(actor, tenantId);
       return c.json(await c.var.admin.getTenant(actor, tenantId));
     } catch (e) {
@@ -4720,6 +4729,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return relayRefusal(c, e);
       }
       throw e;
+    }
+  });
+
+  // #4379: the dry run of a tenant's studio workspace removal: what the builder would delete once the
+  // tenant is reaped, read and nothing else, for any tenant. Staff/service only (not in BUILDER_ROUTES).
+  app.get('/tenants/:tenantId/studio-workspace', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const studio = options.sourceBuilds?.tenantWorkspace;
+    if (!studio) return refuseStatus(c, 501, 'this control plane was given no build service, so it keeps no studio workspace');
+    try {
+      return c.json(await studio.contents(tenantId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      return refuseStatus(c, 502, 'the build service could not be reached; nothing was read');
     }
   });
 

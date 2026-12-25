@@ -1,4 +1,5 @@
 import { projectClone } from './project-clone.js';
+import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
@@ -5016,6 +5017,26 @@ function retainedReapDepsFor(
 }
 
 /**
+ * #4379: where the control plane has a build service, the arming of a tenant's `studio` due row
+ * (tenant-studio-end.ts) before a reap's last step. Without a due-work object nothing could retry
+ * the removal, so the arm refuses and the tenant stays `deleting` rather than end with its studio
+ * workspace kept for good.
+ */
+function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
+  if (!sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN).tenantWorkspace) return {};
+  return {
+    tenantStudioEnd: {
+      async arm(tenant) {
+        if (!env.TENANT_DUE_WORK) {
+          throw new ControlPlaneError(503, `tenant ${tenant} is not reaped: nothing here could retry the removal of its studio workspace (TENANT_DUE_WORK is not bound)`);
+        }
+        await ensureTenantDueWork(env, tenant, [{ kind: 'studio', unit: tenant, dueAt: Date.now() }]);
+      },
+    },
+  };
+}
+
+/**
  * K-69 (#3540, #3650): whether the tenant's alarm runs a kind of due work here. Copy cleanup, lifecycle
  * deliveries, storage gauge readings and reaps have no switch any more: they are the alarm's wherever the
  * due-work object is bound and the deployment can reach what the work calls. The pass only hands them
@@ -5280,6 +5301,8 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
   for (const reap of due) {
     const items = byTenant.get(reap.tenantId) ?? [];
     items.push({ kind: reap.kind, unit: reap.scopeId ?? reap.tenantId, dueAt: Date.parse(reap.dueAt) });
+    // #4379: a tenant's reap is never handed over without the removal of its studio workspace, which waits for it.
+    if (reap.kind === 'tenant') items.push({ kind: 'studio', unit: reap.tenantId, dueAt: Date.parse(reap.dueAt) });
     byTenant.set(reap.tenantId, items);
   }
   const failures = await handOverTenantDueWork(env, 'reap', byTenant, (tenant, err) =>
@@ -5466,6 +5489,16 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
         reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
       return 'done';
+    }
+    if (row.kind === 'studio') {
+      // #4379: the tenant's own studio workspace, removed once the tenant is reaped; retried until it is.
+      const days = parseRetentionDays(env.TENANT_RETENTION_DAYS);
+      return endTenantStudio({
+        admin,
+        actor: SWEEP_ACTOR,
+        studio: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN).tenantWorkspace,
+        ...(days === undefined ? {} : { retentionDays: days }),
+      }, t, nowMs);
     }
     const s = scopeId.parse(row.unit);
     const record = await admin.getScopeRecord(SWEEP_ACTOR, t, s);
@@ -7320,6 +7353,17 @@ export default {
         // reapTenant — so the orchestrated per-scope wipe applies here without a separate
         // override. Left unset ⇒ the kernel skips the phase.
         reapDeletingAfterDays: parseRetentionDays(env.TENANT_RETENTION_DAYS),
+        // #4379: the pass reaps a tenant itself only where no due-work object is bound; there, as for a
+        // staff reap, the removal of its studio workspace is armed first, which refuses without one.
+        ...(withTenantStudioEnd(env).tenantStudioEnd
+          ? {
+              reapTenantFn: async (t: TenantId) => {
+                await withTenantStudioEnd(env).tenantStudioEnd!.arm(t);
+                await reapTenantThroughScopes(host.admin, SWEEP_ACTOR, t, (tenant, scope) =>
+                  reapRetainedScope(retainedReapDeps, tenant, scope, { whileTenantDeleting: true }));
+              },
+            }
+          : {}),
         ...(tenantOwnsDueWork(env, 'snapshot') ? { ownedReaps: { ensure: (due) => checkTenantReapAlarms(env, due) } } : {}),
         // Platform-intent drain (platform-intents.md B2/C): for each active scope, pull its pending
         // intents from the vertical's /internal surface (its DO lives in the vertical's deployment),
@@ -8185,6 +8229,21 @@ export default {
         if (e instanceof ControlPlaneError) return refuseStatus(e.status === 0 ? 502 : e.status, e.message);
         throw e;
       }
+    });
+
+    // #4379: a tenant's status, which the studio reads itself before it removes the tenant's own
+    // workspace, and does only for a `reaped` one. The same credential as the routes around it. An
+    // unknown tenant is `null` with a 200, so a 404 only ever means a plane without this door.
+    app.post('/internal/builder/tenant-status', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      if (!id.success) return refuse('validation_failed', 'tenantId (a ULID) is required');
+      const record = await hostFor(c.env).admin.getTenant(SERVICE_ACTOR, id.data);
+      return c.json({ status: record?.status ?? null });
     });
 
     // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
@@ -9444,6 +9503,7 @@ export default {
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        ...withTenantStudioEnd(env),
         serviceActor: SERVICE_ACTOR,
         askStudioBuilder: askStudioBuilder(env),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
