@@ -93,6 +93,12 @@ describe('who may open the app WebSocket', () => {
     expect(await upgrade((await make()) as Record<string, string>)).toBe(403);
   });
 
+  it('refuses a timestamp written in any form but plain digits', async () => {
+    const h = await signed();
+    h['x-bridge-timestamp'] = ` ${Number(h['x-bridge-timestamp']).toExponential()}`; // the same number, signed as digits
+    expect(await upgrade(h)).toBe(403);
+  });
+
   it('refuses a client address the signature does not cover', async () => {
     const h = await signed();
     h['x-bridge-client'] = '203.0.113.9:1';

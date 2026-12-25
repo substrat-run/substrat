@@ -27,7 +27,7 @@ function message(subject: string, body: string | Buffer): Buffer {
   ]);
 }
 
-describe.each(paths)('IMAP over $path', ({ via, port }) => {
+describe.each(paths)('IMAP over $path', ({ port }) => {
   function client(password = w.password): ImapFlow {
     return new ImapFlow({
       host: '127.0.0.1',
@@ -54,7 +54,7 @@ describe.each(paths)('IMAP over $path', ({ via, port }) => {
     const got = await c.fetchOne('*', { source: true, uid: true, size: true });
     expect(got && got.source?.equals(raw)).toBe(true);
     await c.logout();
-    expect(w.logs().some((l) => l.event === 'login' && l.outcome === 'ok' && l.via === via)).toBe(true);
+    expect(w.logs().some((l) => l.event === 'login' && l.outcome === 'ok' && l.client === '127.0.0.1')).toBe(true);
   });
 
   it('refuses a wrong app password', async () => {
@@ -67,9 +67,9 @@ describe.each(paths)('IMAP over $path', ({ via, port }) => {
     await idler.connect();
     await idler.mailboxOpen('INBOX');
     const seen = new Promise<number>((r) => idler.on('exists', (e: { count: number }) => r(e.count)));
-    const idles = w.logs().filter((l) => l.event === 'idle' && l.via === via).length;
+    const idles = w.logs().filter((l) => l.event === 'idle').length;
     const idling = idler.idle();
-    await until(() => w.logs().filter((l) => l.event === 'idle' && l.via === via).length > idles);
+    await until(() => w.logs().filter((l) => l.event === 'idle').length > idles);
     const sender = client();
     await sender.connect();
     const before = (await sender.mailboxOpen('INBOX')).exists;

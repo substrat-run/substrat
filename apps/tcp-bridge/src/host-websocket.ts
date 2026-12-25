@@ -5,11 +5,17 @@
  * event wakes it. docs/rfc/region-tcp-bridge.md §5, §6 and §14.
  *
  * The owning Durable Object forwards to this: `fetch` → `accept`, `webSocketMessage` → `message`,
- * `webSocketClose` → `closed`, its notification RPC → `notify`, `alarm` → `alarm`.
+ * `webSocketClose` and `webSocketError` → `closed`, its notification RPC → `notify`, `alarm` →
+ * `alarm`. The handler's deadline is the object's alarm, so it holds across a sleep.
+ *
+ * An eviction can also come while the handler holds unsaved bytes (a runtime update, memory
+ * pressure, the 15 minutes a timer keeps an object). Whether it was holding is in the attachment,
+ * and a wake that finds it was closes the connection ("state lost") rather than parse the rest of
+ * a literal as commands.
  */
 import type { HandlerFactory, Inbound, InboundHandler, InboundInfo } from './inbound.js';
-import { MAX_STATE } from './inbound.js';
-import { MAX_FRAME, PING, PONG, WINDOW, parseControl } from './wire.js';
+import { checkStateSize } from './inbound.js';
+import { MAX_FRAME, MAX_SKEW_MS, PING, PONG, WINDOW, parseControl } from './wire.js';
 
 export interface Topics {
   /** Arrange for what is published to `topic` to reach this object's `notify`. */
@@ -31,6 +37,11 @@ interface Attachment<S> {
   topics: string[];
   /** Bytes sent to the bridge and not yet credited, as of the last event: the window survives a sleep. */
   out: number;
+  /** Whether the handler holds unsaved bytes: a wake that finds this set cannot rebuild it. */
+  held: boolean;
+  /** When the handler's `timeout` is due, and when the object's alarm is set for (epoch ms). */
+  deadline?: number;
+  alarmAt?: number;
 }
 
 /** What lives only while the object is awake. Gone after a sleep, rebuilt by `memory()`. */
@@ -63,7 +74,7 @@ export class WebSocketHost<S> {
     const [client, server] = [pair[0], pair[1]];
     this.o.ctx.acceptWebSocket(server);
     const handler = this.o.factory();
-    const att: Attachment<S> = { info, state: handler.initial(info), topics: [], out: 0 };
+    const att: Attachment<S> = { info, state: handler.initial(info), topics: [], out: 0, held: false };
     server.serializeAttachment(att);
     this.awake.set(server, this.fresh(handler));
     this.run(server, (h, c) => h.open(c));
@@ -106,13 +117,14 @@ export class WebSocketHost<S> {
     try {
       await Promise.all(att.topics.map((t) => this.o.topics.remove(t, att.info.id)));
     } catch (e) {
-      log({ event: 'inbound-error', connection: att.info.id, error: `unsubscribe: ${String(e).slice(0, 200)}` });
+      log({ event: 'inbound-error', via: 'bridge', connection: att.info.id, error: `unsubscribe: ${errorName(e)}` });
     } finally {
       if (m?.keepAwake) clearInterval(m.keepAwake);
       this.awake.delete(ws);
-      log({ event: 'inbound-close', via: att.info.via, connection: att.info.id, reason: 'peer' });
-      // Keep the replay marker past the signature's freshness window, then forget the connection.
-      await this.o.ctx.storage.setAlarm(Date.now() + 2 * 60_000);
+      log({ event: 'inbound-close', via: 'bridge', connection: att.info.id, reason: 'peer' });
+      // Keep the replay marker well past the signature's freshness window (±MAX_SKEW_MS), then
+      // forget the connection.
+      await this.o.ctx.storage.setAlarm(Date.now() + 3 * MAX_SKEW_MS);
     }
   }
 
@@ -123,7 +135,25 @@ export class WebSocketHost<S> {
   }
 
   async alarm(): Promise<void> {
-    if (this.o.ctx.getWebSockets().length === 0) await this.o.ctx.storage.deleteAll();
+    const ws = this.o.ctx.getWebSockets()[0];
+    if (!ws) return this.o.ctx.storage.deleteAll();
+    const a = ws.deserializeAttachment() as Attachment<S>;
+    if (a.deadline === undefined) return;
+    if (a.deadline > Date.now()) {
+      // Moved later since the alarm was set: sleep until then.
+      a.alarmAt = a.deadline;
+      ws.serializeAttachment(a);
+      return this.o.ctx.storage.setAlarm(a.deadline);
+    }
+    a.deadline = a.alarmAt = undefined;
+    ws.serializeAttachment(a);
+    await this.run(ws, (h, c) => h.timeout(c));
+  }
+
+  /** Tests: forget everything in memory, as an eviction does, whether or not the handler holds. */
+  evict(): void {
+    for (const m of this.awake.values()) if (m.keepAwake) clearInterval(m.keepAwake);
+    this.awake.clear();
   }
 
   private fresh(handler: InboundHandler<S>, out = 0): Awake<S> {
@@ -155,9 +185,17 @@ export class WebSocketHost<S> {
   private memory(ws: WebSocket): Awake<S> {
     let m = this.awake.get(ws);
     if (!m) {
-      m = this.fresh(this.o.factory(), (ws.deserializeAttachment() as Attachment<S>).out);
+      const a = ws.deserializeAttachment() as Attachment<S>;
+      m = this.fresh(this.o.factory(), a.out);
       this.awake.set(ws, m);
-      log({ event: 'inbound-wake', via: 'bridge', connection: this.info(ws).id });
+      if (a.held) {
+        // The bytes it held are gone: anything that follows would be parsed out of context.
+        log({ event: 'inbound-close', via: 'bridge', connection: a.info.id, reason: 'state lost' });
+        this.shut(m);
+        ws.close(1011, 'state lost');
+      } else {
+        log({ event: 'inbound-wake', via: 'bridge', connection: a.info.id });
+      }
     }
     return m;
   }
@@ -170,7 +208,8 @@ export class WebSocketHost<S> {
       .then(() => (m.closed ? undefined : f(m.handler, this.view(ws, m))))
       .catch((e) => {
         if (m.closed) return;
-        log({ event: 'inbound-error', connection: this.info(ws).id, error: String(e).slice(0, 200) });
+        // The error's name only: its message may quote protocol text.
+        log({ event: 'inbound-error', via: 'bridge', connection: this.info(ws).id, error: errorName(e) });
         this.shut(m);
         ws.close(1011, 'error');
       })
@@ -181,6 +220,12 @@ export class WebSocketHost<S> {
         if (this.o.sleepOnRelease && m.pending === 0 && m.held === 0 && this.awake.get(ws) === m) this.awake.delete(ws);
       });
     return m.chain;
+  }
+
+  private markHeld(ws: WebSocket, held: boolean): void {
+    const a = ws.deserializeAttachment() as Attachment<S>;
+    a.held = held;
+    ws.serializeAttachment(a);
   }
 
   private info(ws: WebSocket): InboundInfo {
@@ -207,30 +252,43 @@ export class WebSocketHost<S> {
         return att().state;
       },
       save(state: S) {
+        checkStateSize(state);
         const a = att();
         a.state = state;
-        if (JSON.stringify(a).length > MAX_STATE + 1024) throw new Error('state too large');
         ws.serializeAttachment(a);
       },
       write,
-      async end() {
-        if (!m.closed) ws.send(JSON.stringify({ t: 'eof' }));
-      },
       close(reason: string) {
         if (m.closed) return;
         host.shut(m);
-        log({ event: 'inbound-close', via: info.via, connection: info.id, reason });
+        log({ event: 'inbound-close', via: 'bridge', connection: info.id, reason });
+        // Every write already went out with ws.send, so the bridge has them before the close frame.
         ws.close(1000, reason.slice(0, 120));
+      },
+      deadline(ms: number | null) {
+        const a = att();
+        const now = Date.now();
+        a.deadline = ms === null ? undefined : now + ms;
+        // An alarm already due no later than the new deadline will find it; only an earlier one is set.
+        if (a.deadline !== undefined && (a.alarmAt === undefined || a.alarmAt < now || a.alarmAt > a.deadline)) {
+          a.alarmAt = a.deadline;
+          void host.o.ctx.storage.setAlarm(a.deadline);
+        }
+        ws.serializeAttachment(a);
       },
       hold() {
         // A pending interval keeps a Durable Object from hibernating.
-        if (m.held++ === 0) m.keepAwake = setInterval(() => {}, 30_000);
+        if (m.held++ === 0) {
+          m.keepAwake = setInterval(() => {}, 30_000);
+          host.markHeld(ws, true);
+        }
       },
       release() {
         if (m.held === 0) return;
         if (--m.held === 0) {
           if (m.keepAwake) clearInterval(m.keepAwake);
           m.keepAwake = undefined;
+          host.markHeld(ws, false);
         }
       },
       async subscribe(topic: string) {
@@ -249,6 +307,10 @@ export class WebSocketHost<S> {
       },
     };
   }
+}
+
+function errorName(e: unknown): string {
+  return e instanceof Error ? e.name : 'unknown';
 }
 
 function log(fields: Record<string, unknown>): void {

@@ -105,7 +105,11 @@ export async function verifyClaim(
 ): Promise<Verdict> {
   const get = (h: string) => headers.get(h) ?? '';
   const keyId = get(HEADER.keyId);
-  const timestamp = Number(get(HEADER.timestamp));
+  // Digits only: the canonical string is rebuilt from the number, so any other spelling of it
+  // would verify against a signature over the plain digits.
+  const rawTimestamp = get(HEADER.timestamp);
+  if (!/^\d{1,16}$/.test(rawTimestamp)) return { ok: false, reason: 'malformed' };
+  const timestamp = Number(rawTimestamp);
   const claim: Claim = {
     keyId,
     timestamp,

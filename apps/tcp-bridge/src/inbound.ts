@@ -36,12 +36,10 @@ export interface InboundInfo {
   };
   /**
    * True when TLS was ended before the bytes reach the handler (the bridge, workerd's implicit
-   * TLS, or Spectrum's edge TLS). False is a plaintext stream; a host that can upgrade it offers
-   * `startTls`.
+   * TLS, or Spectrum's edge TLS). False is whatever the client sent, ciphertext included: no host
+   * can upgrade an inbound stream today, so a handler for a TLS port refuses it.
    */
   readonly tlsEnded: boolean;
-  /** For logs and metrics only. Protocol code must not branch on it. */
-  readonly via: 'bridge' | 'connect';
 }
 
 export interface Inbound<S> extends InboundInfo {
@@ -52,10 +50,15 @@ export interface Inbound<S> extends InboundInfo {
 
   /** Queues bytes to the client. Resolves when the host's back-pressure window has room again. */
   write(data: Uint8Array | string): Promise<void>;
-  /** Half-close: no more bytes to the client, once queued ones are out. */
-  end(): Promise<void>;
-  /** Closes both directions. `reason` is logged, never sent to the client. */
+  /** Closes the connection once bytes already written are on their way. `reason` is logged, never sent. */
   close(reason: string): void;
+
+  /**
+   * Calls the handler's `timeout` once, `ms` from now, unless set again first or cleared with
+   * `null`. One per connection, kept by the host, so it holds across a sleep: this is how a
+   * handler bounds time before sign-in, or a literal that stops arriving.
+   */
+  deadline(ms: number | null): void;
 
   /** Keeps the handler object in memory until `release()`. Use while holding unsaved bytes. */
   hold(): void;
@@ -64,9 +67,6 @@ export interface Inbound<S> extends InboundInfo {
   /** Delivers what the app publishes to `topic` to the handler's `notify`. */
   subscribe(topic: string): Promise<void>;
   unsubscribe(topic: string): Promise<void>;
-
-  /** Present only when `tlsEnded` is false and the host can upgrade the stream in place. */
-  startTls?(): Promise<void>;
 }
 
 /** What protocol code implements. A new handler object is made per connection, and again after a sleep. */
@@ -83,9 +83,16 @@ export interface InboundHandler<S> {
   drain(c: Inbound<S>): Promise<void>;
   /** Something the app published to a topic this connection subscribed to. */
   notify(c: Inbound<S>, topic: string, payload: unknown): Promise<void>;
+  /** The deadline set with `deadline()` has passed. */
+  timeout(c: Inbound<S>): Promise<void>;
 }
 
 export type HandlerFactory<S> = () => InboundHandler<S>;
 
 /** The largest saved state, in bytes of JSON; under a hibernatable WebSocket's 16 KiB attachment. */
 export const MAX_STATE = 8 * 1024;
+
+/** Throws when `state` is over MAX_STATE, counted in UTF-8 bytes as storage counts them. */
+export function checkStateSize(state: unknown): void {
+  if (new TextEncoder().encode(JSON.stringify(state)).byteLength > MAX_STATE) throw new Error('state too large');
+}

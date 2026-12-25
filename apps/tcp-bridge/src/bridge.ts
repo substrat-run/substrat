@@ -9,6 +9,7 @@
  * key as a JWK). The admin `fetch()` is served on a loopback socket only: GET /health,
  * POST /drain.
  */
+import { Admission } from './admission.js';
 import type { BridgeConfig, Limits } from './config.js';
 import { MAX_FRAME, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
 
@@ -32,18 +33,28 @@ const DEFAULT_LIMITS: Limits = {
 
 type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol';
 
-interface Conn {
-  address: string;
-  listener: string;
-}
-
 // One isolate serves every connection on the node, so module state is the node's state.
-const open = new Map<string, Conn>();
-const perAddress = new Map<string, number>();
-const recent = new Map<string, number[]>();
+/** Open connections by id → listener name, for /health. Counted from admission, as `admission` counts them. */
+const open = new Map<string, string>();
+let admission: Admission | undefined;
 let lastSweep = 0;
 let draining = false;
 let signingKey: Promise<CryptoKey> | undefined;
+
+/**
+ * The node's key, imported once. A parse error would quote part of the key in its message, so
+ * the error is replaced with a fixed one before anything can log it.
+ */
+function nodeKey(env: Env): Promise<CryptoKey> {
+  signingKey ??= (async () => {
+    try {
+      return await importSigningKey(JSON.parse(env.SIGNING_KEY) as JsonWebKey);
+    } catch {
+      throw new Error('signing key unreadable');
+    }
+  })();
+  return signingKey;
+}
 let seq = 0;
 
 function log(fields: Record<string, unknown>): void {
@@ -73,25 +84,6 @@ function targetAllowed(cfg: BridgeConfig, target: string): boolean {
   return !!cfg.allowLoopbackHttp && u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost');
 }
 
-/** Admits a new connection from `address`, or says why not. */
-function admit(address: string, limits: Limits, now: number): string | null {
-  // Forget addresses that have not connected for a minute, at most once a minute.
-  if (now - lastSweep > 60_000) {
-    lastSweep = now;
-    for (const [a, ts] of recent) if (!ts.some((t) => now - t < 60_000)) recent.delete(a);
-  }
-  if (draining) return 'draining';
-  if (open.size >= limits.total) return 'total';
-  if ((perAddress.get(address) ?? 0) >= limits.perAddress) return 'per-address';
-  const times = (recent.get(address) ?? []).filter((t) => now - t < 60_000);
-  if (times.length >= limits.newPerAddressPerMinute) {
-    recent.set(address, times);
-    return 'rate';
-  }
-  times.push(now);
-  recent.set(address, times);
-  return null;
-}
 
 function connectionId(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));
@@ -119,16 +111,24 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ ...base, event: 'refused', reason: 'no listener' });
     return closeSocket(socket);
   }
-  const refusal = admit(address, limits, Date.now());
-  if (refusal) {
+  admission ??= new Admission(limits);
+  admission.draining = draining;
+  const now = Date.now();
+  // Sources that stopped coming are forgotten here: the tables only grow on admission.
+  if (now - lastSweep > 60_000) {
+    lastSweep = now;
+    admission.sweep(now);
+  }
+  const ticket = admission.admit(address, now);
+  if (typeof ticket === 'string') {
+    const refusal = ticket;
     log({ ...base, listener: listener.name, event: 'refused', reason: refusal });
     return closeSocket(socket);
   }
 
   const id = connectionId();
   // Counted from admission, before any await, so concurrent upgrades cannot pass the total together.
-  open.set(id, { address, listener: listener.name });
-  perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
+  open.set(id, listener.name);
   const started = Date.now();
   let bytesIn = 0;
   let bytesOut = 0;
@@ -136,10 +136,9 @@ async function handle(socket: Socket, env: Env): Promise<void> {
   const ctx = { ...base, listener: listener.name, connection: id };
 
   try {
-    signingKey ??= importSigningKey(JSON.parse(env.SIGNING_KEY) as JsonWebKey);
     const headers = await signClaim(
       { keyId: cfg.keyId, timestamp: Date.now(), connection: id, listener: listener.name, target: listener.target, client },
-      await signingKey,
+      await nodeKey(env),
     );
     // A timer cleared once the upgrade answers: a signal from AbortSignal.timeout() stays tied to
     // the response, and so to the WebSocket, and would close a healthy connection when it fires.
@@ -168,9 +167,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ ...ctx, event: 'error', error: String(e).slice(0, 200) });
   } finally {
     open.delete(id);
-    const left = (perAddress.get(address) ?? 1) - 1;
-    if (left > 0) perAddress.set(address, left);
-    else perAddress.delete(address);
+    admission.release(ticket.key);
     log({ ...ctx, event: 'close', reason, bytesIn, bytesOut, ms: Date.now() - started });
     await closeSocket(socket);
   }
@@ -198,7 +195,6 @@ function pump(
     let writes: Promise<void> = Promise.resolve();
     let writeStarted = 0; // when the oldest unfinished write began, 0 if none
     let drainSent = 0;
-    let appEnded = false;
 
     const finish = (why: CloseReason, code = 1000) => {
       if (done) return;
@@ -217,7 +213,7 @@ function pump(
         return resolve(why);
       }
       // A clean end: let queued writes reach the client, then send FIN, within the stall limit.
-      const flushed = appEnded ? writes : writes.then(() => writer.close());
+      const flushed = writes.then(() => writer.close());
       const limit = new Promise<void>((r) => setTimeout(r, limits.stallMs));
       Promise.race([flushed, limit])
         .catch(() => {})
@@ -266,17 +262,11 @@ function pump(
           wake = null;
           w?.();
         }
-        if (c.t === 'eof' && !appEnded) {
-          // The app half-closed: FIN to the client once queued bytes are out; keep reading.
-          appEnded = true;
-          writes = writes.then(() => writer.close());
-          writes.catch(() => finish('client'));
-        }
-        // pong: nothing to do; drain is a frame the app receives, not sends
+        // pong: nothing to do; drain and eof are frames the app receives, never sends: the app
+        // ends a connection by closing the WebSocket, and queued bytes reach the client first.
         return;
       }
       const chunk = new Uint8Array(e.data as ArrayBuffer);
-      if (appEnded) return finish('protocol', 1002);
       if (chunk.byteLength > MAX_FRAME || pendingOut + chunk.byteLength > WINDOW) return finish('protocol', 1009);
       lastActivity = Date.now();
       pendingOut += chunk.byteLength;
@@ -341,8 +331,8 @@ export default {
     const url = new URL(req.url);
     if (req.method === 'GET' && url.pathname === '/health') {
       const listeners: Record<string, number> = {};
-      for (const c of open.values()) listeners[c.listener] = (listeners[c.listener] ?? 0) + 1;
-      return Response.json({ open: open.size, listeners, addresses: perAddress.size, draining, accepted: seq });
+      for (const name of open.values()) listeners[name] = (listeners[name] ?? 0) + 1;
+      return Response.json({ open: open.size, listeners, sources: admission?.sources ?? 0, draining, accepted: seq });
     }
     if (req.method === 'POST' && url.pathname === '/drain') {
       // Each connection's own timer sends the drain frame (see `pump`).

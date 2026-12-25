@@ -68,8 +68,11 @@ function run(capnp: string, out: string[]): ChildProcess {
 }
 
 export interface BootOptions {
-  /** The bridged Session behaves as if it hibernated at every `release()`. */
+  /** The bridged Session behaves as if it hibernated after every event that left nothing held. */
   sleepOnRelease?: boolean;
+  /** The IMAP handler's deadlines: before sign-in, and between a literal's bytes. */
+  preAuthMs?: number;
+  literalMs?: number;
 }
 
 export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {}): Promise<World> {
@@ -102,7 +105,9 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
         TEST_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex'),
         SERVER_NAME: 'imap-test',
         CONNECT_TLS_ENDED: 'true',
-        ALLOW_DRAIN: 'true',
+        TEST_HOOKS: 'true',
+        ...(opts.preAuthMs ? { PREAUTH_MS: String(opts.preAuthMs) } : {}),
+        ...(opts.literalMs ? { LITERAL_MS: String(opts.literalMs) } : {}),
         SLEEP_ON_RELEASE: opts.sleepOnRelease ? 'true' : 'false',
       },
       direct: { address: `127.0.0.1:${directPort}`, certPath: join(dir, 'tls-cert.pem'), keyPath: join(dir, 'tls-key.pem') },

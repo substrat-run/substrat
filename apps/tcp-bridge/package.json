@@ -7,8 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "test": "node build.mjs && vitest run",
-    "trial-backend:deploy:test": "node build.mjs && wrangler deploy -c trial-backend/wrangler.jsonc --env test"
+    "test": "node build.mjs && vitest run"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
@@ -17,7 +16,6 @@
     "imapflow": "^1.0.0",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "workerd": "1.20261217.1",
-    "wrangler": "catalog:"
+    "workerd": "1.20261217.1"
   }
 }

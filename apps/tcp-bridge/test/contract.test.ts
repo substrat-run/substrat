@@ -11,7 +11,7 @@ import { boot, until, type World } from './harness.js';
 
 let w: World;
 beforeAll(async () => {
-  w = await boot({}, { sleepOnRelease: true });
+  w = await boot({}, { sleepOnRelease: true, preAuthMs: 1000, literalMs: 1000 });
 });
 afterAll(() => w?.stop());
 
@@ -47,7 +47,7 @@ const hosts = [
   { host: 'connect() on workerd', via: 'connect', port: () => w.directPort, drain: () => fetch(`http://127.0.0.1:${w.backendPort}/__drain`, { method: 'POST' }) },
 ] as const;
 
-describe.each(hosts)('the inbound contract over $host', ({ via, port, drain }) => {
+describe.each(hosts)('the inbound contract over $host', ({ via, port }) => {
   it('calls open first, so the server speaks before the client', async () => {
     const c = await open(port());
     expect(await c.wait(/\r\n/)).toMatch(/^\* OK substrat trial IMAP ready\r\n$/);
@@ -71,13 +71,61 @@ describe.each(hosts)('the inbound contract over $host', ({ via, port, drain }) =
     await login(c);
     c.sock.write('a2 SELECT INBOX\r\n');
     expect(await c.wait(/a2 OK/)).toMatch(/a2 OK \[READ-WRITE\]/);
-    const ok = w.logs().filter((l) => l.event === 'login' && l.outcome === 'ok' && l.via === via);
+    const ok = w.logs().filter((l) => l.event === 'login' && l.outcome === 'ok');
     expect(ok.at(-1)).toMatchObject({ client: '127.0.0.1', connection: expect.stringMatching(/^[0-9a-f]{32}$/) });
     if (via === 'bridge') {
       // The handler object really was dropped and rebuilt between events.
       const id = ok.at(-1)!.connection;
       expect(w.logs().some((l) => l.event === 'inbound-wake' && l.connection === id)).toBe(true);
     }
+    c.sock.destroy();
+  });
+
+  // About 1 s: this world's sign-in deadline.
+  it('closes a connection that has not signed in by its deadline', async () => {
+    const c = await open(port());
+    await c.wait(/^\* OK/);
+    await c.ended;
+    expect(c.text()).toMatch(/\* BYE timed out\r\n$/);
+  });
+
+  // About 1 s: this world's literal deadline.
+  it('closes a literal that stops arriving', async () => {
+    const c = await open(port());
+    await login(c);
+    c.sock.write('a2 APPEND INBOX {100}\r\n');
+    await c.wait(/\+ Ready/);
+    c.sock.write('0123456789');
+    await c.ended;
+    expect(c.text()).toMatch(/\* BYE timed out\r\n$/);
+  });
+
+  it('refuses a literal before sign-in that is larger than a sign-in needs', async () => {
+    const c = await open(port());
+    await c.wait(/^\* OK/);
+    c.sock.write('a1 LOGIN {2000}\r\n');
+    await c.ended;
+    expect(c.text()).toContain('a1 NO [TOOBIG]');
+    expect(c.text()).not.toContain('+ Ready');
+  });
+
+  // About 2 s: a 3 MiB message in, then 16 MiB offered while its FETCH is blocked.
+  it('takes no more from a client while the handler is blocked writing to it', { timeout: 20_000 }, async () => {
+    const c = await open(port());
+    await login(c);
+    const body = Buffer.alloc(3 * 1024 * 1024, 'x');
+    c.sock.write(`a2 APPEND INBOX {${body.length}}\r\n`);
+    await c.wait(/\+ Ready/);
+    c.sock.write(Buffer.concat([body, Buffer.from('\r\n')]));
+    const uid = /APPENDUID 1 (\d+)/.exec(await c.wait(/a2 OK/))![1];
+    c.sock.write(`a3 SELECT INBOX\r\na4 UID FETCH ${uid} BODY[]\r\n`);
+    await c.wait(/BODY\[\] \{/);
+    c.sock.pause(); // the FETCH can no longer finish, so the handler waits on its writes
+    const offered = Buffer.from('a5 NOOP\r\n'.repeat(Math.ceil((16 * 1024 * 1024) / 9)));
+    c.sock.write(offered);
+    await new Promise((r) => setTimeout(r, 1000));
+    // Held back at the client: at most the window and the kernel's buffers went anywhere.
+    expect(c.sock.writableLength).toBeGreaterThan(offered.length / 2);
     c.sock.destroy();
   });
 
@@ -94,6 +142,24 @@ describe.each(hosts)('the inbound contract over $host', ({ via, port, drain }) =
     c.sock.write('a2 LOGOUT\r\n');
     await c.ended;
     expect(c.text()).toMatch(/\* BYE logging out\r\na2 OK LOGOUT completed\r\n$/);
+  });
+});
+
+// Only the bridge's host can be evicted: a connect() invocation lives as long as its connection.
+describe('the bridge host after an eviction', () => {
+  it('closes a connection whose handler held unsaved bytes, rather than parse the rest as commands', async () => {
+    const c = await open(w.bridgePort);
+    await login(c);
+    const id = w.logs().filter((l) => l.event === 'login' && l.outcome === 'ok').at(-1)!.connection as string;
+    c.sock.write('a2 APPEND INBOX {100}\r\n');
+    await c.wait(/\+ Ready/);
+    c.sock.write('0123456789'); // held: a literal in flight
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await fetch(`http://127.0.0.1:${w.backendPort}/__evict?connection=${id}`, { method: 'POST' })).ok).toBe(true);
+    c.sock.write(`${'y'.repeat(88)}\r\n`);
+    await c.ended;
+    expect(c.text()).not.toContain('BAD');
+    expect(w.logs().some((l) => l.event === 'inbound-close' && l.reason === 'state lost' && l.connection === id)).toBe(true);
   });
 });
 

@@ -32,6 +32,10 @@ export interface ImapDeps {
   store(user: string): MailStore;
   /** Checks an app-specific password; the app, never the bridge, decides. */
   checkLogin(user: string, password: string): Promise<boolean>;
+  /** How long a connection may stay unauthenticated. Default 60 s. */
+  preAuthMs?: number;
+  /** How long a literal may go without a byte arriving. Default 60 s. */
+  literalMs?: number;
 }
 
 export interface ImapState {
@@ -49,6 +53,8 @@ export const MAX_MESSAGE = 20 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const MAX_LINE = 8 * 1024;
 const MAX_FAILURES = 3;
+/** Before sign-in, a literal can only be a user name or a password. */
+const PRE_AUTH_LITERAL = 1024;
 /** Stands in a command line for a literal, where it sat; NUL cannot occur in an IMAP atom or quoted string. */
 const LIT = '\u0000';
 const dec = new TextDecoder();
@@ -65,6 +71,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
   private inbuf = new Uint8Array(0);
   private literal: Literal | null = null;
   private holding = false;
+  private literalDeadline = false;
 
   constructor(private readonly deps: ImapDeps) {}
 
@@ -75,10 +82,11 @@ export class ImapHandler implements InboundHandler<ImapState> {
   async open(c: Inbound<ImapState>): Promise<void> {
     // Port 993 is implicit TLS. A stream nobody decrypted (Spectrum on Pro or Business, which
     // neither ends TLS nor lets the Worker) is ciphertext here: refuse rather than answer it.
-    if (!c.tlsEnded && !c.startTls) {
-      log({ event: 'refused', reason: 'tls not ended', connection: c.id, via: c.via });
+    if (!c.tlsEnded) {
+      log({ event: 'refused', reason: 'tls not ended', connection: c.id });
       return c.close('tls not ended');
     }
+    c.deadline(this.deps.preAuthMs ?? 60_000);
     await c.write('* OK substrat trial IMAP ready\r\n');
   }
 
@@ -88,6 +96,17 @@ export class ImapHandler implements InboundHandler<ImapState> {
     joined.set(bytes, this.inbuf.byteLength);
     this.inbuf = joined;
     await this.drainInput(c);
+    // A literal that stops arriving is closed: re-armed on every byte, so a slow one that keeps
+    // coming is not. Before sign-in the sign-in deadline already bounds it.
+    if (c.state.phase !== 'notauth' && c.state.phase !== 'logout') {
+      if (this.literal) {
+        c.deadline(this.deps.literalMs ?? 60_000);
+        this.literalDeadline = true;
+      } else if (this.literalDeadline) {
+        c.deadline(null);
+        this.literalDeadline = false;
+      }
+    }
     // Unsaved bytes pin the handler in memory; with none, the host may let it sleep.
     const pending = this.inbuf.byteLength > 0 || this.literal !== null;
     if (pending && !this.holding) c.hold();
@@ -97,6 +116,11 @@ export class ImapHandler implements InboundHandler<ImapState> {
 
   async end(c: Inbound<ImapState>): Promise<void> {
     c.close('client eof');
+  }
+
+  async timeout(c: Inbound<ImapState>): Promise<void> {
+    await c.write('* BYE timed out\r\n');
+    c.close('timeout');
   }
 
   async drain(c: Inbound<ImapState>): Promise<void> {
@@ -137,7 +161,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
         const more = /^(.*)\{(\d+)\}$/.exec(rest);
         if (more) {
           const need = Number(more[2]);
-          if (need + done.reduce((n, d) => n + d.byteLength, 0) > MAX_MESSAGE) return this.refuse(c, 'literal too large');
+          if (need + done.reduce((n, d) => n + d.byteLength, 0) > this.literalLimit(c)) return this.refuse(c, 'literal too large');
           this.literal = { head: `${lit.head}${more[1]!.trimEnd()} ${LIT}`, need, parts: [], got: 0, done };
           await c.write('+ Ready for literal data\r\n');
           continue;
@@ -156,7 +180,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
       const m = /^(.*)\{(\d+)\}$/.exec(line);
       if (m) {
         const need = Number(m[2]);
-        if (need > MAX_MESSAGE) {
+        if (need > this.literalLimit(c)) {
           // Without LITERAL+ a client waits for "+" and sends no payload, so a refusal here would
           // leave the next bytes ambiguous: close instead.
           await c.write(`${line.split(' ')[0]} NO [TOOBIG] message too large\r\n`);
@@ -168,6 +192,10 @@ export class ImapHandler implements InboundHandler<ImapState> {
       }
       await this.command(c, line, []);
     }
+  }
+
+  private literalLimit(c: Inbound<ImapState>): number {
+    return c.state.phase === 'notauth' ? PRE_AUTH_LITERAL : MAX_MESSAGE;
   }
 
   private async refuse(c: Inbound<ImapState>, reason: string): Promise<void> {
@@ -240,12 +268,13 @@ export class ImapHandler implements InboundHandler<ImapState> {
           s.phase = 'auth';
           s.user = user;
           save();
-          log({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address, via: c.via });
+          log({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
+          c.deadline(null);
           return ok('LOGIN completed');
         }
         s.failures++;
         save();
-        log({ event: 'login', outcome: 'failed', connection: c.id, client: c.client.address, via: c.via });
+        log({ event: 'login', outcome: 'failed', connection: c.id, client: c.client.address });
         await no('[AUTHENTICATIONFAILED] invalid credentials');
         if (s.failures >= MAX_FAILURES) {
           await c.write('* BYE too many failures\r\n');
@@ -295,7 +324,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
         s.idleTag = tag;
         save();
         await c.subscribe(mailboxTopic(s.user!));
-        log({ event: 'idle', connection: c.id, via: c.via });
+        log({ event: 'idle', connection: c.id });
         await c.write('+ idling\r\n');
         {
           // Mail that arrived before the subscription took effect is announced here.

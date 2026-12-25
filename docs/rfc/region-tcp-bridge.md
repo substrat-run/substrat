@@ -101,7 +101,10 @@ any address.
 - **Ed25519, one key per node**, the primitive the platform already signs with when it calls an
   app ([K-58](../decisions/K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md)). The private
   key is a file only the bridge's user reads; the app holds the public keys (a JSON list of `{ keyId, jwk }`, each `jwk` an Ed25519 public key), so the app's configuration
-  leaking forges nothing. One node is revoked by removing its key id.
+  leaking forges nothing. One node is revoked by removing its key id. The key is made for the
+  bridge alone, on its node (`scripts/config.ts keygen`, written 0600 for its owner): it is
+  never the platform's K-58 signing key, and the signed context string `substrat-tcp-bridge/v1`
+  keeps its signatures from being read as any other envelope.
 - **What is signed:** `substrat-tcp-bridge/v1`, key id, a timestamp, a connection id (128
   random bits), the listener name, the target URL, and the client's address and port, joined
   by newlines. These travel as `X-Bridge-*` headers on the upgrade request.
@@ -163,20 +166,39 @@ Per node, held in the worker's memory (one isolate serves every connection):
 
 | limit | first value | why |
 |---|---|---|
-| connections per client address | 20 | a mail client opens one per folder it watches, typically 2 to 10 |
-| new connections per client address | 30 a minute | stops a reconnect loop or a scan from costing upgrades |
+| connections per source | 20 | a mail client opens one per folder it watches, typically 2 to 10 |
+| new connections per source | 30 a minute | stops a reconnect loop or a scan from costing upgrades |
+| sources remembered | 50,000 | bounds the bridge's tables; a new source is refused while they are full, and one silent for a minute is forgotten |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
 | WebSocket upgrade | 10 seconds | the app not answering |
 
-Pre-authentication time, failed sign-ins and per-account connection counts are **the app's**,
-because only the app knows where authentication happens in the protocol, and only it sees
-attempts on both nodes. It receives the client address in the signed headers for that.
+A **source** is an IPv4 address, or an IPv6 /64 (an IPv4-mapped address counts as its IPv4
+form): whoever holds a /64 holds 2^64 addresses, so a limit keyed on the whole address binds
+nobody. Every count is taken at admission, before the upgrade, so connections still upgrading
+count against the total.
+
+**Before the TLS handshake** none of this applies: workerd ends TLS before the bridge runs, and
+it keeps a connection that never starts or never finishes its handshake open. Measured: a silent
+connection and one that sent half a ClientHello were both still open after 300 seconds, and the
+bridge never saw either. So the node's firewall holds the same two limits per source before
+workerd does, from [`deploy/tcp-bridge.nft`](../../apps/tcp-bridge/deploy/tcp-bridge.nft): 20
+connections at once (reset beyond), and 30 new ones a minute with a burst of 10 (dropped
+beyond), by IPv4 address and by IPv6 /64. It is its own nftables table, loaded beside the unit.
+
+**Pre-authentication time** is the app's, because only the app knows where authentication
+happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
+(§14.1), and the trial IMAP handler uses it: a connection not signed in after 60 seconds is
+closed, and so is a literal that goes 60 seconds without a byte. Before sign-in, a literal may be
+at most 1 KiB (a user name or a password). Failed sign-ins and per-account connection counts are
+the app's too, since only it sees attempts on both nodes: `MAX_FAILURES` in the trial is per
+connection, which is enough for one high-entropy test password, and the real app limits per
+account.
 
 **Half-close.** The client's FIN becomes `{"t":"eof"}`; the WebSocket stays open so the app can
-finish writing. The app's close becomes a flushed FIN to the client. A reset on either side
-closes the other with a reason.
+finish writing. The app ends a connection only by closing it: the bytes it wrote reach the
+client first, then a FIN. A reset on either side closes the other with a reason.
 
 ## 8. Idle connections against Cloudflare's limits
 
@@ -309,6 +331,9 @@ across renewals brings it under the included amount. Outgoing messages are free.
 
 - A public port 993 in the provider's firewall, a DNS name resolving to both nodes, and a
   public certificate (§3.1), each the owner's decision.
+- On each node, before the port opens: `deploy/tcp-bridge.nft` loaded with the listener ports,
+  and the unit's hardening (`SystemCallFilter`, `RestrictAddressFamilies`, the capability set)
+  checked against workerd starting and serving, since the trial ran without it.
 - Many names on one port: one address per name, or SNI selection in workerd.
 - TLS passthrough to the app (certificates and keys on the Cloudflare side only), if the
   WebAssembly TLS cost per connection turns out acceptable.
@@ -331,16 +356,17 @@ enabled by this RFC; everything below about it is read from Cloudflare's documen
 Protocol code implements a handler, and the host calls it for each event:
 `open` (greet here), `data` (bytes, split anywhere; the next call waits for this one), `end`
 (the client half-closed), `drain` (the host is going away: say goodbye in the protocol's words),
-and `notify` (something the app published to a topic this connection subscribed to). The
-connection it is handed carries:
+`notify` (something the app published to a topic this connection subscribed to), and `timeout`
+(the deadline it set has passed). The connection it is handed carries:
 
 | field or call | what it is |
 |---|---|
 | `id` | 32 hex digits, the same in every log line of both hosts |
 | `serverName` | the name the connection is for, **from configuration**: neither host sees TLS's SNI (§14.3) |
 | `client` | address and port, and what vouches for them: the bridge's signature, or the socket's peer |
-| `tlsEnded` | whether TLS was ended before the bytes reach the handler; `startTls` is offered only where a host can upgrade in place |
-| `write` / `end` / `close(reason)` | bytes out, with back-pressure: `write` resolves when the host's window has room; half-close; full close, the reason logged and never sent |
+| `tlsEnded` | whether TLS was ended before the bytes reach the handler; no host can upgrade an inbound stream today, so a handler for a TLS port refuses `false` |
+| `write` / `close(reason)` | bytes out, with back-pressure: `write` resolves when the host's window has room; close once written bytes are on their way, the reason logged and never sent. The server never half-closes, in IMAP or in SMTP submission |
+| `deadline(ms)` | one timer per connection, kept by the host across a sleep, that calls `timeout`; how a handler bounds time before sign-in |
 | `state` / `save(state)` | at most 8 KiB of JSON that survives a sleep |
 | `hold()` / `release()` | keeps the handler object in memory while it holds unsaved bytes |
 | `subscribe` / `unsubscribe` | topics the app publishes to (new mail, for IMAP IDLE) |
@@ -352,6 +378,10 @@ sleeps keeps the handler in memory always, so the contract allows a sleep and ne
 The trial IMAP handler keeps its phase, user, IDLE tag, failure count and message count in
 `save()`, and only a partial line or a literal in flight in fields, under `hold()`.
 
+Left out on purpose: which host the connection came through (logged by the hosts, never given
+to protocol code), an in-place TLS upgrade (neither host can do one; it returns with SMTP on 587
+if a host ever can), and a server half-close.
+
 ### 14.2 The two hosts, and how they are held
 
 - **The bridge's host**, [`host-websocket.ts`](../../apps/tcp-bridge/src/host-websocket.ts): in
@@ -359,13 +389,17 @@ The trial IMAP handler keeps its phase, user, IDLE tag, failure count and messag
   attachment, which hibernation keeps; `hold()` is a pending interval timer, which keeps the
   object from hibernating (and, from compatibility date 2026-10-01, in memory for at most
   15 minutes, billed). The handler holds only while a command is incomplete, which is
-  milliseconds. A topic is a registration with the mailbox object, which calls the session back
-  by RPC.
+  milliseconds. Whether it holds is also in the attachment: an eviction can still come (a
+  runtime update, memory pressure, those 15 minutes), and a wake that finds the handler was
+  holding closes the connection as `state lost` rather than parse the rest of a literal as
+  commands. Input is credited to the bridge once the handler has taken it, so a blocked handler
+  stops the client within the window. The deadline is the object's alarm. A topic is a
+  registration with the mailbox object, which calls the session back by RPC.
 - **The `connect()` host**, [`host-socket.ts`](../../apps/tcp-bridge/src/host-socket.ts): in the
   Worker invocation Spectrum (or workerd) starts per connection. The invocation lasts as long as
   the connection, so nothing sleeps and `save()` is kept in memory. Back-pressure is the socket
-  stream's own: the next read waits for the handler, and each write waits for the socket. A
-  topic is a WebSocket the invocation opens to the mailbox object, which the mailbox accepts with
+  stream's own: the next read waits for the handler, and each write waits for the socket. The
+  deadline is a timer in the invocation. A topic is a WebSocket the invocation opens to the mailbox object, which the mailbox accepts with
   hibernation and sends new-mail counts on.
 
 One contract suite ([`test/contract.test.ts`](../../apps/tcp-bridge/test/contract.test.ts)) and
@@ -382,7 +416,7 @@ through one host is woken by mail delivered through the other.
 
 | | the bridge (on the region nodes) | Spectrum to a Worker | what the contract does |
 |---|---|---|---|
-| **who ends TLS** | workerd on the node, with the node's certificate (§3) | Pro and Business: nobody. "Spectrum does not terminate TLS for these applications", and `startTls()` on an inbound Spectrum socket "is not supported". Enterprise: `tls: flexible` ends it at the edge, and needs an advanced or custom certificate (Universal SSL is not supported) | `tlsEnded` is configuration on both. A stream with `tlsEnded: false` and no `startTls` is ciphertext on port 993, and the IMAP handler refuses it. **Not hidden:** on Pro or Business, IMAP on 993 cannot be served by a Worker through Spectrum (§14.5) |
+| **who ends TLS** | workerd on the node, with the node's certificate (§3) | Pro and Business: nobody. "Spectrum does not terminate TLS for these applications", and `startTls()` on an inbound Spectrum socket "is not supported". Enterprise: `tls: flexible` ends it at the edge, and needs an advanced or custom certificate (Universal SSL is not supported) | `tlsEnded` is configuration on both. A stream with `tlsEnded: false` is ciphertext on port 993, and the IMAP handler refuses it. **Not hidden:** on Pro or Business, IMAP on 993 cannot be served by a Worker through Spectrum (§14.5) |
 | **server name** | from the listener's port (§5); workerd shows no SNI | not exposed: the socket gives `remoteAddress` and `localAddress` only. An application is one hostname and one port, and several names may CNAME to one application only when they share its origin | `serverName` from configuration on both. Protocol code should find the tenant from the login (`user@domain`), never the server name, so the two behave alike |
 | **client address** | in the signed claim, so the app can trust it | `remoteAddress`, "undefined when client address metadata is unavailable"; Proxy Protocol cannot be used with a Worker origin | `client.address` may be empty, and `vouchedBy` says which. Per-address limits: the bridge enforces them on the node; on Spectrum the app has only what `remoteAddress` gives |
 | **proof of origin** | Ed25519 signature on the upgrade (§4) | nothing to verify: a `connect()` handler is reached only through Spectrum or a service binding (an HTTP `CONNECT` does not invoke it) | the hosts do it; the handler never sees either |
@@ -411,7 +445,7 @@ The mail client's settings are a name and port 993, so a name moves by DNS alone
    connections land on Spectrum as resolvers expire the old answer; open connections on the
    nodes carry on until the client closes them or the next release drains them.
 4. **Watch** both sides' logs: the same connection ids, login outcomes and close reasons, with
-   `via` saying which path. When the nodes' `/health` shows no connections on the name's
+   each host's `via` saying which path. When the nodes' `/health` shows no connections on the name's
    listener (its `listeners` map counts open connections per listener name) for a day, they
    serve nothing for it.
 5. **The way back** is the same step reversed: put the A/AAAA records back. The bridge keeps

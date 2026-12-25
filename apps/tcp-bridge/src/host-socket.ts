@@ -13,7 +13,7 @@
  * each connection polls the flag from its own context, never another request's.
  */
 import type { HandlerFactory, Inbound, InboundInfo } from './inbound.js';
-import { MAX_STATE } from './inbound.js';
+import { checkStateSize } from './inbound.js';
 import { MAX_FRAME } from './wire.js';
 
 export interface SocketTopics {
@@ -58,7 +58,6 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
     serverName: o.serverName,
     client: { ...peer(opened.remoteAddress), vouchedBy: 'socket' },
     tlsEnded: o.tlsEnded,
-    via: 'connect',
   };
   const handler = o.factory();
   let state = handler.initial(info);
@@ -69,6 +68,7 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
   let chain = Promise.resolve();
   let closeReason = 'peer';
   let onClosed: () => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const whenClosed = new Promise<void>((r) => (onClosed = r));
 
   const shut = (reason: string) => {
@@ -76,6 +76,7 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
     closed = true;
     closeReason = reason;
     onClosed();
+    if (timer !== undefined) clearTimeout(timer);
     for (const stop of subs.values()) stop();
     subs.clear();
     reader.cancel().catch(() => {});
@@ -90,7 +91,7 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
       return state;
     },
     save(s: S) {
-      if (JSON.stringify(s).length > MAX_STATE) throw new Error('state too large');
+      checkStateSize(s);
       state = s;
     },
     async write(data) {
@@ -99,10 +100,11 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
       // The stream's own back-pressure: each write resolves once the socket took it.
       for (let i = 0; i < b.byteLength; i += MAX_FRAME) await writer.write(b.subarray(i, Math.min(i + MAX_FRAME, b.byteLength)));
     },
-    async end() {
-      await writer.close();
-    },
     close: shut,
+    deadline(ms) {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = ms === null ? undefined : setTimeout(() => void run(() => handler.timeout(c)), ms);
+    },
     hold() {},
     release() {},
     async subscribe(topic) {
@@ -120,7 +122,8 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
     chain = chain
       .then(() => (closed ? undefined : f()))
       .catch((e) => {
-        log({ event: 'inbound-error', connection: info.id, error: String(e).slice(0, 200) });
+        // The error's name only: its message may quote protocol text.
+        log({ event: 'inbound-error', via: 'connect', connection: info.id, error: e instanceof Error ? e.name : 'unknown' });
         shut('error');
       });
     return chain;

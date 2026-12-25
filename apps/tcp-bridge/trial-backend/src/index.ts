@@ -31,8 +31,11 @@ interface Env {
   SERVER_NAME?: string;
   /** "true" when workerd or Spectrum ended TLS before `connect()`. */
   CONNECT_TLS_ENDED?: string;
-  /** Lets POST /__drain ask `connect()` connections to close. Tests and the trial only. */
-  ALLOW_DRAIN?: string;
+  /** "true" in tests only: POST /__drain asks `connect()` connections to close, POST /__evict?connection=… drops a Session's memory as an eviction would. */
+  TEST_HOOKS?: string;
+  /** Milliseconds a connection may stay unauthenticated, and a literal go without a byte; 60 s each by default. */
+  PREAUTH_MS?: string;
+  LITERAL_MS?: string;
   /** "true" in tests: the Session behaves as if it hibernated at every release. */
   SLEEP_ON_RELEASE?: string;
 }
@@ -77,6 +80,8 @@ function imapDeps(env: Env): ImapDeps {
       const digest = hex(await crypto.subtle.digest('SHA-256', enc.encode(password)));
       return user === env.TEST_USER && sameText(digest, env.TEST_PASSWORD_SHA256);
     },
+    preAuthMs: env.PREAUTH_MS ? Number(env.PREAUTH_MS) : undefined,
+    literalMs: env.LITERAL_MS ? Number(env.LITERAL_MS) : undefined,
   };
 }
 
@@ -89,9 +94,16 @@ function mailboxOf(env: Env, topic: string) {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === '/__drain' && req.method === 'POST' && env.ALLOW_DRAIN === 'true') {
-      requestDrain();
-      return new Response('draining');
+    if (env.TEST_HOOKS === 'true' && req.method === 'POST') {
+      if (url.pathname === '/__drain') {
+        requestDrain();
+        return new Response('draining');
+      }
+      const connection = url.searchParams.get('connection');
+      if (url.pathname === '/__evict' && connection) {
+        await env.SESSION.get(env.SESSION.idFromName(connection)).evict();
+        return new Response('evicted');
+      }
     }
     if (url.pathname !== new URL(env.TARGET_URL).pathname) return new Response('not found', { status: 404 });
     if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('upgrade required', { status: 426 });
@@ -246,7 +258,6 @@ export class Session extends DurableObject<Env> {
       serverName: req.headers.get('x-listener') ?? '',
       client: { address, port: Number(port), vouchedBy: 'bridge-signature' },
       tlsEnded: true,
-      via: 'bridge',
     };
     return this.host.accept(info);
   }
@@ -262,6 +273,15 @@ export class Session extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.host.closed(ws);
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.host.closed(ws);
+  }
+
+  /** Tests only, through the TEST_HOOKS route. */
+  evict(): void {
+    this.host.evict();
   }
 
   async alarm(): Promise<void> {

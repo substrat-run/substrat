@@ -4,8 +4,10 @@
  * function, so the configuration the tests prove is the one the nodes run.
  *
  *   tsx scripts/config.ts bridge <dir> <options.json>
+ *   tsx scripts/config.ts keygen <signing.jwk> <keyId>   # prints the app's public-key entry
  */
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BridgeConfig } from '../src/config.js';
@@ -32,13 +34,40 @@ function quote(s: string): string {
   return JSON.stringify(s);
 }
 
+/**
+ * Makes a node's Ed25519 key, for the bridge alone: never the platform's K-58 signing key, and
+ * never shared between nodes, so one node is revoked by dropping its key id. The private half is
+ * written 0600 for its owner; the returned entry is what the app's public-key list holds.
+ */
+export function generateNodeKey(path: string, keyId: string): { publicEntry: { keyId: string; jwk: JsonWebKey } } {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  writeFileSync(path, JSON.stringify(privateKey.export({ format: 'jwk' })), { mode: 0o600, flag: 'wx' });
+  chmodSync(path, 0o600);
+  const { kty, crv, x } = publicKey.export({ format: 'jwk' });
+  return { publicEntry: { keyId, jwk: { kty, crv, x } } };
+}
+
+/** The admin socket serves an unauthenticated /drain: it is refused anywhere but loopback. */
+function assertLoopback(admin: string): void {
+  if (!/^(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(admin)) {
+    throw new Error(`admin socket must be 127.0.0.1:<port> or [::1]:<port>, not ${JSON.stringify(admin)}`);
+  }
+}
+
 export function writeBridge(dir: string, f: BridgeFiles): string {
-  mkdirSync(dir, { recursive: true, mode: 0o750 });
-  copyFileSync(join(dist, 'bridge.js'), join(dir, 'bridge.js'));
-  copyFileSync(f.certPath, join(dir, 'cert.pem'));
-  copyFileSync(f.keyPath, join(dir, 'key.pem'));
-  writeFileSync(join(dir, 'signing.jwk'), f.signingJwk, { mode: 0o640 });
-  writeFileSync(join(dir, 'config.json'), JSON.stringify(f.config, null, 2));
+  assertLoopback(f.admin);
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, 0o750);
+  // Readable by root and the bridge's group only, whatever mode a source file had.
+  const put = (name: string, data: string | Buffer) => {
+    writeFileSync(join(dir, name), data);
+    chmodSync(join(dir, name), 0o640);
+  };
+  put('bridge.js', readFileSync(join(dist, 'bridge.js')));
+  put('cert.pem', readFileSync(f.certPath));
+  put('key.pem', readFileSync(f.keyPath));
+  put('signing.jwk', f.signingJwk);
+  put('config.json', JSON.stringify(f.config, null, 2));
   const allow = f.allowPrivateNetwork ? '["public", "private", "local"]' : '["public"]';
   const sockets = f.tcp.map(
     (addr, i) =>
@@ -66,7 +95,7 @@ const bridge :Workerd.Worker = (
   ],
 );
 `;
-  writeFileSync(join(dir, 'config.capnp'), capnp);
+  put('config.capnp', capnp);
   return join(dir, 'config.capnp');
 }
 
@@ -78,7 +107,7 @@ export interface BackendFiles {
   direct?: { address: string; certPath: string; keyPath: string };
 }
 
-/** The trial backend under plain workerd, for tests. On Cloudflare it is deployed with wrangler. */
+/** The trial backend under plain workerd: the only way it runs. */
 export function writeBackend(dir: string, f: BackendFiles): string {
   mkdirSync(dir, { recursive: true });
   mkdirSync(f.storageDir, { recursive: true });
@@ -122,11 +151,14 @@ ${text.join('\n')}
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [kind, dir, opts] = process.argv.slice(2);
-  if (kind !== 'bridge' || !dir || !opts) {
-    console.error('usage: tsx scripts/config.ts bridge <dir> <options.json>');
+  const [kind, a, b] = process.argv.slice(2);
+  if (kind === 'keygen' && a && b) {
+    console.log(JSON.stringify(generateNodeKey(a, b).publicEntry));
+  } else if (kind === 'bridge' && a && b) {
+    const o = JSON.parse(readFileSync(b, 'utf8')) as Omit<BridgeFiles, 'signingJwk'> & { signingJwkPath: string };
+    console.log(writeBridge(a, { ...o, signingJwk: readFileSync(o.signingJwkPath, 'utf8') }));
+  } else {
+    console.error('usage: tsx scripts/config.ts bridge <dir> <options.json> | keygen <signing.jwk> <keyId>');
     process.exit(2);
   }
-  const o = JSON.parse(readFileSync(opts, 'utf8')) as Omit<BridgeFiles, 'signingJwk'> & { signingJwkPath: string };
-  console.log(writeBridge(dir, { ...o, signingJwk: readFileSync(o.signingJwkPath, 'utf8') }));
 }
