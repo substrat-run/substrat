@@ -3,7 +3,7 @@ import type { DelegationChannel } from '@substrat-run/contracts';
 import { refusedAt, verificationReason } from './auth-diagnostics.js';
 import { jwtVerify, createRemoteJWKSet, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { discoverIssuer, isAllowedEndpoint, issuerRefusal } from '@substrat-run/oidc-rp/discovery';
-import { recordPresentedPersonToken, type AuthProvider, type AuthSubject, type ResolveOptions } from './provider.js';
+import { recordPresentedMcpBearer, recordPresentedPersonToken, type AuthProvider, type AuthSubject, type ResolveOptions } from './provider.js';
 import { mcpDiscovery } from './mcp-discovery.js';
 
 /**
@@ -575,6 +575,11 @@ export function oidcAuthProvider(cfg: OidcConfig): AuthProvider & Required<Pick<
         ...(delegation ? { delegation } : {}),
         ...(client === undefined ? {} : { client }),
       };
+      // #4532: the person's own bearer at this app's MCP endpoint, from whichever MCP client holds it
+      // (`client`, read off an MCP resource of this origin), for the MCP chain's master to exchange.
+      if (!onBehalf && !delegation && client !== undefined) {
+        recordPresentedMcpBearer(subject, { token, issuer: cfg.issuer });
+      }
       // K-67: the bearer a person's store call may present, when the router would take it as theirs.
       if (!onBehalf && !delegation && cfg.ownClient && isPersonTokenFor(payload, cfg.ownClient)) {
         recordPresentedPersonToken(subject, { token, issuer: cfg.issuer, clientId: cfg.ownClient });

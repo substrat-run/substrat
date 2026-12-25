@@ -6,7 +6,9 @@
  * bearer verifier (`oidcAuthProvider`, ES256 keys made here, `ownClient` set as the install's wiring
  * sets it): only `instanceAuthFor` is stood in for. The issuer's discovery and token endpoint and the
  * platform's MCP line are a stubbed `fetch`, which records what the exchange was asked and what the
- * line was handed.
+ * line was handed. The token endpoint applies the team auth server's subject rule for the person
+ * exchange (`personFor` in demos/auth-server/src/token-exchange.ts): the person's bearer at this app's
+ * MCP resource, held by any one client, never delegated.
  */
 import { Hono } from 'hono';
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -90,7 +92,9 @@ beforeEach(() => {
       return Response.json({ issuer: ISSUER, token_endpoint: `${ISSUER}/token`, authorization_endpoint: `${ISSUER}/authorize`, jwks_uri: `${ISSUER}/jwks` });
     }
     if (url === `${ISSUER}/token`) {
-      exchanges.push(Object.fromEntries(new URLSearchParams(String(init?.body))));
+      const form = Object.fromEntries(new URLSearchParams(String(init?.body)));
+      exchanges.push(form);
+      if (!personSubject(form['subject_token']!)) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       return exchangeAnswer();
     }
     if (url === MCP_LINE_URL) {
@@ -120,8 +124,19 @@ async function signed(claims: Record<string, unknown>): Promise<string> {
   return `${input}.${b64url(String.fromCharCode(...sig))}`;
 }
 
-/** The person's own bearer at this endpoint, issued to this install's client. */
-const own = (extra: Record<string, unknown> = {}) => signed({ aud: RESOURCE, azp: 'hub-client', client_id: 'hub-client', ...extra });
+/**
+ * The person exchange's subject rule, as the team auth server applies it: one audience, this app's MCP
+ * resource; one client, whichever; no `act`.
+ */
+function personSubject(token: string): boolean {
+  const claims = JSON.parse(atob(token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>;
+  const aud = Array.isArray(claims['aud']) ? claims['aud'] : [claims['aud']];
+  const parties = [claims['azp'], claims['client_id']].filter((p) => typeof p === 'string');
+  return aud.length === 1 && aud[0] === RESOURCE && claims['act'] === undefined && parties.length > 0 && new Set(parties).size === 1;
+}
+
+/** The person's own bearer at this endpoint, held by the MCP client they use (not this install's client). */
+const own = (extra: Record<string, unknown> = {}) => signed({ aud: RESOURCE, azp: 'claude-client', client_id: 'claude-client', ...extra });
 
 /** A hub whose register is `routes`, its directory knowing `ada-sub` as Ada. */
 function hub(routes = (): { app: string; resource: string }[] => [{ app: 'crm', resource: CRM }]) {
@@ -191,12 +206,11 @@ describe('an app reaches the person\'s other apps through its MCP endpoint (#453
     expect(line).toEqual([]);
   });
 
-  it('a bearer of another client is not exchanged', async () => {
+  it('a bearer for another audience than this MCP endpoint is refused there, and never exchanged', async () => {
     const { call } = hub();
-    // Verified here (its audience is this endpoint), but issued to another client: never presented onward.
-    const other = await signed({ aud: RESOURCE, azp: 'stranger-client', client_id: 'stranger-client' });
-    expect(await call(`Bearer ${other}`, 'apps_call', { app: 'crm', tool: 'crm_list-contacts', arguments: {} }))
-      .toMatchObject({ isError: true, text: expect.stringMatching(/no token for this app/) });
+    // This app's own client id as the audience: a token for the app's API, not for this MCP endpoint.
+    const other = await signed({ aud: 'hub-client', azp: 'hub-client', client_id: 'hub-client' });
+    expect((await call(`Bearer ${other}`, 'apps_call', { app: 'crm', tool: 'crm_list-contacts', arguments: {} })).status).toBe(401);
     expect(exchanges).toEqual([]);
     expect(line).toEqual([]);
   });

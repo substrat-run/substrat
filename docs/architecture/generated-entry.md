@@ -135,9 +135,13 @@ platform's version. The generated entry is the app's, at the version it pinned.
   entry written by hand; the door adds the token. For each app a call reaches, the door exchanges the
   bearer the person presented at this endpoint, at this install's own issuer and as its own client, for
   a token naming that app's resource (`personToken`, kept a minute per bearer and resource), and the call
-  goes over the platform's MCP line. Only a bearer the door verified as issued to its own client with no
-  `act` is exchanged: a person signed in with a session cookie, a delegated caller and a bearer of
-  another client get no token, so that app answers unavailable. The master admits nobody and grants
+  goes over the platform's MCP line. The bearer exchanged is the person's own at this MCP endpoint, from
+  whichever MCP client holds it, as the team auth server's person exchange takes it: verified here, its
+  audience this endpoint's MCP resource, no `act` (vertical-auth's `presentedMcpBearer`). A person signed
+  in with a session cookie, a delegated caller and a bearer for another audience get no token, so that
+  app answers unavailable. The install must be marked as signing in at the team's shared issuer
+  (`substrat:auth:shared-issuer`), or its verifier knows no MCP resource and records no such bearer, and
+  each target must delegate to this app on both `mcp` and `peer`. The master admits nobody and grants
   nothing: the target decides each call as it decides one made to it directly, and a delegated caller is
   offered neither tool. Refused in an entry whose scopes and routes all run as facets, since the register
   is code.

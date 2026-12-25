@@ -163,7 +163,7 @@ import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
 import { DelegatedTokenError, delegatedToken, personTokenCache, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
-import { presentedPersonToken } from '@substrat-run/vertical-auth/provider';
+import { presentedMcpBearer, presentedPersonToken } from '@substrat-run/vertical-auth/provider';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
 import { problemResponse } from './errors.js';
@@ -825,9 +825,10 @@ export interface WorkerDoor<E extends object> {
    * `routes` is this app's own register, read per request; the door adds the `token`: the bearer the
    * person presented at this endpoint, exchanged at this install's own issuer, as this install's own
    * client, for a token naming one route's resource (vertical-auth's `personToken`, kept a minute per
-   * bearer and resource by `personTokenCache`). Only a bearer this door verified as issued to its own
-   * client with no `act` is exchanged: a cookie session, a delegated token and a bearer of another
-   * client get no token, and that app answers as unavailable. It admits nobody and grants nothing
+   * bearer and resource by `personTokenCache`). Only the bearer this door verified as the person's own
+   * at this MCP endpoint is exchanged, from whichever MCP client holds it, never one with `act`
+   * (vertical-auth's `presentedMcpBearer`): a cookie session, a delegated token and a bearer for another
+   * audience get no token, and that app answers as unavailable. It admits nobody and grants nothing
    * here: the target decides every call, as it decides one made to it directly.
    */
   mcpApps(routes: DoorMcpAppRoutes<E>): DoorMcpApps<E>;
@@ -1926,12 +1927,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
           const routed = deps.nodeFor(c.req.raw, c.env);
           const instance = await wiring(c.env, routed, undefined, c.req.raw.headers);
           // Resolved with no `delegated` option: a delegated bearer is nobody here, so it is never exchanged again.
-          const subject = await providerOf(instance, routed).resolve(c.req.raw.headers);
+          const subject = await providerOf(instance, routed).resolve(c.req.raw.headers, c.req.url);
           if (!subject) throw new HTTPException(401, { message: 'unauthorized' });
           const own = clientOf(instance);
           if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot act for a person');
-          const presented = presentedBearerOf(subject, own);
-          if (!presented) throw substratError('unauthenticated', 'reach your other apps with a bearer token issued to this app');
+          // The person's own bearer at this endpoint, held by whichever MCP client they use: the subject
+          // the issuer's person exchange takes. A bearer for another audience is not one.
+          const presented = presentedMcpBearer(subject);
+          if (!presented || subject.delegation || presented.issuer !== own.issuer) {
+            throw substratError('unauthenticated', "reach your other apps with a bearer token for this app's MCP endpoint");
+          }
           // A refusal is vertical-auth's `DelegatedTokenError` as it came: `apps_call` names the issuer's code, and
           // the error carries no token.
           return (await personTokens({ ...own, fetch: globalFetch }, { bearer: presented.token, resource })).token;
