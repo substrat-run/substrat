@@ -124,7 +124,7 @@ later read could return it even deliberately. `skip_consent` is a column now rat
 - **An app's own machine client.** The platform can register one machine client per app at
   this issuer (#3134), from the issuer scopes the app declares in its package metadata
   (`substrat.issuerScopes`), so nobody registers it in the console or copies its secret by hand.
-  Two platform-gated routes do it, `POST` and `DELETE /internal/machine-client`, each addressed
+  Three platform-gated routes do it, `POST`, `PATCH` and `DELETE /internal/machine-client`, each addressed
   by this issuer's own scope and refused for any other tenant's instance. The client is an
   ordinary machine application: it appears under Applications, and an operator can disable it
   there. `MACHINE_SCOPES` bounds it like any other. A declared scope outside the ceiling is not
@@ -138,6 +138,12 @@ later read could return it even deliberately. `skip_consent` is a column now rat
   ceiling and the disable switch are the operator's levers. A rotation keeps the client id,
   because the accounts a client provisioned through SCIM belong to that id; the old secret gets
   no new token, and a token issued before the rotation stays valid until it expires.
+  While the app is suspended the platform pauses its client (`PATCH`): it is disabled, so it gets
+  no token and the machine APIs refuse the tokens it holds, and its stored tokens go. It holds no
+  session and no refresh token, since it signs in no person. The resume turns the same client back
+  to what `disabled` was before the pause, so one an operator had disabled stays off; while it is
+  paused the console refuses to change `disabled`. A signed token from before the pause that has
+  not expired is accepted again after the resume.
 
 That SPA is **two surfaces behind one origin**, and the second is easy to miss: besides the
 dashboard it serves the issuer's own user-facing OIDC pages, `/login` and `/consent`. Those

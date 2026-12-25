@@ -223,6 +223,8 @@ import {
   type VerticalVersion,
   type ResolvedIdentity,
   type QueryScopeInput,
+  type BoundQueryScopeInput,
+  scopeQueryParams,
   type ReadScopeTableInput,
   type RoleAssignment,
   type RoleDefinition,
@@ -597,6 +599,7 @@ import {
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
+  assertScriptNamesFree,
   verticalOwnerNow,
   listMeterDayRows,
   listMeterDayTakeRows,
@@ -2901,7 +2904,7 @@ function scopeTablePageOf(db: Database.Database, input: ReadScopeTableInput): Sc
   return { table: input.table, columns, rows, rowCount, limit, offset };
 }
 
-function scopeQueryOf(db: Database.Database, input: QueryScopeInput): { sql: string; reader: boolean; result: ScopeQueryResult } {
+function scopeQueryOf(db: Database.Database, input: BoundQueryScopeInput): { sql: string; reader: boolean; result: ScopeQueryResult } {
   // Layer 1, shared: the kernel's textual gate (single statement, read verbs
   // only) — the checked statement is the one that runs.
   const sql = assertReadOnlyQuery(input.sql);
@@ -2915,7 +2918,9 @@ function scopeQueryOf(db: Database.Database, input: QueryScopeInput): { sql: str
   let truncated = false;
   // Iterate rather than .all(): the row cap bounds what leaves the DB, so an
   // over-broad SELECT costs a screenful, not the table.
-  for (const row of stmt.iterate()) {
+  // #4737: bound values, parsed here so a host caller cannot hand the driver anything else.
+  const params = scopeQueryParams.parse(input.params ?? []);
+  for (const row of stmt.iterate(...params)) {
     if (rows.length >= SCOPE_QUERY_ROW_MAX) {
       truncated = true;
       break;
@@ -8153,7 +8158,7 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** The SQL console's CP-less path (#219), guarded as the table page is (#2563). */
-  async introspectScopeQuery(scopeId: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> {
+  async introspectScopeQuery(scopeId: ScopeId, input: BoundQueryScopeInput): Promise<ScopeQueryResult> {
     return scopeQueryOf(this.heldReadDb(scopeId), input).result;
   }
 
@@ -13840,6 +13845,8 @@ export class SqliteScopeHost implements ScopeHost {
         const createdAt = verticalOwnerNow();
         // #2501: the slug's ownership period opens with its row, in the same transaction.
         this.directoryWriteAndAudit(() => {
+          // Each script name belongs to one slug for good, judged beside the insert.
+          assertScriptNamesFree(redactionSqlOf(this.directory), parsed.slug);
           const changed = this.directory
             .prepare(
               'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',

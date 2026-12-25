@@ -1051,6 +1051,22 @@ cannot be sharded. That argues for the marker, not against the DO.
 directory metadata and never tenant business data. The exposure being closed is the
 directory — adding logging must not be the moment that limit quietly widens.
 
+**A read an app serves to staff (#4737).** An app can declare reads that only staff use, by name
+(`staffReads` on `mountPlatformSurface`). Staff ask for one, for one scope, at
+`GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Builder and tenant credentials
+cannot. The control plane checks the (tenant, scope) pair (K-3). It then asks the deployment at
+the one route that takes a name (`/internal/staff-read/<name>`), so a name cannot lead to any other
+`/internal/*` route. It sends the platform's credential and nothing of the staff member's. The call
+is limited to 30 s and the answer to 1 MiB. An answer that contains the platform's credential is
+held back. Before the deployment is asked, the read writes an `appStaffRead` row in this log, with
+the read's name, the app and the query (`outcome: asked`). If that row cannot be written, the app
+is not asked. A second row records the outcome: `answered` with the count, or `failed` with the
+status. The lake keeps the name, the app, the outcome and the status. The read itself is handed no
+`env` and no host, only the scope's read-only console (`introspectScopeQuery`), so nothing the
+platform hands it can write. The console's hidden-data refusal applies too (`hiddenQueryRefusal`),
+and a value staff gave is bound to a placeholder (`scopeQueryParams`, at most 100), never written
+into the statement.
+
 ### 4.7 The router and the hostname map (K-26)
 
 > **Target architecture — the target replaces two things here.** The router reads routes from an

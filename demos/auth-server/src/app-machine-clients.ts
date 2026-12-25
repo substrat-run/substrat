@@ -1,7 +1,9 @@
 import type {
   EnsuredMachineClient,
   MachineClientEnsure,
+  MachineClientPause,
   MachineClientRemove,
+  PausedMachineClient,
   RemovedMachineClient,
 } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
@@ -13,11 +15,12 @@ import type { RegisterClientFn } from './preview-clients.js';
  *
  * An app that declares issuer scopes gets ONE machine client here, registered by the platform
  * when the app is installed, so nobody registers it in the console, copies its secret by hand
- * or remembers to remove it. Two verbs, each platform-gated and addressed by this issuer's own
+ * or remembers to remove it. Three verbs, each platform-gated and addressed by this issuer's own
  * scope (the route and the DO refuse any other tenant's call before reaching here):
  *
  *   - **ensure** — register the app's client, or converge the one it has on the name and the
  *     scopes; on request, give it a new secret.
+ *   - **pause** — turn the app's client off while the app is suspended, or back on.
  *   - **remove** — delete the app's client and what it holds.
  *
  * ## How the client is registered
@@ -206,4 +209,43 @@ export function removeMachineClient(sql: SqlExec, input: MachineClientRemove): R
   if (!clientId) return { removed: null };
   deleteClient(sql, clientId);
   return { removed: clientId };
+}
+
+/**
+ * Pause an app's machine client while the app is suspended, or resume it. Never a delete and never a
+ * new registration: the accounts the client provisioned through SCIM belong to its id, so the app
+ * comes back as the same client with the secret it already holds.
+ *
+ * Paused, the client is `disabled`: the plugin's token endpoint refuses it, and the machine APIs
+ * refuse every token it was issued, because they read the client's row on each request
+ * (`machine-caller.ts`). Its stored access tokens go. A `client_credentials` client signs no person
+ * in, so it has no session and no refresh token to end. The resume gives back what `disabled` was
+ * before the pause, so a client an operator had disabled stays disabled, and while it is paused the
+ * console refuses to change `disabled` (`isPausedMachineClient`). Synchronous; the caller supplies the
+ * transaction. Repeating either changes nothing.
+ */
+export function pauseMachineClient(sql: SqlExec, input: MachineClientPause): PausedMachineClient {
+  const clientId = recordedClient(sql, input.appScopeId);
+  if (!clientId) return { clientId: null };
+  if (input.paused) {
+    // A repeated pause keeps what the first one saved: by then `disabled` is the platform's.
+    sql.exec(
+      'UPDATE app_machine_client SET paused_disabled_before = (SELECT coalesce(o.disabled, 0) FROM oauth_client o WHERE o.client_id = app_machine_client.client_id) WHERE client_id = ? AND paused_disabled_before IS NULL',
+      clientId,
+    );
+    sql.exec(`UPDATE oauth_client SET disabled = 1, updated_at = ${NOW_MS} WHERE client_id = ?`, clientId);
+    for (const table of ['oauth_access_token', 'oauth_refresh_token']) sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
+  } else {
+    sql.exec(
+      `UPDATE oauth_client SET disabled = m.paused_disabled_before, updated_at = ${NOW_MS} FROM app_machine_client m WHERE m.client_id = oauth_client.client_id AND m.client_id = ? AND m.paused_disabled_before IS NOT NULL`,
+      clientId,
+    );
+    sql.exec('UPDATE app_machine_client SET paused_disabled_before = NULL WHERE client_id = ?', clientId);
+  }
+  return { clientId };
+}
+
+/** Whether the platform paused this machine client with its suspended app: its `disabled` is then the platform's, not an operator's. */
+export function isPausedMachineClient(sql: SqlExec, clientId: string): boolean {
+  return sql.exec('SELECT 1 FROM app_machine_client WHERE client_id = ? AND paused_disabled_before IS NOT NULL', clientId).toArray().length > 0;
 }

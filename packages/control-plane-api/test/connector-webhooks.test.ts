@@ -20,6 +20,7 @@ import {
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
 import {
+  connectorWebhookResponse,
   readConnectorWebhookBody,
   receiveConnectorWebhook,
   verifyConnectorWebhook,
@@ -254,7 +255,6 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const go = () => receiveConnectorWebhook(deps(), { connectionId: row.id, body: bytes, headers });
     expect(await go()).toMatchObject({ status: 404, log: expect.stringMatching(/not UTF-8/) });
     expect(await go()).toMatchObject({ status: 404, log: expect.stringMatching(/not UTF-8/) });
-    expect(await receiveConnectorWebhook(deps(), { connectionId: row.id, body: async () => 'too-large', headers })).toMatchObject({ status: 413 });
   });
 
   it('lands nothing in a scope that moved to another version while the connector answered', async () => {
@@ -268,5 +268,47 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const ingress = await receiveConnectorWebhook(moving, { connectionId: row.id, body: enc.encode('{}'), headers: await github('{}') });
     expect(await ingress.run!()).toEqual({ landed: 0, failed: [{ scopeId: a, error: expect.stringMatching(/moved to another version/) }] });
     expect(landed).toEqual([]);
+  });
+
+  it('gives one answer for an oversized delivery, declared or streamed, whatever the id names', async () => {
+    const disabled = row.id;
+    await host.admin.revokeConnection(staff, disabled);
+    const live = connectionId.parse(ulid());
+    await host.admin.createConnection(staff, { id: live, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Hub', scopes: [], secret: { token: 't0k', signingSecret: SECRET } });
+    const otherProvider = connectionId.parse(ulid());
+    await host.admin.createConnection(staff, { id: otherProvider, tenantId: t, vertical: SLUG, provider: 'stripe', label: 'Stripe', scopes: [], secret: { key: 'k' } });
+    const ids = { live, unknown: connectionId.parse(ulid()), disabled, 'wrong-provider': otherProvider };
+    const sent = async (ingress: Awaited<ReturnType<typeof receiveConnectorWebhook>>) => {
+      const r = connectorWebhookResponse(ingress);
+      return { status: r.status, headers: [...r.headers], body: await r.text() };
+    };
+    const over = CONNECTOR_WEBHOOK_MAX_BODY_BYTES + 1;
+    const streamed = () =>
+      new Request('https://cp.example/connectors/webhooks/x', {
+        method: 'POST',
+        body: new ReadableStream({
+          start(c) {
+            for (let n = 0; n < over; n += 64 * 1024) c.enqueue(new Uint8Array(Math.min(64 * 1024, over - n)));
+            c.close();
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit);
+    const lookups = vi.spyOn(host.admin, 'connectionTenant');
+    const unread = vi.fn(async (): Promise<Uint8Array | 'too-large'> => enc.encode('{}'));
+    const declared = await Promise.all(
+      Object.values(ids).map(async (id) => sent(await receiveConnectorWebhook(deps(), { connectionId: id, body: unread, headers: headersOf({ 'content-length': String(over), 'x-github-event': 'push' }) }))),
+    );
+    expect(unread).not.toHaveBeenCalled();
+    expect(lookups).not.toHaveBeenCalled();
+    for (const answer of declared) expect(answer).toEqual(declared[0]);
+
+    const unknown = await sent(await receive('{}', undefined, ids.unknown));
+    for (const [what, id] of Object.entries(ids)) {
+      const request = streamed();
+      const answer = await sent(await receiveConnectorWebhook(deps(), { connectionId: id, body: () => readConnectorWebhookBody(request), headers: headersOf({ 'x-github-event': 'push' }) }));
+      expect({ what, ...answer }).toEqual({ what, ...unknown });
+    }
+    expect(calls).toEqual([]);
   });
 });

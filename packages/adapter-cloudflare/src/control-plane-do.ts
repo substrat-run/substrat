@@ -76,6 +76,7 @@ import {
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
+  assertScriptNamesFree,
   verticalOwnerNow,
   listMeterDayRows,
   listMeterDayTakeRows,
@@ -2407,6 +2408,8 @@ export const REPLIED_METHODS = [
   'updateVerticalTenantProvisioner',
   'updateVerticalEmailSender',
   'updateVerticalTraceSampling',
+  // Refuses a slug whose script names another slug holds or held, with conflict.
+  'insertVertical',
   'deleteVertical',
   'admitVersion',
   'rejectVersion',
@@ -5050,7 +5053,9 @@ export class ControlPlaneDO extends DurableObject {
     const armDeleting = (before: string, now: number): string => {
       if (status === 'deleting') {
         const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
-        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
+        // #4379: the removal of its studio workspace with it, in one handoff, so a tenant reap is never
+        // armed without it. It waits for the reap, and a deployment with no studio drops it.
+        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }, { kind: 'studio', unit: tenantId, dueAt }]);
       }
       return before;
     };
@@ -7521,6 +7526,8 @@ export class ControlPlaneDO extends DurableObject {
     audit?: AdminEntryInput, builtForScope?: string | null): void {
     // #2501: the slug's ownership period opens with its row, in the same transaction.
     this.writeAndAudit(() => {
+      // Each script name belongs to one slug for good, judged beside the insert.
+      assertScriptNamesFree(doRedactionSql(this.sql), slug);
       const changed = this.sql.exec(
         'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         slug, name, source, ownerTenant, envSpec, installSpec, listed, builtForScope ?? null, createdAt,

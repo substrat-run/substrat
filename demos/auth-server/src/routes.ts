@@ -38,6 +38,7 @@ import {
   readScopeTableInput,
   MACHINE_CLIENT_PATH,
   machineClientEnsure,
+  machineClientPause,
   machineClientRemove,
   MANAGED_CLIENT_PATH,
   managedClientEnsure,
@@ -655,6 +656,12 @@ app.post(MACHINE_CLIENT_PATH, async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = machineClientEnsure.parse(await c.req.json());
   return answerPreviewCall(c, stubFor(c.env, body.scopeId).ensureMachineClient(body), 200);
+});
+
+app.patch(MACHINE_CLIENT_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = machineClientPause.parse(await c.req.json());
+  return answerPreviewCall(c, stubFor(c.env, body.scopeId).pauseMachineClient(body), 200);
 });
 
 app.delete(MACHINE_CLIENT_PATH, async (c) => {

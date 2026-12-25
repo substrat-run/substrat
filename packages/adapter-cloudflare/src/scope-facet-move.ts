@@ -14,9 +14,11 @@
  *    fenced on the target's load marker read before the attempt began. A second move of the same
  *    scope running at once (the platform's and the scope's own wake) cannot replace a target the
  *    first has loaded, sealed and served since: the load is refused in its own transaction, and the
- *    attempt starts again, where it finds the source sealed.
- * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count) and the newest outbox
- *    id on both sides (`moveCheck`). Then the scope's unfinished work, which lives in key-value storage
+ *    attempt starts again, where it finds the source sealed. After the load, the scope's attachment
+ *    text, which no dump carries, in pages of its own (`exportAttachmentTextPage`,
+ *    `takeAttachmentTextPage`): the load queues no extraction again (`carriesAttachmentText`).
+ * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count), the newest outbox
+ *    id and the attachment text per status on both sides (`moveCheck`). Then the scope's unfinished work, which lives in key-value storage
  *    and so in no dump (`ScopeWorkState`): the target takes the source's, and wakes for it.
  * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
  *    write revision. A write that landed after the final batch moves the revision, the wipe is refused
@@ -55,7 +57,17 @@ import type {
   SignedPlatformProof,
   TenantId,
 } from '@substrat-run/contracts';
-import { CARRIED_AWAY_KEY, metaValueIn, ulid, type CarriedAway, type KeptCopy, type LoadMarker } from '@substrat-run/kernel';
+import {
+  CARRIED_AWAY_KEY,
+  metaValueIn,
+  ulid,
+  type AttachmentTextCarryPage,
+  type AttachmentTextCarryRow,
+  type AttachmentTextCensus,
+  type CarriedAway,
+  type KeptCopy,
+  type LoadMarker,
+} from '@substrat-run/kernel';
 import type { DeliveryModeState, HandoffState } from './delivery-handoff.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import type { PurgeAlarmState } from './scope-do.js';
@@ -215,8 +227,14 @@ export interface FacetMoveCopyProgress {
   /** Steps of the load in pieces done so far (`loadStagedStep`): the target holds part of the load,
    *  serves nothing, and takes the next step from where it recorded the last. */
   loading?: number;
-  /** The load committed: the target's load marker after it. The check and the seal are next. */
+  /** The load committed: the target's load marker after it (and after each text page it took since). */
   loaded?: LoadMarker;
+  /**
+   * Track B: the attachment text carried after the load so far. `after`: the last attachment id the
+   * target took text for, from which the next page reads; `done`: all of it, and the check is next.
+   * Absent: none carried yet, so the next page is the first and replaces what the target holds.
+   */
+  text?: { after: string } | { done: true };
   /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
   restarts?: number;
   /**
@@ -438,7 +456,16 @@ export interface FacetMoveCheck {
    * the seal is fenced on what the check read (`expectMarkedCopy`).
    */
   markedCopy?: boolean;
+  /**
+   * Track B: the scope's attachment text, per status and the bytes indexed. No dump carries it, so the
+   * move carries it after the load (`takeAttachmentTextPage`), and the check holds the two sides to the
+   * same. Absent from a side too old to say: not compared then.
+   */
+  attachmentText?: AttachmentTextCensus;
 }
+
+/** One page of a side's attachment text, as a move carries it (`readAttachmentTextPage`). */
+export type AttachmentTextPage = AttachmentTextCarryPage;
 
 /** A load's answer, as the scope class gives it (refusals as values, #1722). */
 type CheckedLoadAnswer =
@@ -484,6 +511,7 @@ export interface FacetMoveSide {
       expect?: LoadMarker;
       transitionFence?: number;
       movedPeerCap?: { value: string | null };
+      carriesAttachmentText?: boolean;
       pieceRows?: number;
     },
   ): Promise<CheckedLoadAnswer & { done?: true }>;
@@ -498,6 +526,13 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
+  exportAttachmentTextPage(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextPage>>;
+  /** The target takes one page of it, fenced on the load the move committed (`expect`) and the claim's token. */
+  takeAttachmentTextPage(
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; expect: LoadMarker; transitionFence?: number },
+  ): Promise<DoReply<{ refused: 'changed' } | { taken: number; marker: LoadMarker }>>;
   scopeWorkState(): Promise<ScopeWorkState>;
   takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }>;
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
@@ -628,6 +663,7 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.scopeType !== b.scopeType || a.parentScope !== b.parentScope) return false;
   if ((a.peerCap ?? null) !== (b.peerCap ?? null)) return false;
   if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) return false;
+  if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
   const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
   const y = rows(b);
@@ -646,7 +682,17 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
   const cap = (a.peerCap ?? null) !== (b.peerCap ?? null) ? ['peer cap'] : [];
   const marked = (a.markedCopy ?? false) !== (b.markedCopy ?? false) ? [`marked a copy ${a.markedCopy ?? false}→${b.markedCopy ?? false}`] : [];
-  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked].join(', ');
+  const text =
+    a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)
+      ? [`attachment text ${censusKey(a.attachmentText)}→${censusKey(b.attachmentText)}`]
+      : [];
+  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked, ...text].join(', ');
+}
+
+/** A text census as one comparable line: each status's rows, in name order, and the bytes indexed. */
+function censusKey(c: AttachmentTextCensus): string {
+  const statuses = Object.entries(c.byStatus).filter(([, n]) => n > 0).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  return `${statuses.map(([status, n]) => `${status} ${n}`).join(' ') || 'none'}, ${c.bodyBytes} bytes`;
 }
 
 /** Does a dump page hold a tombstone: the source was sealed by a carry or a move, and serves nothing. */
@@ -770,6 +816,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         let final = resumed?.final === true;
         let loadedAs: LoadMarker | undefined = resumed?.loaded;
         let loading = resumed?.loading ?? 0;
+        let text = resumed?.loaded ? resumed.text : undefined;
         let loaded = loadedAs !== undefined;
         let replaced = false;
         let sourceSealed = false;
@@ -783,6 +830,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           ...(final ? { final: true as const, revision } : {}),
           ...(loading > 0 ? { loading } : {}),
           ...(loadedAs ? { loaded: loadedAs } : {}),
+          ...(loadedAs && text ? { text } : {}),
           ...(restarts > 0 ? { restarts } : {}),
         });
         const boundary = async (): Promise<void> => {
@@ -862,6 +910,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               provisionedFor: tenantId,
               expect: target,
               movedPeerCap: { value: sourceRead?.peerCap ?? null },
+              // The text goes with the move below, so the load queues no extraction again.
+              carriesAttachmentText: true,
               ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
             };
             // The load runs in bounded steps either way, each recorded by the target and followed by a
@@ -891,6 +941,28 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               }
               loading++;
               await boundary();
+            }
+          }
+          // 1b. The scope's attachment text, which no dump carries, after the load and before the check:
+          // the same scope beside the same bytes, so it moves as it is rather than being extracted again.
+          // Read after the final batch, so a text write after any page moves the source's revision, and
+          // the check copies again (or the fenced seal is refused). Each page is a boundary, as a load's
+          // step is, and the target is held to the load from one page to the next.
+          if (!replaced && loadedAs && !(text && 'done' in text)) {
+            let after: string | null = text && 'after' in text ? text.after : null;
+            let held: LoadMarker = loadedAs;
+            for (;;) {
+              const page: AttachmentTextPage = unwrapReply(await from.exportAttachmentTextPage(after, pageOpts));
+              const took: { refused: 'changed' } | { taken: number; marker: LoadMarker } = unwrapReply(
+                await to.takeAttachmentTextPage(page.rows, { first: text === undefined, expect: held, ...fenceOpts }),
+              );
+              if ('refused' in took) throw new CopyBehind('the target is no longer the load this copy committed');
+              held = took.marker;
+              loadedAs = held;
+              text = page.next === null ? { done: true } : { after: page.next };
+              await boundary();
+              if (page.next === null) break;
+              after = page.next;
             }
           }
         } catch (err) {
