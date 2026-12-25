@@ -514,6 +514,7 @@ import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
 import { fileBuilderMemoryAlert, readBuilderStatuses } from './builder-memory-alert.js';
 import { drainedOrNotHeld, fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
+import { unrecordedPassOf } from './platform-request-unrecorded.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
 import { publishRegionDirectories } from './region-directory.js';
@@ -7348,6 +7349,9 @@ export default {
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
       // G (#3473): what the retired scopes' broker left behind, on every pass while the switch names anyone.
       const retiredCheck = drainRetiredConfigured(env.DELIVERY_DRAIN_RETIRED) ? drainRetiredTally() : null;
+      // #4319: the scopes refused as unknown for their tenant, filed on staff's ledger, read ONCE for the
+      // pass; each is asked in its own slot of the day, not on every pass. Nothing is written into one.
+      const unrecorded = await unrecordedPassOf({ admin: host.admin, actor: SWEEP_ACTOR, now: passStartedAt });
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
@@ -7358,6 +7362,7 @@ export default {
           tenantId: t,
           scopeId: s,
           record: () => host.admin.getScopeRecord(SWEEP_ACTOR, t, s),
+          unrecorded,
           drain: () => drainOneScope(env, t, s, {
             ...o, ...check, brokerHoldMs: SCOPE_WAKE_CHECK_GRACE_MS, issuerMailReserve: true,
             deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
@@ -7565,8 +7570,13 @@ export default {
       // while it lasts and filed as an ops-failure once, when it appears; never an `errors` entry.
       const notHeld = report.eventDrain?.notHeld;
       await fileNotHeld({ admin: host.admin, actor: SWEEP_ACTOR, recorded: eventDrainNotHeldRecorded, notHeld });
-      // #4140: the same for the intent drain, which reports only expiring forks.
-      const intentsNotHeld = report.platformRequestNotHeld;
+      // #4319: a scope refused as unknown for its tenant, filed once with one line; held back after.
+      await unrecorded.file();
+      const unrecordedSummary = unrecorded.summary();
+      // #4140: the same for the intent drain's expiring forks, the standing scopes that are not the above.
+      const intentsNotHeld = ((forks) => (forks?.length ? forks : undefined))(
+        report.platformRequestNotHeld?.filter((n) => !unrecorded.standing(n.scopeId)),
+      );
       await fileNotHeld({
         admin: host.admin,
         actor: SWEEP_ACTOR,
@@ -7619,6 +7629,7 @@ export default {
         skipped !== undefined ||
         notHeld !== undefined ||
         intentsNotHeld !== undefined ||
+        unrecordedSummary !== null ||
         behind !== undefined ||
         unsettleable !== undefined ||
         cvActive ||
@@ -7643,6 +7654,8 @@ export default {
           ...(intentsNotHeld
             ? { platformRequestNotHeld: { count: intentsNotHeld.length, scopeIds: intentsNotHeld.slice(0, 20).map((n) => n.scopeId) } }
             : {}),
+          // #4319: counts only; each scope was named in its own line when it was filed.
+          ...(unrecordedSummary ? { platformRequestUnrecorded: unrecordedSummary } : {}),
           ...(unsettleable ? { platformRequestUnsettleable: unsettleable } : {}),
           ...(cvActive
             ? {

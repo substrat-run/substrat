@@ -1,6 +1,7 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ScopeNotHeld, type EventDrainReport, type HostAdmin, type UndrainedEvents } from '@substrat-run/kernel';
 import { isScopeNotHeld, isScopeUnknown, notHeldIsBenign } from '@substrat-run/control-plane-api';
+import type { UnrecordedBackOff } from './platform-request-unrecorded.js';
 
 /**
  * The Tier-2 drain's read of one ACTIVE scope, when its deployment may answer that it does not hold
@@ -38,8 +39,10 @@ export async function undrainedOrNotHeld(input: {
  * The platform-intent drain's read of one ACTIVE scope, when its deployment may refuse the pair as
  * unknown (#4140, #4319). Only an expiring snapshot fork becomes the standing `ScopeNotHeld`: forks
  * taken before #3697 were never written into the deployment the directory names, and the expiry reap
- * removes them. Any other scope refused this way is a fault and stays an error, which the pass names.
- * Nothing is changed or skipped: the next pass asks again.
+ * removes them. Any other active scope refused this way is, given `unrecorded`, the pass's to file and
+ * ask rarely (#4319, `platform-request-unrecorded.ts`): standing as well, and held back from later
+ * passes without a call. Without it, it stays an error, which the pass names. Nothing is written into
+ * the scope either way, so its deployment's refusal stands as it is.
  */
 export async function drainedOrNotHeld<R>(input: {
   tenantId: TenantId;
@@ -47,14 +50,22 @@ export async function drainedOrNotHeld<R>(input: {
   drain: () => Promise<R>;
   /** The directory's record of the scope, read now. */
   record: () => Promise<Scope | undefined>;
+  /** #4319: the pass's memory of the scopes refused this way, which it asks once a day. */
+  unrecorded?: UnrecordedBackOff;
 }): Promise<R> {
+  if (input.unrecorded?.backsOff(input.scopeId)) {
+    throw new ScopeNotHeld(`held back: refused as unknown for its tenant and filed, so asked once a day (#4319)`);
+  }
   try {
     return await input.drain();
   } catch (err) {
     if (!isScopeUnknown(err, input.tenantId, input.scopeId)) throw err;
     const now = await input.record();
-    if (now?.status !== 'active' || now.kind !== 'archive' || !now.forkedFrom || !now.expiresAt) throw err;
-    throw new ScopeNotHeld(err instanceof Error ? err.message : String(err));
+    const said = err instanceof Error ? err.message : String(err);
+    if (now?.status === 'active' && now.kind === 'archive' && now.forkedFrom && now.expiresAt) throw new ScopeNotHeld(said);
+    if (now?.status !== 'active' || !input.unrecorded) throw err;
+    input.unrecorded.refuse(input.tenantId, input.scopeId);
+    throw new ScopeNotHeld(said);
   }
 }
 
