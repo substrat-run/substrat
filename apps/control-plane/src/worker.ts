@@ -1,5 +1,6 @@
 import { projectClone } from './project-clone.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
+import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
@@ -147,6 +148,7 @@ import {
   type ReconcileOutcome,
   type ConnectionBinder,
   type ScopeHost,
+  type ConnectionsEnding,
   type SecretBox,
   type SweepRunInput,
   type HostAdmin,
@@ -436,6 +438,7 @@ import {
   verticalConnectorPresigner,
   relaySourceUpload,
   cleanUpExpiredSourceUploads,
+  endSourceUploads,
   verticalConnectorUploader,
   sourceReadHeadersAdmit,
 } from '@substrat-run/control-plane-api';
@@ -895,6 +898,34 @@ export function reconcileWarmupStarterFor(
 }
 
 /** #4315: the deployment that serves a scope, which redeems and settles its source reads and uploads. */
+/**
+ * #4315 (source-item-presign.md §5.8): where uploads are on, an unbind first aborts the open uploads
+ * started through the binding and settles them in the scope's deployment (`endSourceUploads`).
+ */
+function sourceUploadEndingFor(env: Env, host: ReturnType<typeof hostFor>): Pick<VerticalConnectorDeps, 'settleSourceUpload'> {
+  return env.SOURCE_ITEM_UPLOAD === 'on' ? { settleSourceUpload: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body) } : {};
+}
+
+/**
+ * #4315 (§5.8): the host's `beforeConnectionsEnd` where uploads are on. A revoke, a team's delete and an
+ * app's archive first abort the open uploads the platform started as the connections that end, while
+ * the credential is still stored, and settle them; the host bounds the wait and swallows a failure.
+ */
+async function endSourceUploadsBefore(env: Env, host: ScopeHost, ending: ConnectionsEnding): Promise<void> {
+  const h = host as ReturnType<typeof hostFor>;
+  const report = await endSourceUploads(
+    {
+      host: h,
+      actor: SWEEP_ACTOR,
+      uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, h, SWEEP_ACTOR)),
+      settle: async (at, body) => (await sourceDeploymentFor(env, h)(at)).sourceUploadSettle(body),
+      now: () => Date.now(),
+    },
+    ending,
+  );
+  if (report.aborted + report.left + report.kept > 0) console.log('source-upload-end', { ...ending, ...report });
+}
+
 function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
   return async (at: { tenantId: TenantId; scopeId: ScopeId }) => {
     const rec = await host.admin.getScopeRecord(CONNECTION_RELAY_ACTOR, at.tenantId, at.scopeId);
@@ -2960,7 +2991,7 @@ function outsideRunDepsFor(env: Env, host: ScopeHost, actor: PlatformActorId, co
  * function, so the sweep and the relay doors cannot disagree on which connections are found bound.
  */
 function connectionBinderFor(env: Env, host: CloudflareScopeHost, actor: PlatformActorId): (connection: Connection) => ConnectionBinder | undefined {
-  const vertical = verticalConnectorBinderFor(env, host, actor);
+  const vertical = verticalConnectorBinderFor(env, host, actor, sourceUploadEndingFor(env, host));
   return (connection) => {
     const own = vertical(connection);
     if (own) return own;
@@ -4703,6 +4734,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
     ...passSummaryOf(env),
+    // #4315 (§5.8): abort the open uploads first, as the connection, where uploads are on.
+    ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { beforeConnectionsEnd: (ending: ConnectionsEnding, h: ScopeHost) => endSourceUploadsBefore(env, h, ending) } : {}),
     // Per-tenant relational (#301) and blob (#473) stores, on the same platform
     // credential the WfP uploader holds.
     tenantStores: stores.tenantStores,
@@ -9625,7 +9658,14 @@ export default {
         mailIn: mailInTenantDoor(env, () => hostFor(env)),
         // vertical-connectors.md §6.4: a vertical-defined provider, answered by its vertical's code.
         verticalConnectorInspector: (provider, context) =>
-          verticalConnectorInspector(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR), provider, context),
+          verticalConnectorInspector(
+            (() => {
+              const h = hostFor(env);
+              return verticalConnectorDepsFor(env, h, SERVICE_ACTOR, sourceUploadEndingFor(env, h));
+            })(),
+            provider,
+            context,
+          ),
         verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
         // D-98 (#4846): a person types into this door (the dashboard's), so it may save their server's address.
         typedHosts: typedHostDoorFor(env),

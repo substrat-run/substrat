@@ -1456,6 +1456,7 @@ import {
   requireKeySql,
   type Requirement,
 } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
@@ -1792,6 +1793,15 @@ export interface SqliteScopeHostOptions {
    * `SCHEDULE_CLAIM_MS`; a test passes a short one.
    */
   scheduleClaimMs?: number;
+  /**
+   * #4315 (source-item-presign.md §5.8): work done as a connection just before it ends: before a revoke,
+   * before the team turns `deleting`, and before a scope is archived (an app's uninstall). Run outside
+   * any transaction and bounded (`beforeConnectionsEnd`): it never holds up or undoes the change. The
+   * control plane passes the abort of the open uploads it started; absent, nothing runs.
+   */
+  beforeConnectionsEnd?: BeforeConnectionsEnd;
+  /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
+  beforeConnectionsEndMs?: number;
   /**
    * K-82: this host's scopes hold their roles as their own, so they effect membership in their own
    * store. At such a scope every door that gives or takes a person's scope role
@@ -3259,6 +3269,7 @@ export class SqliteScopeHost implements ScopeHost {
   /** Who is running which scope's schedule right now (`ScheduleClaims`), and for how long a claim lasts. */
   private readonly scheduleClaims = new ScheduleClaims();
   private readonly scheduleClaimMs: number;
+  private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /**
    * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
    * may name, and the operations whose every run clears their date in its own transaction.
@@ -3335,6 +3346,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.versionId = options.versionId ?? null;
     this.ownRoles = options.ownRoles === true;
     this.readSignals = options.readSignals === true;
@@ -11617,6 +11629,11 @@ export class SqliteScopeHost implements ScopeHost {
     }
   }
 
+  /** #4315 (§5.8): the host's `beforeConnectionsEnd`, bounded, never throwing. */
+  private beforeConnectionsEnd(ending: ConnectionsEnding): Promise<void> {
+    return beforeConnectionsEnd(this.connectionsEnding.hook, ending, this, this.connectionsEnding.ms);
+  }
+
   /** Load a connection or fail loudly — update/revoke must not silently no-op. */
   private connectionRow(id: string): ConnectionRow {
     const row = this.directory
@@ -15641,6 +15658,9 @@ export class SqliteScopeHost implements ScopeHost {
       },
       setTenantStatus: async (actor: PlatformActorId, tenantId: TenantId, status: TenantStatus) => {
         if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        // #4315 (§5.8): a team turning `deleting` opens no connection from then on, so what can only be
+        // done as its connections is done first.
+        if (status === 'deleting' && readTenant(tenantId)?.status !== 'deleting') await this.beforeConnectionsEnd({ tenantId });
         // `reaped` is terminal and destroys data — it is unreachable here and only
         // ever set by reapTenant, so a plain status flip cannot forge a tombstone
         // over live data (§4.8, the tenant analogue of reapScope's archived-only gate).
@@ -16276,6 +16296,9 @@ export class SqliteScopeHost implements ScopeHost {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
+        //
+        // #4315 (§5.8): first what the team's connections can only do for the scope while it is served.
+        await this.beforeConnectionsEnd({ tenantId, scopeId });
         //
         // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
         // directory transaction, each with its own audit row naming the parent; a refused parent
@@ -17308,8 +17331,13 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       revokeConnection: async (actor: PlatformActorId, id: ConnectionId, _of?: unknown, opts?: { revokedBy?: string }) => {
+        const first = this.connectionRow(id);
+        if (first.revoked_at) return; // idempotent, and a no-op is not audited
+        // #4315 (§5.8): first what can only be done as the connection, while its credential is stored.
+        await this.beforeConnectionsEnd({ tenantId: first.tenant_id as TenantId, connectionId: id });
+        // Read again: the hook ran outside any transaction, and a second revoke may have landed meanwhile.
         const row = this.connectionRow(id);
-        if (row.revoked_at) return; // idempotent, and a no-op is not audited
+        if (row.revoked_at) return;
         const now = new Date().toISOString();
         this.directoryWriteAndAudit(() => {
           this.revokeConnectionRows(id, now);

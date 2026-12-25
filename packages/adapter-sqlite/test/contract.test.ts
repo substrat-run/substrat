@@ -14,6 +14,7 @@ import {
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
   connectLinkContractSuite,
+  connectionsEndingContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
@@ -301,6 +302,19 @@ connectLinkContractSuite(
     (host as unknown as { directory: { exec(q: string): void } }).directory.exec(sql);
   },
 );
+
+// #4315 (§5.8): a revoke, a team's delete and an app's archive first run the work done as the connection.
+connectionsEndingContractSuite('adapter-sqlite', async (options) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-connections-ending-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), ...options });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // #1748: findings — the tenant inbox, its lifecycle, rules and retention, on the directory.
 scopeStoreContractSuite('adapter-sqlite', async (scopeStores) => {

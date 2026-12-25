@@ -61,6 +61,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-73: the slot every host of one pass shares, so the pass writes one row.
   'AccessSummarySlot',
   'BACKFILL_MOVE_ID',
+  // #4315 (§5.8): how long a revoke waits for the work done as the connection before it; both adapters read it.
+  'BEFORE_CONNECTIONS_END_MS',
   'BILLING_ROLLUP_RETENTION_MONTHS',
   'BIND_EXPORT_BREAK_REFUSAL',
   // K-65 (#3539): a listed app's promote ranked major is refused within its major.
@@ -726,6 +728,8 @@ export const INDEX_VALUE_EXPORTS = [
   'backgroundPauseRefusal',
   'backoffAt',
   'becomeMintCheck',
+  // #4315 (§5.8): the bounded run of that work; both adapters call it.
+  'beforeConnectionsEnd',
   // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
   'beginOutsideConnectorStartIn',
   'beginStoreDriverRolloutIn',

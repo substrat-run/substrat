@@ -532,3 +532,133 @@ export async function cleanUpExpiredSourceUploads(deps: SourceUploadCleanUpDeps,
   }
   return out;
 }
+
+// ─── Abort before revoke, unbind, the switch to `read`, a team's delete and an app's archive (§5.8, §12 step 13) ───
+
+/** The most provider calls one ending makes; every recorded upload past it is left or kept, unasked. */
+export const SOURCE_UPLOAD_END_ABORTS = 20;
+/** How long one ending's aborts may take, and then again its settlements. */
+export const SOURCE_UPLOAD_END_MS = 5_000;
+
+export interface SourceUploadEndDeps extends SourceUploadCleanUpDeps {
+  /** Who lists the tenant's connections when the ending names none. */
+  actor: PlatformActorId;
+  /** Provider calls at most. Default {@link SOURCE_UPLOAD_END_ABORTS}. */
+  maxAborts?: number;
+  /** The bound on the aborts, and again on the settlements. Default {@link SOURCE_UPLOAD_END_MS}. */
+  ms?: number;
+}
+
+export interface SourceUploadEnd {
+  /** Uploads ended: multipart ones aborted at the provider, single `PUT`s with nothing to abort. Settled `aborted`. */
+  aborted: number;
+  /** Not aborted, and the platform will not be able to again: settled `source_disconnected`, left to the customer's lifecycle rule. */
+  left: number;
+  /** Not aborted while the credential and the binding stay (the switch to `read`): kept, made due, for the next alarm's clean-up. */
+  kept: number;
+}
+
+/** Wait for `work` at most until `deadline`; past it, answer `late`. */
+async function by<T>(deadline: Promise<'late'>, work: Promise<T>): Promise<T | 'late'> {
+  return Promise.race([work, deadline]);
+}
+
+function deadlineIn(ms: number): { at: Promise<'late'>; clear(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const at = new Promise<'late'>((resolve) => {
+    timer = setTimeout(() => resolve('late'), ms);
+  });
+  return { at, clear: () => timer !== undefined && clearTimeout(timer) };
+}
+
+/**
+ * End the open uploads the platform recorded, before what lets it act on them goes (§5.8): a revoke
+ * deletes the credential, an unbind the binding, a team's delete stops its connections opening, and an
+ * app's archive stops its scope being served. `scopeId` narrows it to one scope's uploads.
+ *
+ * Only recorded uploads are touched, so nothing the customer's own tools started is. At most
+ * `maxAborts` provider calls are made, all at once, and none still running after `ms` is waited for.
+ * Each upload aborted (or a single `PUT`, which has nothing to abort) is settled `aborted` and its
+ * record deleted. The rest: with `keep` (the switch to `read`, where the credential and the binding
+ * stay), the record is kept and made due, so the next alarm's clean-up retries it; otherwise it is
+ * settled `source_disconnected`, its record deleted, and counted as left to the customer's lifecycle
+ * rule. No object is deleted. Never throws, and never inside a storage transaction: the caller's
+ * change goes ahead whatever happened here.
+ */
+export async function endSourceUploads(
+  deps: SourceUploadEndDeps,
+  ending: { tenantId: TenantId; connectionId?: string; scopeId?: ScopeId; keep?: boolean },
+): Promise<SourceUploadEnd> {
+  const out: SourceUploadEnd = { aborted: 0, left: 0, kept: 0 };
+  const ms = deps.ms ?? SOURCE_UPLOAD_END_MS;
+  const open: { connection: Connection; record: SourceUploadRecord }[] = [];
+  try {
+    const connections = (await deps.host.admin.listConnections(deps.actor, { tenantId: ending.tenantId })).filter(
+      (c) => c.status === 'active' && isVerticalConnectorProvider(c.provider) && (ending.connectionId === undefined || c.id === ending.connectionId),
+    );
+    for (const connection of connections) {
+      for (const row of await deps.host.admin.listConnectorState(connection.id, SOURCE_UPLOAD_RECORD_PREFIX, { tenantId: connection.tenantId })) {
+        const parsed = sourceUploadRecord.safeParse(row.value);
+        if (parsed.success && (ending.scopeId === undefined || parsed.data.scopeId === ending.scopeId)) open.push({ connection, record: parsed.data });
+      }
+    }
+  } catch {
+    return out; // Nothing could be read, so nothing is known to end; the records stay as they were.
+  }
+  if (open.length === 0) return out;
+
+  // The aborts: one preparation per (connection, scope), one provider call per multipart upload, all at once.
+  const aborts = deadlineIn(ms);
+  const prepared = new Map<string, Promise<SourceUploadPrepared>>();
+  const prepare = (connection: Connection, scopeId: ScopeId) => {
+    const key = `${connection.id}\n${scopeId}`;
+    if (!prepared.has(key)) prepared.set(key, deps.uploader(connection, scopeId));
+    return prepared.get(key)!;
+  };
+  let calls = 0;
+  const maxAborts = deps.maxAborts ?? SOURCE_UPLOAD_END_ABORTS;
+  const ended = await Promise.all(
+    open.map(async ({ connection, record }) => {
+      if (record.uploadId === null) return true; // A single `PUT` started nothing to abort.
+      if (calls >= maxAborts) return false;
+      calls += 1;
+      const uploadId = record.uploadId;
+      try {
+        const asked = await by(
+          aborts.at,
+          prepare(connection, record.scopeId).then((p) => (p.ok ? p.call({ op: 'abort', key: record.key, uploadId }) : { ok: false as const })),
+        );
+        return asked !== 'late' && asked.ok && asked.answer.ok;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  aborts.clear();
+
+  // The settlements and the records, bounded again: the scope's deployment may be as slow as the provider.
+  const settlements = deadlineIn(ms);
+  const now = new Date(deps.now()).toISOString();
+  await by(
+    settlements.at,
+    Promise.allSettled(
+      open.map(async ({ connection, record }, i) => {
+        const keep = !ended[i] && ending.keep === true;
+        if (ended[i]) out.aborted += 1;
+        else if (keep) out.kept += 1;
+        else out.left += 1;
+        if (keep) {
+          await writeRecord(deps.host, connection, sourceUploadRecord.parse({ ...record, expiresAt: now, aborts: record.aborts + 1 }), record.sessionId);
+          return;
+        }
+        const outcome = ended[i] ? ('aborted' as const) : SOURCE_READ_REASON.disconnected;
+        await deps
+          .settle({ tenantId: connection.tenantId, scopeId: record.scopeId }, { scopeId: record.scopeId, sessionId: record.sessionId, event: { kind: 'ended', outcome } })
+          .catch(() => undefined); // The scope's row reads as expired by its own clock.
+        await writeRecord(deps.host, connection, null, record.sessionId);
+      }),
+    ),
+  );
+  settlements.clear();
+  return out;
+}

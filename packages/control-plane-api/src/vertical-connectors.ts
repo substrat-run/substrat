@@ -69,6 +69,7 @@ import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './fa
 import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
+import { endSourceUploads, type SourceUploadEndDeps } from './source-upload-relay.js';
 
 /**
  * The platform side of a vertical-defined connector (docs/architecture/vertical-connectors.md §6):
@@ -96,6 +97,13 @@ export interface VerticalConnectorTarget {
 
 export interface VerticalConnectorDeps {
   host: ScopeHost;
+  /**
+   * #4315 (source-item-presign.md §5.8): settle an upload session in the scope's deployment. Given where
+   * uploads are on (`SOURCE_ITEM_UPLOAD`), an unbind first aborts the open uploads the platform started
+   * through the binding (`endSourceUploads`), while the binding is still there to call through. Absent,
+   * an unbind only unbinds.
+   */
+  settleSourceUpload?: SourceUploadEndDeps['settle'];
   /** The actor the dispatch handler reads its connection row as. */
   actor: PlatformActorId;
   /** The declaration and the deployment that runs it: the scope's own running version when scopeId is given, else the vertical's serving version. */
@@ -1192,13 +1200,22 @@ export function verticalConnectorBinder(deps: VerticalConnectorDeps): Connection
       ...(current ? Object.fromEntries(Object.entries(current).filter(([k]) => !LISTED_FIXED.has(k))) : {}),
       ...(raw ?? {}),
     }),
-    unbind: unbindVerticalBinding,
+    unbind: unbindVerticalBinding(deps),
   };
 }
 
 /** #2732: drop a binding. A null under the key reads as unbound to every reader of it. */
-async function unbindVerticalBinding(host: ScopeHost, connection: OwnedConnection, scopeId: string): Promise<void> {
-  await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+function unbindVerticalBinding(deps: VerticalConnectorDeps) {
+  return async (host: ScopeHost, connection: OwnedConnection, scopeId: string): Promise<void> => {
+    // #4315 (§5.8): first the open uploads started through this binding, which an abort is made through.
+    if (deps.settleSourceUpload) {
+      await endSourceUploads(
+        { host, actor: deps.actor, uploader: verticalConnectorUploader({ ...deps, host }), settle: deps.settleSourceUpload, now: () => Date.parse(deps.now()) },
+        { tenantId: connection.tenantId, connectionId: connection.id, scopeId: scopeId as ScopeId },
+      );
+    }
+    await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+  };
 }
 
 const probeFailure = (error: string, refused = false): ConnectionProbe => ({
@@ -1305,7 +1322,7 @@ export function verticalConnectorInspector(
     },
     bindScope: async (host, connection, target) => scopeBindingOf(connection, await bindScope(deps, host, connection, target as unknown as BindTarget)),
     bindings: async (host, connection) => (await storedBindings(host, connection)).map((b) => scopeBindingOf(connection, b)),
-    unbindScope: unbindVerticalBinding,
+    unbindScope: unbindVerticalBinding(deps),
   };
 }
 

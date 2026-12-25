@@ -837,11 +837,16 @@ export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type Red
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
 export {
   cleanUpExpiredSourceUploads,
+  endSourceUploads,
   readSourceUploadRecord,
   relaySourceUpload,
+  SOURCE_UPLOAD_END_ABORTS,
+  SOURCE_UPLOAD_END_MS,
   sourceUploadRefusal,
   type SourceUploadCleanUp,
   type SourceUploadCleanUpDeps,
+  type SourceUploadEnd,
+  type SourceUploadEndDeps,
   type SourceUploadRelayOptions,
 } from './source-upload-relay.js';
 export {

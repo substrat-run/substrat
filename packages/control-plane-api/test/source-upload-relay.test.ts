@@ -15,7 +15,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
-import { cleanUpExpiredSourceUploads, relaySourceUpload, type SourceUploadPrepared, type SourceUploadRelayOptions } from '../src/index.js';
+import { cleanUpExpiredSourceUploads, endSourceUploads, relaySourceUpload, type SourceUploadEndDeps, type SourceUploadPrepared, type SourceUploadRelayOptions } from '../src/index.js';
 
 /**
  * #4315 (§5.1–§5.11, §12 steps 10–12): the upload relay's checks, one case per refusal it answers, with
@@ -52,6 +52,8 @@ class FixtureS3 {
       badLinks?: boolean;
       /** Resolve the completed object as another key. */
       resolveAs?: string;
+      /** Never answer an op. */
+      hang?: Op;
     },
   ) {}
 
@@ -92,6 +94,7 @@ class FixtureS3 {
 
   async call(request: SourceUploadCall): Promise<{ ok: true; answer: unknown } | { ok: false }> {
     this.calls.push(request);
+    if (this.opts.hang === request.op) return new Promise(() => undefined);
     const fail = this.opts.fail?.[request.op];
     if (fail === 'none') return { ok: false };
     if (fail) return { ok: true, answer: { ok: false, refused: fail } };
@@ -221,8 +224,19 @@ function world(over: WorldOptions = {}) {
   const record = () => state.get(sourceUploadRecordKey(SESSION)) as { key: string; uploadId: string | null; aborts: number; expiresAt: string } | undefined;
   const cleanUp = () =>
     cleanUpExpiredSourceUploads({ host, uploader: prepared, settle: async (_, body) => void settled.push(body.event), now: () => now }, connection());
+  const end = (ending: { scopeId?: ScopeId; keep?: boolean } = {}, more: Partial<SourceUploadEndDeps> = {}) =>
+    endSourceUploads(
+      { host, actor, uploader: prepared, settle: async (_, body) => void settled.push(body.event), now: () => now, ...more },
+      { tenantId: TENANT, connectionId: 'conn-1', ...ending },
+    );
+  /** Record another open multipart upload, as a start would have, at the provider and on the connection. */
+  const plant = (sessionId: string, scopeId: ScopeId = SCOPE) => {
+    const uploadId = `up-${sessionId}`;
+    s3.uploads.set(uploadId, { key: `team/clips/${sessionId}.mov`, parts: new Map() });
+    state.set(sourceUploadRecordKey(sessionId), { ...(state.get(sourceUploadRecordKey(SESSION)) as object), sessionId, scopeId, uploadId, key: `team/clips/${sessionId}.mov` });
+  };
   return {
-    s3, state, redeems, settled, landed, faults, step, start, record, cleanUp,
+    s3, state, redeems, settled, landed, faults, step, start, record, cleanUp, end, plant,
     advance: (ms: number) => void (now += ms),
   };
 }
@@ -527,5 +541,67 @@ describe('cleanUpExpiredSourceUploads (§5.8, §12 step 12)', () => {
     absent.advance(25 * 3600_000);
     expect((await absent.cleanUp()).expired).toBe(1);
     expect(ended(absent)).toEqual([{ kind: 'ended', outcome: 'expired' }]);
+  });
+});
+
+describe('endSourceUploads: abort before revoke, unbind, the switch to read, a team delete and an app archive (§5.8, §12 step 13)', () => {
+  const records = (w: ReturnType<typeof world>) => [...w.state.keys()].filter((k) => k.startsWith('vc:upload:'));
+
+  it("aborts every recorded upload and settles it aborted; a single PUT is ended with no call; the customer's own upload is not touched", async () => {
+    const w = world();
+    await w.start({ size: 40 * MiB });
+    w.plant('S2');
+    w.plant('S3', '01JZ0000000000000000SCP002' as ScopeId);
+    w.s3.uploads.set('theirs', { key: 'team/clips/their.mov', parts: new Map() });
+    expect(await w.end()).toEqual({ aborted: 3, left: 0, kept: 0 });
+    expect(w.s3.calls.filter((c) => c.op === 'abort').map((c) => (c as { uploadId: string }).uploadId).sort()).toEqual(['up-1', 'up-S2', 'up-S3']);
+    expect([...w.s3.uploads.keys()]).toEqual(['theirs']);
+    expect(ended(w)).toEqual([0, 1, 2].map(() => ({ kind: 'ended', outcome: 'aborted' })));
+    expect(records(w)).toEqual([]);
+
+    const single = world();
+    await single.start();
+    expect(await single.end()).toEqual({ aborted: 1, left: 0, kept: 0 });
+    expect(single.s3.count('abort')).toBe(0);
+  });
+
+  it('an app archive (or an unbind) ends only that scope\'s uploads', async () => {
+    const w = world();
+    await w.start({ size: 40 * MiB });
+    w.plant('S2', '01JZ0000000000000000SCP002' as ScopeId);
+    expect(await w.end({ scopeId: SCOPE })).toEqual({ aborted: 1, left: 0, kept: 0 });
+    expect(records(w)).toEqual([sourceUploadRecordKey('S2')]);
+  });
+
+  it.each([
+    ['refuses', { fail: { abort: 'unreachable' as const } }],
+    ['never answers', { hang: 'abort' as const }],
+  ])('a provider that %s: the upload is settled source_disconnected, left to the lifecycle rule, and counted; the wait is bounded', async (_, s3) => {
+    const w = world({ s3: { conditionalCreate: true, uniformParts: true, ...s3 } });
+    await w.start({ size: 40 * MiB });
+    expect(await w.end({}, { ms: 20 })).toEqual({ aborted: 0, left: 1, kept: 0 });
+    expect(ended(w)).toEqual([{ kind: 'ended', outcome: 'source_disconnected' }]);
+    expect(records(w)).toEqual([]);
+  });
+
+  it('the switch to read keeps a failed abort, made due, for the next alarm to retry while the credential stays', async () => {
+    const w = world({ s3: { conditionalCreate: true, uniformParts: true, fail: { abort: 'unreachable' } } });
+    await w.start({ size: 40 * MiB });
+    expect(await w.end({ keep: true })).toEqual({ aborted: 0, left: 0, kept: 1 });
+    expect(ended(w)).toEqual([]);
+    expect(w.record()).toMatchObject({ aborts: 1, expiresAt: new Date(NOW).toISOString() });
+    delete w.s3.opts.fail;
+    expect((await w.cleanUp()).aborted).toBe(1);
+    expect(w.record()).toBeUndefined();
+  });
+
+  it('makes at most maxAborts provider calls; the rest are left, unasked', async () => {
+    const w = world();
+    await w.start({ size: 40 * MiB });
+    w.plant('S2');
+    w.plant('S3');
+    expect(await w.end({}, { maxAborts: 2 })).toEqual({ aborted: 2, left: 1, kept: 0 });
+    expect(w.s3.count('abort')).toBe(2);
+    expect(records(w)).toEqual([]);
   });
 });

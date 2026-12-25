@@ -401,6 +401,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
@@ -3577,6 +3578,15 @@ export interface CloudflareScopeHostOptions {
    */
   scheduleClaimMs?: number;
   /**
+   * #4315 (source-item-presign.md §5.8): work done as a connection just before it ends: before a revoke,
+   * before the team turns `deleting`, and before a scope is archived (an app's uninstall). Run outside
+   * any transaction and bounded (`beforeConnectionsEnd`): it never holds up or undoes the change. The
+   * control plane passes the abort of the open uploads it started; absent, nothing runs.
+   */
+  beforeConnectionsEnd?: BeforeConnectionsEnd;
+  /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
+  beforeConnectionsEndMs?: number;
+  /**
    * K-82: the scope class this host reaches declares its scopes' roles their own
    * (`defineScopeDO`'s `ownRoles`), so a membership executor may be mounted on this host at
    * `level: 'scope'`. Say it here only where the class says it too: the scope refuses the
@@ -4359,6 +4369,7 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** `CloudflareScopeHostOptions.scheduleClaimMs`. */
   private readonly scheduleClaimMs: number;
+  private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
   /** `projectsVerticals`, or undefined for every scope. */
@@ -4549,6 +4560,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.scopeStoreLifecycle = scopeStoreLifecycleOf(this.scopeStoreRunners);
     this.cpLess = !options.controlPlane;
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
       : nullControlPlane();
@@ -12473,6 +12485,9 @@ export class CloudflareScopeHost implements ScopeHost {
         );
       },
       setTenantStatus: async (actor, tenantId, status: TenantStatus) => {
+        // #4315 (§5.8): a team turning `deleting` opens no connection from then on, so what can only be
+        // done as its connections is done first, in this worker, before the directory's write.
+        if (status === 'deleting' && (await this.cp.getTenant(tenantId))?.status !== 'deleting') await this.beforeConnectionsEnd({ tenantId });
         // The DO fills the row's `before` with the status it read in the write's unit.
         await this.directory('setTenantStatus', tenantId, status,
           this.adminEntry(actor, 'setTenantStatus', { tenantId }, null, { status }));
@@ -13199,6 +13214,8 @@ export class CloudflareScopeHost implements ScopeHost {
         // directory unit, each with its own audit row naming the parent; a refused parent archives
         // none. A child already archived stays as it is. Each is then delivered its lifecycle, as a
         // single archive is, so a child's own deployment stops serving it too.
+        // #4315 (§5.8): first what the team's connections can only do for the scope while it is served.
+        await this.beforeConnectionsEnd({ tenantId, scopeId });
         const from: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
         const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
@@ -13873,8 +13890,12 @@ export class CloudflareScopeHost implements ScopeHost {
       },
 
       revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant, opts?: { revokedBy?: string }) => {
-        const row = await this.cp.readConnection(id, of?.tenantId);
-        if (!row) throw new Error(`connection not found: ${id}`);
+        const first = await this.cp.readConnection(id, of?.tenantId);
+        if (!first) throw new Error(`connection not found: ${id}`);
+        // #4315 (§5.8): first what can only be done as the connection, while its credential is stored,
+        // in this worker and never inside the directory's unit. A revoked one has nothing left to end.
+        if (!first.revoked_at) await this.beforeConnectionsEnd({ tenantId: first.tenant_id as TenantId, connectionId: id });
+        const row = (await this.cp.readConnection(id, of?.tenantId)) ?? first;
         const now = new Date().toISOString();
         const changed = await this.directory('revokeConnectionAndAudit', id, now,
           this.adminEntry(actor, 'revokeConnection', { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
@@ -15217,6 +15238,11 @@ export class CloudflareScopeHost implements ScopeHost {
       insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => this.cp.insertSecretBoxCanary(row),
       oldestWrapped: () => this.cp.oldestWrappedSecret(),
     };
+  }
+
+  /** #4315 (§5.8): the host's `beforeConnectionsEnd`, bounded, never throwing. */
+  private beforeConnectionsEnd(ending: ConnectionsEnding): Promise<void> {
+    return beforeConnectionsEnd(this.connectionsEnding.hook, ending, this, this.connectionsEnding.ms);
   }
 
   private async recordAccess(

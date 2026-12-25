@@ -1577,3 +1577,46 @@ takes the whole `s3-sigv4` scheme:
    signer, and a connector that holds no key at all), or stay with the connector as Q2 allows; and
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
+
+## What the abort-on-revoke PR made (§12 step 13)
+
+Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
+`SOURCE_ITEM_UPLOAD=on`, which no environment sets. No migration, stored column, table or permission.
+
+- **One hook on both hosts, `beforeConnectionsEnd`** (kernel `connections-ending.ts`, a host option on
+  `SqliteScopeHost` and `CloudflareScopeHost`). A host runs it, outside any storage transaction and in
+  the worker rather than the directory's Durable Object, before:
+  - **a revoke** (`HostAdmin.revokeConnection`, the one revoke every door calls), with the connection;
+  - **a team turning `deleting`** (`setTenantStatus`), with every connection of the team. This is the
+    team's reap in practice: from `deleting` on, a team opens no connection (#5272), so by the reap
+    itself no abort could be made, and the reap's own revokes find only what was left;
+  - **an app's archive** (`archiveScope`, the uninstall), with that scope.
+  It waits at most `BEFORE_CONNECTIONS_END_MS` (15 s), swallows a throw, and the change goes ahead
+  whatever happened: a revoke must take effect at once for a leaked credential.
+- **The work, `endSourceUploads`** (control-plane-api): the recorded open uploads (`vc:upload:`) of the
+  ending connections, narrowed to the scope where one is named. At most `SOURCE_UPLOAD_END_ABORTS` (20)
+  provider calls, made at once, none waited for past `SOURCE_UPLOAD_END_MS` (5 s); the settlements are
+  bounded by the same time again. An aborted upload, and a single `PUT` (which has nothing to abort), is
+  settled `aborted` and its record deleted. One not aborted (a refusal, no answer in time, or past the
+  call cap) is settled `source_disconnected`, its record deleted, and counted as left to the customer's
+  lifecycle rule (`left`, logged as `source-upload-end`). Only recorded uploads are touched, and no
+  object is deleted.
+- **Unbind** (`unbindVerticalBinding`, behind both the binder's and the inspector's unbind): the scope's
+  open uploads are ended first, while the binding the abort is made through is still there, where the
+  control plane passes `settleSourceUpload` (only with the switch on).
+- **The switch to `read`** calls `endSourceUploads` with `keep: true`: a failed abort keeps its record,
+  made due at once, and the next alarm's clean-up retries it, since the credential and the binding stay.
+  The tenant's door that makes the switch is another PR's (§12, the read/read-write door); it calls this.
+
+**Decided while building:**
+- **No new outcome.** An upload the platform could not abort is settled `source_disconnected`, a reason
+  every deployment's settle wire already reads; a new outcome would be refused by an older app's strict
+  parse. The count is in the log line, not the row.
+- **A revoke or an unbind does not keep a failed abort for later.** After a revoke the credential is
+  gone, and after an unbind there is no binding to call through, so the clean-up could only fail again
+  forever. Only the switch to `read` keeps one.
+- **The hook is generic** (`ConnectionsEnding`: a tenant, and a connection or a scope), so the kernel knows
+  nothing of uploads, and the one revoke function stays the only revoke.
+- **A child scope archived with its parent** is not handed to the hook: only the scope named. Its
+  uploads, if any, are left to the customer's lifecycle rule, and their records to the connection's
+  revoke.
