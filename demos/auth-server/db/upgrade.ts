@@ -212,6 +212,16 @@ export function upgradeLegacySchema(sql: SqlExec): SchemaUpgrade {
     upgrade.added.push('managed_client.paused_disabled_before');
   }
 
+  // An app's machine client paused with its suspended app (#3134): \`app_machine_client\` grew
+  // \`paused_disabled_before\`, the same column and the same meaning as \`managed_client\`'s.
+  // Nullable with NO backfill: NULL is "not paused", which every client registered before the
+  // column existed is.
+  const appMachineClient = columnsOf(sql, 'app_machine_client');
+  if (appMachineClient.length > 0 && !appMachineClient.includes('paused_disabled_before')) {
+    sql.exec('ALTER TABLE app_machine_client ADD COLUMN paused_disabled_before INTEGER');
+    upgrade.added.push('app_machine_client.paused_disabled_before');
+  }
+
   return upgrade;
 }
 

@@ -82,6 +82,7 @@ import { platformOwnerOf } from './resources.js';
 import { log, servedVersion } from './log.js';
 import { adminErasePerson, adminEraseUser } from './user-erasure.js';
 import { isPausedClient } from './managed-clients.js';
+import { isPausedMachineClient } from './app-machine-clients.js';
 
 /**
  * The issuer's own admin surface — what neither Better Auth nor `oauthProvider` has an
@@ -1227,6 +1228,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
       // The platform turned it off with its app, and turns it back as it was (`pauseManagedClient`).
       if (isPausedClient(deps.sql, clientId)) {
         throw new HTTPException(409, { message: 'this client is off because its app is archived; restoring the app turns it on again' });
+      }
+      // The same for an app's machine client while the app is suspended (`pauseMachineClient`).
+      if (isPausedMachineClient(deps.sql, clientId)) {
+        throw new HTTPException(409, { message: 'this machine client is off because its app is suspended; resuming the app turns it on again' });
       }
       set('disabled', patch.disabled ? 1 : 0);
     }
