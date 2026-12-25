@@ -187,8 +187,8 @@ export const sourceBindingModeView = z
     /** The folder uploads go to: the binding root's `bucket/prefix`, or the bucket alone for an empty prefix. */
     folder: z.string().min(1),
     /**
-     * The connection is the tenant's, shared with this scope by its holder (D-99), so only that holder
-     * may let the app upload to it. Anyone permitted may still switch it back to `read`.
+     * The connection is not the scope's own: the tenant's, shared with this scope by its holder (D-99) or
+     * bound here by an `every-install` landing, so only that holder may let the app upload to it. Anyone permitted may still switch it back to `read`.
      */
     holderOnly: z.boolean(),
     /** Whether the person asking may choose `read-write`: false only where `holderOnly` and they are not the holder. */

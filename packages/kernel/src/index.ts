@@ -1807,6 +1807,8 @@ export {
   tenantReapDueAt,
 } from './owned-reaps.js';
 export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
+// #4315 (§5.8): work done as a connection just before it ends; both adapters run the hook through it.
+export { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from './connections-ending.js';
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.

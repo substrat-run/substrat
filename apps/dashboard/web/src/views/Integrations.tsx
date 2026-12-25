@@ -783,8 +783,8 @@ function UploadMode({
       {view.holderOnly && (
         <div style={{ fontSize: 12, color: view.mayAllowUploads ? 'var(--text-secondary)' : 'var(--status-warning-fg)' }}>
           {view.mayAllowUploads
-            ? 'You connected this account and shared it with this app, so only you can let the app upload to it.'
-            : 'This account is shared with this app by the person who connected it, so only they can let the app upload to it. You can still switch it back to read only.'}
+            ? 'You connected this account for the team, so only you can let the app upload to it.'
+            : 'This account was connected for the team by someone else, so only they can let the app upload to it. You can still switch it back to read only.'}
         </div>
       )}
       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>

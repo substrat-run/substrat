@@ -18,7 +18,7 @@ import {
 } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import { auditedChange } from './audited-change.js';
-import { isConnectionHolder, sharedWithScope } from './connection-shares.js';
+import { isConnectionHolder } from './connection-shares.js';
 import { sourceUploadRefusal } from './source-upload-relay.js';
 import type { SourceUploadPrepared } from './vertical-connectors.js';
 
@@ -41,10 +41,12 @@ import type { SourceUploadPrepared } from './vertical-connectors.js';
  *   `read` is written every step but an abort is refused, and an abort skips the mode (§17), so the
  *   abort after it still reaches every upload recorded before. (A revoke aborts first, because its
  *   credential is about to go; a switch to `read` keeps the credential.)
- * - **A connection shared with the scope (D-99) is widened by its holder alone.** Only the person who
- *   connected it may set `read-write` for a scope it is shared with, as only they may share it
+ * - **A connection that is not the scope's own is widened by its holder alone.** A tenant connection
+ *   reaches an install through its share list (D-99) or through an `every-install` landing; for either,
+ *   only the person who connected it may set `read-write`, as only they may share it
  *   (`isConnectionHolder`, the check `connection-shares.ts` makes): the scope's integrations key is not
- *   enough to make a colleague's account a writer to their storage. Anyone permitted may set `read`,
+ *   enough to make a colleague's account a writer to their storage (§20). A scope's own connection keeps
+ *   the scope's key as the rule. Anyone permitted may set `read`,
  *   since that only narrows. The answer says which applies, for the person asking.
  * - **The folder is named** in the answer (`bucket/prefix` of the binding's root), so the page says
  *   which folder an app may upload into.
@@ -74,9 +76,9 @@ export interface SourceBindingModeTarget {
   connectionId: string;
 }
 
-/** Said when someone other than a shared connection's holder asks for `read-write`. */
+/** Said when someone other than the holder of a connection that is not the scope's own asks for `read-write`. */
 export const SHARED_WRITE_HOLDER_ONLY =
-  'this account is shared with the app by the person who connected it, so only they can let the app upload to it';
+  "this account is the team's, connected by one person, so only they can let the app upload to it";
 
 type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, { ok: true }>; root: FileSourceRoot; holderOnly: boolean };
 
@@ -89,7 +91,8 @@ async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: 
   // The relay refuses a binding with no root it can build a key under; so does the door.
   const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
   if (!root.success) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
-  return { connection, prepared, root: root.data, holderOnly: await sharedWithScope(host, connection, target.scopeId) };
+  // §20: shared with the scope or landed in it, a team connection is its holder's to widen; only the scope's own is the scope's.
+  return { connection, prepared, root: root.data, holderOnly: connection.ownerScopeId !== target.scopeId };
 }
 
 async function storedChoice(host: ScopeHost, connection: Connection, scopeId: ScopeId): Promise<StoredSourceBindingMode | null> {
@@ -131,7 +134,7 @@ export async function setSourceBindingMode(
 ): Promise<SourceBindingModeView & { changed: boolean; auditWarning?: string }> {
   const bound = await boundForUploads(host, actor, input, options);
   const { connection, prepared } = bound;
-  // D-99: widening a shared connection is its holder's alone; narrowing is anyone's the caller permits.
+  // D-99, §20: widening a connection that is not the scope's own is its holder's alone; narrowing is anyone's the caller permits.
   if (input.mode === 'read-write' && bound.holderOnly && !isConnectionHolder(connection, input.changedBy)) {
     throw substratError('forbidden', SHARED_WRITE_HOLDER_ONLY);
   }
