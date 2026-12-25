@@ -1440,7 +1440,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
-import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
+import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
 import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, tracedSql } from './trace.js';
@@ -4206,6 +4206,9 @@ export class SqliteScopeHost implements ScopeHost {
     // BEGIN/COMMIT, and rolls back if it throws.
     this.directory.pragma('defer_foreign_keys = ON');
     this.directory.transaction(() => {
+      // #4828 (1): the revocations this directory holds, read before the drops take them, and
+      // applied again once the dump has landed: a copy older than a revoke never brings it back.
+      const revocations = this.directory.prepare(HELD_CONNECTION_REVOCATIONS_SQL).all() as HeldConnectionRevocation[];
       const existing = this.directory
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
         .all() as { name: string }[];
@@ -4231,6 +4234,7 @@ export class SqliteScopeHost implements ScopeHost {
           for (const row of rows) insert.run(...(row as unknown[]));
         },
       });
+      reapplyConnectionRevocations((sql, ...params) => this.directory.prepare(sql).run(...params).changes, revocations);
       // The dump's rows have landed in the rebuilt tables. Append this restore's
       // own row before commit, so a failed insert rolls the imported state back.
       this.recordAdmin(
