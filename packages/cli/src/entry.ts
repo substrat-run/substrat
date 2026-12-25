@@ -375,7 +375,7 @@ export async function emitEntry(
     const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       throw new CannotRun(
-        'substrat.entry.people takes its master from the `people` of a substrat.dependencies entry, which none declares.\n' +
+        'substrat.entry.people takes its master from the people of a substrat.dependencies entry, which none declares.\n' +
           '  Remedy: add "people": {} to the substrat.dependencies entry naming the app this one takes its people from: [{ "app": "<slug>", "people": {} }].',
       );
     }

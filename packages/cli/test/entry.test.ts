@@ -256,7 +256,7 @@ describe('substrat entry (#3525)', () => {
   });
 
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([
-    ['no people to take the master from', (s) => (s.dependencies = [{ app: 'todo' }]), /takes its master from the `people` of a substrat\.dependencies entry, which none declares/],
+    ['no people to take the master from', (s) => (s.dependencies = [{ app: 'todo' }]), /takes its master from the people of a substrat\.dependencies entry, which none declares/],
     // Only the old spelling can say it: a dependency's people are its app's, so that app is always called.
     ['a master substrat.calls does not name (old spelling)', (s) => ((s.dependencies = undefined), (s.calls = []), (s.people = { master: 'todo' })), /from 'todo', which no entry names/],
     ['substrat.people with no entry.people', (s) => delete s.entry.people, /but substrat\.entry does not/],

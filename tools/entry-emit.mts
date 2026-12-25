@@ -309,7 +309,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       cannot(
-        `${rel}: substrat.entry.people takes its master from the `people` of a substrat.dependencies entry, which none declares.\n` +
+        `${rel}: substrat.entry.people takes its master from the people of a substrat.dependencies entry, which none declares.\n` +
           '  Remedy: add "people": {} to the substrat.dependencies entry naming the app this one takes its people from: [{ "app": "<slug>", "people": {} }].',
       );
     }
