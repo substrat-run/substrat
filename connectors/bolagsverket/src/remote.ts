@@ -1,5 +1,6 @@
 import {
   CONNECTOR_CALL_MAX_USES,
+  CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
   connectorCallFailureOf,
   connectorScriptCallRequest,
@@ -33,9 +34,11 @@ import { dispatchBolagsverketLookup } from './dispatch.js';
  * dispatch as on a probe), and on a scoped call the binding. It holds nothing between calls: a fresh client per call, so no token
  * outlives the request it was minted for.
  *
- * The roles served are the ones Bolagsverket has: `probe-candidate`, `probe`, and `dispatch` when the
- * caller hands a door into the scope (the control plane does; the script, which phase 1 gives no
- * scoped roles, does not). It has no `bind` hook (a binding takes no options) and its sweep calls
+ * The roles served are the ones Bolagsverket has: `probe-candidate`, `probe`, and `dispatch` (the lookup).
+ * In process the lookup is handed a door into its scope and lands through it. On the script (D-73's TEST
+ * pilot, behind the control plane's `CONNECTOR_DISPATCH_HOP`, set nowhere) it is handed none: it answers what
+ * it would land (`land`), on a failure as on a success, and the platform lands it as the connection, through
+ * the binding's operation, after the call. It has no `bind` hook (a binding takes no options) and its sweep calls
  * nothing, so the platform answers both itself.
  *
  * A call that ran and failed answers `ok: false` with what the drain decides from (the status, who
@@ -91,10 +94,15 @@ const DESCRIPTION = { provider: BOLAGSVERKET_PROVIDER, credentialBinding: true }
 /**
  * The roles this connector's own script serves (D-73: where a connector runs is a registration fact).
  * The control plane's registration reads this to know a script placement exists and which calls it may
- * place there; `REMOTE_CONNECTORS` only selects it. The connection-level roles, because the script is
- * handed no door into a scope: a `dispatch` is served where one is handed, in the control plane.
+ * place there; switches only select it. The probes on `CONNECTOR_PROBE_PATH`, selected by
+ * `REMOTE_CONNECTORS`, and the lookup (`dispatch`) on `CONNECTOR_CALL_PATH`, selected by
+ * `CONNECTOR_DISPATCH_HOP` as well (TEST pilot, set in no environment): the script is handed no door into
+ * a scope, so it answers what it lands and the platform lands it.
  */
-export const BOLAGSVERKET_SCRIPT_ROLES = ['probe', 'probe-candidate'] as const;
+export const BOLAGSVERKET_SCRIPT_ROLES = ['probe', 'probe-candidate', 'dispatch'] as const;
+
+/** The probes: what the script serves on `CONNECTOR_PROBE_PATH`, and in process with no scope door. */
+const PROBE_ROLES: readonly string[] = ['probe', 'probe-candidate'];
 
 /** What the script answers: the contract's response, what it declares, or a refusal of the call itself. */
 export type ScriptAnswer =
@@ -119,8 +127,16 @@ export interface BolagsverketCallDeps {
    */
   config?: BolagsverketConfig;
   scope?: BolagsverketScopeDoor;
+  /**
+   * The script's lookup (no scope door): what the dispatch lands is collected rather than invoked, and
+   * answered (`land`) for the platform to land after the call. Never together with {@link scope}.
+   */
+  answerLandings?: true;
   now?: () => number;
 }
+
+/** One landing a lookup answers rather than invokes: contracts' `connectorCallLandings` entry. */
+type AnsweredLanding = { operation: string; input: unknown };
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
 
@@ -147,7 +163,7 @@ async function runCall(body: unknown, deps: BolagsverketCallDeps, held: boolean)
   }
   const req = parsed.data;
   if (req.provider !== BOLAGSVERKET_PROVIDER) return { status: 400, body: { error: `this connector serves ${BOLAGSVERKET_PROVIDER}, not ${req.provider}` } };
-  const served: readonly string[] = deps.scope ? [...BOLAGSVERKET_SCRIPT_ROLES, 'dispatch'] : BOLAGSVERKET_SCRIPT_ROLES;
+  const served: readonly string[] = deps.scope || deps.answerLandings ? [...PROBE_ROLES, 'dispatch'] : PROBE_ROLES;
   if (!served.includes(req.role)) {
     return { status: 400, body: { error: `${req.role} is not served by this connector here; it serves ${served.join(', ')}` } };
   }
@@ -176,14 +192,26 @@ async function runCall(body: unknown, deps: BolagsverketCallDeps, held: boolean)
       throw error;
     }
   };
+  // The script's lookup lands nothing itself: each landing is kept, in order, and answered.
+  const landed: AnsweredLanding[] = [];
+  const collect: BolagsverketScopeDoor | undefined = deps.answerLandings
+    ? async () => ({
+        invoke: async (operation: string, input?: unknown) => {
+          landed.push({ operation, input });
+          return undefined;
+        },
+      })
+    : undefined;
+  // Spread rather than written out, as the failure's facts are: the floor's contracts have no field for it.
+  const land = deps.answerLandings ? { land: landed } : {};
   try {
-    const result = await runRole(req, config, fetch, deps);
+    const result = await runRole(req, config, fetch, collect ? { ...deps, scope: collect } : deps);
     // Bolagsverket keeps no connector state, so no call writes any.
-    return { status: 200, body: { ok: true, result, state: [], uses } };
+    return { status: 200, body: { ok: true, result, state: [], uses, ...land } };
   } catch (e) {
     // The facts are spread rather than written out so this compiles against the floor's contracts,
     // whose answer type has no field for them; the contract at HEAD parses them.
-    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e) } };
+    return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e), ...land } };
   }
 }
 
@@ -230,14 +258,23 @@ const noState: ConnectionContext['state'] = {
 };
 
 /**
- * The script's door: one HTTP call, served with no scope (phase 1 carries no scoped role over the
- * hop), or a `GET` of what this version declares (B16), which carries no credential and calls
- * nothing. Another path is a 404 and another method a 405.
+ * The script's door: a probe on `CONNECTOR_PROBE_PATH`; the lookup on `CONNECTOR_CALL_PATH`, handed no
+ * scope and answering what it lands; or a `GET` of what this version declares (B16), which carries no
+ * credential and calls nothing. Each path serves its own roles only. Another path is a 404 and another
+ * method a 405, so a control plane timing a script deployed before the lookup reads it as such.
  */
 export async function serveBolagsverketCall(path: string, method: string, body: unknown, fetch: FetchLike): Promise<ScriptAnswer> {
   if (path === DESCRIBE_PATH) return method === 'GET' ? { status: 200, body: DESCRIPTION } : { status: 405, body: { error: 'what a connector script declares is a GET' } };
-  if (path !== CONNECTOR_PROBE_PATH) return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} only` } };
+  if (path !== CONNECTOR_PROBE_PATH && path !== CONNECTOR_CALL_PATH) {
+    return { status: 404, body: { error: `this connector script serves ${CONNECTOR_PROBE_PATH} and ${CONNECTOR_CALL_PATH} only` } };
+  }
   if (method !== 'POST') return { status: 405, body: { error: 'a connector call is a POST' } };
+  const role = body !== null && typeof body === 'object' ? (body as { role?: unknown }).role : undefined;
+  if (path === CONNECTOR_CALL_PATH) {
+    if (role !== 'dispatch') return { status: 400, body: { error: `${CONNECTOR_CALL_PATH} serves the lookup (dispatch) only` } };
+    return runCall(body, { fetch, answerLandings: true }, true);
+  }
+  if (role === 'dispatch') return { status: 400, body: { error: `a lookup (dispatch) is served on ${CONNECTOR_CALL_PATH}` } };
   return runCall(body, { fetch }, true);
 }
 

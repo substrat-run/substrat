@@ -36,6 +36,7 @@
 import type { DerivedObject } from './derived-object.js';
 import type { SqlMigration } from './scope-host.js';
 import { assertSqlIdentifier } from './sql-identifier.js';
+import { fencedRowsPredicate } from './entity-requirement.js';
 import { substratError, type EntityStateName } from '@substrat-run/contracts';
 
 /** How a declared searchable is matched. `prefix` unless it says otherwise. */
@@ -467,15 +468,22 @@ export function searchQuery(
   where?: string,
   /** A module's own condition (#4982), judged by `searchWhereOf`, applied the same way. */
   extra?: SearchWhere,
+  /**
+   * K-85 (#4855): the marked entities this caller is fenced from, with the instant edges are judged
+   * at. Their rows, and every row beneath them, are left out before the limit, as the view is.
+   */
+  fenced?: { readonly roots: readonly string[]; readonly now: string },
 ): { sql: string; params: (string | number | null)[] } {
   const idx = plan.indexTable;
   const more = extra ? searchWhereOf(extra) : undefined;
+  const fence = fenced ? fencedRowsPredicate(plan.entityType, `src.${plan.idColumn}`, fenced.roots, fenced.now) : undefined;
   return {
     sql:
       `SELECT src.${plan.idColumn} AS id, bm25(${idx}) AS rank ` +
       `FROM ${idx} JOIN ${plan.table} src ON src.rowid = ${idx}.rowid ` +
-      `WHERE ${idx} MATCH ?${where ? ` AND ${where}` : ''}${more ? ` AND ${more.sql}` : ''} ORDER BY rank LIMIT ?`,
-    params: [match, ...(more?.params ?? []), limit],
+      `WHERE ${idx} MATCH ?${where ? ` AND ${where}` : ''}${more ? ` AND ${more.sql}` : ''}` +
+      `${fence ? ` AND ${fence.sql}` : ''} ORDER BY rank LIMIT ?`,
+    params: [match, ...(more?.params ?? []), ...(fence?.params ?? []), limit],
   };
 }
 

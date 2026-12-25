@@ -194,6 +194,7 @@ import {
   type EntitlementView,
   type ProjectedConnectionGrant,
   type ProjectedConnectionKey,
+  type Decision,
   type EntityRef,
   type MeterReading,
   type CreateOrgInput,
@@ -222,6 +223,8 @@ import {
   type VerticalVersion,
   type ResolvedIdentity,
   type QueryScopeInput,
+  type BoundQueryScopeInput,
+  scopeQueryParams,
   type ReadScopeTableInput,
   type RoleAssignment,
   type RoleDefinition,
@@ -596,6 +599,7 @@ import {
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
+  assertScriptNamesFree,
   verticalOwnerNow,
   listMeterDayRows,
   listMeterDayTakeRows,
@@ -1440,6 +1444,18 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import {
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  releaseKeySql,
+  registerContextFence,
+  requireKeySql,
+  type Requirement,
+} from '@substrat-run/kernel';
 import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
@@ -2885,7 +2901,7 @@ function scopeTablePageOf(db: Database.Database, input: ReadScopeTableInput): Sc
   return { table: input.table, columns, rows, rowCount, limit, offset };
 }
 
-function scopeQueryOf(db: Database.Database, input: QueryScopeInput): { sql: string; reader: boolean; result: ScopeQueryResult } {
+function scopeQueryOf(db: Database.Database, input: BoundQueryScopeInput): { sql: string; reader: boolean; result: ScopeQueryResult } {
   // Layer 1, shared: the kernel's textual gate (single statement, read verbs
   // only) — the checked statement is the one that runs.
   const sql = assertReadOnlyQuery(input.sql);
@@ -2899,7 +2915,9 @@ function scopeQueryOf(db: Database.Database, input: QueryScopeInput): { sql: str
   let truncated = false;
   // Iterate rather than .all(): the row cap bounds what leaves the DB, so an
   // over-broad SELECT costs a screenful, not the table.
-  for (const row of stmt.iterate()) {
+  // #4737: bound values, parsed here so a host caller cannot hand the driver anything else.
+  const params = scopeQueryParams.parse(input.params ?? []);
+  for (const row of stmt.iterate(...params)) {
     if (rows.length >= SCOPE_QUERY_ROW_MAX) {
       truncated = true;
       break;
@@ -5798,7 +5816,7 @@ export class SqliteScopeHost implements ScopeHost {
         return guarded('attachments.search', (ctx) =>
           searchAttachments(
             spineSql(rt.db),
-            { targets: this.attachmentTargets, check: (permission, entity) => ctx.check(permission, entity) },
+            { targets: this.attachmentTargets, check: (permission, entity) => ctx.check(permission, entity), fence: contextFence(ctx) },
             term,
             searchLimit(options?.limit),
           ),
@@ -8140,7 +8158,7 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** The SQL console's CP-less path (#219), guarded as the table page is (#2563). */
-  async introspectScopeQuery(scopeId: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> {
+  async introspectScopeQuery(scopeId: ScopeId, input: BoundQueryScopeInput): Promise<ScopeQueryResult> {
     return scopeQueryOf(this.heldReadDb(scopeId), input).result;
   }
 
@@ -13838,6 +13856,8 @@ export class SqliteScopeHost implements ScopeHost {
         const createdAt = verticalOwnerNow();
         // #2501: the slug's ownership period opens with its row, in the same transaction.
         this.directoryWriteAndAudit(() => {
+          // Each script name belongs to one slug for good, judged beside the insert.
+          assertScriptNamesFree(redactionSqlOf(this.directory), parsed.slug);
           const changed = this.directory
             .prepare(
               'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -19207,10 +19227,11 @@ export class SqliteScopeHost implements ScopeHost {
     // Lifted out of the object literal so `grant` can reuse it: a delegation
     // check has to be the SAME check the operation itself passes, or the two
     // could disagree about what the caller holds.
-    const decideUncounted: OperationContext['check'] = async (unparsed, entity?) => {
-      // #1642: parsed before the override actor's early return, which never reaches
-      // the checker — a cast key would otherwise become that path's proof relation.
-      const permission = assertPermissionKey(unparsed);
+    /**
+     * The decision itself, recorded nowhere: what a check answers, and what the caller's fenced
+     * roots are judged by (K-85), so judging them adds no authorization to the invocation's events.
+     */
+    const decideRaw = async (permission: PermissionKey, entity?: EntityRef): Promise<Decision> => {
       if (withheld?.has(permission) || outsideCeiling(ceiling, permission)) {
         return { allowed: false as const, checked: permission, node: { tenantId: rt.tenantId, scopeId: rt.scopeId } };
       }
@@ -19228,13 +19249,48 @@ export class SqliteScopeHost implements ScopeHost {
           ],
         };
       }
-      const decision = await checker.check(
+      return checker.check(
         subject,
         permission,
         { tenantId: rt.tenantId, scopeId: rt.scopeId },
         entity,
       );
-      if (decision.allowed) {
+    };
+    /**
+     * K-85 (#4855): the marked entities this caller is fenced from, judged once per invocation by
+     * its own check, on its first check. `ctx.page` and `ctx.search` are synchronous and cannot
+     * ask, so before that first check they treat every mark as fencing (closed, never open). A
+     * scope with no mark answers none at the cost of one indexed read.
+     */
+    let fenced: readonly string[] | undefined;
+    /** The instant a fenced read judges parent edges live at: the invocation's own. */
+    const fenceAt: string = at;
+    const marksNow = (): Requirement[] => {
+      const any = anyRequirementQuery();
+      if (rt.db.prepare(any.sql).get(...any.params) === undefined) return [];
+      const all = allRequirementsQuery();
+      return rt.db.prepare(all.sql).all(...all.params) as Requirement[];
+    };
+    const fencedRoots = async (): Promise<readonly string[]> =>
+      (fenced ??= overrideActor ? [] : await fencedRootsOf(marksNow(), decideRaw));
+    const fencedNow = (): readonly string[] => {
+      if (overrideActor) return [];
+      const marks = marksNow();
+      if (marks.length === 0) return [];
+      return fenced ?? [...new Set(marks.map((m) => m.entity))];
+    };
+    /** After a write that can change who is fenced (a mark, a grant): judged again, now. */
+    const refence = async (): Promise<void> => {
+      fenced = undefined;
+      await fencedRoots();
+    };
+    const decideUncounted: OperationContext['check'] = async (unparsed, entity?) => {
+      // #1642: parsed before the override actor's early return, which never reaches
+      // the checker — a cast key would otherwise become that path's proof relation.
+      const permission = assertPermissionKey(unparsed);
+      const decision = await decideRaw(permission, entity);
+      if (fenced === undefined && !overrideActor) await fencedRoots();
+      if (decision.allowed && !overrideActor) {
         const grant = grantRefFromProof(permission, decision.proof);
         const entry: EventAuthorization = grant ? { permission, grant } : { permission };
         if (!passed.some((p) => p.permission === entry.permission && p.grant === entry.grant)) {
@@ -19517,7 +19573,7 @@ export class SqliteScopeHost implements ScopeHost {
         const permission = assertPermissionKey(unparsed);
         return grantedEntitiesForContext(
           checker, subject, permission, { tenantId: rt.tenantId, scopeId: rt.scopeId },
-          entityType, options, runCheck, withheld, Boolean(overrideActor), ceiling,
+          entityType, options, runCheck, withheld, Boolean(overrideActor), ceiling, fencedRoots,
         );
       },
       canAssign: runCanAssign,
@@ -19537,6 +19593,8 @@ export class SqliteScopeHost implements ScopeHost {
           // #119: active rows unless the archive is asked for.
           searchStateWhere(statePlans, entityType, options?.view),
           options?.where,
+          // K-85: never a hit the caller is fenced from.
+          { roots: fencedNow(), now: fenceAt },
         );
         return seen(rt.db.prepare(q.sql).all(...q.params) as { id: string; rank: number }[]).map(
           (row) => ({ entityType, id: row.id, rank: row.rank }),
@@ -19561,6 +19619,8 @@ export class SqliteScopeHost implements ScopeHost {
           filters: params.filters,
           // #119: the bin is the checked reader's, never this one's.
           view: uncheckedView('ctx.page', entityType, params.view),
+          // K-85: never a row the caller is fenced from, in the page or in its total.
+          fenced: fencedRowsPredicate(entityType, plan.idColumn, fencedNow(), fenceAt),
         });
         const rows = seen(rt.db.prepare(q.sql).all(...(q.params as never[])) as Record<string, unknown>[]);
         // `pageOf`'s rule — a FULL page may have more, a short one is the end — with the
@@ -19615,6 +19675,7 @@ export class SqliteScopeHost implements ScopeHost {
         }
         // #2071: an explicit grant, so it clears a tombstone `revoke` left.
         writeExplicitTupleIn(switchSqlOf(rt.db), `principal:${principal}`, `granted:${permission}`, `${entity.entityType}:${entity.entityId}`, { kind: 'delegated' });
+        await refence();
       },
       /**
        * Withdraw a grant this caller could have made. Same guardrails, same reason — but NOT
@@ -19634,6 +19695,27 @@ export class SqliteScopeHost implements ScopeHost {
         // to tell a key taken back from one never held.
         const r = delegatedRevokeSql(principal, permission, `${entity.entityType}:${entity.entityId}`, at);
         rt.db.prepare(r.sql).run(...r.params);
+        await refence();
+      },
+      // K-85 (#4855): a second key on part of the scope. Same guardrails as `grant`: the caller
+      // must hold the key on the entity, and a reserved key is refused whoever the caller is.
+      requireKey: async (entity: EntityRef, unparsed: PermissionKey) => {
+        assertImpersonationWrites(impersonation, 'ctx.requireKey');
+        entityObjectRef(entity, 'ctx.requireKey');
+        const permission = assertPermissionKey(unparsed);
+        this.refuseReservedGrant([permission]);
+        assertHeldForMark(await runCheck(permission, entity), 'mark', permission, entity);
+        const q = requireKeySql(entity, permission);
+        rt.db.prepare(q.sql).run(...q.params);
+        await refence();
+      },
+      releaseKey: async (entity: EntityRef, unparsed: PermissionKey) => {
+        assertImpersonationWrites(impersonation, 'ctx.releaseKey');
+        const permission = assertPermissionKey(unparsed);
+        assertHeldForMark(await runCheck(permission, entity), 'release', permission, entity);
+        const q = releaseKeySql(entity, permission, at);
+        rt.db.prepare(q.sql).run(...q.params);
+        await refence();
       },
       // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
       // discarded, so a held entity's watch counts only what the operation kept.
@@ -19794,6 +19876,11 @@ export class SqliteScopeHost implements ScopeHost {
         emit: (event) => writeEvent(event, 'kernel'),
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         isUnreachableParent: (entity) => isUnreachableParent(spineSql(rt.db), statePlans, entity),
+        // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
+        fence: () => ({ roots: fencedNow(), now: fenceAt }),
+        edgesChanged: () => {
+          fenced = undefined;
+        },
       }),
       // #119: archive and trash, written once in the kernel. The raw seam, because the guarded
       // `ctx.sql` refuses the very columns these write; the operation's own check, so the
@@ -19892,6 +19979,11 @@ export class SqliteScopeHost implements ScopeHost {
       },
     };
     kernelEmitters.set(ctxRef, (event) => writeEvent(event, 'kernel'));
+    // K-85: the fence a kernel read handed this context asks (the attachment search).
+    registerContextFence(ctxRef, {
+      judged: async () => ({ roots: await fencedRoots(), now: fenceAt }),
+      current: () => ({ roots: fencedNow(), now: fenceAt }),
+    });
     return ctxRef;
   }
 

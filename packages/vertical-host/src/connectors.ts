@@ -45,6 +45,7 @@ import {
   CONNECTOR_CALL_MAX_USES,
   type ConnectionUseOutcomeWire,
   type ConnectorCallRequest,
+  type ConnectorOAuth,
   type ConnectorCallResponse,
   type ConnectorWebhookDelivery,
   type ConnectorWebhookScheme,
@@ -147,6 +148,12 @@ export interface ConnectorDefinition {
   credential?: 'injected';
   /** @deprecated Accepted and without effect: a field with `injectAs` is never handed to any hook. */
   injectsConnectionCalls?: true;
+  /**
+   * #4806: the platform runs this connector's consent round and refreshes its token, and injects the
+   * access token as `accessField` (`connector-oauth.ts` in contracts). Only on a connector that holds no
+   * credential ({@link injectedConnector}); the token never reaches any hook.
+   */
+  oauth?: ConnectorOAuth;
   /**
    * #4806: the provider calls back, and the platform verifies it. `scheme` is how the provider signs,
    * `secretField` the credential field the signing secret is typed into: secret, required and sent
@@ -348,6 +355,8 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
           // #4315: present only when the connector signs read links.
           ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle } } : {}),
+          // #4806: present only when the platform connects it by OAuth.
+          ...(d.oauth ? { oauth: d.oauth } : {}),
           // #4315 §4.11: present only when the connector processes items.
           ...(d.process ? { process: { tasks: d.process.tasks } } : {}),
           // #4315: present only when the connector answers uploads.

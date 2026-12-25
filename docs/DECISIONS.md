@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-184 decisions · 100 plan · 84 kernel
+185 decisions · 100 plan · 85 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -34,7 +34,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-21](decisions/D-021-typescript-end-to-end.md) | 2026-07-12 | plan | TypeScript end-to-end |  |
 | [D-22](decisions/D-022-contracts-are-zod-first-zod-openapi-on-hono.md) | 2026-07-12 | plan | Contracts are Zod-first (zod-openapi on Hono) |  |
 | [K-1](decisions/K-001-parentscopeid-column-ships-in-v1-even-though-trees-are-two-l.md) | 2026-07-12 | kernel | parentScopeId column ships in v1 even though trees are two-level |  |
-| [K-2](decisions/K-002-deny-by-default-no-negative-grants-in-v1.md) | 2026-07-12 | kernel | Deny-by-default, no negative grants in v1 |  |
+| [K-2](decisions/K-002-deny-by-default-no-negative-grants-in-v1.md) | 2026-07-12 | kernel | Deny-by-default, no negative grants in v1 <br>*amended by K-85* |  |
 | [K-3](decisions/K-003-scopeids-globally-unique.md) | 2026-07-12 | kernel | ScopeIds globally unique |  |
 | [K-4](decisions/K-004-event-emission-transactional-via-outbox-in-scope-storage.md) | 2026-07-12 | kernel | Event emission transactional via outbox in scope storage |  |
 | [K-5](decisions/K-005-milestone-1-demo-runs-on-the-pure-sqlite-adapter-only.md) | 2026-07-12 | kernel | Milestone-1 demo runs on the pure-SQLite adapter only |  |
@@ -195,3 +195,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-84](decisions/K-084-the-backups-of-a-deleted-app-are-deleted-30-days-after-it.md) | 2026-12-22 | kernel | The backups of a deleted app are deleted 30 days after it <br>*amends K-79* | #36, #557 |
 | [D-99](decisions/D-099-a-tenant-s-connection-may-be-used-by-the-scopes-its-holder-names-and-by-no-other.md) | 2026-12-24 | plan | A tenant's connection may be used by the scopes its holder names, and by no other | #4823 |
 | [D-100](decisions/D-100-the-platform-verifies-an-app-defined-connector-s-webhook-before-the-app-runs.md) | 2026-12-24 | plan | The platform verifies an app-defined connector's webhook before the app runs <br>*amends D-64* | #4806 |
+| [K-85](decisions/K-085-part-of-a-scope-may-need-a-second-key-which-every-read-asks-for-beneath-it.md) | 2026-12-24 | kernel | Part of a scope may need a second key, which every read asks for beneath it <br>*amends K-2* | #4855 |

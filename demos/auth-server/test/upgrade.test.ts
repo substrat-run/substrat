@@ -5,6 +5,7 @@ import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.
 import { introspectTable, REDACTED, type SqlExec } from '../src/introspect.js';
 import { grantFor } from '../src/delegations.js';
 import { isPausedClient } from '../src/managed-clients.js';
+import { isPausedMachineClient } from '../src/app-machine-clients.js';
 
 /**
  * Booting the current issuer on a database an older one wrote.
@@ -535,6 +536,22 @@ describe('upgrading a store whose managed clients predate the pause (D-94)', () 
     for (const stmt of SCHEMA_STATEMENTS) store.exec(stmt);
     expect(isPausedClient(exec, 'c1')).toBe(false);
     // Idempotent: the next boot finds the column and adds nothing.
+    expect(upgradeLegacySchema(exec).added).toEqual([]);
+  });
+});
+
+describe("upgrading a store whose apps' machine clients predate the pause (#3134)", () => {
+  it('adds the column, and the client already there is not paused', () => {
+    const store = new Database(':memory:');
+    // `app_machine_client` exactly as #3135 created it, with one client registered then.
+    store.exec(`CREATE TABLE app_machine_client (
+      app_scope_id TEXT PRIMARY KEY NOT NULL, client_id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL DEFAULT 0)`);
+    store.prepare("INSERT INTO app_machine_client (app_scope_id, client_id) VALUES ('app', 'c1')").run();
+    const exec = sqlExecOf(store);
+
+    expect(upgradeLegacySchema(exec).added).toEqual(['app_machine_client.paused_disabled_before']);
+    for (const stmt of SCHEMA_STATEMENTS) store.exec(stmt);
+    expect(isPausedMachineClient(exec, 'c1')).toBe(false);
     expect(upgradeLegacySchema(exec).added).toEqual([]);
   });
 });

@@ -1,5 +1,23 @@
 # @substrat-run/cli
 
+## 0.106.2
+
+### Patch Changes
+
+- 13bfc7b: The entry's refusals name `substrat.dependencies`, the spelling that replaces `substrat.calls` and `substrat.people`; nothing new is refused.
+- ac5928e: Source uploads (#4315), behind the switch that is off: redemption refuses a later step proved by anyone but the person who started the upload (an abort excepted), and `mintUpload` refuses a name whose renamed form would pass 255 bytes under the `rename` rule, before any session exists. `substrat push` refuses a `sourceReads` or `sourceWrites` entry naming a key no module declares, or a provider declared twice.
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/control-plane-client@0.27.0
+  - @substrat-run/model-view@0.18.0
+
 ## 0.106.1
 
 ### Patch Changes

@@ -653,6 +653,7 @@ export {
   ATTACHMENT_SEARCH_TOO_MANY_OWNERS,
   ATTACHMENT_TEXT_BACKFILL_BATCH,
   ATTACHMENT_TEXT_BACKFILL_JOB,
+  ATTACHMENT_TEXT_BACKFILL_WALK,
   ATTACHMENT_TEXT_DDL,
   ATTACHMENT_TEXT_JOB,
   ATTACHMENT_TEXT_MODULE,
@@ -661,12 +662,14 @@ export {
   attachmentExtractorSetKey,
   attachmentRecordOfRow,
   attachmentTextBackfillJob,
+  attachmentTextCensus,
   attachmentTextJob,
   attachmentTextRecheckJob,
   enqueueAttachmentText,
   kernelJobFor,
   queueAttachmentTextBackfill,
   readAttachmentText,
+  readAttachmentTextPage,
   readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,
@@ -674,10 +677,14 @@ export {
   searchAttachments,
   startAttachmentTextBackfill,
   startAttachmentTextRecheck,
+  takeAttachmentTextPage,
 } from './attachment-text.js';
 export type {
   AttachmentRowShape,
   AttachmentTextBackfillBatch,
+  AttachmentTextCarryPage,
+  AttachmentTextCarryRow,
+  AttachmentTextCensus,
   AttachmentTextRecheckPage,
   KernelJobHandlers,
   UnsupportedAttachment,
@@ -891,6 +898,21 @@ export {
 } from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
+export {
+  REQUIREMENTS_OF_QUERY,
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+} from './entity-requirement.js';
+export type { ContextFence, ContextFenceSource, Requirement, RequirementReader } from './entity-requirement.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';
@@ -2057,6 +2079,7 @@ export {
 export {
   VERTICAL_OWNERS_BACKFILL,
   VERTICAL_OWNERS_DDL,
+  assertScriptNamesFree,
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
