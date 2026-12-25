@@ -723,10 +723,12 @@ function UploadMode({
   connectionId: string;
   current: UploadModeView;
 }) {
-  const [view, setView] = useState<UploadModeView>(current);
+  // The plane's word, as the plane itself reads it: anything but read-write is read.
+  const known = (v: UploadModeView): UploadModeView => ({ ...v, mode: v.mode === 'read-write' ? 'read-write' : 'read' });
+  const [view, setView] = useState<UploadModeView>(known(current));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => setView(current), [current]);
+  useEffect(() => setView(known(current)), [current]);
 
   const choose = async (mode: UploadModeView['mode']) => {
     if (saving || mode === view.mode) return;
@@ -736,7 +738,7 @@ function UploadMode({
       if (DEV_MOCK) setView({ ...view, mode, setAt: new Date().toISOString() });
       else {
         const next = await teamApi(teamId).setAppConnectionUploadMode({ scopeId, provider, connectionId, mode });
-        setView({ mode: next.mode, conditionalCreate: next.conditionalCreate, setAt: next.setAt });
+        setView(known({ mode: next.mode as UploadModeView['mode'], conditionalCreate: next.conditionalCreate, setAt: next.setAt }));
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));

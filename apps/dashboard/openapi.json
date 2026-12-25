@@ -10302,11 +10302,7 @@
                           "type": "object",
                           "properties": {
                             "mode": {
-                              "type": "string",
-                              "enum": [
-                                "read",
-                                "read-write"
-                              ]
+                              "type": "string"
                             },
                             "conditionalCreate": {
                               "type": "boolean"
@@ -12817,11 +12813,7 @@
                           "type": "object",
                           "properties": {
                             "mode": {
-                              "type": "string",
-                              "enum": [
-                                "read",
-                                "read-write"
-                              ]
+                              "type": "string"
                             },
                             "conditionalCreate": {
                               "type": "boolean"
@@ -35062,11 +35054,7 @@
                   "type": "object",
                   "properties": {
                     "mode": {
-                      "type": "string",
-                      "enum": [
-                        "read",
-                        "read-write"
-                      ]
+                      "type": "string"
                     },
                     "conditionalCreate": {
                       "type": "boolean"

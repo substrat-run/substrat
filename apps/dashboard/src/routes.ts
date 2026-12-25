@@ -192,7 +192,8 @@ const integrationActivity = connectionActivity.extend({
    * the platform has uploads on. Null or absent otherwise, and the page offers no choice.
    * `conditionalCreate: false` is a server that cannot refuse an overwrite by itself.
    */
-  uploads: z.object({ mode: z.enum(['read', 'read-write']), conditionalCreate: z.boolean(), setAt: z.string().nullable() }).nullable().optional(),
+  // The mode is the plane's vocabulary, so a string here (#2401, VERSION SKEW).
+  uploads: z.object({ mode: z.string(), conditionalCreate: z.boolean(), setAt: z.string().nullable() }).nullable().optional(),
   sweepRuns: z.array(integrationSweepRun),
   intents: z.array(z.object({
     id: z.string(), status: z.string(), attempts: z.number(), lastError: z.string().nullable(),
@@ -2008,7 +2009,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/set-app-connection-upload-mode': {
     summary: "Choose whether this app may only read the connection's bound folder, or may also upload to it",
     input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1), mode: z.enum(['read', 'read-write']) }),
-    output: z.object({ mode: z.enum(['read', 'read-write']), conditionalCreate: z.boolean(), setAt: z.string().nullable(), changed: z.boolean() }),
+    output: z.object({ mode: z.string(), conditionalCreate: z.boolean(), setAt: z.string().nullable(), changed: z.boolean() }),
     http: { method: 'PUT', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/upload-mode' },
   },
   'dashboard/verify-app-integration': {
