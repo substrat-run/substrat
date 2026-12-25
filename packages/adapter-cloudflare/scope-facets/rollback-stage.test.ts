@@ -31,7 +31,9 @@ const objectForm = (s: ScopeId) =>
   e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
     claimScopeTransition(id: string, to: 'object' | 'supervised', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
     stageDumpPage(stageId: string, seq: number, tables: unknown[], opts?: { transitionFence?: number }): Promise<Reply<{ staged: boolean }>>;
+    wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: string }>;
   };
+const STAGE_FENCE_KEY = 'substrat:stage-fence';
 const kvOf = (s: ScopeId, key: string) =>
   runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => state.storage.kv.get(key) ?? null);
 /** The stage the object form holds, or null. */
@@ -89,6 +91,33 @@ describe('a stage a rollback left in the object form with no record naming it', 
     expect(await kvOf(s, FACET_ROLLBACK_KEY)).toBeNull();
     expect(await routed.rollbackScopeFromFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'object' });
     expect(await count(t, s)).toBe(2);
+    // The load took the stage, and its token went with it.
+    expect(await stageOf(s)).toBeNull();
+    expect(await kvOf(s, STAGE_FENCE_KEY)).toBeNull();
+  });
+
+  it('takes the token with the stage when the copy is wiped', async () => {
+    const { t, s } = await movedScope();
+    await expect(hostOver(stoppedAtFirstRecord).rollbackScopeFromFacetLocal(s, { tenantId: t })).rejects.toThrow('before its first record');
+    expect(await kvOf(s, STAGE_FENCE_KEY)).not.toBeNull();
+    expect(await objectForm(s).wipeObjectCopy()).toEqual({ wiped: true });
+    expect(await stageOf(s)).toBeNull();
+    expect(await kvOf(s, STAGE_FENCE_KEY)).toBeNull();
+    expect(await kvOf(s, OBJECT_COPY_KEY)).toBeNull();
+    expect(await count(t, s)).toBe(2);
+  });
+
+  it('never replaces an unmarked stage when the token names another stage (one older code dropped)', async () => {
+    const { s } = await movedScope();
+    const old = await claimed(s, 0);
+    const [a, gone, c] = [ulid(), ulid(), ulid()];
+    expect((await objectForm(s).stageDumpPage(a, 0, [])).value).toEqual({ staged: true });
+    await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => {
+      state.storage.kv.put(STAGE_FENCE_KEY, { stageId: gone, fence: old });
+    });
+    const newer = await claimed(s);
+    expect((await objectForm(s).stageDumpPage(c, 0, [], { transitionFence: newer })).failure?.message).toMatch(/in progress/);
+    expect(await stageOf(s)).toBe(a);
   });
 
   it("never replaces the live claim's stage, nor one opened with no token, and refuses a superseded run's page", async () => {
