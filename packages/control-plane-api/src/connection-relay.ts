@@ -1,5 +1,7 @@
 import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
 import {
+  CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
+  CONNECTOR_OAUTH_REFRESH_KEY,
   codeForRefusalStatus,
   instant,
   typedAddressHost,
@@ -167,7 +169,17 @@ export type OutsideConnectorReleaseOf = (
 export type VerticalConnectorDeclarationOf = (
   provider: string,
   context: { tenantId: TenantId; vertical: string },
-) => Promise<{ declaration: Pick<VerticalConnectorDeclaration, 'grants' | 'fields'> } | { refused: string }>;
+) => Promise<{ declaration: Pick<VerticalConnectorDeclaration, 'grants' | 'fields' | 'oauth' | 'webhook'> } | { refused: string }>;
+
+/**
+ * #5269: the two halves of a connection whose connector declares both `oauth` and `webhook`: what the
+ * consent round writes (the access token and the `_oauth_*` keys), and the webhook's signing secret, which
+ * a person types. Null for any other connector, whose credential is written whole as before.
+ */
+function splitCredentialOf(declaration: Pick<VerticalConnectorDeclaration, 'oauth' | 'webhook'>): { round: readonly string[]; typed: string } | null {
+  if (!declaration.oauth || !declaration.webhook) return null;
+  return { round: [declaration.oauth.accessField, CONNECTOR_OAUTH_REFRESH_KEY, CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY], typed: declaration.webhook.secretField };
+}
 
 /** The sentence an empty secret is refused with — the one the schema's refinement used to give. */
 const EMPTY_SECRET_REFUSAL = 'invalid connection relay request: secret — secret must not be empty';
@@ -248,6 +260,12 @@ export async function relayConnectionUpsert(
     outsideRelease?: OutsideConnectorReleaseOf;
     /** D-98 (#4846): given by a door a person types into, and by no other ({@link TypedHostDoor}). */
     typedHosts?: TypedHostDoor;
+    /**
+     * #5269: this write is the platform's own consent round (`completeConnectorOAuthRound`), given by its
+     * store and by no other door. For a connector declaring both `oauth` and `webhook` it decides which half
+     * of the credential the write may set; the other half is kept from the connection it renews.
+     */
+    oauthRound?: true;
     /**
      * #2732: what an `owner: 'scope'` upsert is held to; a host without them refuses one. `proven`
      * is whether the call's caller was established as the scope it names. `scopeOwnable` says a
@@ -360,6 +378,7 @@ export async function relayConnectionUpsert(
   let grants = input.grants;
   // D-98 (#4846): the host of the address the customer typed in, judged before anything is sent or stored.
   let typedHost: string | undefined;
+  let split: ReturnType<typeof splitCredentialOf> = null;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
       throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
@@ -370,6 +389,18 @@ export async function relayConnectionUpsert(
       throw new ConnectionRelayError(`${EMPTY_SECRET_REFUSAL}: '${input.provider}' declares a field that is not optional`, 400);
     }
     grants = found.declaration.grants;
+    split = splitCredentialOf(found.declaration);
+    // #5269: a person types only the signing secret; the token comes from the consent round alone.
+    if (split && !options.oauthRound) {
+      const named = split.round.filter((k) => k in input.secret);
+      if (named.length > 0) {
+        throw new ConnectionRelayError(
+          `'${input.provider}' is connected by its consent round, which alone writes ${named.map((k) => `'${k}'`).join(', ')}: ` +
+            `type only '${split.typed}' here`,
+          400,
+        );
+      }
+    }
     const addressField = typedHostFieldOf(found.declaration);
     if (addressField) {
       if (!options.typedHosts) throw new ConnectionRelayError(TYPED_HOST_DOOR_REFUSAL, 403);
@@ -506,9 +537,33 @@ export async function relayConnectionUpsert(
     throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
   }
 
+  // #5269: a connection whose connector declares both `oauth` and `webhook` is written one half at a time.
+  // This write sets its own half and keeps the other from the connection it renews, read from that row
+  // alone: never from the input (a provider's answer cannot set the signing secret, nor a person the token),
+  // and never from another connection. A first write holds only its own half.
+  let joined: Record<string, string> = input.secret;
+  if (split) {
+    if (!options.oauthRound && live.length === 0 && held.length > 0) {
+      throw new ConnectionRelayError(
+        `'${input.provider}' already has a connection here; name its account (externalAccountRef) to set its '${split.typed}', ` +
+          'so the secret is kept beside the token its consent round wrote',
+        409,
+      );
+    }
+    const previous =
+      live.length === 1 ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined))?.secret : undefined;
+    const pick = (from: Readonly<Record<string, unknown>> | undefined, keys: readonly string[]) =>
+      Object.fromEntries(keys.flatMap((k) => (typeof from?.[k] === 'string' ? [[k, from[k] as string]] : [])));
+    // The round: its token keys, and the signing secret kept. A person: what they typed (the token keys
+    // were refused above), and the token keys kept.
+    joined = options.oauthRound
+      ? { ...pick(previous, [split.typed]), ...pick(input.secret, split.round) }
+      : { ...pick(previous, split.round), ...input.secret };
+  }
+
   // #2100: the platform's half of the credential, made here — before the probe, so what is
   // probed is exactly what is stored.
-  let secret = input.secret;
+  let secret = joined;
   let expiresAt: string | null | undefined = input.expiresAt;
   const prepare = (recorded ? options.prepareOffline : options.prepareCandidate)?.(input.provider);
   if (prepare) {
@@ -516,7 +571,7 @@ export async function relayConnectionUpsert(
       live.length === 1
         ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined, recorded ? { recorded: true } : undefined))?.secret
         : undefined;
-    const prepared = await prepare(input.secret, previous);
+    const prepared = await prepare(joined, previous);
     secret = prepared.secret;
     // Parsed: a provider's date becomes the same branded instant a caller's would be. `null` is
     // the provider clearing an expiry whose credential it dropped (a certificate → a client secret).

@@ -58,6 +58,30 @@ describe('the oauth declaration', () => {
   });
 });
 
+/** #5269: a provider whose app is both signed into and calls back (a code host's app, a chat app). */
+describe('an oauth declaration with a webhook', () => {
+  const SIGNING = { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } };
+  const both = (signing: Record<string, unknown> = {}, extra: Record<string, unknown>[] = []) =>
+    declaration({ fields: [...declaration().fields, { ...SIGNING, ...signing }, ...extra], webhook: { scheme: 'github', secretField: 'signingSecret' } });
+  const messages = (d: unknown) => {
+    const r = verticalConnectorDeclaration.safeParse(d);
+    return r.success ? [] : r.error.issues.map((i) => i.message);
+  };
+
+  it('admits the signing secret as the one required field the consent round does not fill', () => {
+    expect(messages(both())).toEqual([]);
+  });
+
+  it.each([
+    ['another required field', {}, [{ key: 'org', label: 'Org', secret: false }], /'org' is not filled by the consent round/],
+    ['an optional signing secret', { optional: true }, [], /cannot be optional/],
+    ['an injected signing secret', { sentTo: { hosts: ['api.github.example'] }, injectAs: { as: 'bearer' } }, [], /sent nowhere/],
+    ['a signing secret sent somewhere', { sentTo: { hosts: ['api.github.example'] } }, [], /sent nowhere/],
+  ])('refuses %s, naming the reason', (_why, signing, extra, message) => {
+    expect(messages(both(signing, extra)).join(' | ')).toMatch(message);
+  });
+});
+
 describe('PKCE', () => {
   it('derives the S256 challenge of RFC 7636 appendix B', async () => {
     expect(await pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
