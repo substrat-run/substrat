@@ -261,8 +261,18 @@ later claim wrote, seal one, or move the route:
    finished first) is not loaded, and the next attempt finds the seal.
    The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
    the empty target from the source's before its load.
-5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
-   and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   The scope's **attachment text** (#1575) is in no dump either, since it is extracted from bytes a
+   dump does not carry. A restore or a fork queues extraction again for every attachment its load brings
+   back (`reconcileAttachmentText`); a move's load does not (`carriesAttachmentText`), because a move is
+   the same scope beside the same bytes. After the load the move carries the text rows themselves, in
+   pages read after the final batch (`exportAttachmentTextPage`, `takeAttachmentTextPage`), each page a
+   boundary like a load step, the target held to the load from page to page. A text write on the source
+   moves its revision, so one after the read is a write after the batch (5, 6). Until this was built a
+   move's load queued a run per attachment, which the check refused, and an attempt that copied again
+   loaded over the `pending` rows the first left and passed, with no run behind them; the backfill's
+   second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
+5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
+   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched.
    Then the scope's unfinished work, which is in key-value storage and so in no dump: what the control
    plane last told it about delivery, its broker handoff's marks and next retry, and the wakes it armed

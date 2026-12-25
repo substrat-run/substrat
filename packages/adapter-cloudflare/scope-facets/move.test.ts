@@ -574,15 +574,18 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       } catch (err) {
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
-        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging');
+        phases.push(
+          progress.text ? 'text' : progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging',
+        );
         // Until the route moves, the scope reads whole where it is served.
         expect(await count(routed, t, s)).toBe(2);
       }
     }
-    // The load's steps (its first, its rows, its check, its last) pause in between too.
+    // The load's steps (its first, its rows, its check, its last) pause in between too, and so does the
+    // attachment text the move carries after the load (one page: the scope holds none).
     expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
-    expect(phases.slice(2, -1).every((p) => p === 'loading') && phases.length > 3).toBe(true);
-    expect(phases.at(-1)).toBe('loaded');
+    expect(phases.slice(2, -2).every((p) => p === 'loading') && phases.length > 4).toBe(true);
+    expect(phases.slice(-2)).toEqual(['loaded', 'text']);
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
     expect(await count(routed, t, s)).toBe(2);
   });
