@@ -347,7 +347,7 @@ A `start` is never asked again after an answer it could not read, since it may h
 the order added, and starts the next when one ends. A failed upload keeps its session open on the platform
 so that it can resume. That session still counts toward the five until it is resumed, aborted or expires,
 so call `abortSourceUpload` for one the person will not resume. An upload that ends `refused` and cannot
-resume (a name that is taken, say) is aborted by the queue itself. A file's own `signal` cancels it while it
+resume (a name that is taken, say) is aborted by the queue itself, and keeps its place until that abort settles (10 s at most, `abortTimeoutMs`), since the platform counts the session until then. A file larger than the queue's byte cap is refused at once as `too-large`, and the rest go on. A subscriber that throws does not stop the queue. A clean-up after a cancel is bounded in the same way (`abortTimeoutMs` on an upload). A file's own `signal` cancels it while it
 waits in the queue.
 
 ## Before the switch goes on
