@@ -221,12 +221,12 @@ export async function mintSourceUpload(deps: SourceUploadVerbDeps, raw: SourceUp
   if (!input.entity || typeof input.entity.entityType !== 'string' || typeof input.entity.entityId !== 'string') {
     throw substratError('validation_failed', `${MINT}: name the app's entity the file goes under, as { entityType, entityId }`);
   }
-  const grammar = sourceUploadNameRefusal(input.directory, input.name);
+  const conflict = sourceUploadConflict.safeParse(input.conflict);
+  if (!conflict.success) throw substratError('validation_failed', `${MINT}: conflict is 'fail' or 'rename'; there is no silent overwrite`);
+  const grammar = sourceUploadNameRefusal(input.directory, input.name, conflict.data);
   if (grammar !== null) {
     throw substratError('validation_failed', `${MINT}: the directory and name are not ones the platform writes (${grammar})`, { reason: SOURCE_UPLOAD_REASON.nameRefused });
   }
-  const conflict = sourceUploadConflict.safeParse(input.conflict);
-  if (!conflict.success) throw substratError('validation_failed', `${MINT}: conflict is 'fail' or 'rename'; there is no silent overwrite`);
   if (!Number.isSafeInteger(input.size) || input.size < 0) throw substratError('validation_failed', `${MINT}: size is the file's length in bytes`);
   const policy = deps.writeOf(input.provider);
   if (!policy) {
@@ -416,6 +416,10 @@ export async function redeemSourceUpload(deps: SourceUploadRedeemDeps, secret: u
     } else if (session.status !== 'open' || session.opened_at === null) {
       throw sourceUploadRefused();
     }
+    // Only an abort may be proved by someone other than the person who started the upload (§5.3). The
+    // continue verb already refuses to mint any other step for them; this holds the same line at
+    // redemption, so a proof minted through another path still cannot move someone else's upload on.
+    if (expect.step !== 'abort' && proof.minted_by !== session.minted_by) throw sourceUploadRefused();
     // The row the UPDATE returns, not `changes`: a Durable Object counts a trigger's writes in it too.
     const spent = deps.sql.query<{ id: string }>(
       'UPDATE _substrat_source_upload_proofs SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL RETURNING id',

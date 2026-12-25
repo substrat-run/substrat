@@ -235,6 +235,8 @@ import {
   readWireDownChannel,
   type WireDownChannelRecord,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   forgetVerticalWireAuth,
   writeDeploymentWireAuth,
   type DeploymentWireAuthFilter,
@@ -6004,7 +6006,7 @@ export class ControlPlaneDO extends DurableObject {
    * so a union would hide no install but would show ones that are gone, to a promote's gates and to walks that write.
    * An index that cannot be read is logged; the copy answers either way.
    *
-   * D-99: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
+   * D-100: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
    * here to decide that no install of an app is left, and deletes the app's store script on that answer.
    * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
    * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
@@ -8012,6 +8014,15 @@ export class ControlPlaneDO extends DurableObject {
    */
   listWireAuth(filter: DeploymentWireAuthFilter): DeploymentWireAuth[] {
     return deploymentWireAuthOf(this.kernelSql, filter);
+  }
+
+  /**
+   * K-64 (#4187): the platform host build the last upload of one script recorded, with the app it was
+   * for; undefined for a script with no record. The router reads it, by the script a dispatch named, to
+   * decide whether a store proof's confirmation came from platform code. Read-only, one row by key.
+   */
+  deploymentPlatformHost(deploymentRef: string): DeploymentPlatformHost | undefined {
+    return deploymentPlatformHostOf(this.kernelSql, deploymentRef);
   }
 
   /** Point a scope's routing at the serving script its data now lives in (#286). False when a

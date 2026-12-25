@@ -927,6 +927,7 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
   // Both directory adapters share the bounded deployment projection and its audit reads.
   'deploymentPage',
+  'deploymentPlatformHostOf',
   'deploymentWireAuthOf',
   'deriveMigrationDigestsBatch',
   'deriveVersionMigrationDigest',

@@ -7,7 +7,9 @@ import { uploadLinkContentType } from './attachments.js';
 import {
   SOURCE_ITEM_ID_MAX_BYTES,
   SOURCE_READ_REASON,
+  SOURCE_LINK_MAX_TTL_SECONDS,
   judgeSigV4Link,
+  resolvedItem,
   sourceItemIdRefusal,
   type FileSourceRoot,
   type SigV4LinkTarget,
@@ -22,7 +24,8 @@ import {
  * - {@link providerUploadLimits}: what a connector declares its provider enforces, refused at push when
  *   it contradicts itself (§5.2);
  * - {@link planSourceUpload}: one `PUT` up to 16 MiB, else equal 16 MiB parts raised only as far as the
- *   provider's part count needs (§5.2, the owner's 16 MiB);
+ *   provider's part count needs (§5.2, the owner's 16 MiB); on a server without conditional writes,
+ *   always parts (§5.4);
  * - {@link sourceUploadNameRefusal} and {@link sourceUploadKey}: the key is built by the platform from
  *   grammar segments, never taken from the app (§5.3); {@link renamedSourceUploadName} is the `rename`
  *   rule's name, picked by the platform, never by the provider (§5.4);
@@ -201,15 +204,26 @@ export type SourceUploadPlan = z.infer<typeof sourceUploadPlan>;
  * raised again to the smallest size that keeps the count within its maximum. Every part but the last
  * is the same size. `ceiling` is the declaration's (or a mint's narrower) maximum, under the platform's
  * 50 GiB.
+ *
+ * `singlePut: false` plans every file as parts, a small one as one part (S3 takes a last part of any
+ * size, an empty one included). The platform asks for that on a server without conditional writes
+ * (§5.4): a single `PUT` writes the key itself, so nothing could refuse it once the browser sends it,
+ * while a multipart upload writes nothing at the key until its completion, which the platform makes
+ * right after its last look at the name.
  */
-export function planSourceUpload(size: number, limits: ProviderUploadLimits, ceiling = SOURCE_UPLOAD_MAX_BYTES): { plan: SourceUploadPlan } | { refused: 'too-large' | 'invalid' } {
+export function planSourceUpload(
+  size: number,
+  limits: ProviderUploadLimits,
+  ceiling = SOURCE_UPLOAD_MAX_BYTES,
+  options: { singlePut?: boolean } = {},
+): { plan: SourceUploadPlan } | { refused: 'too-large' | 'invalid' } {
   if (!Number.isSafeInteger(size) || size < 0) return { refused: 'invalid' };
   if (size > Math.min(ceiling, SOURCE_UPLOAD_MAX_BYTES, limits.maxObjectBytes)) return { refused: 'too-large' };
-  if (size <= Math.min(SOURCE_UPLOAD_PART_BYTES, limits.singlePutMaxBytes)) return { plan: { kind: 'single' } };
+  if (options.singlePut !== false && size <= Math.min(SOURCE_UPLOAD_PART_BYTES, limits.singlePutMaxBytes)) return { plan: { kind: 'single' } };
   let partSize = Math.min(Math.max(SOURCE_UPLOAD_PART_BYTES, limits.partMinBytes), limits.partMaxBytes);
   if (Math.ceil(size / partSize) > limits.maxParts) partSize = Math.ceil(size / limits.maxParts);
   if (partSize > limits.partMaxBytes) return { refused: 'too-large' };
-  return { plan: { kind: 'multipart', partSize, partCount: Math.ceil(size / partSize) } };
+  return { plan: { kind: 'multipart', partSize, partCount: Math.max(1, Math.ceil(size / partSize)) } };
 }
 
 /** The size of part `number` (1-based) of a multipart plan for `size` bytes. */
@@ -223,9 +237,12 @@ export function sourceUploadPartSize(plan: Extract<SourceUploadPlan, { kind: 'mu
 /**
  * Why `directory` and `name` do not make a key the platform builds, or `null`. The directory is `''`
  * (the bound folder itself) or grammar segments, relative to the bound prefix; the name is ONE grammar
- * segment of at most 255 bytes. The answer never echoes either.
+ * segment of at most 255 bytes. Under the `rename` rule the name it may be renamed to is held to the
+ * same 255 bytes, here, before any session exists: the tag is always eight characters, so the length
+ * is known at mint and an upload is never refused later only because its file was already there. The
+ * answer never echoes either.
  */
-export function sourceUploadNameRefusal(directory: unknown, name: unknown): string | null {
+export function sourceUploadNameRefusal(directory: unknown, name: unknown, conflict?: SourceUploadConflict): string | null {
   if (typeof directory !== 'string' || typeof name !== 'string') return 'not strings';
   if (directory !== '') {
     const why = sourceItemIdRefusal(directory);
@@ -235,8 +252,14 @@ export function sourceUploadNameRefusal(directory: unknown, name: unknown): stri
   const why = sourceItemIdRefusal(name);
   if (why !== null) return `the name: ${why}`;
   if (new TextEncoder().encode(name).length > SOURCE_UPLOAD_NAME_MAX_BYTES) return `the name is longer than ${SOURCE_UPLOAD_NAME_MAX_BYTES} bytes`;
+  if (conflict === 'rename' && new TextEncoder().encode(renamedSourceUploadName(name, RENAME_TAG_LENGTH_PROBE)).length > SOURCE_UPLOAD_NAME_MAX_BYTES) {
+    return `the name, renamed on a conflict, would be longer than ${SOURCE_UPLOAD_NAME_MAX_BYTES} bytes`;
+  }
   return null;
 }
+
+/** Any id: only the tag's length matters when judging a renamed name's length. */
+const RENAME_TAG_LENGTH_PROBE = '00000000';
 
 /**
  * The key the platform writes to: `prefix/directory/name` from the binding's stored root, never a key
@@ -267,7 +290,7 @@ export const sourceUploadSha256 = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, 'a SH
 /** What a single `PUT` or a part link must say, beside where it points (§4.6, §5.6). */
 export type SourceUploadLinkExpectation = SigV4LinkTarget &
   (
-    | { kind: 'put'; sha256?: string }
+    | { kind: 'put'; ifNoneMatch: boolean; sha256?: string }
     | { kind: 'part'; partNumber: number; uploadId: string; sha256?: string }
   );
 
@@ -275,7 +298,9 @@ export type SourceUploadLinkExpectation = SigV4LinkTarget &
  * Judge a presigned upload link before the app sees it (§4.6), by the SigV4 core a read is judged by:
  *
  * - a single `PUT`: no query parameter but SigV4's (and `x-id=PutObject`), and `X-Amz-SignedHeaders`
- *   exactly `content-length;content-type;host;if-none-match`;
+ *   exactly `content-length;content-type;host;if-none-match` when `ifNoneMatch`, and
+ *   `content-length;content-type;host` when not. The relay always asks for the header: it plans a
+ *   single `PUT` only on a server with conditional writes, and every upload as parts elsewhere (§5.4);
  * - a part: exactly `partNumber` and `uploadId` with the planned values (and `x-id=UploadPart`), and
  *   `X-Amz-SignedHeaders` exactly `content-length;host`. `If-None-Match` is never signed into a part:
  *   UploadPart takes no conditional, and a server answering 501 to one would break every upload (§5.4);
@@ -288,7 +313,8 @@ export type SourceUploadLinkExpectation = SigV4LinkTarget &
 export function judgeSourceUploadLink(url: string, expect: SourceUploadLinkExpectation): SourceLinkJudgement {
   const checksum = expect.sha256 !== undefined ? ';x-amz-checksum-sha256' : '';
   if (expect.kind === 'put') {
-    return judgeSigV4Link(url, expect, { kind: 'a single PUT link', extras: {}, xId: 'PutObject', signedHeaders: `content-length;content-type;host;if-none-match${checksum}` });
+    const conditional = expect.ifNoneMatch ? ';if-none-match' : '';
+    return judgeSigV4Link(url, expect, { kind: 'a single PUT link', extras: {}, xId: 'PutObject', signedHeaders: `content-length;content-type;host${conditional}${checksum}` });
   }
   return judgeSigV4Link(url, expect, {
     kind: 'a part link',
@@ -304,12 +330,12 @@ export function judgeSourceUploadLink(url: string, expect: SourceUploadLinkExpec
  * otherwise fails at the provider rather than writing a different length.
  */
 export function sourceUploadLinkHeaders(
-  input: { kind: 'put'; contentLength: number; contentType: string; sha256?: string } | { kind: 'part'; contentLength: number; sha256?: string },
+  input: { kind: 'put'; contentLength: number; contentType: string; ifNoneMatch: boolean; sha256?: string } | { kind: 'part'; contentLength: number; sha256?: string },
 ): Record<string, string> {
   const headers: Record<string, string> = { 'content-length': String(input.contentLength) };
   if (input.kind === 'put') {
     headers['content-type'] = input.contentType;
-    headers['if-none-match'] = '*';
+    if (input.ifNoneMatch) headers['if-none-match'] = '*';
   }
   if (input.sha256 !== undefined) headers['x-amz-checksum-sha256'] = input.sha256;
   return headers;
@@ -338,6 +364,27 @@ export const sourceWriteDeclaration = z
   })
   .strict();
 export type SourceWriteDeclaration = z.infer<typeof sourceWriteDeclaration>;
+
+/**
+ * Why a set of source-write declarations does not hold together, one line each, as
+ * `sourceReadDeclarationOffences` says it for reads: a provider declared twice (which key would upload
+ * to it?), and a key no registered module declares, which no one could be granted. `substrat push`
+ * refuses either before anything uploads.
+ */
+export function sourceWriteDeclarationOffences(
+  writes: readonly { provider: string; permission: string }[],
+  modules: readonly { manifest: { id?: string; permissions?: readonly { key: string }[] } }[],
+): string[] {
+  const offences: string[] = [];
+  const declared = new Set(modules.flatMap((m) => (m.manifest.permissions ?? []).map((p) => p.key)));
+  const seen = new Set<string>();
+  for (const w of writes) {
+    if (seen.has(w.provider)) offences.push(`source writes: '${w.provider}' is declared more than once`);
+    seen.add(w.provider);
+    if (!declared.has(w.permission)) offences.push(`source writes: '${w.provider}' is uploaded to with '${w.permission}', which no registered module declares`);
+  }
+  return offences;
+}
 
 // ─── The wires (§5.1) ────────────────────────────────────────────────────────────────────────────
 
@@ -437,3 +484,202 @@ export const sourceUploadSettleBody = z
   })
   .strict();
 export type SourceUploadSettleBody = z.infer<typeof sourceUploadSettleBody>;
+
+// ─── The connector's upload role (§5.1) ──────────────────────────────────────────────────────────
+
+const partNumber = z.number().int().min(1).max(10_000);
+const uploadKey = z.string().min(1).max(SOURCE_ITEM_ID_MAX_BYTES);
+/** A provider's handle on a multipart upload. Not a credential; kept on the platform's own record. */
+const uploadId = z.string().min(1).max(1024);
+const etag = z.string().min(1).max(256);
+
+/**
+ * What the platform asks a connector's `upload` role for, one S3 step each, named generically (§5.1).
+ * Every key is the one the platform built (§5.3); the connector never chooses one.
+ *
+ * - `start`: CreateMultipartUpload for a multipart plan; nothing at the provider for a single `PUT`.
+ * - `parts`: sign one link per part (a single `PUT` is part 1), each of `size` bytes, at most 100 a call.
+ * - `status`: ListParts for a multipart upload; a `HEAD` of the key when `uploadId` is null.
+ * - `complete`: CompleteMultipartUpload with the parts the platform read from ListParts, sent with
+ *   `If-None-Match: *` where the connector declares `conditionalCreate`.
+ * - `abort`: AbortMultipartUpload. Idempotent: an upload already gone is answered `ok`.
+ */
+export const sourceUploadCall = z.discriminatedUnion('op', [
+  z
+    .object({ op: z.literal('start'), key: uploadKey, size: z.number().int().nonnegative(), contentType: z.string().min(1).max(127), plan: sourceUploadPlan })
+    .strict(),
+  z
+    .object({
+      op: z.literal('parts'),
+      key: uploadKey,
+      uploadId: uploadId.nullable(),
+      contentType: z.string().min(1).max(127),
+      parts: z
+        .array(z.object({ number: partNumber, size: z.number().int().nonnegative(), sha256: sourceUploadSha256.optional() }).strict())
+        .min(1)
+        .max(SOURCE_UPLOAD_PARTS_PER_CALL),
+      expiresInSeconds: z.number().int().min(1).max(SOURCE_LINK_MAX_TTL_SECONDS),
+      /** A single PUT's link signs `If-None-Match: *` only when this is true; a part's never does. */
+      ifNoneMatch: z.boolean(),
+    })
+    .strict(),
+  z.object({ op: z.literal('status'), key: uploadKey, uploadId: uploadId.nullable() }).strict(),
+  z
+    .object({
+      op: z.literal('complete'),
+      key: uploadKey,
+      uploadId,
+      parts: z.array(z.object({ number: partNumber, etag }).strict()).min(1).max(10_000),
+      ifNoneMatch: z.boolean(),
+    })
+    .strict(),
+  z.object({ op: z.literal('abort'), key: uploadKey, uploadId }).strict(),
+]);
+export type SourceUploadCall = z.infer<typeof sourceUploadCall>;
+
+/** Why a connector could not do an upload step. `exists` and `incomplete` are a completion's only. */
+export const sourceUploadCallRefusal = z.enum(['exists', 'incomplete', 'unreachable', 'credential', 'unsupported']);
+export type SourceUploadCallRefusal = z.infer<typeof sourceUploadCallRefusal>;
+const refusedAnswer = z.object({ ok: z.literal(false), refused: sourceUploadCallRefusal }).strict();
+
+/** What each step answers, by `op`. The platform judges every link and every resolution before anyone sees it. */
+export const sourceUploadAnswers = {
+  start: z.union([z.object({ ok: z.literal(true), uploadId: uploadId.nullable() }).strict(), refusedAnswer]),
+  parts: z.union([
+    z
+      .object({
+        ok: z.literal(true),
+        parts: z.array(z.object({ number: partNumber, url: z.string().min(1).max(8192), expiresAt: z.string().min(1).max(64) }).strict()).max(SOURCE_UPLOAD_PARTS_PER_CALL),
+      })
+      .strict(),
+    refusedAnswer,
+  ]),
+  status: z.union([
+    z.object({ ok: z.literal(true), parts: z.array(z.object({ number: partNumber, size: z.number().int().nonnegative(), etag }).strict()).max(10_000) }).strict(),
+    z.object({ ok: z.literal(true), single: resolvedItem.nullable() }).strict(),
+    refusedAnswer,
+  ]),
+  complete: z.union([z.object({ ok: z.literal(true), resolved: resolvedItem }).strict(), refusedAnswer]),
+  abort: z.union([z.object({ ok: z.literal(true) }).strict(), refusedAnswer]),
+} as const;
+export type SourceUploadAnswer<Op extends SourceUploadCall['op']> = z.infer<(typeof sourceUploadAnswers)[Op]>;
+
+/** Read a connector's answer to `op`, held to that step's schema. */
+export function sourceUploadAnswerOf<Op extends SourceUploadCall['op']>(op: Op, answer: unknown): SourceUploadAnswer<Op> {
+  return (sourceUploadAnswers[op] as unknown as z.ZodType<SourceUploadAnswer<Op>>).parse(answer);
+}
+
+// ─── The app's relay paths (§5.1) ────────────────────────────────────────────────────────────────
+
+/** The relay paths an app's host code reaches each step on, through the proven-caller exit: `<prefix><step>`. */
+export const SOURCE_UPLOAD_RELAY_PREFIX = '/internal/connections/upload/';
+export function sourceUploadRelayPath(step: SourceUploadStep): string {
+  return `${SOURCE_UPLOAD_RELAY_PREFIX}${step}`;
+}
+
+const relayCommon = {
+  tenantId,
+  scopeId,
+  proof: sourceUploadProofSecret,
+  connectionId: z.string().min(1).max(64),
+  sessionId: z.string().min(1).max(64),
+};
+
+/** What host code sends for each step. No credential: the exit proves the caller. */
+export const sourceUploadRelayRequest = {
+  start: z.object({ ...relayCommon, target: sourceUploadTarget }).strict(),
+  parts: z
+    .object({
+      ...relayCommon,
+      parts: z.array(z.object({ number: partNumber, sha256: sourceUploadSha256.optional() }).strict()).min(1).max(SOURCE_UPLOAD_PARTS_PER_CALL),
+    })
+    .strict(),
+  status: z.object(relayCommon).strict(),
+  /** `etags` are what the browser read, if the server exposes them; compared with ListParts, never trusted instead of it (§5.7). */
+  complete: z.object({ ...relayCommon, etags: z.array(z.object({ number: partNumber, etag }).strict()).max(10_000).optional() }).strict(),
+  abort: z.object(relayCommon).strict(),
+} as const;
+export type SourceUploadRelayRequest<S extends SourceUploadStep> = z.infer<(typeof sourceUploadRelayRequest)[S]>;
+
+/** One link the client sends bytes on, with every header it must send (§5.6). */
+export const sourceUploadLink = z
+  .object({ number: partNumber, url: z.string().min(1).max(8192), expiresAt: z.string().min(1).max(64), headers: z.record(z.string(), z.string()) })
+  .strict();
+export type SourceUploadLink = z.infer<typeof sourceUploadLink>;
+
+/** What the platform answers each step. A refusal is a problem document whose `reason` is a {@link SourceUploadRefusal}. */
+export const sourceUploadRelayResult = {
+  start: z.object({ sessionId: z.string().min(1).max(64), plan: sourceUploadPlan, expiresAt: z.string().min(1).max(64) }).strict(),
+  parts: z.object({ links: z.array(sourceUploadLink).max(SOURCE_UPLOAD_PARTS_PER_CALL) }).strict(),
+  /** What has arrived: for multipart the parts ListParts reports and the numbers still missing; for a single `PUT`, whether the object is there. */
+  status: z.union([
+    z.object({ kind: z.literal('multipart'), received: z.array(z.object({ number: partNumber, size: z.number().int().nonnegative() }).strict()), missing: z.array(partNumber) }).strict(),
+    z.object({ kind: z.literal('single'), present: z.boolean() }).strict(),
+  ]),
+  complete: z.object({ itemId: z.string().min(1).max(2048) }).strict(),
+  abort: z.object({}).strict(),
+} as const;
+export type SourceUploadRelayResult<S extends SourceUploadStep> = z.infer<(typeof sourceUploadRelayResult)[S]>;
+
+// ─── The platform's record of an open upload (§5.8) ──────────────────────────────────────────────
+
+/**
+ * The connector-state key an open upload is recorded under on its connection, written after the
+ * provider's start and deleted when the session ends. Outside `vc:binding:` and `vc:state:`, so no
+ * connector call carries it. It lives only while the upload is open, so it does not grow with time.
+ */
+export const SOURCE_UPLOAD_RECORD_PREFIX = 'vc:upload:';
+export function sourceUploadRecordKey(sessionId: string): string {
+  return `${SOURCE_UPLOAD_RECORD_PREFIX}${sessionId}`;
+}
+
+/**
+ * What the platform keeps of an open upload: enough to continue it, resume it, and abort it at expiry
+ * as the connection. The key and the `uploadId` live here, on the platform's side, never in the
+ * scope's audit row. `aborts` counts failed aborts, each retried at the connection's next alarm.
+ */
+export const sourceUploadRecord = z
+  .object({
+    sessionId: z.string().min(1).max(64),
+    scopeId,
+    key: uploadKey,
+    uploadId: uploadId.nullable(),
+    plan: sourceUploadPlan,
+    size: z.number().int().nonnegative(),
+    contentType: z.string().min(1).max(127),
+    startedAt: instant,
+    expiresAt: instant,
+    aborts: z.number().int().nonnegative(),
+  })
+  .strict();
+export type SourceUploadRecord = z.infer<typeof sourceUploadRecord>;
+
+/** When an open upload expires after activity at `now`: 24 hours idle, and never past 7 days from its start (§5.5). */
+export function sourceUploadExpiry(startedAt: string, now: number): string {
+  const end = Math.min(now + SOURCE_UPLOAD_IDLE_SECONDS * 1000, Date.parse(startedAt) + SOURCE_UPLOAD_MAX_LIFE_SECONDS * 1000);
+  return new Date(end).toISOString();
+}
+
+/**
+ * Whether ListParts' `parts` are exactly the plan for `size` bytes (§5.9): numbers 1 to the count with
+ * none missing, every size as planned, and so the total the declared size. `null` when they are, else
+ * why not. Client-reported `etags`, when given, must each match the part ListParts reports.
+ */
+export function sourceUploadPartsRefusal(
+  plan: Extract<SourceUploadPlan, { kind: 'multipart' }>,
+  size: number,
+  parts: readonly { number: number; size: number; etag: string }[],
+  etags?: readonly { number: number; etag: string }[],
+): string | null {
+  if (parts.length !== plan.partCount) return `${parts.length} parts arrived, ${plan.partCount} planned`;
+  const sorted = [...parts].sort((a, b) => a.number - b.number);
+  for (const [i, p] of sorted.entries()) {
+    if (p.number !== i + 1) return 'the part numbers are not 1 to the planned count';
+    if (p.size !== sourceUploadPartSize(plan, size, p.number)) return `part ${p.number} is not its planned size`;
+  }
+  for (const e of etags ?? []) {
+    const listed = sorted[e.number - 1];
+    if (!listed || listed.etag !== e.etag) return `part ${e.number}'s etag is not the one the storage lists`;
+  }
+  return null;
+}

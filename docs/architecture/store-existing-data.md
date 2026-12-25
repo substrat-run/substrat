@@ -26,7 +26,7 @@ is, read and written as today. Its isolation keeps resting on the reviewed relea
 lift. This document is the plan for those scripts.
 
 > **Decided by the owner, 2026-12-24: option 1**, with the deletion of a store script whose app has
-> nothing left built beside it ([D-99](../decisions/D-099-existing-store-scripts-stay-where-they-are-and-one-whose-app-has-nothing-left-is-deleted.md)).
+> nothing left built beside it ([D-100](../decisions/D-100-existing-store-scripts-stay-where-they-are-and-one-whose-app-has-nothing-left-is-deleted.md)).
 > Options 2, 3 and 4 are not built. The deletion is the store-script retention below, behind a switch
 > that is off.
 
@@ -57,7 +57,7 @@ Three facts bound every option below.
   And the importing entry refuses an object that carries the supervisor's marker, which is never
   cleared.
 - **Only the store-script retention deletes a store script.** A script is one per (driver, app), so
-  neither a tenant's deletion nor an uninstall reaches it. Until D-99 nothing removed one; the
+  neither a tenant's deletion nor an uninstall reaches it. Until D-100 nothing removed one; the
   retention below is the one path that does, and it is off unless `STORE_SCRIPT_RETENTION` is set.
 
 ## The options

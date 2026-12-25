@@ -53,6 +53,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
+export { readConnectionShares, shareConnectionScope, sharedWithScope, unshareConnectionScope } from './connection-shares.js';
 export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
@@ -831,11 +832,21 @@ export {
   verticalConnectorSweeper,
   verticalConnectorPresigner,
   verticalConnectorProcessor,
+  verticalConnectorUploader,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared } from './vertical-connectors.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
+export {
+  cleanUpExpiredSourceUploads,
+  readSourceUploadRecord,
+  relaySourceUpload,
+  sourceUploadRefusal,
+  type SourceUploadCleanUp,
+  type SourceUploadCleanUpDeps,
+  type SourceUploadRelayOptions,
+} from './source-upload-relay.js';
 export {
   checkSourceReadHeaders,
   runSourceHeaderCheck,

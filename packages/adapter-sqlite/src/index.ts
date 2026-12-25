@@ -283,6 +283,7 @@ import {
   memberChangeAudit,
   peerBindingAudit,
   connectionBindingAudit,
+  connectionShareAudit,
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
@@ -4769,7 +4770,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.operations.set(name, handler as OperationHandler<never, unknown>);
   }
 
-  // D-99: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // D-100: every write that creates or ends a scope of an app runs under that app's shared store hold
   // and clears its quiet records, so the store-script retention never deletes a script between a
   // scope coming or going and its own next look (`withStoreAppHold`).
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
@@ -16316,7 +16317,7 @@ export class SqliteScopeHost implements ScopeHost {
         const children = rec?.tenant_id === tenantId ? this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended', 'archived']) : [];
         for (const child of children) assertReapable(tenantId, child, opts);
         assertReapable(tenantId, scopeId, opts);
-        // D-99: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // D-100: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
         // store-script retention's quiet window, the children's apps with the parent's.
         const verticalOf = (id: string) =>
           (this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(id) as { vertical: string | null } | undefined)?.vertical;
@@ -17699,6 +17700,10 @@ export class SqliteScopeHost implements ScopeHost {
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);
         this.recordAdmin(actor, 'bindConnectionScope', { tenantId, scopeId }, null, after);
+      },
+      recordConnectionShareChange: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
+        this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
