@@ -10985,6 +10985,12 @@ function scopeClass(
       kind: ScheduleStateKind,
       invocationId?: string | null,
     ): Promise<void> {
+      // A row written costs 1000 times a row read: write only when what readers use (the time, the
+      // status, the call that ran) differs from the row already there.
+      const current = this.sql
+        .exec(`SELECT last_run_at, last_status, invocation_id FROM _substrat_schedule_state WHERE kind = ? AND schedule_op = ?`, kind, unit)
+        .toArray()[0] as { last_run_at: string | null; last_status: string | null; invocation_id: string | null } | undefined;
+      if (current && current.last_run_at === at && current.last_status === status && current.invocation_id === (invocationId ?? null)) return;
       this.sql.exec(
         `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, invocation_id)
            VALUES (?, ?, ?, ?, ?)

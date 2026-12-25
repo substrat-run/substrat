@@ -1,4 +1,4 @@
-import { R2_ANALYTICS_DAYS, drainedEvent, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
+import { R2_ANALYTICS_DAYS, drainedEvent, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
@@ -2360,6 +2360,7 @@ async function runPlatformSweepPass(
         // #2517: the requests this scope's purge runs enqueued so far in the tick, across modules —
         // nothing drains between them, so a later purge head the cap refuses waits for the next tick.
         let purgeRequests = 0;
+        let pulsed = false;
         for (const reg of registrations) {
           try {
             const r = await host.runDueSchedules(reg.moduleId, s.tenantId, s.id, { earlierPurgeRequests: purgeRequests });
@@ -2373,10 +2374,21 @@ async function runPlatformSweepPass(
             for (const e of r.errors) {
               report.errors.push({ kind: 'schedule', id: `${s.id}:${e.operation}`, error: e.error });
             }
-            // #1232: the durable per-schedule record — including `skipped`, which is
-            // what makes missed-run detection derivable (an absence of even skips
-            // means the sweep itself stopped reaching this scope).
+            // #1232: the durable per-schedule record. A schedule that was not due has no row (a row
+            // written costs 1000 times a row read, and said only "not yet"); a `skipped` run that was
+            // decided — switched off, held by the lifecycle, deferred — does, with its reason. A host
+            // that still reports every not-due schedule is answered with the one pulse per scope
+            // (`schedulePulseDue`) that tells a reader the pass reached it.
             for (const run of r.runs ?? []) {
+              let error: string | undefined;
+              if (run.outcome === 'failed') error = r.errors.find((e) => e.operation === run.operation)?.error ?? undefined;
+              if (run.outcome === 'skipped') {
+                if (r.switchedOff) error = 'switched off or held on this scope';
+                else if (r.lifecycleHeld) error = "held by the scope's lifecycle";
+                else if (r.deferred) error = 'deferred: the platform-request queue is full';
+                else if (pulsed || !schedulePulseDue(Date.now())) continue;
+                else pulsed = true;
+              }
               options.recordSweepRun?.({
                 kind: 'schedule',
                 unit: `${s.id}:${run.operation}`,
@@ -2386,9 +2398,7 @@ async function runPlatformSweepPass(
                 vertical: s.vertical,
                 version: s.verticalVersionId,
                 operation: run.operation,
-                ...(run.outcome === 'failed'
-                  ? { error: r.errors.find((e) => e.operation === run.operation)?.error ?? null }
-                  : {}),
+                ...(error !== undefined ? { error } : run.outcome === 'failed' ? { error: null } : {}),
               });
             }
           } catch (err) {

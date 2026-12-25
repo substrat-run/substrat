@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { platformActorId, connectionId, importsOfManifestJson, instant, scopeId, substratError, tenantId } from '@substrat-run/contracts';
 import type { MigrationFailure, MigrationStraggler, Scope, Tenant } from '@substrat-run/contracts';
 import {
@@ -1611,7 +1611,9 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('records one row per schedule outcome - skipped included, since an absence of even skips is the missed-run signal (#1232)', async () => {
+  it('records one row per schedule that ran; a schedule not due has none outside the scope\'s pulse (#1232)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 5, 0)); // 5 minutes into a pulse period: outside the window
     const scope = sid();
     const recorded: import('../src/scope-host.js').SweepRunInput[] = [];
     const host = schedHost({
@@ -1637,7 +1639,6 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       tenantId: T,
       scopeId: scope,
     });
-    expect(byOp.get('sched/rest')).toMatchObject({ outcome: 'skipped' });
     expect(byOp.get('sched/broken')).toMatchObject({ outcome: 'failed', error: 'operation threw' });
     // A report from a pre-widening host (no `runs`) records nothing - additive, never a crash.
     recorded.length = 0;
@@ -1646,6 +1647,20 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       opts({ recordSweepRun: (e) => void recorded.push(e) }),
     );
     expect(recorded).toEqual([]);
+    // A host that reports a not-due schedule leaves one pulse row inside the window — and a switched-off scope all of its rows.
+    const idle = { fired: 0, skipped: 2, failed: 0, errors: [], runs: [{ operation: 'a/x', outcome: 'skipped' as const }, { operation: 'a/y', outcome: 'skipped' as const }] };
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => idle }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    expect(recorded).toEqual([]);
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 10, 30));
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => idle }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    expect(recorded).toHaveLength(1);
+    recorded.length = 0;
+    await runPlatformSweep(
+      schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => ({ ...idle, switchedOff: true as const }) }),
+      opts({ recordSweepRun: (e) => void recorded.push(e) }),
+    );
+    expect(recorded.map((e) => e.outcome)).toEqual(['skipped', 'skipped']);
+    vi.useRealTimers();
   });
 
   it('never fires a schedule on a fork/snapshot (forkedFrom set)', async () => {

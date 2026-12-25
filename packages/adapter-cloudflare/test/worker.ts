@@ -1317,6 +1317,8 @@ interface ScopeSweeperEnv {
  */
 export const ScopeSweeperDO = defineScopeSweeperDO<ScopeSweeperEnv>({
   intervalMs: 60_000,
+  // Wall-clock dependent otherwise: the idle-pass test asserts a pass with nothing due queues nothing.
+  schedulePulse: () => false,
   runJobs: true,
   startJobs: async () => {},
   jobStartIntervalMs: 24 * 60 * 60 * 1000,
