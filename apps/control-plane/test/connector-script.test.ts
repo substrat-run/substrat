@@ -1,9 +1,9 @@
 import { env } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { connectionId, platformActorId, tenantId, type Connection } from '@substrat-run/contracts';
+import { connectionId, platformActorId, scopeId, tenantId, type Connection } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
-import { connectionInspectorsFor, type ConnectorEnv } from '../src/connectors.js';
+import { CONNECTORS, connectionInspectorsFor, type ConnectorEnv } from '../src/connectors.js';
 import { placedBind, type ConnectorScriptSpec } from '../src/connector-scripts.js';
 import scriptConfig from '../../../connectors/bolagsverket/wrangler.jsonc?raw';
 import { warmControlPlane } from './do-warmup.js';
@@ -162,6 +162,73 @@ describe('a connector run as its own script (docs/rfc/connector-scripts.md)', ()
     expect(recorded).toEqual([[conn, expect.objectContaining({ ok: true })], [conn, expect.objectContaining({ ok: true })]]);
     expect(inProcess).toHaveBeenCalledTimes(4);
     expect(await harness()).toMatchObject({ dispatches: [], provider: [] });
+  });
+});
+
+/**
+ * D-73's Bolagsverket pilot (#3377): the real lookup placed on the script (`CONNECTOR_DISPATCH_HOP`, set in
+ * no environment), through the router's `callScript` and the egress worker to the provider, its landing made
+ * by this process after the call. The control plane's half (what lands, what timing logs) is
+ * `test/connectors.test.ts`; this holds that the router admits the call and the egress lets the lookup out.
+ */
+describe("Bolagsverket's lookup on its own script (D-73's TEST pilot)", () => {
+  const s = scopeId.parse(ulid());
+  const OPERATION = 'crm/record-organisation-lookup';
+  const PLACED = { ...REMOTE, CONNECTOR_DISPATCH_HOP: 'bolagsverket' };
+  const lookup = async (switches: Partial<ConnectorEnv>) => {
+    const landed: { operation: string; input: Record<string, unknown> }[] = [];
+    const uses: unknown[] = [];
+    const binding = { scopeId: s, tenantId: t, vertical: 'todo', operation: OPERATION, permission: 'organisation:record', boundAt: '2026-11-18T08:00:00.000Z' };
+    const ctx = {
+      tenantId: t,
+      scopeId: s,
+      vertical: 'todo',
+      admin: {
+        getConnectorState: async (_id: string, key: string) => (key === `bolagsverket:binding:${s}` ? binding : undefined),
+        recordConnectionUse: async (_id: string, use: unknown) => void uses.push(use),
+      },
+      connection: async (provider: string) => ({
+        id: conn, tenantId: t, vertical: 'todo', provider, expiresAt: null, secret: STORED,
+        fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+        grants: async () => ['organisation:record'],
+      }),
+    };
+    const scopes = {
+      getConnectorScope: async () => ({ invoke: async (operation: string, input: Record<string, unknown>) => void landed.push({ operation, input }) }),
+    } as unknown as ScopeHost;
+    const event = {
+      id: ulid(), type: 'bolagsverket.organisation-lookup-requested', schemaVersion: 1, occurredAt: '2026-11-18T09:00:00.000Z',
+      tenantId: t, scopeId: s, actor: ulid(), entity: { entityType: 'customer', entityId: 'cust-1' }, piiClass: 'none',
+      payload: { requestId: 'req-1', organisationNumber: '5560000001' },
+    };
+    const env_ = { ...(env as unknown as ConnectorEnv), ...switches };
+    const run = CONNECTORS.find((c) => c.provider === 'bolagsverket')!.dispatch!(env_, scopes)(ctx as never, event as never);
+    return { run, landed, uses };
+  };
+
+  it('looks the number up through the router, the script and its egress, and lands the answer here', async () => {
+    const w = await lookup(PLACED);
+    await w.run;
+    expect(w.landed).toEqual([{ operation: OPERATION, input: expect.objectContaining({ connectionId: conn, outcome: 'found', result: expect.objectContaining({ exists: true }) }) }]);
+    const seen = await harness();
+    expect(seen.dispatches).toEqual([
+      expect.objectContaining({ name: 'substrat-connector-bolagsverket', outbound: { OUTBOUND_POLICY: expect.objectContaining({ tenant: t, hosts: PROD_HOSTS }) } }),
+    ]);
+    expect(seen.provider.map((p) => `${p.host}${p.path}`)).toEqual([
+      'portal.api.bolagsverket.se/oauth2/token',
+      'gw.api.bolagsverket.se/vardefulla-datamangder/v1/organisationer',
+    ]);
+    expect(seen.provider[0]!.clientId).toBe(STORED.clientId);
+    expect(w.uses).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
+    expect(inProcess).not.toHaveBeenCalled();
+  });
+
+  it('fails visibly when the script is not deployed, landing nothing and running nothing here', async () => {
+    await harness('/undeploy');
+    const w = await lookup(PLACED);
+    await expect(w.run).rejects.toThrow(/could not serve the lookup \(missing, HTTP 503\)/);
+    expect(w.landed).toEqual([]);
+    expect(inProcess).not.toHaveBeenCalled();
   });
 });
 
