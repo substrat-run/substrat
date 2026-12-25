@@ -17,6 +17,7 @@ const operations = {
 } as const;
 
 const proof = `sbsr_${'A'.repeat(43)}`;
+const uploadProof = `sbsu_${'B'.repeat(43)}`;
 
 function harness(result: unknown) {
   const app = new Hono();
@@ -42,6 +43,16 @@ describe('a tool whose answer carries a read proof', () => {
     expect(JSON.stringify(answer)).not.toContain('report.pdf');
     expect(answer.content[0]!.text).toContain('mcp: false');
     expect(await (await app.request('/api/files/open', { method: 'POST' })).json()).toEqual({ name: 'report.pdf', proof });
+  });
+
+  it('withholds an upload proof the same way, whichever step it is for', async () => {
+    const { app, call } = harness({ name: 'clip.mov', proof: uploadProof });
+    const answer = await call();
+    expect(answer.isError).toBe(true);
+    expect(JSON.stringify(answer)).not.toContain(uploadProof);
+    expect(JSON.stringify(answer)).not.toContain('clip.mov');
+    expect(answer.content[0]!.text).toContain('mcp: false');
+    expect(await (await app.request('/api/files/open', { method: 'POST' })).json()).toEqual({ name: 'clip.mov', proof: uploadProof });
   });
 
   it('answers a value that only resembles one, too short to be a proof', async () => {

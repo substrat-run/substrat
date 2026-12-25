@@ -44,7 +44,7 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
  * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked. The
  * calls of an upload the platform signs (#4315 §18) leave by the same sender (`sendToTypedHost`), so
- * none is made without it, and the upload relay itself is behind `SOURCE_ITEM_UPLOAD=on`.
+ * none is made without it, and the upload relay itself is behind `SOURCE_ITEM_UPLOAD=on`, which alone builds that sender.
  */
 export function verticalConnectorDepsFor(
   env: {
@@ -54,6 +54,7 @@ export function verticalConnectorDepsFor(
     SECRET_BOX_KEY?: string;
     SECRET_BOX_KEY_ID?: string;
     SOURCE_ITEM_PRESIGN?: string;
+    SOURCE_ITEM_UPLOAD?: string;
   } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
@@ -71,6 +72,9 @@ export function verticalConnectorDepsFor(
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     ...(typedHosts ? { typedHosts } : {}),
     ...(env.SOURCE_ITEM_PRESIGN === 'on' ? { sourceHeaderCheck: sourceHeaderCheckFor(env) } : {}),
+    // The uploads' own gate is `SOURCE_ITEM_UPLOAD` alone (#4315 §18): the sender is built for either
+    // switch, and only `SOURCE_ITEM_PRESIGN` also runs the header check.
+    ...(env.SOURCE_ITEM_PRESIGN === 'on' || env.SOURCE_ITEM_UPLOAD === 'on' ? { typedHostSender: sourceHeaderCheckFor(env) } : {}),
     now: () => new Date().toISOString(),
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {

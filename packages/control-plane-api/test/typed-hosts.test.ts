@@ -275,6 +275,17 @@ describe("the address of a customer's own server", () => {
       expect([sent, calls.filter((c) => c.request.role === 'upload')]).toEqual([[], []]);
     });
 
+    it('serves an upload from the sender alone, with the header check off (uploads on, presign off)', async () => {
+      declares = { reaches: true, presign: true, upload: 'signed' };
+      await save(one, { endpoint: A, token: 'a', keyId: 'AKIDTEAM', secretKey: SECRET });
+      await rooted(one);
+      const { sent, sourceHeaderCheck } = sending();
+      const prepared = await verticalConnectorUploader(deps({ sourceHeaderCheck: undefined, typedHostSender: sourceHeaderCheck }))(await rowOf(one), one.s);
+      expect(prepared.ok).toBe(true);
+      if (prepared.ok) await prepared.call({ op: 'status', key: 'team/a.pdf', uploadId: null });
+      expect(sent).toHaveLength(1);
+    });
+
     it("makes the call itself, to its own connection's typed host, signed with a key no app code is handed", async () => {
       declares = { reaches: true, presign: true, upload: 'signed' };
       await save(one, { endpoint: A, token: 'a', keyId: 'AKIDTEAM', secretKey: SECRET });

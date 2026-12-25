@@ -228,6 +228,71 @@ export function sourceUploadContractSuite(adapterName: string, makeFixture: () =
       expect(await row(open.sessionId)).toMatchObject({ status: 'open', outcome: null });
     });
 
+    it("opens or moves nothing for a person's call another app or an agent makes for them (the MCP surface's exchange, a peer): uploads carry the delegation mark on both hosts, as reads do", async () => {
+      const alice = await uploader();
+      const open = await started(alice);
+      const proofsBefore = (await (await host.getScope(auditor, tenant, s1)).invoke<unknown[]>('su/proofs')).length;
+      const rowsBefore = await rows();
+      for (const delegation of [
+        { actor: 'mcp-client', scope: [SU_UPLOAD], client: 'an-mcp-client' },
+        { actor: 'another-app', scope: [SU_UPLOAD] },
+      ]) {
+        const as = async () => host.getScope(alice, tenant, s1, { delegation });
+        const attempts: [string, () => Promise<unknown>][] = [
+          ['mint', async () => (await as()).invoke('su/mint', { provider: SU_PROVIDER, connectionId: 'conn-1', entity: folder, ...target })],
+          ...(['parts', 'status', 'complete', 'abort'] as const).map(
+            (step): [string, () => Promise<unknown>] => [step, async () => (await as()).invoke('su/continue', { sessionId: open.sessionId, step })],
+          ),
+        ];
+        for (const [name, attempt] of attempts) {
+          const e = await refusal(attempt());
+          expect(errorCodeOf(e), `${delegation.actor} ${name}`).toBe('forbidden');
+          expect(reasonOf(e), `${delegation.actor} ${name}`).toBe('source_link_delegation');
+        }
+      }
+      // Nothing was written or spent: the same rows, the same proofs.
+      expect(await rows()).toEqual(rowsBefore);
+      expect((await (await host.getScope(auditor, tenant, s1)).invoke<unknown[]>('su/proofs')).length).toBe(proofsBefore);
+      // The person's own session still moves the same upload on.
+      await expect(cont(alice, open.sessionId, 'parts')).resolves.toMatchObject({ step: 'parts', sessionId: open.sessionId });
+    });
+
+    it.each([
+      ['parts', 8],
+      ['status', 20],
+      ['complete', 5],
+    ] as const)("reserves a session's ceiling on '%s' proofs when each is written (%i), before any settles, and never limits aborting", async (step, ceiling) => {
+      const frank = await uploader();
+      const open = await started(frank); // three planned parts: eight parts calls
+      // The ceiling is reached by mints alone: none redeemed, none settled.
+      for (let i = 0; i < ceiling; i += 1) await expect(cont(frank, open.sessionId, step)).resolves.toMatchObject({ step });
+      await refusedWith(cont(frank, open.sessionId, step), 'rate_limited');
+      // Another step of the same session, and the abort, are not held by it.
+      await expect(cont(frank, open.sessionId, step === 'status' ? 'parts' : 'status')).resolves.toBeDefined();
+      await expect(cont(frank, open.sessionId, 'abort')).resolves.toMatchObject({ step: 'abort' });
+    });
+
+    it('the per-session ceiling holds for the whole session: past the proof lifetime the next is still refused, and an ended session leaves no proof rows (a host whose clock the test moves)', async () => {
+      if (!fixture.advance) return;
+      const grace = await uploader();
+      const open = await started(grace);
+      const proofRows = async (id: string) => (await (await host.getScope(auditor, tenant, s1)).invoke<{ session_id: string }[]>('su/proofs')).filter((r) => r.session_id === id).length;
+      for (let i = 0; i < 5; i += 1) await cont(grace, open.sessionId, 'complete');
+      fixture.advance(61_000);
+      await refusedWith(cont(grace, open.sessionId, 'complete'), 'rate_limited');
+      // Another person's mint prunes expired proofs, and this live session's stay.
+      await mint(await uploader(), { size: 1 });
+      expect(await proofRows(open.sessionId)).toBeGreaterThanOrEqual(6);
+      await refusedWith(cont(grace, open.sessionId, 'complete'), 'rate_limited');
+      // An expired proof still redeems nothing.
+      const stale = await cont(grace, open.sessionId, 'status');
+      fixture.advance(61_000);
+      await refused(redeem(body(stale, { step: 'status' })), 'an expired status proof');
+      // The end of the session takes its proofs with it; a read's, and other sessions', are untouched.
+      expect(await settle(open.sessionId, { kind: 'ended', outcome: 'aborted' })).toBe(true);
+      expect(await proofRows(open.sessionId)).toBe(0);
+    });
+
     it('caps one person at five open uploads and 100 GiB declared, in a scope', async () => {
       const dave = await uploader();
       await mint(dave, { size: 50 * GiB });

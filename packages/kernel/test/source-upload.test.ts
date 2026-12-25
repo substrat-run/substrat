@@ -3,6 +3,8 @@ import { errorCodeOf, instant, permissionKey, principalId, type CheckSubject } f
 import {
   continueSourceUpload,
   mintSourceUpload,
+  SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR,
+  SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE,
   redeemSourceUpload,
   sourceWriteTypeAdmitted,
   type SourceUploadRedeemDeps,
@@ -86,13 +88,34 @@ describe('ctx.sourceItems refuses an upload with no person behind it, before any
   });
 });
 
+describe('ctx.sourceItems.mintUpload: starts per person', () => {
+  const withStarts = (minute: number, hour: number) => {
+    const { deps: d, touched } = deps();
+    return { touched, d: { ...d, sql: { ...d.sql, query: (<T>(q: string) => (q.includes('SUM(CASE') ? [{ minute, hour }] : q.includes('COUNT(*)') ? [{ n: 0, bytes: 0 }] : []) as T[]) } as SourceUploadVerbDeps['sql'] } };
+  };
+  it.each([
+    ['a minute', SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE, 1],
+    ['an hour', 0, SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR],
+  ])('refuses %s over the line with rate_limited, and opens nothing', async (_w, minute, hour) => {
+    const { d, touched } = withStarts(minute, hour);
+    const refused = await refusalOf(mintSourceUpload(d, input));
+    expect(errorCodeOf(refused)).toBe('rate_limited');
+    expect(touched).not.toContain('INSERT');
+    expect(d.minted).toEqual([]);
+  });
+  it('admits one start under both lines', async () => {
+    const { d } = withStarts(SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE - 1, SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR - 1);
+    await expect(mintSourceUpload(d, input)).resolves.toMatchObject({ step: 'start' });
+  });
+});
+
 describe('ctx.sourceItems.mintUpload', () => {
   it('checks the declared key, opens a session and proves its start, writing neither the secret nor the name', async () => {
     const written: unknown[][] = [];
     const { deps: d, touched } = deps();
     const proof = await mintSourceUpload({ ...d, sql: { ...d.sql, exec: (q, p) => (touched.push(q.trim().split(/\s+/)[0]!), written.push([...(p ?? [])]), { changes: 1 }) } }, input);
     expect(proof).toMatchObject({ step: 'start', proof: expect.stringMatching(/^sbsu_[A-Za-z0-9_-]{43}$/) });
-    expect(touched).toEqual(['check files:upload', 'DELETE', 'SELECT', 'INSERT', 'DELETE', 'INSERT']);
+    expect(touched).toEqual(['check files:upload', 'DELETE', 'SELECT', 'SELECT', 'INSERT', 'DELETE', 'INSERT']);
     expect(d.minted).toEqual([proof.proof]);
     const text = JSON.stringify(written);
     for (const leaked of [proof.proof, input.name, input.directory]) expect(text).not.toContain(leaked);

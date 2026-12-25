@@ -70,6 +70,18 @@ export interface SourceUploadRelayOptions {
   settle(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceUploadSettleBody): Promise<void>;
   /** The binding, its mode, the declarations, the typed host, the calls and the landing (`verticalConnectorUploader`). */
   uploader(connection: Connection, scopeId: ScopeId): Promise<SourceUploadPrepared>;
+  /**
+   * §4.14: counts one START against the install's (tenant, app) hourly cap; false when it is reached.
+   * Asked before the proof is redeemed, so a refused start spends no proof. Later steps are not
+   * counted: they belong to an upload already started. Absent: nothing is counted.
+   */
+  withinInstallCap?(install: { tenantId: TenantId; vertical: string }): Promise<boolean>;
+  /**
+   * §4.14: counts one start against the person's hourly share of the install, across all its scopes;
+   * false when the share is used. The person is known only from the redemption, so it is asked after
+   * it: a refused start has spent its proof, and its session is ended. Absent: nothing is counted.
+   */
+  withinPersonCap?(install: { tenantId: TenantId; vertical: string; person: string }): Promise<boolean>;
   /** The platform's clock, in milliseconds. */
   now(): number;
   /** A link the connector answered and the platform refused: the connector-fault counter (§4.6). Never handed the link. */
@@ -164,6 +176,9 @@ export async function relaySourceUpload<S extends SourceUploadStep>(
   const connection = (await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical })).find((c) => c.id === input.connectionId);
   // An unknown connection cannot match a row, so it is the proof's refusal, and spends nothing.
   if (!connection) throw sourceUploadRefusal(SOURCE_UPLOAD_REASON.uploadRefused);
+  if (step === 'start' && options.withinInstallCap && !(await options.withinInstallCap({ tenantId: scope.tenantId, vertical: scope.vertical }))) {
+    throw substratError('rate_limited', "this app's hourly count of uploads to the customer's storage is reached; ask again later");
+  }
   const target = step === 'start' ? (input.target as SourceUploadRedeemBody['target']) : undefined;
   const redeemed = await options.redeem(at, {
     tenantId: input.tenantId,
@@ -176,6 +191,15 @@ export async function relaySourceUpload<S extends SourceUploadStep>(
     ...(target ? { target } : {}),
   });
   if (!redeemed) throw sourceUploadRefusal(SOURCE_UPLOAD_REASON.uploadRefused);
+  if (
+    step === 'start' &&
+    options.withinPersonCap &&
+    !(await options.withinPersonCap({ tenantId: scope.tenantId, vertical: scope.vertical, person: redeemed.mintedBy }))
+  ) {
+    // The session ends with a reason a deployment already reads; the caller is told why.
+    await options.settle(at, { scopeId: input.scopeId, sessionId: redeemed.sessionId, event: { kind: 'ended', outcome: SOURCE_UPLOAD_REASON.uploadRefused } });
+    throw substratError('rate_limited', "one person's hourly share of uploads to the customer's storage for this app is used; ask again later");
+  }
 
   const settle = (event: SourceUploadSettleBody['event']) => options.settle(at, { scopeId: input.scopeId, sessionId: redeemed.sessionId, event });
   // A start's refusal ends its session; a later step's leaves it open for its record's expiry.

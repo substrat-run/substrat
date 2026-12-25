@@ -868,7 +868,6 @@ export {
 export {
   SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES,
   SOURCE_UPLOAD_S3_TIMEOUT_MS,
-  platformS3Host,
   platformS3UploadCalls,
   type PlatformS3Options,
   type PlatformS3Target,

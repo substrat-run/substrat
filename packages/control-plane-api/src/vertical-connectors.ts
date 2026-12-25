@@ -157,6 +157,11 @@ export interface VerticalConnectorDeps {
    * served either.
    */
   sourceHeaderCheck?: Omit<SourceHeaderCheckDeps, 'host'>;
+  /**
+   * The same sender, for the upload relay alone: present wherever uploads are on, with the header check
+   * off. It runs no check at a bind or a test. The uploads' own gate is `SOURCE_ITEM_UPLOAD`.
+   */
+  typedHostSender?: Omit<SourceHeaderCheckDeps, 'host'>;
 }
 
 /**
@@ -1151,7 +1156,7 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
     const { presign, upload } = resolved.declaration;
     // §11 Q2, §17: the platform signs every upload. A version whose connector would sign them itself, or a
     // control plane that does not reach typed hosts itself, serves none.
-    const sender = deps.sourceHeaderCheck;
+    const sender = deps.typedHostSender ?? deps.sourceHeaderCheck;
     if (!presign?.signing || !upload || !sender) return { ok: false, why: 'unsupported' };
     const opened = await openFor(deps, connection);
     const through = await callThrough(deps, resolved, opened);

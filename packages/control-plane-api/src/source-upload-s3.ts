@@ -10,6 +10,7 @@ import {
   type SourceUploadAnswer,
   type SourceUploadCall,
   type SourceUploadCallRefusal,
+  sourceReadLinkHost,
 } from '@substrat-run/contracts';
 import { parseS3Xml, xmlChild, xmlChildren, type XmlElement } from './s3-xml.js';
 import { sendToTypedHost, type TypedHostSender } from './typed-host-fetch.js';
@@ -72,12 +73,6 @@ export interface PlatformS3Options extends TypedHostSender {
 
 type Answered<Op extends SourceUploadCall['op']> = { ok: true; answer: SourceUploadAnswer<Op> } | { ok: false };
 
-/** The host links and calls go to: the typed host, or `<bucket>.<typed host>` in virtual-hosted style. */
-export function platformS3Host(target: Pick<PlatformS3Target, 'typedHost' | 'urlStyle' | 'bucket'>): string {
-  const host = target.typedHost.toLowerCase();
-  return target.urlStyle === 'path' ? host : `${target.bucket}.${host}`;
-}
-
 interface Exchange {
   status: number;
   headers: Headers;
@@ -102,7 +97,7 @@ const FAILURES = {
 
 /** The platform's half of one connection's upload calls: `call`, with the answers a connector's hooks gave. */
 export function platformS3UploadCalls(target: PlatformS3Target, options: PlatformS3Options) {
-  const host = platformS3Host(target);
+  const host = sourceReadLinkHost(target.typedHost, target.urlStyle, target.bucket);
   const region = target.region === '' ? SOURCE_SIGNING_DEFAULT_REGION : target.region;
   const pathOf = (key: string) => (target.urlStyle === 'path' ? `/${target.bucket}/${key}` : `/${key}`);
   const itemIdOf = (key: string) => (target.prefix === '' ? key : key.startsWith(`${target.prefix}/`) ? key.slice(target.prefix.length + 1) : key);

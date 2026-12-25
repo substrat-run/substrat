@@ -1792,3 +1792,41 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   binding or scope stays gone (an unbind or an archive whose abort did not get through): it is then
   settled `source_disconnected` and left, so no record is retried for ever. A provider that is only down
   is still retried until the credential goes.
+
+## 21. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
+
+- **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
+  from the session rows (ended ones too, which are kept 90 days): 60 a minute and 1 000 an hour. Per
+  install (tenant, app) and hour, counted by the control plane before the proof of a **start** is
+  redeemed: 5 000, on the quota object the read caps use. One person's share of that hour across the
+  install's scopes, 1 000, counted after the redemption, which ends the session. Over any of them the
+  answer is `rate_limited`. Later steps are never counted, so an upload begun is not cut off.
+- **Bytes are not counted per hour**, because the read caps count none; the existing per-scope limits of
+  5 open uploads and 100 GiB declared stay the bound.
+- **The MCP mark.** The kernel already refused a mint, a continue and an abort made with a delegation
+  or through the MCP surface (`source_link_delegation`, §16). Uploads carry the delegation mark on both hosts, as reads do, held by the shared contract suite. The mount's guard is a second line: an
+  answer carrying an upload proof is withheld whole, as a read proof's is.
+- **Documentation** (step 14): `apps/docs/concepts/files-at-source.md` gains the CORS rule for
+  uploads, the lifecycle rule, what a leaked upload link gives, and the versions (the next release,
+  vertical-host and kernel 0.295.0, contracts 0.285.0: 0.293.0 and 0.294.0 were released without them, checked against the pending changesets), the storage key's permissions (`s3:ListBucket` on the prefix among them), and a lifecycle paragraph that names team delete and app uninstall beside revoke, unbind and the switch to `read`.
+- **A ceiling on one session's later steps** (§4.14), with no new column: the per-session ceiling is
+  reserved when the proof is written, and complete has one. The proofs already minted for the session
+  count (`_substrat_source_upload_proofs`, by session and step), in the transaction that writes the
+  next one, so proofs minted in parallel cannot pass it, whether or not they were redeemed or settled.
+  The ceiling is on calls, because a call's links are only known at the relay: `parts` takes
+  `sourceUploadPartsCallCeiling` (twice the plan's parts, so a client asking one part at a time still gets each, and two more for a resume), `status` 20, `complete` 5, each `rate_limited`. The ceiling bounds calls, not links: a call asks for at most the plan's
+  parts, which the relay holds, so a session cannot ask without end. A refused completion
+  The per-session ceiling holds for the whole session: the mint's prune of expired proofs skips the
+  proofs of a session that is still open (or minted and unexpired), which go when it ends or expires, and
+  the ceilings bound how many there are. The count reads the proofs table by session, which has no index
+  of its own; the rows are few (a session's ceiling, within the five open sessions a person may hold) and
+  an index would be a stored change for a later PR if a scope shows otherwise.
+  A refused completion
+  leaves the session open, as a failed one does: the person may abort it, and it expires 24 hours
+  after its last call and is aborted by the platform. `abort` is never limited.
+- **One gate for uploads.** The typed-host sender the upload calls leave by is built when either
+  `SOURCE_ITEM_UPLOAD` or `SOURCE_ITEM_PRESIGN` is on (`typedHostSender`); only the latter also runs the
+  header check at a bind or a test. `platformS3Host` was `sourceReadLinkHost` and is gone.
+- **Every number is a named constant**, so the owner may raise it: the start caps (`SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE`, `…_PER_HOUR` in the kernel; `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR`, `…_PERSON_PER_HOUR` in contracts) and the two above.

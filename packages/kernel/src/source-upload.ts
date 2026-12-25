@@ -2,6 +2,9 @@ import {
   SOURCE_UPLOAD_IDLE_SECONDS,
   SOURCE_UPLOAD_MAX_BYTES,
   SOURCE_UPLOAD_MAX_LIFE_SECONDS,
+  SOURCE_UPLOAD_COMPLETE_ATTEMPTS_PER_SESSION,
+  SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION,
+  sourceUploadPartsCallCeiling,
   SOURCE_UPLOAD_OPEN_BYTES_PER_PERSON,
   SOURCE_UPLOAD_PROOF_PREFIX,
   SOURCE_UPLOAD_PROOF_TTL_SECONDS,
@@ -71,6 +74,11 @@ import { ulid } from './ulid.js';
 declare const crypto: {
   getRandomValues<T extends Uint8Array>(array: T): T;
 };
+
+/** How many uploads one person may start in a minute, in one scope (§4.14): a burst, as for reads. */
+export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE = 60;
+/** One person's share of an hour of upload starts, in one scope (§4.14): a fifth of the install's line. */
+export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR = 1000;
 
 export const SOURCE_UPLOAD_DDL = `
   CREATE TABLE IF NOT EXISTS _substrat_source_uploads (
@@ -197,8 +205,16 @@ export function sourceWriteTypeAdmitted(policy: Pick<SourceWritePolicy, 'content
 
 async function writeProof(deps: SourceUploadVerbDeps, sessionId: string, step: SourceUploadStep): Promise<{ secret: string; expiresAt: string }> {
   const now = Date.parse(deps.now);
-  // Spent or not, an expired proof redeems nothing: it is deleted at the next mint.
-  deps.sql.exec('DELETE FROM _substrat_source_upload_proofs WHERE expires_at < ?', [deps.now]);
+  // Spent or not, an expired proof redeems nothing (redemption checks `expires_at`). It is deleted at the
+  // next mint, unless its session is still live: those rows are what the per-session ceiling counts, so
+  // they stay until the session ends (`settleSourceUpload` deletes them) or expires.
+  deps.sql.exec(
+    `DELETE FROM _substrat_source_upload_proofs
+      WHERE expires_at < ? AND NOT EXISTS (
+        SELECT 1 FROM _substrat_source_uploads s
+         WHERE s.id = _substrat_source_upload_proofs.session_id AND s.status IN ('minted', 'open') AND s.expires_at > ?)`,
+    [deps.now, deps.now],
+  );
   const secret = mintSecret();
   const expiresAt = at(now + SOURCE_UPLOAD_PROOF_TTL_SECONDS * 1000);
   deps.sql.exec(
@@ -253,6 +269,18 @@ export async function mintSourceUpload(deps: SourceUploadVerbDeps, raw: SourceUp
   const now = Date.parse(deps.now);
   // Retention (§11 Q5): a session lives at most 7 days, so one started 90 days ago has long ended.
   deps.sql.exec('DELETE FROM _substrat_source_uploads WHERE started_at < ?', [at(now - SOURCE_UPLOAD_RETENTION_DAYS * DAY_MS)]);
+  // Starts, ended or not, from the same rows: the minute's burst and the hour's share.
+  const started = deps.sql.query<{ minute: number | null; hour: number }>(
+    `SELECT SUM(CASE WHEN started_at > ? THEN 1 ELSE 0 END) AS minute, COUNT(*) AS hour
+       FROM _substrat_source_uploads WHERE minted_by = ? AND started_at > ?`,
+    [at(now - 60_000), minter, at(now - 60 * 60_000)],
+  )[0];
+  if ((started?.minute ?? 0) >= SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE) {
+    throw substratError('rate_limited', `${MINT}: more than ${SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE} uploads a minute for one person; ask again shortly`);
+  }
+  if ((started?.hour ?? 0) >= SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR) {
+    throw substratError('rate_limited', `${MINT}: more than ${SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR} uploads an hour for one person; ask again later`);
+  }
   const open = deps.sql.query<{ n: number; bytes: number | null }>(
     `SELECT COUNT(*) AS n, SUM(size) AS bytes FROM _substrat_source_uploads
       WHERE minted_by = ? AND status IN ('minted', 'open') AND expires_at > ?`,
@@ -347,6 +375,26 @@ export async function continueSourceUpload(deps: SourceUploadVerbDeps, sessionId
   if (row.minted_by !== deps.subject.id && step.data !== 'abort') throw refused();
   const entity = { entityType: row.entity_type, entityId: row.entity_id } as EntityRef;
   assertAllowed(await deps.check(policy.permission, entity));
+  // A ceiling on one session's later steps (§4.14), reserved here: the proofs already minted for the
+  // session count, in the transaction that writes this one, whether or not they were redeemed or
+  // settled, so proofs minted in parallel cannot pass it. Aborting is never limited.
+  const ceiling =
+    step.data === 'parts' && row.plan !== null
+      ? (() => {
+          const plan = sourceUploadPlan.parse(JSON.parse(row.plan) as unknown);
+          return sourceUploadPartsCallCeiling(plan.kind === 'single' ? 1 : plan.partCount);
+        })()
+      : step.data === 'status'
+        ? SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION
+        : step.data === 'complete'
+          ? SOURCE_UPLOAD_COMPLETE_ATTEMPTS_PER_SESSION
+          : null;
+  if (ceiling !== null) {
+    const minted = deps.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM _substrat_source_upload_proofs WHERE session_id = ? AND step = ?', [row.id, step.data])[0]?.n ?? 0;
+    if (minted >= ceiling) {
+      throw substratError('rate_limited', `${CONTINUE}: this upload has been given ${minted} '${step.data}' proofs, its limit; abort it and start it again`);
+    }
+  }
   const { secret, expiresAt } = await writeProof(deps, row.id, step.data);
   return { proof: secret, sessionId: row.id, step: step.data, provider: row.provider, connectionId: row.connection_id, entity, expiresAt };
 }
@@ -495,7 +543,7 @@ export function settleSourceUpload(deps: { sql: ScopedSql; now: Instant }, sessi
     );
   }
   const completed = event.outcome === 'completed';
-  return (
+  const moved =
     deps.sql.query<{ id: string }>(
       `UPDATE _substrat_source_uploads SET status = 'ended', outcome = ?, ended_at = ?, final_size = ?, etag_hash = ?, key_hash = ?
         WHERE id = ? AND ${completed ? "status = 'open'" : "status IN ('minted', 'open')"} RETURNING id`,
@@ -507,6 +555,8 @@ export function settleSourceUpload(deps: { sql: ScopedSql; now: Instant }, sessi
         event.keyHash ?? null,
         sessionId,
       ],
-    ).length === 1
-  );
+    ).length === 1;
+  // An ended session leaves no proof rows: its ceiling no longer matters.
+  if (moved) deps.sql.exec('DELETE FROM _substrat_source_upload_proofs WHERE session_id = ?', [sessionId]);
+  return moved;
 }

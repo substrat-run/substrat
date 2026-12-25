@@ -54,10 +54,28 @@ export const SOURCE_UPLOAD_MAX_LIFE_SECONDS = 7 * 24 * 60 * 60;
 export const SOURCE_UPLOAD_RETENTION_DAYS = 90;
 /** Part links one call presigns (§5.1). */
 export const SOURCE_UPLOAD_PARTS_PER_CALL = 100;
+/**
+ * What one session's later steps may ask, counted as proofs minted for it (§4.14), reserved in the
+ * transaction that writes each proof so proofs minted in parallel cannot pass it. A `parts` call may ask
+ * for a single part, so the ceiling is on calls: twice the plan's parts, and two more for a resume. A call
+ * asks for at most the plan's parts, which the relay holds.
+ */
+export const sourceUploadPartsCallCeiling = (planParts: number): number => 2 * planParts + 2;
+/** Resume reads (`status`) one session may be given proofs for (§4.14). */
+export const SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION = 20;
+/** Completions one session may be given proofs for (§4.14): a failed one leaves the session open. Aborting is never limited. */
+export const SOURCE_UPLOAD_COMPLETE_ATTEMPTS_PER_SESSION = 5;
 /** Open sessions one person may hold in a scope (§4.14). */
 export const SOURCE_UPLOADS_OPEN_PER_PERSON = 5;
 /** Declared bytes of one person's open sessions in a scope (§4.14). */
 export const SOURCE_UPLOAD_OPEN_BYTES_PER_PERSON = 100 * GiB;
+/** Uploads one install (tenant, app) may start in an hour (§4.14, counted by the control plane). */
+export const SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR = 5000;
+/**
+ * One person's share of an install's hour of upload starts, across every scope of the install: a
+ * fifth of the install's line, so reaching the line takes several people.
+ */
+export const SOURCE_UPLOAD_STARTS_PER_INSTALL_PERSON_PER_HOUR = 1000;
 /** The longest file name the grammar admits, as UTF-8. */
 export const SOURCE_UPLOAD_NAME_MAX_BYTES = 255;
 
