@@ -449,6 +449,21 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
       expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1', signingSecret: SECRET });
     });
 
+    it("passes a first write's own failure on unchanged when no connection of its account was made meanwhile, or when looking for one fails", async () => {
+      const failure = new Error('the directory could not write');
+      vi.spyOn(host.admin, 'createConnection').mockRejectedValueOnce(failure);
+      expect(await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e)).toBe(failure);
+
+      const list = host.admin.listConnections.bind(host.admin);
+      vi.spyOn(host.admin, 'createConnection').mockImplementationOnce(async () => {
+        vi.spyOn(host.admin, 'listConnections').mockRejectedValueOnce(new Error('the lookup failed too'));
+        throw failure;
+      });
+      expect(await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e)).toBe(failure);
+      vi.restoreAllMocks();
+      expect(await list(staff, { tenantId: t })).toEqual([]);
+    });
+
     it('two first writes for different accounts each make their own connection', async () => {
       const g = gate();
       duringTypedProbe = g.pause;
