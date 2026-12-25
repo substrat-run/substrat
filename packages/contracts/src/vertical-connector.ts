@@ -881,7 +881,9 @@ const firstPartyCallRequest = connectorCallRequestOf(
   // B16: only a probe (and the `activity` read, which takes the probes' extras) is sent to a script.
   { config: connectorScriptConfig.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   { config: connectorScriptConfig.optional() },
-  { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
+  // D-73's Bolagsverket pilot: a dispatch placed on its script carries the credential's binding, for the script
+  // to enforce, as a probe placed there carries it. One served in process is held by the guard and carries none.
+  { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   {},
   // §5.2 (owner decision 2026-12-08): a send placed on a script carries the nonce the platform claimed
   // for it, which the script's door consumes before anything is sent (`connector-send-nonce.ts`). A send
@@ -968,6 +970,14 @@ export const connectorCallFailure = z
     code: errorCode.optional(),
     permission: permissionKey.optional(),
     retryAfterSeconds: z.number().positive().max(CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS).optional(),
+    /**
+     * D-73's Bolagsverket pilot: what a `dispatch` placed on its script landed before it failed, as
+     * {@link connectorCallLandings}. In process a dispatch lands through its scope door and then throws, and the
+     * landing stays (Bolagsverket lands a refused credential's outcome, then fails terminally); over the hop the
+     * platform lands these, then raises the failure, so the two placements leave the same rows and the same error.
+     * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
+     */
+    land: connectorCallLandings.optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {

@@ -47,7 +47,7 @@ const harnessBinding = async (request: Request): Promise<Response> => {
 /**
  * Bolagsverket, as this suite answers it: a token per client id (`refused-client` is turned away,
  * `long-refusal-client` too with a 700-character description, `ping-only-client` is granted the
- * ping scope alone) and a health ping.
+ * ping scope alone), a health ping, and the lookup.
  */
 const provider = async (request: Request): Promise<Response> => {
   const url = new URL(request.url);
@@ -62,6 +62,22 @@ const provider = async (request: Request): Promise<Response> => {
     return Response.json({ access_token: `token-for-${clientId}`, token_type: 'Bearer', expires_in: 3600, scope });
   }
   if (url.pathname.endsWith('/isalive')) return new Response('', { status: 200 });
+  // The lookup (D-73's TEST pilot): one registered organisation, whatever number is asked.
+  if (url.pathname.endsWith('/organisationer')) {
+    return Response.json({
+      organisationer: [
+        {
+          organisationsidentitet: { identitetsbeteckning: '5560000001', typ: { kod: 'ORGNR', klartext: 'Organisationsnummer' } },
+          organisationsnamn: { organisationsnamnLista: [{ namn: 'Exempelbolaget AB', organisationsnamntyp: { kod: 'FORETAGSNAMN', klartext: 'Företagsnamn' } }] },
+          juridiskForm: { kod: '49', klartext: 'Övriga aktiebolag' },
+          organisationsform: { kod: 'AB', klartext: 'Aktiebolag' },
+          organisationsdatum: { registreringsdatum: '1999-04-01' },
+          avregistreradOrganisation: null,
+          pagandeAvvecklingsEllerOmstruktureringsforfarande: null,
+        },
+      ],
+    });
+  }
   return new Response('not a Bolagsverket route', { status: 404 });
 };
 
