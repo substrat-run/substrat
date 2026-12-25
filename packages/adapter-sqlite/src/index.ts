@@ -8756,6 +8756,29 @@ export class SqliteScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // #3140: a person's files ride the stub they act through. A person acting as themselves only:
+      // an impersonated, delegated or purge stub is another door, and a files surface minted for it
+      // would not carry its bound or its ceiling. Built here rather than through `this.attachments`,
+      // which would mint a second stub through `getScope` and refuse a child scope's direct door.
+      ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
+        ? {
+            attachments: async () => {
+              // The gate `host.attachments` meets through `getScope`, asked again now: a stub is held
+              // for a while, and a scope or tenant suspended since it was minted serves no files. Not
+              // `getScope` itself, which refuses a child scope's direct door.
+              const live = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as
+                | { status: string }
+                | undefined;
+              if (!live) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+              await this.personDoor(authority.id as PrincipalId, tenantId, scopeId, live.status, undefined, undefined);
+              const scopeRow = this.directory
+                .prepare('SELECT vertical FROM scopes WHERE scope_id = ?')
+                .get(scopeId) as { vertical: string | null } | undefined;
+              const store = this.attachmentStore(tenantId, scopeRow?.vertical ?? null);
+              return this.buildAttachments(rt, asPrincipal(authority.id), store);
+            },
+          }
+        : {}),
       // D-90: a person following a process they may read. Not an impersonation session's or a
       // delegated stub's: neither starts a process (`process_start_not_own`).
       ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
@@ -9320,7 +9343,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checked = await this.judgeAnswers(rt, signals, reads, ran, checkedAt);
           for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
           if (person !== null) {
-            signals.session.charge(person, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+            signals.session.charge(person, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
             if (session === undefined && delegation === undefined) signals.session.rememberGiven(person, reads, checked);
           }
         }
@@ -15663,6 +15686,14 @@ export class SqliteScopeHost implements ScopeHost {
       },
       backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      backgroundHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) => {
+        // #4280: what the tenant's background work waits for, the later of its pause and its serving
+        // hold, in one read of its own row. Both are ISO instants, so the later sorts last.
+        const row = this.directory.prepare('SELECT background_paused_until AS paused, serving_held_until AS held FROM tenants WHERE tenant_id = ?')
+          .get(tenantId) as { paused: string | null; held: string | null } | undefined;
+        const [paused, held] = [row?.paused ?? null, row?.held ?? null];
+        return paused === null ? held : held === null || paused >= held ? paused : held;
+      },
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];

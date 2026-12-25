@@ -268,6 +268,154 @@ describe("a vertical's API, held to its tenant's list of outside apps", () => {
   });
 });
 
+/**
+ * The person is asked again when an app they consented to also asks for this API (#4395, the
+ * owner's decision of 2026-12-24). The plugin re-asks at `/authorize` when a resource is missing
+ * from the stored consent, but its token endpoint does not hold a code or a refresh token that
+ * stored no resource to anything: either could name the API at redemption and get it. So `/token`
+ * holds every API audience it mints to the person's stored consent.
+ */
+describe("the person's consent to a vertical's API", () => {
+  /** A signed-in browser, holding the person's session cookie. */
+  async function signedIn(): Promise<string> {
+    const res = await call('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: FROM_FETCH,
+      body: JSON.stringify({ email: USER.email, password: USER.password }),
+    });
+    expect(res.status).toBe(200);
+    return res.headers.getSetCookie().map((c) => c.split(';')[0] ?? '').join('; ');
+  }
+
+  /** `/authorize` in that browser: where it sends the person next. */
+  async function ask(cookie: string, clientId: string, challenge: string, resource?: string): Promise<string> {
+    const q = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: CLIENT_REDIRECT,
+      scope: 'openid profile offline_access',
+      state: 'st',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    });
+    if (resource) q.set('resource', resource);
+    const res = await call(`/api/auth/oauth2/authorize?${q.toString()}`, { headers: { ...NAVIGATE, cookie } });
+    expect(res.status).toBe(302);
+    return res.headers.get('location') ?? '';
+  }
+
+  /** Accept the consent page `location` shows; the code it leads to. */
+  async function consent(cookie: string, location: string): Promise<string> {
+    expect(location.startsWith('/consent?')).toBe(true);
+    const res = await call('/api/auth/oauth2/consent', {
+      method: 'POST',
+      headers: { ...FROM_FETCH, cookie },
+      body: JSON.stringify({ accept: true, oauth_query: new URL(`http://x${location}`).search.replace(/^\?/, '') }),
+    });
+    return codeOf(((await res.json()) as { url: string }).url);
+  }
+
+  function codeOf(location: string): string {
+    expect(location.startsWith(CLIENT_REDIRECT)).toBe(true);
+    const code = new URL(location).searchParams.get('code') ?? '';
+    expect(code).toBeTruthy();
+    return code;
+  }
+
+  const redeem = (clientId: string, code: string, verifier: string, resource?: string) =>
+    call('/api/auth/oauth2/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: CLIENT_REDIRECT,
+        code_verifier: verifier,
+        client_id: clientId,
+        ...(resource ? { resource } : {}),
+      }).toString(),
+    });
+
+  const refreshFor = (clientId: string, token: string, resource: string) =>
+    call('/api/auth/oauth2/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: token, client_id: clientId, resource }).toString(),
+    });
+
+  const NOT_CONSENTED = { error: 'invalid_target', error_description: 'requested resource not authorized' };
+
+  /** A listed app the person consented to without the API, and a browser signed in to it. */
+  async function consentedWithoutApi() {
+    const clientId = await registerClient();
+    list(APP_A, [clientId]);
+    const cookie = await signedIn();
+    const { verifier, challenge } = await pkce();
+    const code = await consent(cookie, await ask(cookie, clientId, challenge));
+    return { clientId, cookie, code, verifier };
+  }
+
+  it('asks again when the app also asks for the API, and not once the consent covers it', async () => {
+    const { clientId, cookie } = await consentedWithoutApi();
+    // Without the API the earlier consent holds: straight back with a code.
+    codeOf(await ask(cookie, clientId, (await pkce()).challenge));
+    const { verifier, challenge } = await pkce();
+    const code = await consent(cookie, await ask(cookie, clientId, challenge, API_A));
+    expect((await redeem(clientId, code, verifier, API_A)).status).toBe(200);
+    codeOf(await ask(cookie, clientId, (await pkce()).challenge, API_A));
+  });
+
+  it('never redeems a code for the API that the person consented to without it', async () => {
+    const { clientId, code, verifier } = await consentedWithoutApi();
+    const res = await redeem(clientId, code, verifier, API_A);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(NOT_CONSENTED);
+  });
+
+  it('never refreshes into the API, and the refresh token that tried is spent, replay window included', async () => {
+    const { clientId, code, verifier } = await consentedWithoutApi();
+    const { refresh_token } = (await (await redeem(clientId, code, verifier)).json()) as { refresh_token: string };
+    const res = await refreshFor(clientId, refresh_token, API_A);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(NOT_CONSENTED);
+    expect((await refreshFor(clientId, refresh_token, API_A)).status).toBe(400);
+  });
+
+  it('stops the API at the next refresh once the person revokes the consent, and asks again', async () => {
+    const clientId = await registerClient();
+    list(APP_A, [clientId]);
+    const cookie = await signedIn();
+    const { verifier, challenge } = await pkce();
+    const code = await consent(cookie, await ask(cookie, clientId, challenge, API_A));
+    const { refresh_token } = (await (await redeem(clientId, code, verifier, API_A)).json()) as { refresh_token: string };
+    const consents = (await (await call('/api/auth/oauth2/get-consents', { headers: { cookie } })).json()) as { id: string }[];
+    expect(consents).toHaveLength(1);
+    const revoked = await call('/api/auth/oauth2/delete-consent', {
+      method: 'POST',
+      headers: { ...FROM_FETCH, cookie },
+      body: JSON.stringify({ id: consents[0]?.id }),
+    });
+    expect(revoked.status).toBe(200);
+    const res = await refreshFor(clientId, refresh_token, API_A);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(NOT_CONSENTED);
+    expect((await ask(cookie, clientId, (await pkce()).challenge, API_A)).startsWith('/consent?')).toBe(true);
+  });
+
+  it('asks even for a client an administrator set to skip the consent screen', async () => {
+    const clientId = await registerClient();
+    db.prepare('UPDATE oauth_client SET skip_consent = 1 WHERE client_id = ?').run(clientId);
+    list(APP_A, [clientId]);
+    const cookie = await signedIn();
+    // Its own sign-in still skips the screen.
+    codeOf(await ask(cookie, clientId, (await pkce()).challenge));
+    const { verifier, challenge } = await pkce();
+    const code = await consent(cookie, await ask(cookie, clientId, challenge, API_A));
+    expect((await redeem(clientId, code, verifier, API_A)).status).toBe(200);
+    codeOf(await ask(cookie, clientId, (await pkce()).challenge, API_A));
+  });
+});
+
 describe('the delivered list', () => {
   const key = `${OUTSIDE_CLIENTS_CONFIG_PREFIX}${APP_A}`;
 

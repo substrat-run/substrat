@@ -832,7 +832,7 @@ interface TupleRow {
 export interface ServingHoldSet {
   payer: string;
   tenants: string[];
-  /** D-88: the tenants whose background pause this write changed (`setBackgroundPause` only). */
+  /** D-88: the tenants whose pause or hold this write changed, each with its lifecycle revision moved. */
   changed?: string[];
 }
 
@@ -1503,6 +1503,8 @@ export interface LifecycleTargetRow {
   asked_at: string | null;
   /** D-88: the tenant's background pause (`setBackgroundPause`), or null; absent from a directory before it. */
   paused_until?: string | null;
+  /** D-88 (#4280): the tenant's serving hold (`setServingHold`), or null; absent from a directory before it. */
+  held_until?: string | null;
 }
 
 /**
@@ -5312,12 +5314,18 @@ export class ControlPlaneDO extends DurableObject {
       .map((r) => r.tenant_id);
     // The row names the payer, whichever of its tenants the caller named.
     const entry = () => audit && { ...audit, tenantId: payer, before: { until: this.heldUntilHere(payer) }, after: { until, tenants: tenants.length } };
-    if (tenants.some((t) => this.tenantRowCutOver(t))) return this.setServingHoldApart(payer, tenants, until, entry).then(() => ({ payer, tenants }));
-    this.writeAndAudit(
-      () => this.sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`, until, payer, until).rowsWritten > 0,
-      entry(),
-    );
-    return { payer, tenants };
+    // #4280: a held team's scopes hold their background work, so a change of a tenant's hold is a change of
+    // its lifecycle revision and is delivered as the pause is (see `setBackgroundPause`, counted the same way).
+    const changed = tenants.filter((t) => this.heldUntilHere(t) !== until);
+    if (tenants.some((t) => this.tenantRowCutOver(t)) || changed.some((t) => this.lifecycleCutOver(t))) {
+      return this.setServingHoldApart(payer, tenants, until, entry).then((due) => ({ payer, tenants, changed: due }));
+    }
+    if (changed.length === 0) return { payer, tenants, changed };
+    this.writeAndAudit(() => {
+      for (const t of changed) bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      return this.sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`, until, payer, until).rowsWritten > 0;
+    }, entry());
+    return { payer, tenants, changed };
   }
 
   private heldUntilHere(tenantId: string): string | null {
@@ -5328,19 +5336,25 @@ export class ControlPlaneDO extends DurableObject {
    * The same hold where one of the payer's tenants keeps its own row: a write for each, the payer's first and
    * the admin row with it. A failure on the way throws, and the call made again sets the rest.
    */
-  private async setServingHoldApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<void> {
+  private async setServingHoldApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<string[]> {
     for (const t of tenants) if (this.directoryCutover!.scopesBehind(t)) await this.scopeStep(t, async () => undefined);
     const due = tenants.filter((t) => this.heldUntilHere(t) !== until);
-    if (due.length === 0) return;
+    if (due.length === 0) return due;
     const audit = entry();
     for (const t of [payer, ...due.filter((d) => d !== payer)]) {
       const row = t === payer ? audit : undefined;
+      // Counted first, where the tenant's lifecycle rows are written (#4280, as `setBackgroundPauseApart`).
+      if (due.includes(t)) {
+        if (this.lifecycleCutOver(t)) await this.lifecycleFirst(t, { kind: 'tenantRevision' });
+        else bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      }
       if (this.tenantRowCutOver(t)) {
         await this.scopeStep(t, () => this.tenantRowFirst(t, { kind: 'hold', until, audit: cutoverEntryOf(row) }));
       } else {
         this.writeAndAudit(() => (writeServingHoldIn({ sql: this.sql }, t, until), true), row);
       }
     }
+    return due;
   }
 
   /**
@@ -5442,6 +5456,20 @@ export class ControlPlaneDO extends DurableObject {
   backgroundPauseOf(tenantId: string): string | null | Promise<string | null> {
     if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.background_paused_until ?? null);
     return this.pausedUntilHere(tenantId);
+  }
+
+  /**
+   * What a tenant's background work waits for (`HostAdmin.backgroundHoldOf`, #4280): the later of its
+   * pause and its serving hold, in one read of its own row, or null for neither.
+   */
+  backgroundHoldOf(tenantId: string): string | null | Promise<string | null> {
+    const later = (r: { background_paused_until?: string | null; serving_held_until?: string | null } | null | undefined): string | null => {
+      const [paused, held] = [r?.background_paused_until ?? null, r?.serving_held_until ?? null];
+      return paused === null ? held : held === null || paused >= held ? paused : held;
+    };
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then(later);
+    return later(this.sql.exec('SELECT background_paused_until, serving_held_until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as
+      { background_paused_until: string | null; serving_held_until: string | null } | undefined);
   }
 
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
@@ -11455,7 +11483,8 @@ export class ControlPlaneDO extends DurableObject {
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
                 ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
-                r.tenant_recorded, a.asked_at, t.background_paused_until AS paused_until
+                r.tenant_recorded, a.asked_at, t.background_paused_until AS paused_until,
+                t.serving_held_until AS held_until
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '../src/lib/api.generated';
 import { isExactUsageFigure } from '../src/lib/usage-precision';
 import { Billing } from '../src/views/Billing';
+import { goLive } from '../src/lib/live';
+import { settle } from './settle';
 
 const read = vi.hoisted(() => vi.fn());
 const readUsage = vi.hoisted(() => vi.fn());
@@ -52,7 +54,11 @@ const platformReading = (over: object) => ({
   quantities: zero, apps: [], days: [], truncated: false, ...over,
 });
 
-const render = async (canRead = true, names: ReadonlyMap<string, string> = new Map()) => act(async () => { root.render(<Billing teamId="team-a" canRead={canRead} names={names} />); });
+const render = async (canRead = true, names: ReadonlyMap<string, string> = new Map()) => {
+  goLive({ readMeteredUsage: async () => ({ days: [], ...(await readUsage()) }), readPlatformUsage: readPlatform } as never, { retryAfterMs: 1 });
+  await act(async () => { root.render(<Billing teamId="team-a" canRead={canRead} names={names} />); });
+  await settle();
+};
 
 const modelUsagePayload = (models: object) => ({
   readAt: '2026-10-29T00:00:00Z',

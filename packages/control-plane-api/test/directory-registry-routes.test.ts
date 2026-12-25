@@ -130,7 +130,7 @@ describe('/directory-registry (K-68)', () => {
     expect(asked).toHaveLength(2);
   });
 
-  it('serves the fleet’s connections (`GET /connections/health`, no tenant) from the lake when switched, dated, and the copy otherwise (K-68 3f, B3)', async () => {
+  it('serves the fleet’s connections (`GET /connections/health`, no tenant) from the lake under `DIRECTORY_CONNECTION_LIST=lake`, dated, and the copy otherwise (K-68 3f, B3)', async () => {
     const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
     const [c1, c2, c3, c4] = [ulid(), ulid(), ulid(), ulid()].sort();
     const T = tenantId.parse(ulid());
@@ -154,12 +154,12 @@ describe('/directory-registry (K-68)', () => {
     const asked: string[] = [];
     let answer: Record<string, unknown>[] | Error = rows;
     const lakeQuery = { query: async (q: string) => (asked.push(q), answer instanceof Error ? Promise.reject(answer) : answer) };
-    const api = (fleetListsFrom?: 'registry') => createControlPlaneApi({
+    const api = (connectionListFrom?: 'lake') => createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, platformActorId.parse(ulid())),
-      lakeQuery, ...(fleetListsFrom ? { fleetListsFrom } : {}),
+      lakeQuery, ...(connectionListFrom ? { connectionListFrom } : {}),
     });
     const read = async (path: string, which: 'registry' | 'copy' = 'registry') => {
-      const res = await api(which === 'registry' ? 'registry' : undefined).request(path, { headers: staff });
+      const res = await api(which === 'registry' ? 'lake' : undefined).request(path, { headers: staff });
       expect(res.status, await res.clone().text()).toBe(200);
       return (await res.json()) as { entries: Record<string, unknown>[]; nextCursor: string | null; summary: Record<string, number>; asOf: string | null; consistency?: string };
     };

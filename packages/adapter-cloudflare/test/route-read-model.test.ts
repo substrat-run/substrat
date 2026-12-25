@@ -260,7 +260,7 @@ describe('#3395: the routing read model', () => {
   it('holds every tenant its payer pays for, whichever is named, audits once under the payer, and a tenant provisioned under it is held and paused too (D-88)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory & {
-        setServingHold(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
+        setServingHold(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[]; changed?: string[] };
         setBackgroundPause(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[]; changed?: string[] };
         createTenant(id: string, slug: string, name: string, createdAt: string, provisionedByTenant?: string | null): unknown;
       };
@@ -277,21 +277,27 @@ describe('#3395: the routing read model', () => {
       const held = (...ids: string[]) =>
         sql.exec(`SELECT COUNT(*) AS n FROM tenants WHERE serving_held_until IS NOT NULL AND tenant_id IN (${ids.map(() => '?').join(', ')})`, ...ids).one()['n'];
 
-      // Named through the managed tenant, the hold is the root's and covers both.
-      expect(dir.setServingHold(managed.tenant, HELD, audit(HELD))).toEqual({ payer: root.tenant, tenants: [root.tenant, managed.tenant].sort() });
+      const revs = () => sql.exec(`SELECT subject, revision FROM lifecycle_revisions WHERE subject IN (?, ?) ORDER BY subject`,
+        `tenant:${root.tenant}`, `tenant:${managed.tenant}`).toArray().map((r) => Number(r['revision']));
+      const unheld = revs();
+      // Named through the managed tenant, the hold is the root's and covers both. Its change moves each
+      // tenant's lifecycle revision, so their scopes are delivered it and hold their background work (#4280).
+      expect(dir.setServingHold(managed.tenant, HELD, audit(HELD)))
+        .toEqual({ payer: root.tenant, tenants: [root.tenant, managed.tenant].sort(), changed: [root.tenant, managed.tenant].sort() });
+      expect(revs()).toEqual([1, 1].map((n, i) => (unheld[i] ?? 0) + n));
       expect(audited()).toEqual([{ tenant_id: root.tenant }]);
       await dir.settleRouteReadModel();
       for (const w of [root, managed]) {
         expect(await env.TEST_ROUTES.get(routeKvKey(w.host), 'json'), w.tenant).toMatchObject({ held_until: HELD });
         expect((await fromModel(w.host))?.servingHeldUntil, w.tenant).toBe(HELD);
       }
-      dir.setServingHold(root.tenant, HELD, audit(HELD));
+      const heldRevs = revs();
+      expect(dir.setServingHold(root.tenant, HELD, audit(HELD)).changed).toEqual([]);
       expect(audited(), 'a repeat audits nothing').toHaveLength(1);
+      expect(revs(), 'and moves no revision').toEqual(heldRevs);
 
       // The allowance's background pause rides the same rows.
       // A change of a tenant's pause moves its lifecycle revision, so its scopes are delivered it (#1713); a repeat moves nothing.
-      const revs = () => sql.exec(`SELECT subject, revision FROM lifecycle_revisions WHERE subject IN (?, ?) ORDER BY subject`,
-        `tenant:${root.tenant}`, `tenant:${managed.tenant}`).toArray().map((r) => Number(r['revision']));
       const before = revs();
       const pause = () => dir.setBackgroundPause(managed.tenant, HELD, { ...audit(HELD), action: 'setBackgroundPause' });
       expect(pause()).toMatchObject({ tenants: [root.tenant, managed.tenant].sort(), changed: [root.tenant, managed.tenant].sort() });

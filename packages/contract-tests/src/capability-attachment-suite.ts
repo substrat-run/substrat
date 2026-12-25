@@ -293,6 +293,7 @@ export function capabilityAttachmentContractSuite(
 
       it('carries the write key: its own invoke of a writing operation goes through', async () => {
         const stub = await host.getCapabilityScope(await sessionOf(minted.secret), t1, s1);
+        expect(stub.attachments).toBeUndefined(); // #3140: a capability's files are getCapabilityAttachments
         await expect(stub.invoke('cap/comment', { doc: doc('d1'), body: 'ok' })).resolves.toEqual({
           commented: true,
         });

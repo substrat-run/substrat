@@ -1,5 +1,28 @@
 # @substrat-run/vertical-auth
 
+## 0.55.0
+
+### Minor Changes
+
+- 39f9424: #4395: a vertical's API is an OAuth resource of its own, `apiResourceOf(origin)` (`https://<host>/api`). On a team auth-server a vertical admits a bearer whose `aud` is its own API resource on every route, and refuses one naming another app's, whoever it was issued to (`apiResourceOf` in `oidcAuthProvider`, passed by `oidcRpAuthProvider`). `OUTSIDE_CLIENTS_CONFIG_PREFIX` names the delivered list of outside apps a tenant lets reach its API.
+- 0690cc7: The MCP gateway reuses one token per app within a request and bounds how many calls to other apps one request may make (`MCP_APPS_LINE_CALLS_MAX`); `personTokenCache()` reuses a person's exchanged token for at most a minute (`PERSON_TOKEN_REUSE_SECONDS`).
+
+### Patch Changes
+
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [96d17b4]
+- Updated dependencies [78e829d]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/kernel@0.289.0
+
 ## 0.54.1
 
 ### Patch Changes

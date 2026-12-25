@@ -190,7 +190,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
   bundle is built (`renderScopeFacet`), so the entry is still the one file checked in. The class
   keeps its name, so it serves fresh scopes only: an object that already holds a scope is refused on
   every call, which makes this a switch for an app with no scopes yet. Needs `substrat.slug`, which
-  names the facet's isolate. No app declares it. The uploader ships the facet only behind a
+  names the facet's isolate. Only Tock declares it, and Tock is pushed nowhere. The uploader ships the facet only behind a
   switch that is off everywhere, so `substrat push` and `substrat preview create` refuse it unless
   the control plane says it ships one, the platform build refuses it unless the builder's switch is
   on, and `substrat push --check` always does ([scope-facets.md](scope-facets.md) §6–§7). `substrat serve` runs it locally: it
@@ -210,7 +210,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
   (`doorDeclarationOf`, `readDoorDeclaration`), so it imports no door module. And the world: its cast as
   data, seated by the script, and its `build` run in the routes facet, which imports the world module
   (`worldDeclarationOf`, `readWorldDeclaration`), so such an entry imports none of the app's modules. Refused beside
-  `people`, whose `rolesFromMaster` is code, and beside `host`, whose `configureHost` is too. No app declares it, and the uploader ships it only behind a
+  `people`, whose `rolesFromMaster` is code, and beside `host`, whose `configureHost` is too. Only Tock declares it, pushed nowhere, and the uploader ships it only behind a
   switch that is off everywhere.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and

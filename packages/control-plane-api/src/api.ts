@@ -424,6 +424,7 @@ import {
   type DirectoryLakeReadsSetting,
   type FleetConnectionsLakeRead,
 } from './directory-lake-reads.js';
+import type { FleetConnectionsComparer } from './fleet-connections-compare.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { modelUsageReads } from './model-usage-history.js';
 import { rollupReads } from './rollup-history.js';
@@ -1570,6 +1571,19 @@ export interface ControlPlaneApiOptions {
    * `directoryRegistry` is bound, or for a descending page, which the registry's keyset does not serve.
    */
   fleetListsFrom?: 'copy' | 'registry';
+  /**
+   * K-68 step 3f, part B3: where the fleet's connection list (`GET /connections/health` naming no tenant)
+   * reads (`DIRECTORY_CONNECTION_LIST`). Absent or `copy` (the default): the directory's copy. `compare`:
+   * the copy answers, and after the answer `fleetConnectionsCompare` compares it with the lake's list,
+   * bounded per isolate, as counts on a log line. `lake`: the lake answers, dated, falling back to the copy
+   * where it cannot be read. A read naming a tenant reads that tenant's rows in every mode.
+   */
+  connectionListFrom?: 'copy' | 'compare' | 'lake';
+  /**
+   * The per-isolate comparer `connectionListFrom: 'compare'` hands its comparisons to
+   * (`fleetConnectionsComparer()`, held by the worker as `wireCountsCache` is). Absent ⇒ nothing is compared.
+   */
+  fleetConnectionsCompare?: FleetConnectionsComparer;
   /**
    * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
    * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
@@ -6066,11 +6080,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // one thing this page must not show. Filter-then-page is deliberate: paging first would hand back a short or
   // empty page while a cursor still existed.
   //
-  // K-68 step 3f, part B3: with `fleetListsFrom: 'registry'` and the lake bound, a read naming no tenant
+  // K-68 step 3f, part B3: with `connectionListFrom: 'lake'` and the lake bound, a read naming no tenant
   // reads the latest version of each connection the tenant objects sent to the lake instead
-  // (`directory-connections-lake.ts` in the Cloudflare adapter), with the same filters, counts and pages.
+  // (`directory-connections-lake.ts` in the Cloudflare adapter), with the same filters, counts and pages:
+  // a fixed number of lake queries, never a walk over the tenants' objects. Each row's tenant is the one
+  // its sending object is bound to, checked against the row (`readFleetConnectionsLake`).
   // The lake has no label, error text or account reference, so those are null, and the page says when its
   // rows were true (`asOf`, `consistency: 'eventual'`). A lake that cannot be read answers from the copy, logged.
+  // With `compare`, the copy answers, and the lake is read and compared after the answer
+  // (`fleet-connections-compare.ts`), bounded per isolate; the request never waits for it.
   app.get('/connections/health', async (c) => {
     const q = connectionHealthQuery.parse({
       status: c.req.query('status'),
@@ -6083,7 +6101,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     });
     const now = new Date();
     let lake: FleetConnectionsLakeRead | null = null;
-    if (options.fleetListsFrom === 'registry' && !q.tenantId && options.lakeQuery) {
+    if (options.connectionListFrom === 'lake' && !q.tenantId && options.lakeQuery) {
       try {
         lake = await readFleetConnectionsLake(options.lakeQuery);
       } catch (err) {
@@ -6124,6 +6142,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(q.provider ? { provider: q.provider } : {}),
       })).map((r) => toConnectionHealthEntry(r, now))
     ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    if (options.connectionListFrom === 'compare' && !q.tenantId && options.fleetConnectionsCompare) {
+      const engine = options.lakeQuery;
+      afterResponse(c, options.fleetConnectionsCompare.offer(all, engine ? () => readFleetConnectionsLake(engine) : undefined, q.provider ? { provider: q.provider } : {}));
+    }
     const summary: ConnectionHealthPage['summary'] = {
       total: all.length,
       healthy: 0,

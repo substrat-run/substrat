@@ -196,7 +196,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent. ' +
     'Built behind `DIRECTORY_TENANT_CLAIMS=registry` (off; `directory-tenant-claims.ts`): G leases id and slug, the row is written, G confirms.'),
   row('setServingHold', 'writeAndAudit → crossing', 'both', 'projection',
-    'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; one D each after the split.'),
+    'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; a changed tenant’s lifecycle revision moves with it, as setBackgroundPause’s (#4280); one D each after the split.'),
   row('setServingHoldApart', 'writeAndAudit → crossing', 'both', 'projection',
     'setServingHold where one of the payer’s tenants keeps its own row (K-68): each tenant’s object written in turn, the payer’s first with the admin row; a failure throws and the call made again sets the rest.'),
   row('setBackgroundPause', 'writeAndAudit → crossing', 'both', 'projection',

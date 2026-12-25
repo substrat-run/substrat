@@ -1129,7 +1129,8 @@ Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's ow
 with `routesFacet`, its routes facet as the CLI packages it. Todo's export route answers from the facet,
 through the door handle on the pinned node, with the same status and document as the entry that mounts
 it in the script; a request no route matched reaches the entry; an unrouted request and a forged
-assertion are refused as the entry refuses them. No app declares it yet. Where every scope runs as a
+assertion are refused as the entry refuses them. Tock declares it, with the platform's host, and is pushed
+nowhere (below). Where every scope runs as a
 facet too, the entry imports none of the provision module, the operations or the door module (below).
 
 **The way out, and the isolation as uploaded.** The routes have no network unless the deployment points
@@ -1350,11 +1351,25 @@ asks the directory whose scope it is, whether it is active and whether it is the
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
 
+**An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
+so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the
+facet's `RoutesEnv`, which holds the two handles and nothing else. Tock has no deploy workflow and is pushed nowhere,
+so the declaration changes no deployed app. `demos/tock/test/hosted.test.ts` holds it as the uploader ships it:
+the release the CLI's `buildRelease` makes, the push route's five decisions over it, `withPlatformEntry`, and
+workerd through Miniflare with the bindings an upload gives, including the attachment bucket the platform binds per
+installed tenant. In it, Tock's routes answer from their facet, a person signs in through the real round trip
+at the dev issuer and claims the owner seat reserved for their address, and a chunked upload streams through the
+host and the facet to Tock's route, which opens a run whose hash is the hash of the bytes sent. A session from one
+install is refused at another. A routes facet that fails to load gets the platform's `500` problem document,
+carrying none of the app's error text, while the door (`/api/auth/*`, `/api/me`) still answers. Before that suite,
+the routes module let the facet's throw out of the script, and the runtime answered with its own exception page.
+Live reads are not held there: Tock declares no live targets.
+
 The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
 needed:
 
-- An app on the host. No app in the repo declares `substrat.entry.platformHost`, and no fixture to push exists
-  as `examples/supervised-broker` does for the broker. Todo runs on the host in local workerd only.
+- An app on the host, pushed. Tock declares it and runs as uploaded in local workerd only. Nothing pushes it, and
+  no fixture to push exists as `examples/supervised-broker` does for the broker.
 - The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
   `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
   `ROUTES_FACETS` and `PLATFORM_HOST` too. For a call out to carry the mark: the app named in the control plane's

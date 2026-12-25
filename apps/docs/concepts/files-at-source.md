@@ -142,10 +142,12 @@ A refusal is a problem document whose `reason` names one of these. None names th
 | Read links | 120 | 600 | 6 000 |
 | `process` calls | 60 | 300 | 3 000 |
 
-Over a cap, the answer is `rate_limited`. The per-person caps are counted in each scope when the proof is
-minted. A person's hourly share is a tenth of the install's, so one member cannot use up the install's hour
-for everyone else. The install caps are counted before a proof is redeemed, so a refused call spends no
-proof.
+Over a cap, the answer is `rate_limited`. A person's minute and hour are counted in each scope when the
+proof is minted, and the platform counts the person's hour once more across every scope of the install
+when the proof is redeemed. A person's hourly share is a tenth of the install's, so one member cannot use
+up the install's hour for everyone else, however many scopes they read in. The install caps are counted
+before a proof is redeemed, so a refused call spends no proof; a call over the person's share across the
+install has spent its proof, which shows as refused in the scope's audit row.
 
 ## What a leaked link gives
 

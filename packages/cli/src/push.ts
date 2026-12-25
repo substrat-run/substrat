@@ -1006,8 +1006,8 @@ export async function checkPermissionSurface(
   });
   assertScopeTypesPushable(basename(resolve(dir)), { registry, modules, scopeStores: needs?.scopeStores });
   // The envSpec drift check (#1206) runs here too, so `--check` in CI refuses the drift a push
-  // would. It is not every push refusal: the lockfile one (#2959) reads a snapshot only a push
-  // collects. The duplicate-copy note is push-time chatter, not part of the check artifact.
+  // would. The lockfile one (#2959) reads a snapshot, so `--check` collects it in the CLI
+  // (`checkSourceSnapshot`). The duplicate-copy note is push-time chatter, not part of the check artifact.
   const envSpec = resolveDeclaredEnvSpec(derived, readVerticalMeta(dir).envSpec, () => {});
   return {
     registry,
@@ -2547,9 +2547,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   if (declaresPlatformHost(opts.dir)) await assertPlaneShipsPlatformHost(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = await snapshotToSend(opts);
-  // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
-  // the workspace root, which is where a member's lockfile lives.
-  if (!snapshot.files.some((file) => file.path === 'pnpm-lock.yaml')) throw new Error(PNPM_LOCKFILE_REQUIRED);
+  assertPnpmLockfile(snapshot);
   return uploadSource(opts, {
     version: opts.version, name: opts.name, tenant: opts.tenant, snapshot, origin: pushOrigin(),
     allowFork: Boolean(opts.allowFork), allowUnservedUi: Boolean(opts.allowUnservedUi),
@@ -2978,6 +2976,23 @@ async function heldSourceOfPlane(plane: ReturnType<typeof planeFor>): Promise<Re
  * The upload limit is on what is sent: a tree over it is collected again with the files the builder
  * holds named by content, and refused only when the rest is over it still.
  */
+/**
+ * The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at the
+ * workspace root, which is where a member's lockfile lives. A push and `--check` (#4433) both ask.
+ */
+function assertPnpmLockfile(snapshot: SourceSnapshot): void {
+  if (!snapshot.files.some((file) => file.path === 'pnpm-lock.yaml')) throw new Error(PNPM_LOCKFILE_REQUIRED);
+}
+
+/**
+ * What `--check` judges of the source a push would send (#4433): the same snapshot, the same
+ * refusals, with no login and no network. Every file counts as held, so the size limit, which a
+ * push settles against the platform's builder, is not this check's to judge.
+ */
+export function checkSourceSnapshot(dir: string): void {
+  assertPnpmLockfile(collectSourceSnapshot(dir, { has: () => true }));
+}
+
 async function snapshotToSend(opts: Pick<PushOptions, 'dir' | 'controlPlaneUrl' | 'authHeader'>): Promise<SourceSnapshot> {
   try {
     return collectSourceSnapshot(opts.dir);

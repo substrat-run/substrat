@@ -46,6 +46,7 @@ function tree(files: Record<string, string>): string {
     mkdirSync(join(dir, path, '..'), { recursive: true });
     writeFileSync(join(dir, path), content);
   }
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), ''); // `--check` judges the source a push sends (#4433)
   return dir;
 }
 
