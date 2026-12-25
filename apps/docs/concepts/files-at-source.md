@@ -134,6 +134,14 @@ A refusal is a problem document whose `reason` names one of these. None names th
 | `source_credential_refused` | The storage refused the connection's credential |
 | `source_link_delegation` | Another app or an agent asked for a person's link |
 | `source_open_cross_site` | The open route was loaded from another site |
+| `source_write_refused` | The folder is bound `read`, or no module declares the key that uploads to the provider |
+| `source_upload_refused` | An upload's proof does not verify, or its caller is not the person who started it |
+| `source_upload_expired` | The upload ended, or passed its 24 hours idle or 7 days |
+| `source_name_refused` | The directory or the name is outside what the platform writes |
+| `source_upload_too_large` | Over the declaration, the platform's 50 GiB, or the storage's limits |
+| `source_type_refused` | The type is not admitted, or is active and not named exactly |
+| `source_item_exists` | The name is taken, and the app asked `fail` |
+| `source_upload_incomplete` | At completion the parts do not match the plan; the upload stays open |
 
 ## Caps
 
@@ -230,6 +238,102 @@ the platform checks the name with a last `HEAD` just before it completes the upl
 round trip in which another writer outside the app could create the same name and be overwritten. That
 needs a second writer at the same moment; the window is stated on the connection's page. A link that has left the browser cannot be revoked before it expires. A person's own session is
 the only thing that can start another.
+
+### Sending the file from the browser
+
+`@substrat-run/app-client/source-upload` is the browser half: it slices a `File` with `Blob.slice`, sends
+the parts straight to the customer's storage, retries, resumes after a reload, and takes many files
+through a queue. It has no dependency and holds no credential. You supply five **steps**, one per call of
+the upload, each a route of your own that runs an operation of yours, so the person's own session and the
+declared key stand behind every call.
+
+**On the server**, one operation per step. `start` mints, the rest continue (and check the key again):
+
+```ts
+// start: checks sourceWrites' key on the entity, opens the session, proves the start
+const proof = await ctx.sourceItems.mintUpload({
+  provider: 'acme.files',
+  connectionId,
+  entity: { entityType: 'folder', entityId },
+  directory: '', name, size, contentType, conflict: 'rename', // or 'fail'
+});
+// parts, status, complete, abort
+const proof = await ctx.sourceItems.continueUpload(sessionId, 'parts');
+```
+
+Declare each of the five operations `mcp: false`. Each route calls the operation as the signed-in person,
+then `uploadSourceItem(step, { …access, tenantId, scopeId, proof, connectionId, sessionId, … })` from
+`@substrat-run/vertical-host` (`start` sends `target` from the proof, `parts` the `parts` asked for,
+`complete` the optional `etags`), and answers its result as JSON. Each route must:
+
+- take a browser session only, refusing a request that carries an `Authorization` header;
+- refuse a cross-site request: allow `Sec-Fetch-Site: same-origin` only, since a `POST` has no token to
+  fall back on, and refuse one without the header;
+- answer `Cache-Control: no-store`, since `parts` answers upload links;
+- answer a refusal as a problem document carrying the platform's `reason`, and never log a link.
+
+**In the browser**, wire the five calls once and upload:
+
+```ts
+import { createSourceUploadQueue, readStepAnswer, type SourceUploadSteps } from '@substrat-run/app-client/source-upload';
+
+const call = async (step: string, body: unknown, signal: AbortSignal) =>
+  readStepAnswer(await fetch(`/api/files/upload/${step}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }));
+
+const stepsFor = (folderId: string): SourceUploadSteps => ({
+  start: (file, { signal }) => call('start', { folderId, ...file }, signal) as never,
+  parts: (sessionId, parts, { signal }) => call('parts', { sessionId, parts }, signal) as never,
+  status: (sessionId, { signal }) => call('status', { sessionId }, signal) as never,
+  complete: (sessionId, etags, { signal }) => call('complete', { sessionId, etags }, signal) as never,
+  abort: async (sessionId, { signal }) => void (await call('abort', { sessionId }, signal)),
+});
+
+const queue = createSourceUploadQueue();
+const upload = queue.add(file, stepsFor(folderId), {
+  onProgress: ({ loaded, total }) => draw(loaded / total),
+  onSession: (session) => localStorage.setItem(`upload:${session.sessionId}`, JSON.stringify(session)),
+});
+await upload.done; // rejects with a SourceUploadError; upload.cancel() aborts the session
+```
+
+`uploadSourceFile(file, steps, options)` is the same for one file. To **resume after a reload**, hand the
+saved session back as `resume` with the same file chosen again: the helper checks its name, size and
+last-modified time, asks the storage what arrived (`status`), and sends only the missing parts. Remove
+what you saved when the upload ends, and call `abortSourceUpload(steps, sessionId)` for one the person
+dismisses; a session left open is aborted by the platform when it expires.
+
+**What it does for you**
+
+- **Parts at once: 3** (`concurrency`). A browser keeps six connections to one host over HTTP/1.1, so three
+  leave room for the app's own requests; three 16 MiB parts are 48 MiB in flight at most, the most the page
+  holds. Raise it for a fast line. A file up to 16 MiB goes as one `PUT`.
+- **Links** are asked for in batches of the concurrency (never over 100) when a part's turn comes, since a
+  link lives five minutes. A link with less than 20 s left is not used. Exactly the headers a link answers
+  are sent.
+- **A failed part** is sent again on a fresh link, four tries in all, after a back-off of 0.5 s doubling
+  to 8 s (`maxTries`, `backoffMs`, `maxBackoffMs`). It also keeps inside the per-session ceilings
+  (`parts` calls, 20 `status` reads, 5 completions) before the platform has to refuse.
+- **Progress** is in bytes, as the storage takes them; `loaded` steps down when a part is retried.
+- **ETags** are not sent to `complete` unless you pass `reportEtags: true`: the platform completes from the
+  storage's own list of parts, and a storage that does not expose `ETag` still works.
+
+**Which refusals are retried**
+
+| Answer | The helper |
+|---|---|
+| No answer, a 5xx or 408, or `source_unreachable` | Asks again with back-off, then ends `failed` with the session still open (resumable) |
+| A part's link refused by the storage (403), or 408, 429, 5xx | Sends the part again on a fresh link |
+| `source_upload_incomplete` (or a bare `conflict`) at completion | Reads `status`, sends the missing parts, completes again |
+| `rate_limited` | Ends `refused` with `retryAfterSeconds`; a started session can be resumed once the person has waited. The queue waits for one of its own to end instead |
+| `source_upload_expired`, `source_upload_refused` | Ends `refused`; the person starts the upload again |
+| `source_write_refused`, `source_name_refused`, `source_upload_too_large`, `source_type_refused`, `source_item_exists`, `source_item_gone`, `source_disconnected`, `source_presign_unsupported`, `source_credential_refused` | Ends `refused`: show it to the person, nothing is retried |
+
+A `start` is never asked again after an answer it could not read, since it may have counted, and a
+`complete` whose answer was lost is not asked again, since the file may have landed: both end `failed`.
+
+**The queue** keeps at most five uploads open (`SOURCE_UPLOADS_OPEN_PER_PERSON`) and 100 GiB declared, in
+the order added, and starts the next when one ends. A failed upload keeps its session open on the platform
+so that it can resume, so abort what the person will not resume.
 
 ## Before the switch goes on
 
