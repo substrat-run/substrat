@@ -403,6 +403,7 @@ async function upsertConnection(
   // D-98 (#4846): the host of the address the customer typed in, judged before anything is sent or stored.
   let typedHost: string | undefined;
   let split: ReturnType<typeof splitCredentialOf> = null;
+  let oauthDeclared = false;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
       throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
@@ -414,6 +415,7 @@ async function upsertConnection(
     }
     grants = found.declaration.grants;
     split = splitCredentialOf(found.declaration);
+    oauthDeclared = found.declaration.oauth !== undefined;
     // #5269: a person types only the signing secret; the token comes from the consent round alone.
     if (split && !options.oauthRound) {
       const named = split.round.filter((k) => k in input.secret);
@@ -564,12 +566,35 @@ async function upsertConnection(
     throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
   }
 
+  let beforeWrite: (() => Promise<void>) | undefined;
+  // #5269: the sealed credential of a connection whose connector declares `oauth` has one writer at a time:
+  // a consent round, a typed credential and the token refresh (`refreshConnectorOAuth`) each write it under
+  // the connection's refresh lease, a compare-and-set on its connector state. So nothing writes between
+  // another writer's read and its write: no half kept is dropped, and no token already replaced is written back.
+  if (oauthDeclared && live.length === 1) {
+    const now = options.now ?? (() => Date.now());
+    const of = { tenantId: input.tenantId };
+    const row = live[0]!.id;
+    const busy = () => new ConnectionRelayError(`the '${input.provider}' connection is being written by another call; try again in a moment`, 503);
+    const held = await host.admin.getConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, of);
+    const lease = connectorOAuthRefreshLease.safeParse(held);
+    if (lease.success && lease.data.until > now()) throw busy();
+    const holder = globalThis.crypto.randomUUID();
+    let mine: { until: number; holder: string } = { until: now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
+    if (!(await host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, held, mine, of))) throw busy();
+    releases.push(() => host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, null, of));
+    // Taken again just before the write: a write that outlived its lease (a slow probe) writes nothing.
+    beforeWrite = async () => {
+      const next = { until: now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
+      if (!(await host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, next, of))) throw busy();
+      mine = next;
+    };
+  }
   // #5269: a connection whose connector declares both `oauth` and `webhook` is written one half at a time.
   // This write sets its own half and keeps the other from the connection it renews, read from that row
   // alone: never from the input (a provider's answer cannot set the signing secret, nor a person the token),
   // and never from another connection. A first write holds only its own half.
   let joined: Record<string, string> = input.secret;
-  let beforeWrite: (() => Promise<void>) | undefined;
   if (split) {
     // A typed signing secret names the account it is for, so it lands on that account's connection and
     // never on a row no account owns, which a later round for any account could adopt.
@@ -579,28 +604,6 @@ async function upsertConnection(
           "the token of that account's consent round",
         409,
       );
-    }
-    // One write at a time per connection, under the lease the token refresh takes (`refreshConnectorOAuth`):
-    // the half kept is read, merged and written with no other round, typed secret or refresh in between,
-    // so none of them can drop the other's half or write back a token already replaced.
-    if (live.length === 1) {
-      const now = options.now ?? (() => Date.now());
-      const of = { tenantId: input.tenantId };
-      const row = live[0]!.id;
-      const busy = () => new ConnectionRelayError(`the '${input.provider}' connection is being written by another call; try again in a moment`, 503);
-      const held = await host.admin.getConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, of);
-      const lease = connectorOAuthRefreshLease.safeParse(held);
-      if (lease.success && lease.data.until > now()) throw busy();
-      const holder = globalThis.crypto.randomUUID();
-      let mine: { until: number; holder: string } = { until: now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
-      if (!(await host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, held, mine, of))) throw busy();
-      releases.push(() => host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, null, of));
-      // Taken again just before the write: a write that outlived its lease (a slow probe) writes nothing.
-      beforeWrite = async () => {
-        const next = { until: now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
-        if (!(await host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, next, of))) throw busy();
-        mine = next;
-      };
     }
     // Kept only from a connection of the same account: a row adopted with no account of its own may have
     // been another account's, so a round renewing one keeps nothing of it.

@@ -71,6 +71,9 @@ const declaration = verticalConnectorDeclaration.parse({
   webhook: { scheme: 'github', secretField: 'signingSecret' },
 });
 
+/** The same provider declaring `oauth` alone: its credential is written whole, by one writer at a time too. */
+const oauthOnly = verticalConnectorDeclaration.parse({ ...declaration, fields: [declaration.fields[0]], webhook: undefined });
+
 const hub: ModuleRegistration = {
   manifest: moduleManifest.parse({
     id: '@acme/hub',
@@ -103,10 +106,12 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
 
   /** The clock the write lease is judged by. */
   let clock = NOW;
+  /** What the app's serving version declares. */
+  let declared = declaration;
   /** Run inside a typed write's window, between reading the half it keeps and writing (its probe). */
   let duringTypedProbe: (() => Promise<void>) | undefined;
   const relayOptions = {
-    declarationOf: async () => ({ declaration }),
+    declarationOf: async () => ({ declaration: declared }),
     probeCandidate: async (_provider: string, secret: Record<string, string>) => {
       if (secret.signingSecret && duringTypedProbe) {
         const run = duringTypedProbe;
@@ -125,7 +130,7 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
       connectState: KEYS,
       publicOrigin: 'https://cp.example',
       verticalOf: async () => SLUG,
-      declarationOf: async () => ({ declaration }),
+      declarationOf: async () => ({ declaration: declared }),
       client: () => CLIENT,
       now: () => NOW,
       fetch: async () => Response.json(tokenAnswer),
@@ -168,6 +173,7 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
     a = scopeId.parse(ulid());
     calls = [];
     clock = NOW;
+    declared = declaration;
     duringTypedProbe = undefined;
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
     host.registerModule(hub);
@@ -295,83 +301,128 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
 
   describe('two writes to one connection at once', () => {
     const busy = { status: 503, message: expect.stringMatching(/being written by another call/) };
-    const refreshDeps = (fetch: () => Promise<Response>) => ({
-      admin: host.admin,
-      actor: staff,
-      reopen: async () => (await host.admin.openConnection(t, SLUG, PROVIDER, 'user-42'))?.secret as Record<string, string> | undefined,
-      client: () => CLIENT,
-      fetch,
-      now: () => clock,
-    });
-    const refresh = async (fetch: () => Promise<Response>) => {
+    /** Holds the first write inside its window (between its read and its write) until the second has run. */
+    function gate() {
+      let open!: () => void;
+      let reach!: () => void;
+      const opened = new Promise<void>((r) => (open = r));
+      const arrived = new Promise<void>((r) => (reach = r));
+      return { pause: async () => { reach(); await opened; }, arrived, open };
+    }
+    /** A refresh of account user-42's token: `fetch` answers the token request; `afterReread` runs between its last read and its write. */
+    async function refresh(fetch: () => Promise<Response>, afterReread?: () => Promise<void>) {
       const row = (await rows()).find((c) => c.externalAccountRef === 'user-42')!;
-      const secret = (await secretOf('user-42')) as Record<string, string>;
-      return refreshConnectorOAuth(refreshDeps(fetch), { tenantId: t, vertical: SLUG, provider: PROVIDER, connectionId: row.id, oauth: declaration.oauth!, secret });
-    };
+      const read = async () => (await host.admin.openConnection(t, SLUG, PROVIDER, 'user-42'))?.secret as Record<string, string> | undefined;
+      let reads = 0;
+      return refreshConnectorOAuth(
+        {
+          admin: host.admin,
+          actor: staff,
+          reopen: async () => {
+            const now = await read();
+            // The second read is the one just before the write: after the lease and the provider's answer.
+            if (++reads === 2 && afterReread) await afterReread();
+            return now;
+          },
+          client: () => CLIENT,
+          fetch,
+          now: () => clock,
+        },
+        { tenantId: t, vertical: SLUG, provider: PROVIDER, connectionId: row.id, oauth: declared.oauth!, secret: (await read())! },
+      );
+    }
+    const renewal = async () => Response.json({ access_token: 'access-renewed', refresh_token: 'refresh-renewed', expires_in: 3600 });
 
-    it("refuses a round inside a typed write's window, so the typed write cannot write back the token it read", async () => {
+    it('a typed secret first, a round inside its window: the round is refused, and the typed write keeps the token it read', async () => {
       await round({ access_token: 'access-1', refresh_token: 'refresh-1' });
-      let inner: unknown;
-      duringTypedProbe = async () => {
-        inner = await round({ access_token: 'access-2', refresh_token: 'refresh-2' });
-      };
-      await paste({ signingSecret: SECRET }, 'user-42');
-      expect(inner).toMatchObject({ kind: 'page', refusal: 'oauth_store_failed', status: 503 });
+      const g = gate();
+      duringTypedProbe = g.pause;
+      const typed = paste({ signingSecret: SECRET }, 'user-42');
+      await g.arrived;
+      expect(await round({ access_token: 'access-2', refresh_token: 'refresh-2' })).toMatchObject({ kind: 'page', refusal: 'oauth_store_failed', status: 503 });
+      g.open();
+      await typed;
       expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1', signingSecret: SECRET });
-      // Once it is done, the round renews it and keeps the secret.
       await round({ access_token: 'access-2', refresh_token: 'refresh-2' });
       expect(await secretOf('user-42')).toEqual({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2', signingSecret: SECRET });
     });
 
-    it("refuses a typed secret inside a round's window, so the round cannot drop it", async () => {
+    it('a round first, a typed secret inside its window: the typed secret is refused, and the round drops nothing', async () => {
       await round({ access_token: 'access-1', refresh_token: 'refresh-1' });
-      const open = host.admin.openConnection.bind(host.admin);
-      let inner: unknown;
-      vi.spyOn(host.admin, 'openConnection').mockImplementationOnce(async (...args) => {
-        inner = await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e);
-        return open(...args);
-      });
-      await round({ access_token: 'access-2', refresh_token: 'refresh-2' });
-      expect(inner).toBeInstanceOf(ConnectionRelayError);
-      expect(inner).toMatchObject(busy);
-      expect(await secretOf('user-42')).toEqual({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2' });
-      vi.restoreAllMocks();
-    });
-
-    it("refuses a token refresh inside a typed write's window, asking the provider nothing", async () => {
-      await round({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 1 });
-      const asked = vi.fn(async () => Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }));
-      let inner: unknown;
-      duringTypedProbe = async () => {
-        inner = await refresh(asked);
-      };
       await paste({ signingSecret: SECRET }, 'user-42');
-      expect(inner).toMatchObject({ ok: false, status: 503 });
-      expect(asked).not.toHaveBeenCalled();
-      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1', signingSecret: SECRET });
-    });
-
-    it("refuses a typed secret inside a refresh's window, so the refresh writes over nothing it did not read", async () => {
-      await round({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 1 });
-      let inner: unknown;
-      const renewed = await refresh(async () => {
-        inner = await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e);
-        return Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 });
+      const g = gate();
+      const open = host.admin.openConnection.bind(host.admin);
+      vi.spyOn(host.admin, 'openConnection').mockImplementationOnce(async (...args) => {
+        const read = await open(...args);
+        await g.pause();
+        return read;
       });
-      expect(renewed).toMatchObject({ ok: true });
-      expect(inner).toMatchObject(busy);
-      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2' });
-      expect(await secretOf('user-42')).not.toHaveProperty('signingSecret');
+      const renewing = round({ access_token: 'access-2', refresh_token: 'refresh-2' });
+      await g.arrived;
+      vi.restoreAllMocks();
+      expect(await paste({ signingSecret: 'whsec-new' }, 'user-42').catch((e: unknown) => e)).toMatchObject(busy);
+      g.open();
+      expect(await renewing).toMatchObject({ kind: 'connected' });
+      expect(await secretOf('user-42')).toEqual({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2', signingSecret: SECRET });
     });
 
-    it('writes nothing from a typed write that outlived its lease, and leaves the newer token', async () => {
+    it('a typed secret first, a refresh inside its window: the refresh asks the provider nothing', async () => {
+      await round({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 1 });
+      const g = gate();
+      duringTypedProbe = g.pause;
+      const typed = paste({ signingSecret: SECRET }, 'user-42');
+      await g.arrived;
+      const asked = vi.fn(renewal);
+      expect(await refresh(asked)).toMatchObject({ ok: false, status: 503 });
+      expect(asked).not.toHaveBeenCalled();
+      g.open();
+      await typed;
+      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1', signingSecret: SECRET });
+      expect(await refresh(renewal)).toMatchObject({ ok: true });
+      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-renewed', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-renewed', signingSecret: SECRET });
+    });
+
+    it('a refresh first, a typed secret inside its window: the typed secret is refused, and the refresh writes over only what it read', async () => {
+      await round({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 1 });
+      const g = gate();
+      const renewing = refresh(async () => {
+        await g.pause();
+        return renewal();
+      });
+      await g.arrived;
+      expect(await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e)).toMatchObject(busy);
+      g.open();
+      expect(await renewing).toMatchObject({ ok: true });
+      expect(await secretOf('user-42')).toEqual(expect.objectContaining({ accessToken: 'access-renewed', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-renewed' }));
+      await paste({ signingSecret: SECRET }, 'user-42');
+      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-renewed', signingSecret: SECRET });
+    });
+
+    it('a typed write that outlived its lease writes nothing, and leaves the newer token', async () => {
       await round({ access_token: 'access-1', refresh_token: 'refresh-1' });
-      duringTypedProbe = async () => {
-        clock += 31_000;
-        await round({ access_token: 'access-2', refresh_token: 'refresh-2' });
-      };
-      await expect(paste({ signingSecret: SECRET }, 'user-42')).rejects.toThrow(expect.objectContaining(busy));
+      const g = gate();
+      duringTypedProbe = g.pause;
+      const typed = paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e);
+      await g.arrived;
+      clock += 31_000;
+      await round({ access_token: 'access-2', refresh_token: 'refresh-2' });
+      g.open();
+      expect(await typed).toMatchObject(busy);
       expect(await secretOf('user-42')).toEqual({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2' });
+    });
+
+    it('an oauth-only reconnect between a refresh\'s last read and its write is refused, so the refresh never writes over it', async () => {
+      declared = oauthOnly;
+      await round({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 1 });
+      const g = gate();
+      const renewing = refresh(renewal, g.pause);
+      await g.arrived;
+      expect(await round({ access_token: 'access-2', refresh_token: 'refresh-2' })).toMatchObject({ kind: 'page', refusal: 'oauth_store_failed', status: 503 });
+      g.open();
+      expect(await renewing).toMatchObject({ ok: true });
+      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-renewed' });
+      await round({ access_token: 'access-2', refresh_token: 'refresh-2' });
+      expect(await secretOf('user-42')).toMatchObject({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2' });
     });
   });
 });
