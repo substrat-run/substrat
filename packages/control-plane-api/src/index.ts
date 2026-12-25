@@ -189,7 +189,7 @@ export {
   type StoreScriptRetentionMode,
 } from './store-script-retention.js';
 export {
-  DELETED_APP_COPY_PAGE, DELETED_APP_GUARD_READS, UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript,
+  DELETED_APP_COPY_PAGE, UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript,
   deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptDeleteRefusal, isMigrationTagRefusal, isSlugServingScript, registeredAppScripts,
   type DeletedAppBefore, type DeletedAppScriptHolds, type DeletedAppScripts,
 } from './deleted-app-scripts.js';
