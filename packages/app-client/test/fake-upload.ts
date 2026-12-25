@@ -26,7 +26,7 @@ export interface Sent {
 export function fakeUpload(options: FakeOptions = {}) {
   const partSize = options.partSize ?? 4;
   const linkSeconds = options.linkSeconds ?? 300;
-  const clock = { ms: Date.parse('2026-12-25T10:00:00Z') };
+  const clock = { ms: Date.parse('2026-12-25T10:00:00.537Z') };
   const now = () => clock.ms;
 
   let nextSession = 1;
