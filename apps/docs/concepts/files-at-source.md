@@ -144,8 +144,10 @@ A refusal is a problem document whose `reason` names one of these. None names th
 | Upload starts | 10 | 120 | 1 200 |
 
 Upload starts have two more limits in a scope, held per person: 5 open uploads, and 100 GiB declared
-across them. Only a start is counted against the hour; the steps of an upload already begun are not,
-so a large upload is never cut off half way. The platform counts a start whether or not the upload
+across them. Only a start is counted against the hour. One upload has a small ceiling of its own on
+later steps, answered `rate_limited`: part links, twice its planned parts (a resume asks again only
+for what a dropped connection lost), and 20 resume reads. Completing and aborting are never limited,
+so a large upload is not cut off half way. The platform counts a start whether or not the upload
 finishes. Bytes are not counted per hour, as reads' are not: the open-bytes limit is the bound.
 
 Over a cap, the answer is `rate_limited`. A person's minute and hour are counted in each scope when the
@@ -173,6 +175,14 @@ MCP surface can neither start, continue nor complete an upload. A call made for 
 app or an agent is refused `source_link_delegation`, and the MCP mount withholds an answer that carries
 an upload proof, as it does a read proof.
 
+### What the storage key must be allowed
+
+The key the connection holds needs, on the connected prefix only: `s3:PutObject`,
+`s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` and `s3:GetObject` (the platform reads one
+object's headers before it finishes), and `s3:ListBucket` on the bucket with the prefix as its
+condition. Without `s3:ListBucket` a server answers 403 for a file that is not there, and the platform
+cannot tell a free name from a refused key. Reads need only `s3:GetObject`.
+
 ### What the customer's server must allow
 
 A browser upload is a cross-origin `PUT` from script, so it always needs CORS on the server, for the
@@ -190,8 +200,8 @@ still completes. When the browser reports `ETag`s they are compared with that li
 `source_upload_incomplete`. A server with no CORS gets no browser upload.
 
 **Add a lifecycle rule that aborts incomplete multipart uploads after 7 days.** The platform aborts
-the uploads it started when they expire, and when a connection is revoked or a folder is unbound or
-switched to read. An abort can fail, for example at a revoke when the credential is already refused,
+the uploads it started when they expire, and when a connection is revoked, a folder is unbound or
+switched to read, a team is deleted or the app is uninstalled. An abort can fail, for example at a revoke when the credential is already refused,
 and an incomplete multipart upload is invisible in a listing and still costs storage. The rule is the
 only clean-up after that. The platform never aborts an upload it did not start, and never deletes a file.
 
@@ -222,7 +232,7 @@ Reads at the source need `@substrat-run/vertical-host` 0.289.0 or later and `@su
 `processSourceItem`, and `audience` on the mint. `@substrat-run/kernel` is released with
 `vertical-host`, at the same version.
 
-Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.292.0 or later, and
-`@substrat-run/contracts` 0.283.0 or later: `sourceWrites`, `mintUpload` and `continueUpload`, and
+Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.293.0 or later, and
+`@substrat-run/contracts` 0.284.0 or later: `sourceWrites`, `mintUpload` and `continueUpload`, and
 `uploadSourceItem`. An older app host answers no upload, and the caps and the MCP mark above are in
 that release too.

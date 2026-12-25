@@ -257,6 +257,22 @@ export function sourceUploadContractSuite(adapterName: string, makeFixture: () =
       await expect(cont(alice, open.sessionId, 'parts')).resolves.toMatchObject({ step: 'parts', sessionId: open.sessionId });
     });
 
+    it("holds one session's later steps to a ceiling of 2 x its planned parts in links and 20 resume reads, refused rate_limited, and never limits completing or aborting", async () => {
+      const frank = await uploader();
+      const open = await started(frank);
+      await expect(cont(frank, open.sessionId, 'parts')).resolves.toMatchObject({ step: 'parts' });
+      // The plan is three parts: six links in all.
+      expect(await settle(open.sessionId, { kind: 'activity', partLinks: 5, resumed: false })).toBe(true);
+      await expect(cont(frank, open.sessionId, 'parts')).resolves.toMatchObject({ step: 'parts' });
+      expect(await settle(open.sessionId, { kind: 'activity', partLinks: 1, resumed: false })).toBe(true);
+      await refusedWith(cont(frank, open.sessionId, 'parts'), 'rate_limited');
+      for (let i = 0; i < 20; i += 1) await settle(open.sessionId, { kind: 'activity', partLinks: 0, resumed: true });
+      await refusedWith(cont(frank, open.sessionId, 'status'), 'rate_limited');
+      // Neither ceiling stops the person finishing, or ending, the upload.
+      await expect(cont(frank, open.sessionId, 'complete')).resolves.toMatchObject({ step: 'complete' });
+      await expect(cont(frank, open.sessionId, 'abort')).resolves.toMatchObject({ step: 'abort' });
+    });
+
     it('caps one person at five open uploads and 100 GiB declared, in a scope', async () => {
       const dave = await uploader();
       await mint(dave, { size: 50 * GiB });

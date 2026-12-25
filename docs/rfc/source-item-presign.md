@@ -1578,7 +1578,7 @@ takes the whole `s3-sigv4` scheme:
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
 
-## 18. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
+## 21. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
 
 Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
 
@@ -1595,4 +1595,6 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   answer carrying an upload proof is withheld whole, as a read proof's is.
 - **Documentation** (step 14): `apps/docs/concepts/files-at-source.md` gains the CORS rule for
   uploads, the lifecycle rule, what a leaked upload link gives, and the versions (the next release,
-  vertical-host and kernel 0.292.0, contracts 0.283.0, checked against the pending changesets).
+  vertical-host and kernel 0.293.0, contracts 0.284.0: 0.292.0 was released without uploads, checked against the pending changesets), the storage key's permissions (`s3:ListBucket` on the prefix among them), and a lifecycle paragraph that names team delete and app uninstall beside revoke, unbind and the switch to `read`.
+- **A ceiling on one session's later steps** (§4.14), from what the session row already counts, with no new column: no further `parts` proof once the row's `part_links` reach twice the plan's parts (`SOURCE_UPLOAD_LINKS_PER_PLANNED_PART`, one for a single `PUT`), none for `status` once its `resumes` reach 20 (`SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION`), both `rate_limited`; `complete` and `abort` are never limited. A single call may ask for up to the plan's parts, so the ceiling is held before a call, not inside it.
+- **Every number is a named constant**, so the owner may raise it: the start caps (`SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE`, `…_PER_HOUR` in the kernel; `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR`, `…_PERSON_PER_HOUR` in contracts) and the two above.

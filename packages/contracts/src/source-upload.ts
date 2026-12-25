@@ -54,6 +54,14 @@ export const SOURCE_UPLOAD_MAX_LIFE_SECONDS = 7 * 24 * 60 * 60;
 export const SOURCE_UPLOAD_RETENTION_DAYS = 90;
 /** Part links one call presigns (§5.1). */
 export const SOURCE_UPLOAD_PARTS_PER_CALL = 100;
+/**
+ * Part links one session may be given, as a multiple of its plan's parts (§4.14): a resume asks again
+ * for what a dropped connection lost, never for an unbounded number. Once a session has been given
+ * this many times its parts, no further `parts` proof is minted for it.
+ */
+export const SOURCE_UPLOAD_LINKS_PER_PLANNED_PART = 2;
+/** Resume reads (`status`) one session may make (§4.14). Completing or aborting is never limited. */
+export const SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION = 20;
 /** Open sessions one person may hold in a scope (§4.14). */
 export const SOURCE_UPLOADS_OPEN_PER_PERSON = 5;
 /** Declared bytes of one person's open sessions in a scope (§4.14). */
