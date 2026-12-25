@@ -22,6 +22,9 @@ export interface ParsedCommand {
 export const MAX_DEPTH = 16;
 export const MAX_TAG = 64;
 
+/** A tag the server will echo: no character that could make the answer read as something else. */
+export const validTag = (tag: string): boolean => tag !== '' && tag.length <= MAX_TAG && !/[+*"(){%\\\]]|[\x00-\x20\x7f]/.test(tag);
+
 const isControl = (code: number) => code < 0x20 || code === 0x7f;
 
 /** Reads one command from the parts the reader framed. Throws `ImapSyntaxError`, carrying the tag when it was read. */
@@ -77,7 +80,7 @@ class Scanner {
 
   command(): ParsedCommand {
     const tag = this.word();
-    if (tag === '' || tag.length > MAX_TAG || /[+*"(){%\\\]]|[\x00-\x20\x7f]/.test(tag)) this.fail('bad tag');
+    if (!validTag(tag)) this.fail('bad tag');
     this.tag = tag;
     this.skipSpaces();
     let name = this.word().toUpperCase();

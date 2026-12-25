@@ -37,6 +37,9 @@ export function decodeMailboxName(wire: string): string {
     let units = '';
     for (let k = 0; k < bytes.length; k += 2) units += String.fromCharCode((bytes.charCodeAt(k) << 8) | bytes.charCodeAt(k + 1));
     if (!units.isWellFormed()) throw new ImapSyntaxError('invalid UTF-16 in a mailbox name');
+    // RFC 3501 §5.1.3: printable ASCII is never shifted (one folder, one wire name), and a control
+    // character has no place in a name that reaches the store.
+    if (/[\x00-\x7f]/.test(units)) throw new ImapSyntaxError('invalid shifted character in a mailbox name');
     out += units;
   }
   return out;

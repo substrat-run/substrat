@@ -1,5 +1,5 @@
 import { ImapSyntaxError } from './errors.js';
-import { parseCommand, type ParsedCommand, type Part } from './tokens.js';
+import { parseCommand, validTag, type ParsedCommand, type Part } from './tokens.js';
 
 export interface ReaderLimits {
   /** The longest line, CRLF not counted. Before sign-in a client needs far less than after. */
@@ -26,19 +26,34 @@ export type ReaderEvent =
 const LITERAL_SUFFIX = /\{(\d{1,10})(\+?)\}$/;
 const dec = new TextDecoder();
 
-type Mode = { m: 'line' } | { m: 'literal'; need: number; got: Uint8Array[]; have: number } | { m: 'dead' };
+type Mode = { m: 'line' } | { m: 'literal'; data: Uint8Array; have: number } | { m: 'dead' };
 
 /**
  * Frames a client's bytes into commands, however they are split, and never holds more than its
  * limits allow: the bytes come from the open internet. Pure and synchronous, so it holds nothing
  * across a sleep that the caller does not keep: `pending` says when it holds a partial command.
+ *
+ * Cost grows with the input: bytes are read from a buffer by offset, the search for a line's end
+ * resumes where the last one stopped, and the buffer is compacted only when it needs room, so no
+ * byte is copied or scanned more than a few times however the client splits or pipelines them.
+ * `work` counts the bytes scanned and copied, which is what a test holds to that.
+ *
+ * What is held is at most `maxLine` plus one chunk the host handed over: a chunk is joined before
+ * its lines are judged.
  */
 export class CommandReader {
-  private buf = new Uint8Array(0);
+  private buf = new Uint8Array(1024);
+  /** Unread bytes are `buf[rd..wr)`. */
+  private rd = 0;
+  private wr = 0;
+  /** Where the search for the next CRLF resumes. */
+  private scan = 0;
   private parts: Part[] = [];
   private literals = 0;
   private bytes = 0;
   private mode: Mode = { m: 'line' };
+  /** Bytes scanned or copied so far, for tests that hold cost to the input's size. */
+  work = 0;
 
   constructor(private readonly limits: ReaderLimits) {}
 
@@ -49,24 +64,39 @@ export class CommandReader {
 
   /** The bytes held for a partial command. */
   get heldBytes(): number {
-    return this.buf.byteLength + this.bytes + (this.mode.m === 'literal' ? this.mode.have : 0);
+    return this.wr - this.rd + this.bytes + (this.mode.m === 'literal' ? this.mode.have : 0);
   }
 
   push(chunk: Uint8Array): ReaderEvent[] {
     if (this.mode.m === 'dead') return [];
-    const joined = new Uint8Array(this.buf.byteLength + chunk.byteLength);
-    joined.set(this.buf);
-    joined.set(chunk, this.buf.byteLength);
-    this.buf = joined;
+    this.room(chunk.byteLength);
+    this.buf.set(chunk, this.wr);
+    this.wr += chunk.byteLength;
+    this.work += chunk.byteLength;
     const events: ReaderEvent[] = [];
     while (this.step(events));
+    if (this.rd === this.wr) this.rd = this.wr = this.scan = 0;
     return events;
+  }
+
+  /** Makes room for `n` more bytes: compacts when that frees at least half the buffer, otherwise grows it. */
+  private room(n: number): void {
+    if (this.wr + n <= this.buf.byteLength) return;
+    const held = this.wr - this.rd;
+    const next = this.rd >= this.buf.byteLength / 2 && held + n <= this.buf.byteLength ? this.buf : new Uint8Array(Math.max(this.buf.byteLength * 2, held + n));
+    next.set(this.buf.subarray(this.rd, this.wr), 0);
+    this.work += held;
+    this.scan -= this.rd;
+    this.wr = held;
+    this.rd = 0;
+    this.buf = next;
   }
 
   private fatal(events: ReaderEvent[], text: string): false {
     events.push({ kind: 'reject', tag: null, code: 'BAD', text, fatal: true });
     this.mode = { m: 'dead' };
     this.buf = new Uint8Array(0);
+    this.rd = this.wr = this.scan = 0;
     this.parts = [];
     this.bytes = 0;
     return false;
@@ -83,40 +113,39 @@ export class CommandReader {
     const mode = this.mode;
     if (mode.m === 'dead') return false;
     if (mode.m === 'literal') {
-      const take = Math.min(mode.need - mode.have, this.buf.byteLength);
+      const take = Math.min(mode.data.byteLength - mode.have, this.wr - this.rd);
       if (take > 0) {
-        mode.got.push(this.buf.slice(0, take));
+        mode.data.set(this.buf.subarray(this.rd, this.rd + take), mode.have);
         mode.have += take;
-        this.buf = this.buf.slice(take);
+        this.rd += take;
+        this.scan = this.rd;
+        this.work += take;
       }
-      if (mode.have < mode.need) return false;
-      const data = new Uint8Array(mode.need);
-      let at = 0;
-      for (const g of mode.got) {
-        data.set(g, at);
-        at += g.byteLength;
-      }
-      this.bytes += mode.need;
-      this.parts.push(data);
+      if (mode.have < mode.data.byteLength) return false;
+      this.bytes += mode.data.byteLength;
+      this.parts.push(mode.data);
       this.mode = { m: 'line' };
       return true;
     }
     const b = this.buf;
     let nl = -1;
-    for (let i = 0; i + 1 < b.byteLength; i++) {
+    let i = Math.max(this.scan, this.rd);
+    for (; i + 1 < this.wr; i++) {
       if (b[i] === 13 && b[i + 1] === 10) {
         nl = i;
         break;
       }
     }
+    this.work += i - Math.max(this.scan, this.rd) + 1;
     if (nl < 0) {
       // The line's CR may be the last byte held, its LF still to come.
-      return b.byteLength > this.limits.maxLine + 1 ? this.fatal(events, 'line too long') : false;
+      this.scan = Math.max(this.rd, this.wr - 1);
+      return this.wr - this.rd > this.limits.maxLine + 1 ? this.fatal(events, 'line too long') : false;
     }
-    if (nl > this.limits.maxLine) return this.fatal(events, 'line too long');
-    const line = dec.decode(b.subarray(0, nl));
-    this.buf = b.slice(nl + 2);
-    this.bytes += nl + 2;
+    if (nl - this.rd > this.limits.maxLine) return this.fatal(events, 'line too long');
+    const line = dec.decode(b.subarray(this.rd, nl));
+    this.bytes += nl + 2 - this.rd;
+    this.rd = this.scan = nl + 2;
     if (this.bytes > this.limits.maxCommand) return this.fatal(events, 'command too large');
     const m = LITERAL_SUFFIX.exec(line);
     if (!m) {
@@ -147,7 +176,7 @@ export class CommandReader {
       return true;
     }
     if (sync) events.push({ kind: 'continue' });
-    this.mode = { m: 'literal', need, got: [], have: 0 };
+    this.mode = { m: 'literal', data: new Uint8Array(need), have: 0 };
     return true;
   }
 }
@@ -157,5 +186,5 @@ function peek(start: string): { tag: string | null; name: string } {
   const m = /^(\S{1,64}) (\S+)(?: (\S+))?/.exec(start);
   if (!m) return { tag: null, name: '' };
   const name = m[2]!.toUpperCase();
-  return { tag: m[1]!, name: name === 'UID' && m[3] ? m[3].toUpperCase() : name };
+  return { tag: validTag(m[1]!) ? m[1]! : null, name: name === 'UID' && m[3] ? m[3].toUpperCase() : name };
 }
