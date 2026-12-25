@@ -696,6 +696,14 @@ export type SourceItemProcessResult = z.infer<typeof sourceItemProcessResult>;
 export const SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR = 6000;
 /** `process` calls one install (tenant, app) may make in an hour (§4.14). */
 export const SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR = 3000;
+/**
+ * One person's share of an install's hour (§4.14), across every scope of the install: a tenth of
+ * the install's line, so reaching it takes many people. The scope's own hourly count holds a person
+ * in one scope; this one, counted by the platform at redemption, holds a person who reads in many.
+ */
+export const SOURCE_READ_LINKS_PER_INSTALL_PERSON_PER_HOUR = 600;
+/** One person's share of an install's hour of `process` calls, across its scopes (§4.14). */
+export const SOURCE_PROCESS_CALLS_PER_INSTALL_PERSON_PER_HOUR = 300;
 
 /** The deployment route the platform redeems a read proof on, in the scope that minted it. */
 export const SOURCE_READ_REDEEM_PATH = '/internal/source-read/redeem';

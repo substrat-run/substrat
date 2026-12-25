@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/dashboard",
-  "version": "0.57.15",
+  "version": "0.57.17",
   "private": true,
   "substrat": {
     "permissions": "src/provision.ts",

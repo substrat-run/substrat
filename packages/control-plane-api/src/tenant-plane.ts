@@ -14,6 +14,7 @@ import {
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, ControlPlaneTransport, SERVICE_TOKEN_HEADER, TENANT_HEADER } from '@substrat-run/control-plane-client';
+import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 import type { ContractBindingAnswer, ContractBindingChoice } from './contract-binding.js';
 import type { InstallPreflight } from './install-preflight.js';
 
@@ -456,9 +457,14 @@ export class TenantPlane {
    * §2.2) — the delivery half of the Env tab, and of an install's settings made from the CLI (#4599). The control plane routes it to the
    * deployment holding the scope's DO. 501 means "this app has no live-config support";
    * the caller treats that as authored-but-not-delivered, not as a failure.
+   *
+   * Answers what the instance says it enforces (#4395, `ConfigureAnswer`); `[]` from an instance or
+   * a control plane that predates the answer. No entries asks without delivering anything. Typed
+   * `| void` so a caller's stand-in that answers nothing still fits; a caller reads nothing as `[]`.
    */
-  configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>, installer?: PrincipalId, predecessor?: PrincipalId): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries, installer, predecessor });
+  async configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>, installer?: PrincipalId, predecessor?: PrincipalId): Promise<ConfigureAnswer | void> {
+    const answer = await this.post<{ enforces?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries, installer, predecessor });
+    return { enforces: enforcesOf(answer?.enforces) };
   }
 
   /**

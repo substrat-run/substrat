@@ -95,6 +95,16 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   let otherLinks: Array<Record<string, unknown>>;
   /** Run once, right after the next `getLink` answers: what another request changed meanwhile. */
   let afterLinkRead: (() => void) | null;
+  /**
+   * Per installation: every repository it covers (`all`), the ones the person's own token sees in
+   * it with whether they administer each (`theirs`, absent ⇒ 404), and its account. Plus the
+   * status the person's read answers, what each of their reads sent, and the user tokens revoked.
+   */
+  let installs: Record<string, { all: number[]; theirs?: Array<[number, boolean]>; account?: string | null }>;
+  let userReadStatus: number;
+  let userReads: Array<{ auth: string | null; page: string | null }>;
+  let revoked: string[];
+  let lastTokenFor: string | null;
 
   /** A new team owned by the login `sub`; answers its dashboard scope. */
   const owners = new Map<TenantId, ReturnType<typeof principalId.parse>>();
@@ -146,16 +156,46 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     storedLink = null;
     otherLinks = [];
     afterLinkRead = null;
+    // The person administers both repositories of the installations they may connect.
+    installs = { 'inst-new': { all: [1, 2], theirs: [[1, true], [2, true]] }, 'inst-late': { all: [3], theirs: [[3, true]] }, 'inst-b': { all: [9] } };
+    userReadStatus = 200;
+    userReads = [];
+    revoked = [];
+    lastTokenFor = null;
 
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
       const { pathname: path, searchParams } = new URL(String(url));
+      if (path === '/login/oauth/access_token') {
+        const sent = JSON.parse(String(init?.body)) as { client_id: string; client_secret: string; code: string };
+        const good = sent.client_id === 'client-id' && sent.client_secret === 'client-secret' && sent.code === 'good-code';
+        return Response.json(good ? { access_token: 'user-token', token_type: 'bearer' } : { error: 'bad_verification_code' });
+      }
+      if (path === '/applications/client-id/token' && init?.method === 'DELETE') {
+        revoked.push((JSON.parse(String(init.body)) as { access_token: string }).access_token);
+        return new Response(null, { status: 204 });
+      }
+      const page = Number(searchParams.get('page'));
+      const per = Number(searchParams.get('per_page'));
+      const pageOf = <T,>(list: T[]) => list.slice((page - 1) * per, page * per);
+      const theirs = /^\/user\/installations\/([^/]+)\/repositories$/.exec(path);
+      if (theirs) {
+        userReads.push({ auth: new Headers(init?.headers).get('authorization'), page: searchParams.get('page') });
+        const listed = installs[decodeURIComponent(theirs[1]!)]?.theirs;
+        if (userReadStatus !== 200) return new Response(null, { status: userReadStatus });
+        if (!listed) return new Response(null, { status: 404 });
+        return Response.json({ total_count: listed.length, repositories: pageOf(listed).map(([id, admin]) => ({ id, permissions: { admin, push: true, pull: true } })) });
+      }
       const token = /^\/app\/installations\/([^/]+)\/access_tokens$/.exec(path);
       if (token) {
         installations.push(token[1]!);
+        lastTokenFor = token[1]!;
         return Response.json({ token: 'installation-token' });
       }
       const installation = /^\/app\/installations\/([^/]+)$/.exec(path);
-      if (installation) return Response.json({ account: { login: `acct-${installation[1]}` } });
+      if (installation) {
+        const held = installs[installation[1]!];
+        return Response.json({ account: held && 'account' in held ? (held.account === null ? null : { login: held.account }) : { login: `acct-${installation[1]}` } });
+      }
       if (path.endsWith('/actions/secrets/public-key')) return Response.json({ key: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), key_id: 'k1' });
       if (path.includes('/actions/secrets/')) {
         githubWrites.push(path);
@@ -174,7 +214,10 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
           : Response.json({ type: 'file', sha: 'blob-1', encoding: 'base64', content: Buffer.from(workflowContent).toString('base64') });
       }
       if (path.endsWith('/contents')) return Response.json([]);
-      if (path === '/installation/repositories') return Response.json({ repositories: [] });
+      if (path === '/installation/repositories') {
+        const all = (lastTokenFor && installs[lastTokenFor]?.all) || [];
+        return Response.json({ total_count: all.length, repositories: pageOf(all).map((id) => ({ id, full_name: `acct/r${id}`, default_branch: 'main', private: true, updated_at: '2026-12-01T00:00:00Z' })) });
+      }
       return new Response('unexpected GitHub call', { status: 500 });
     });
 
@@ -188,6 +231,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       GITHUB_APP_ID: '1',
       GITHUB_APP_SLUG: 'substrat-test',
       GITHUB_APP_PRIVATE_KEY: keyPem,
+      GITHUB_APP_CLIENT_ID: 'client-id',
+      GITHUB_APP_CLIENT_SECRET: 'client-secret',
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));
@@ -591,13 +636,139 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     const state = new URL(((await begun.json()) as { url: string }).url).searchParams.get('state')!;
 
     // While this tab was on GitHub, another switched the cookie to B.
-    const res = await fromTab(teamB, 'GET', `/api/github/callback?installation_id=inst-new&state=${encodeURIComponent(state)}`);
+    const res = await fromTab(teamB, 'GET', `/api/github/callback?installation_id=inst-new&setup_action=install&code=good-code&state=${encodeURIComponent(state)}`);
     expect(res.status, await res.clone().text()).toBe(302);
     expect(res.headers.get('set-cookie')).toContain(`sb_team=${teamA}`);
     const accounts = async (team: TenantId) =>
       (await host.admin.listConnections(staff, { tenantId: team, vertical: 'dashboard', provider: 'github' })).map((x) => x.externalAccountRef).sort();
     expect(await accounts(teamA)).toEqual(['acct-inst-a', 'acct-inst-new']);
     expect(await accounts(teamB)).toEqual(['acct-inst-b']);
+  });
+
+  /** A signed state from a connect begun on team A, as GitHub carries it back. */
+  const begunState = async () => {
+    const begun = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/connect`);
+    return new URL(((await begun.json()) as { url: string }).url).searchParams.get('state')!;
+  };
+  const callback = async (query: string) => fromTab(teamA, 'GET', `/api/github/callback?${query}`);
+  const connected = async (team: TenantId = teamA) =>
+    Promise.all(
+      (await host.admin.listConnections(staff, { tenantId: team, vertical: 'dashboard', provider: 'github' })).map(async (x) => ({
+        account: x.externalAccountRef,
+        installationId: (await host.admin.openConnection(team, 'dashboard', 'github', x.externalAccountRef ?? undefined))?.secret.installationId,
+      })),
+    );
+
+  it('the callback connects only an installation whose every repository the person administers, asking with their own token and revoking it after', async () => {
+    const state = encodeURIComponent(await begunState());
+    // An installation the person's token does not see is refused.
+    const other = await callback(`installation_id=inst-b&setup_action=install&code=good-code&state=${state}`);
+    expect(other.status).toBe(403);
+    expect(await other.text()).toContain('You do not administer every repository');
+    expect(userReads).toEqual([{ auth: 'Bearer user-token', page: '1' }]);
+    expect(revoked).toEqual(['user-token']);
+    expect(await connected()).toEqual([{ account: 'acct-inst-a', installationId: 'inst-a' }]);
+    expect(await connected(teamB)).toEqual([{ account: 'acct-inst-b', installationId: 'inst-b' }]);
+  });
+
+  it('the callback refuses with a page, and writes nothing, on each way the installation goes unconfirmed', async () => {
+    const state = encodeURIComponent(await begunState());
+    const cases: Array<[string, () => void, number, string]> = [
+      ['installation_id=inst-new', () => undefined, 400, 'did not confirm your account'],
+      ['code=good-code', () => undefined, 400, 'did not say which installation'],
+      ['installation_id=inst-new&code=used-code', () => undefined, 400, 'did not confirm your account'],
+      ['installation_id=inst-new&code=good-code', () => { userReadStatus = 502; }, 502, 'could not be reached'],
+      // A reader listed on one repository of the two.
+      ['installation_id=inst-new&code=good-code', () => { installs['inst-new']!.theirs = [[1, false]]; }, 403, 'do not administer every repository'],
+      // An admin on only some of them.
+      ['installation_id=inst-new&code=good-code', () => { installs['inst-new']!.theirs = [[1, true]]; }, 403, 'do not administer every repository'],
+      // Every repository seen, one without admin.
+      ['installation_id=inst-new&code=good-code', () => { installs['inst-new']!.theirs = [[1, true], [2, false]]; }, 403, 'do not administer every repository'],
+      // As many repositories, but not the same ones.
+      ['installation_id=inst-new&code=good-code', () => { installs['inst-new']!.theirs = [[1, true], [7, true]]; }, 403, 'do not administer every repository'],
+      ['installation_id=inst-new&code=good-code', () => { installs['inst-new'] = { all: [], theirs: [] }; }, 403, 'No repositories'],
+      ['installation_id=inst-new&code=good-code', () => { installs['inst-new']!.account = null; }, 403, 'has no account'],
+    ];
+    for (const [query, arrange, status, says] of cases) {
+      userReadStatus = 200;
+      installs['inst-new'] = { all: [1, 2], theirs: [[1, true], [2, true]] };
+      arrange();
+      const res = await callback(`${query}&setup_action=install&state=${state}`);
+      expect([res.status, res.headers.get('content-type')], query).toEqual([status, 'text/html; charset=utf-8']);
+      expect(await res.text()).toContain(says);
+    }
+    expect(await connected()).toEqual([{ account: 'acct-inst-a', installationId: 'inst-a' }]);
+  });
+
+  it('the callback reads both repository lists page by page, and refuses a list past the page cap', async () => {
+    const many = Array.from({ length: 150 }, (_, i) => i + 1);
+    installs['inst-new'] = { all: many, theirs: many.map((id) => [id, true]) };
+    const res = await callback(`installation_id=inst-new&setup_action=install&code=good-code&state=${encodeURIComponent(await begunState())}`);
+    expect(res.status, await res.clone().text()).toBe(302);
+    expect(userReads.map((r) => r.page)).toEqual(['1', '2']);
+    expect(await connected()).toEqual(expect.arrayContaining([{ account: 'acct-inst-new', installationId: 'inst-new' }]));
+
+    const tooMany = Array.from({ length: 1001 }, (_, i) => i + 1);
+    installs['inst-late'] = { all: tooMany, theirs: tooMany.map((id) => [id, true]) };
+    const refused = await callback(`installation_id=inst-late&setup_action=install&code=good-code&state=${encodeURIComponent(await begunState())}`);
+    expect([refused.status, await refused.text()]).toEqual([403, expect.stringContaining('Too many repositories')]);
+    expect((await connected()).map((x) => x.installationId)).not.toContain('inst-late');
+  });
+
+  it('a reinstall on a connected account replaces that account’s connection with the new installation', async () => {
+    installs['inst-a2'] = { all: [5], theirs: [[5, true]], account: 'Acct-Inst-A' };
+    const res = await callback(`installation_id=inst-a2&setup_action=install&code=good-code&state=${encodeURIComponent(await begunState())}`);
+    expect(res.status, await res.clone().text()).toBe(302);
+    expect(await connected()).toEqual([{ account: 'Acct-Inst-A', installationId: 'inst-a2' }]);
+  });
+
+  it('the state handed out with the install URL also rides in a __Host- cookie, read once and held to the same session check', async () => {
+    const begun = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/connect`);
+    const setCookie = begun.headers.get('set-cookie') ?? '';
+    expect(setCookie).toMatch(/^__Host-sb_github_state=[^;]+;.*Path=\/;.*HttpOnly;.*Secure;.*SameSite=Lax/);
+    const carried = `__Host-sb_github_state=${/^__Host-sb_github_state=([^;]+)/.exec(setCookie)![1]}`;
+    const withCookie = (sub: string, query: string, cookie = carried) =>
+      app.request(`/api/github/callback?${query}`, { headers: { cookie: `sb_session=${sub}; ${cookie}` } }, env);
+
+    // Another person's session presenting the carried state is refused as a query state would be.
+    expect((await withCookie('sub-stranger', 'installation_id=inst-new&code=good-code')).status).toBe(403);
+    // No state in either place: a page, and nothing written.
+    const none = await withCookie(OWNER, 'installation_id=inst-new&code=good-code', '');
+    expect([none.status, await none.text()]).toEqual([400, expect.stringContaining('not started here')]);
+    // A refusal page clears the cookie too.
+    const refused = await withCookie(OWNER, 'installation_id=inst-new');
+    expect(refused.headers.get('set-cookie')).toMatch(/^__Host-sb_github_state=;.*Max-Age=0/);
+    // GitHub returned with neither state nor setup_action: the cookie carries the connect, and is cleared.
+    const res = await withCookie(OWNER, 'installation_id=inst-new&code=good-code');
+    expect(res.status, await res.clone().text()).toBe(302);
+    expect(res.headers.get('set-cookie')).toMatch(/__Host-sb_github_state=;.*Max-Age=0/);
+    expect((await connected()).map((x) => x.installationId).sort()).toEqual(['inst-a', 'inst-new']);
+  });
+
+  it('with the App’s OAuth client unset, every new connect is refused and the connections already made keep working', async () => {
+    delete env.GITHUB_APP_CLIENT_ID;
+    delete env.GITHUB_APP_CLIENT_SECRET;
+    const state = encodeURIComponent(await begunState());
+    for (const query of ['installation_id=inst-new&setup_action=install&code=good-code', 'installation_id=inst-new&setup_action=update', 'installation_id=inst-new']) {
+      const res = await callback(`${query}&state=${state}`);
+      expect([res.status, await res.text()], query).toEqual([503, expect.stringContaining('GitHub accounts already connected keep working')]);
+    }
+    expect(userReads).toEqual([]);
+    expect(await connected()).toEqual([{ account: 'acct-inst-a', installationId: 'inst-a' }]);
+    // The existing connection still lists its repositories and mints its token.
+    installations = [];
+    const repos = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos`);
+    expect(await repos.json()).toMatchObject({ connected: true, account: 'acct-inst-a' });
+    expect(installations).toEqual(['inst-a']);
+  });
+
+  it('a requested install and a change made in GitHub’s own settings write nothing', async () => {
+    const requested = await callback('setup_action=request');
+    expect([requested.status, await requested.text()]).toEqual([200, expect.stringContaining('Installation requested')]);
+    const updated = await callback('installation_id=inst-a&setup_action=update');
+    expect([updated.status, updated.headers.get('location')]).toEqual([302, '/apps/new']);
+    expect(userReads).toEqual([]);
+    expect(await connected()).toEqual([{ account: 'acct-inst-a', installationId: 'inst-a' }]);
   });
 
   /** #1343 phase 2c: the switch on, with the dashboard's key (another than the directory's, to tell the seals apart). */
@@ -673,7 +844,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     // Still in the team, as a viewer, so only the right is gone and the session still resolves.
     await host.admin.unassignRole(staff, seatAdmin);
     await host.admin.assignRole(staff, { ...seatAdmin, roleKey: 'viewer' });
-    const res = await asAdmin(`/api/github/callback?installation_id=inst-late&state=${encodeURIComponent(state)}`);
+    const res = await asAdmin(`/api/github/callback?installation_id=inst-late&code=good-code&state=${encodeURIComponent(state)}`);
     expect(res.status).toBe(403);
     const accounts = (await host.admin.listConnections(staff, { tenantId: teamA, vertical: 'dashboard', provider: 'github' })).map((x) => x.externalAccountRef);
     expect(accounts).toEqual(['acct-inst-a']);
@@ -682,7 +853,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     // The owner, who still holds the right, connects: the directory and the scope both hold it.
     const own = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/connect`);
     const ownState = new URL(((await own.json()) as { url: string }).url).searchParams.get('state')!;
-    expect((await fromTab(teamA, 'GET', `/api/github/callback?installation_id=inst-new&state=${encodeURIComponent(ownState)}`)).status).toBe(302);
+    expect((await fromTab(teamA, 'GET', `/api/github/callback?installation_id=inst-new&setup_action=install&code=good-code&state=${encodeURIComponent(ownState)}`)).status).toBe(302);
     expect((await scopeHolds()).map((x) => x.account).sort()).toEqual(['acct-inst-a', 'acct-inst-new']);
   });
 

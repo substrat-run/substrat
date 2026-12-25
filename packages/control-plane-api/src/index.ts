@@ -140,6 +140,7 @@ export {
   notHeldIsBenign,
   isScopeUnknown,
 } from './vertical-client.js';
+export { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 export { platformSignedFetch, type ClientScope, type PlatformWireSettings } from './platform-wire.js';
 export {
   advanceCopyJob,
@@ -772,6 +773,8 @@ export {
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
+// K-68 3f, B3: the fleet's connection list under `DIRECTORY_CONNECTION_LIST=compare`, one comparer per isolate.
+export { FLEET_CONNECTIONS_COMPARE_DEFAULTS, fleetConnectionsComparer, type FleetConnectionsComparer } from './fleet-connections-compare.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.
 export type { LakeQueryEngine } from './lake-gateway.js';

@@ -13,14 +13,14 @@
  * script's own requests go: the routes facet has no network, so nothing it does can reach the issuer.
  *
  * The host is this checkout's build of `@substrat-run/platform-host`, so its digest is in no row of
- * `PLATFORM_HOST_BUILDS`. That changes nothing here: the mark it would get is the egress gate's to read,
+ * `PLATFORM_HOST_BUILDS` between releases (the Version PR records it, so the state is whatever the list says). That changes nothing here: the mark it would get is the egress gate's to read,
  * and this suite makes no call out.
  *
  * Built output (the CLI, control-plane-api, platform-host and every package Tock imports): build first.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Miniflare } from 'miniflare';
-import { principalId, scopeId, tenantId, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_FACET_MODULE } from '@substrat-run/contracts';
+import { principalId, scopeId, tenantId, platformHostBuildState, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_FACET_MODULE } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createDevIssuer } from '@substrat-run/dev-issuer';
 import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
@@ -227,7 +227,11 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     const d = await decided(release.manifest, release.modules);
     expect(release.manifest.entry).toBe(PLATFORM_HOST_MODULE);
     expect(release.modules.map((m) => m.name)).toContain(PLATFORM_ROUTES_FACET_MODULE);
-    expect(d).toMatchObject({ facet: { supply: true }, routes: { supply: true }, host: { supply: true, state: 'unknown' } });
+    expect(d).toMatchObject({ facet: { supply: true }, routes: { supply: true }, host: { supply: true } });
+    // The state is the build list's to say: 'unknown' on main between releases, 'trusted' once the Version PR
+    // records this build's digest. Hold the digest and that the state is what the list says of it, not a value.
+    expect(d.host.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(d.host.state).toBe(platformHostBuildState(d.host.digest));
     // The store each install's files are kept in, which the platform binds per tenant.
     expect(release.manifest.blobStores).toContainEqual(expect.objectContaining({ binding: 'ATTACHMENTS' }));
   });

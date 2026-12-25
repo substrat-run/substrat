@@ -1416,8 +1416,12 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
   the link would reach;
 - the install caps use a fixed window, which can let up to twice the line through across the hour's
   edge. They bound a walk, they are not a meter;
-- a person's hourly share is per scope, since the scope is where the rows are: a person who mints in
-  several scopes of one install has a share in each. Ten full shares reach the install's line.
+- a person's hourly share is counted twice: per scope at the mint, from the scope's rows, and per
+  (install, person) at redemption, by the control plane on the quota object, keyed by the minter the
+  redemption returns. The second is what stops a person in ten or more scopes from reaching the
+  install's line alone. A call over it has spent its proof, and the row is settled
+  `source_read_refused`, a reason every deployment already reads, while the caller is answered
+  `rate_limited`.
 
 **Not built, and what holds meanwhile:**
 - **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's

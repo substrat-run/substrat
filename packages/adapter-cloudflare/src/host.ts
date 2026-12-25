@@ -471,6 +471,7 @@ import {
   HOME_SCOPE_TYPE,
   ownerRoleOfScopeType,
   scopeTypeRoleRefusal,
+  roleNotOnScopeType,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -2368,6 +2369,10 @@ interface ScopeStubRpc {
   claimScheduleRun(operation: string, claimMs: number): Promise<{ token: string; lastRunAt: string | null } | null>;
   /** Give back a claim `claimScheduleRun` handed out. */
   releaseScheduleRun(operation: string, token: string): Promise<void>;
+  /** A claim on making one executor attempt, or null while another is under way or the delivery is no longer due. Absent on an older object. */
+  claimExecutorAttempt?(eventId: string, deliveryId: string, claimMs: number): Promise<string | null>;
+  /** Give back a claim `claimExecutorAttempt` handed out. */
+  releaseExecutorAttempt?(eventId: string, deliveryId: string, token: string): Promise<void>;
   /** #3540: one `due: 'event'` schedule's state, and whether its alarm runs it (`DueScheduleGate`). */
   dueScheduleGate(operation: string, tenantId: TenantId, scopeId: ScopeId, mode?: PurgeSweepMode): Promise<DueScheduleGate>;
   /**
@@ -4854,6 +4859,14 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         // #2055: the handler writes through a view bound to its event, never through the host.
         const caused = this.causedByView(event.id);
+        // An attempt is journaled after its handler ran, so callers that overlap (an operation's tail, a
+        // pass, the scope's alarm) would each run it. The scope hands the attempt to one of them, and to
+        // none once it is journaled; a scope object that predates the claim is run as it was.
+        const claim = await this.claimExecutorAttempt(stub, event.id, deliveryId);
+        if (claim === null) {
+          report.attempted -= 1;
+          continue;
+        }
         try {
           if (executor.kind === 'connector' && this.cpLess) {
             // #574 phase 3: this host cannot run a connector — no connection
@@ -4940,9 +4953,26 @@ export class CloudflareScopeHost implements ScopeHost {
             outcome: exhausted ? 'dead-lettered' : 'retrying',
             error: err,
           });
+        } finally {
+          if (claim !== 'unclaimed') {
+            await stub.releaseExecutorAttempt?.(event.id, deliveryId, claim).catch((err: unknown) => {
+              console.error('substrat: an executor claim was not given back; it lapses after its length', err);
+            });
+          }
         }
       }
     }
+  }
+
+  /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
+  private async claimExecutorAttempt(stub: ScopeStubRpc, eventId: string, deliveryId: string): Promise<string | null | 'unclaimed'> {
+    return Promise.resolve(stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs)).then(
+      (claim) => (claim === undefined ? 'unclaimed' : claim),
+      (err: unknown) => {
+        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
+        throw err;
+      },
+    );
   }
 
   async drainDue(
@@ -6921,6 +6951,19 @@ export class CloudflareScopeHost implements ScopeHost {
     return requested === undefined && this.scopeTypePlan.declared
       ? stub.scopeTypeHere()
       : unwrapReply(await stub.fixScopeTypeReply(requested, scopeId));
+  }
+
+  /**
+   * #4137: a scope-role door's refusal as its throw. The scope answers the refusal as text, so the one
+   * that is `scopeTypeRoleRefusal`'s is told apart here by asking it again for this scope, which costs
+   * a read only on the way to a refusal. Said as itself (`roleNotOnScopeType`), so a platform
+   * reconciling the scope ends the attempt rather than retrying a seat no retry can make.
+   */
+  private async roleSeatRefused(scopeId: ScopeId, roleKey: string, refusal: string) {
+    if (this.scopeTypePlan.declared && scopeTypeRoleRefusal(this.scopeTypePlan, await this.scopeTypeAt(scopeId), roleKey) === refusal) {
+      return roleNotOnScopeType(refusal);
+    }
+    return substratError('forbidden', refusal);
   }
 
   // Per-tenant relational stores (#301, PR-2 — the live D1 path). The coordinator holds
@@ -9525,6 +9568,18 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // #3140: a person's files ride the stub they act through: a person acting as themselves only.
+      // The lifecycle gate and the blob store are the ones `attachments(principal, …)` meets.
+      ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
+        ? {
+            attachments: async (): Promise<ScopeAttachments> => {
+              await this.assertLive(tenantId, scopeId, 'attachments');
+              await this.migrateAndRecord(tenantId, scopeId);
+              const store = await this.resolveAttachmentStore(tenantId);
+              return this.buildAttachmentSurface({ principal }, tenantId, scopeId, store);
+            },
+          }
+        : {}),
       // D-90: a person following a process they may read, acting as themselves: neither an
       // impersonation session nor a delegated call starts one (`process_start_not_own`).
       ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
@@ -10660,7 +10715,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
           const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
-          if (refusal) throw substratError('forbidden', refusal);
+          if (refusal) throw await this.roleSeatRefused(scopeId, assignment.roleKey, refusal);
           await this.writeScopeTuple(scopeId, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null, { ...this.roleWriter('assignRole', actor), tenantId });
           await this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment);
           return;
@@ -10679,7 +10734,7 @@ export class CloudflareScopeHost implements ScopeHost {
           outcome: (refusal) => ({ phase: refusal ? 'refused' : 'applied', details: { changed: !refusal } }),
           logError: (message, fields) => console.error(message, fields),
         });
-        if (refusal) throw substratError('forbidden', refusal);
+        if (refusal) throw await this.roleSeatRefused(scopeId, assignment.roleKey, refusal);
       },
       seatScopeRoleUnlessRemoved: async (actor, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
         const { tenantId, scopeId } = assignment.node;
@@ -17071,7 +17126,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // reads it for the tenant the scope's receipt names (`reservedRoleRefusalHere` says what happens
     // without one). The person's door also refuses any reserved key and a system-held role (#2447).
     const refusal = await this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
-    if (refusal) throw substratError('forbidden', refusal);
+    if (refusal) throw await this.roleSeatRefused(scopeId, roleKey, refusal);
     unwrapReply(await this.scopeStub(scopeId).writeTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null, this.roleWriter('assignScopeRole')));
   }
 
@@ -17084,7 +17139,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     if (!(await stub.isCopy())) throw substratError('conflict', `scope ${scopeId} is not a copy; its service accounts are seated by its provision`);
     const refusal = await stub.reservedRoleRefusalHere(roleKey, 'platform');
-    if (refusal) throw substratError('forbidden', refusal);
+    if (refusal) throw await this.roleSeatRefused(scopeId, roleKey, refusal);
     await stub.seatTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null);
   }
 
