@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -398,7 +398,7 @@ import {
   environmentReapRefusal,
 } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
-import { sourceReadRefused } from '@substrat-run/kernel';
+import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
@@ -472,6 +472,7 @@ import {
   HOME_SCOPE_TYPE,
   ownerRoleOfScopeType,
   scopeTypeRoleRefusal,
+  roleNotOnScopeType,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -2652,6 +2653,10 @@ interface ScopeStubRpc {
   sourceReadRedeemReply(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<DoReply<SourceReadRedeemed>>;
   /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
   sourceReadSettleReply(input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
+  /** #4315: redeem a source upload proof once, the minter's key checked again; refused `forbidden` otherwise. */
+  sourceUploadRedeemReply(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<DoReply<SourceUploadRedeemed>>;
+  /** #4315: move an upload session on once; false when its state does not admit the move. */
+  sourceUploadSettleReply(input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -6959,6 +6964,19 @@ export class CloudflareScopeHost implements ScopeHost {
       : unwrapReply(await stub.fixScopeTypeReply(requested, scopeId));
   }
 
+  /**
+   * #4137: a scope-role door's refusal as its throw. The scope answers the refusal as text, so the one
+   * that is `scopeTypeRoleRefusal`'s is told apart here by asking it again for this scope, which costs
+   * a read only on the way to a refusal. Said as itself (`roleNotOnScopeType`), so a platform
+   * reconciling the scope ends the attempt rather than retrying a seat no retry can make.
+   */
+  private async roleSeatRefused(scopeId: ScopeId, roleKey: string, refusal: string) {
+    if (this.scopeTypePlan.declared && scopeTypeRoleRefusal(this.scopeTypePlan, await this.scopeTypeAt(scopeId), roleKey) === refusal) {
+      return roleNotOnScopeType(refusal);
+    }
+    return substratError('forbidden', refusal);
+  }
+
   // Per-tenant relational stores (#301, PR-2 — the live D1 path). The coordinator holds
   // the platform's D1 credential (the same split secretBox uses: the DO records, it never
   // holds a key), the ControlPlaneDO serializes the ledger write, and the D1 REST client
@@ -10736,7 +10754,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
           const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
-          if (refusal) throw substratError('forbidden', refusal);
+          if (refusal) throw await this.roleSeatRefused(scopeId, assignment.roleKey, refusal);
           await this.writeScopeTuple(scopeId, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null, { ...this.roleWriter('assignRole', actor), tenantId });
           await this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment);
           return;
@@ -10755,7 +10773,7 @@ export class CloudflareScopeHost implements ScopeHost {
           outcome: (refusal) => ({ phase: refusal ? 'refused' : 'applied', details: { changed: !refusal } }),
           logError: (message, fields) => console.error(message, fields),
         });
-        if (refusal) throw substratError('forbidden', refusal);
+        if (refusal) throw await this.roleSeatRefused(scopeId, assignment.roleKey, refusal);
       },
       seatScopeRoleUnlessRemoved: async (actor, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
         const { tenantId, scopeId } = assignment.node;
@@ -16882,6 +16900,26 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * #4315: redeem a source upload proof in `scopeId` for the platform (`redeemSourceUpload`), which the
+   * deployment's `/internal/source-upload/redeem` answers. Refused `forbidden` with
+   * `source_upload_refused` unless the proof is live, unspent, matches, and its minter still holds the
+   * declared write key.
+   */
+  async sourceUploadRedeemLocal(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed> {
+    try {
+      await this.assertLive(input.tenantId, scopeId, 'sourceUploadRedeem');
+    } catch {
+      throw sourceUploadRefused();
+    }
+    return unwrapReply(await this.scopeStub(scopeId).sourceUploadRedeemReply(scopeId, input));
+  }
+
+  /** #4315: move an upload session in `scopeId` on once (`settleSourceUpload`). */
+  async sourceUploadSettleLocal(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean> {
+    return unwrapReply(await this.scopeStub(scopeId).sourceUploadSettleReply(input));
+  }
+
+  /**
    * #2447: refuse a role set a CP-less provision or restore defines on `scopeId` for `tenantId`
    * (`reservedRoleSetRefusal`), against this host's reservations joined with the scope class's,
    * and the roles the scope stores for the tenant now with their seats there. Answers the reserved
@@ -17140,7 +17178,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // reads it for the tenant the scope's receipt names (`reservedRoleRefusalHere` says what happens
     // without one). The person's door also refuses any reserved key and a system-held role (#2447).
     const refusal = await this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
-    if (refusal) throw substratError('forbidden', refusal);
+    if (refusal) throw await this.roleSeatRefused(scopeId, roleKey, refusal);
     unwrapReply(await this.scopeStub(scopeId).writeTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null, this.roleWriter('assignScopeRole')));
   }
 
@@ -17153,7 +17191,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     if (!(await stub.isCopy())) throw substratError('conflict', `scope ${scopeId} is not a copy; its service accounts are seated by its provision`);
     const refusal = await stub.reservedRoleRefusalHere(roleKey, 'platform');
-    if (refusal) throw substratError('forbidden', refusal);
+    if (refusal) throw await this.roleSeatRefused(scopeId, roleKey, refusal);
     await stub.seatTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null);
   }
 

@@ -125,7 +125,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
-import { deployWorkflowYaml, getPullRequest, githubConfig, hasPackageJson, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
+import { deployWorkflowYaml, getPullRequest, githubConfig, confirmUserInstallation, githubUserAuth, hasPackageJson, installUrl, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { acceptPushBuild } from './push-build-accept.js';
 import { DEPLOY_WORKFLOW_PATH, claimWorkflowPath, combineDeliveryOutcomes, commentAppOf, type PathClaim, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, writeLink } from './repo-links.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
@@ -360,6 +360,15 @@ interface Env extends SessionEnv, EmailIdentityEnv {
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  /**
+   * The App's OAuth client (GitHub App settings → General → Client ID, and a generated client
+   * secret). Secrets. The install callback exchanges its `code` for the person's own token and
+   * connects an installation only if that person has admin rights on every repository it
+   * covers; absent ⇒ a new connection is refused with a page saying so, and the connections
+   * already made are untouched.
+   */
+  GITHUB_APP_CLIENT_ID?: string;
+  GITHUB_APP_CLIENT_SECRET?: string;
   /**
    * The App-level webhook secret (GitHub App settings → Webhook). A secret; absent ⇒
    * `POST /api/github/webhook` 503s and per-PR previews stay CI-commented only.
@@ -4322,7 +4331,7 @@ const escapeHtml = (s: string): string =>
  * this page may have no dashboard login, so nothing here assumes the SPA, a session,
  * or a next step beyond closing the tab.
  */
-const connectPage = (title: string, lines: string[], status: 200 | 400 | 403 | 409 | 503 = 200): Response =>
+const connectPage = (title: string, lines: string[], status: 200 | 400 | 403 | 409 | 502 | 503 = 200): Response =>
   new Response(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
       `<title>${escapeHtml(title)}</title>` +
@@ -7703,14 +7712,37 @@ async function connectGithubIn({ c, host, node }: TeamContext) {
   // Throws a `permission_denied` (→ 403 via onError) if the caller may not connect providers.
   const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: 'github' })) as { principal: string };
   const state = await signGithubState(c.env, { tenantId: node.tenantId, principal, provider: 'github' });
+  // The same signed state, carried a second way: the callback reads it from here when GitHub's
+  // redirect brings none back. It is checked exactly as the query's is.
+  setCookie(c, GITHUB_STATE_COOKIE, state, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: 10 * 60, prefix: 'host' });
   return { url: installUrl(cfg, state) };
 }
+
+/** A page the callback answers, carrying the headers set on `c` (the state cookie's removal) with it. */
+const withCallbackHeaders = (c: Context, page: Response): Response => c.newResponse(page.body, page);
+
+/** The cookie carrying a connect's signed state to the install callback (`__Host-` prefixed by Hono). */
+const GITHUB_STATE_COOKIE = 'sb_github_state';
 
 /**
  * The App install callback. Verify the signed state (the connect was authorized
  * in-scope by this principal for this team) AND that the callback's session is that
- * same principal IN THAT TEAM, then record the connection: the installationId sealed,
- * attributed to the principal (`createdBy`), effected with platform authority.
+ * same principal IN THAT TEAM, then confirm the installation with the person's own GitHub
+ * account, then record the connection: the installationId sealed, attributed to the principal
+ * (`createdBy`), effected with platform authority.
+ *
+ * The App requests user authorization during installation, so GitHub returns here with a
+ * `code`; `confirmUserInstallation` accepts the installation only if the person administers
+ * every repository it covers. A missing code or installation, a failed read, or anything short
+ * of that answers a page, and nothing is written. Without the App's OAuth client configured, a
+ * new connection is refused the same way; the connections already made are untouched.
+ *
+ * The state arrives in the query or, when GitHub's redirect carries none, in the cookie set
+ * when the install URL was handed out; either is verified and held to the session alike.
+ *
+ * `setup_action=request` (someone asked an account owner to install) and an `update` made in
+ * GitHub's own settings (no state: the installation id is unchanged, so its connection stands)
+ * write nothing.
  *
  * The team is the state's, never the `sb_team` cookie's (#2170): another tab may have
  * moved the cookie while this one was on GitHub. The tab comes back to the team it
@@ -7718,9 +7750,24 @@ async function connectGithubIn({ c, host, node }: TeamContext) {
  */
 app.get('/api/github/callback', async (c) => {
   const cfg = githubOrThrow(c.env);
+  const setupAction = c.req.query('setup_action');
   const installationId = c.req.query('installation_id');
-  const stateToken = c.req.query('state');
-  if (!installationId || !stateToken) throw new HTTPException(400, { message: 'missing installation_id or state' });
+  const carried = getCookie(c, GITHUB_STATE_COOKIE, 'host');
+  const stateToken = c.req.query('state') || carried;
+  // Read once: whatever happens next, the carried state is not offered again.
+  if (carried !== undefined) deleteCookie(c, GITHUB_STATE_COOKIE, { path: '/', secure: true, prefix: 'host' });
+  if (setupAction === 'request') {
+    return withCallbackHeaders(c, connectPage('Installation requested', [
+      'GitHub sent your request to an owner of that account. Once they approve it, connect GitHub again from the dashboard.',
+    ]));
+  }
+  // A change made in GitHub's own settings keeps the installation id, so its connection already stands.
+  if (setupAction === 'update' && !stateToken) return c.redirect('/apps/new');
+  if (!stateToken) {
+    return withCallbackHeaders(c, connectPage('This connection was not started here', [
+      'Nothing was connected. Start again with Connect GitHub in the dashboard, in this browser.',
+    ], 400));
+  }
   const state = await verifyGithubState(c.env, stateToken);
   if (!state) throw new HTTPException(400, { message: 'invalid or expired state' });
 
@@ -7737,21 +7784,52 @@ app.get('/api/github/callback', async (c) => {
   if (inScope) {
     await (await host.getScope(node.principal, node.tenantId, node.scopeId)).invoke('dashboard/begin-connection', { provider: 'github' });
   }
-  const account = await installationAccount(cfg, installationId);
+
+  const userAuth = githubUserAuth(c.env);
+  if (!userAuth) {
+    return withCallbackHeaders(c, connectPage('GitHub connections are paused', [
+      'New GitHub connections cannot be made right now. GitHub accounts already connected keep working. Try again later.',
+    ], 503));
+  }
+  if (!installationId) {
+    return withCallbackHeaders(c, connectPage('GitHub did not say which installation', [
+      'GitHub came back without naming the installation, so nothing was connected. Connect GitHub again from the dashboard.',
+    ], 400));
+  }
+  const code = c.req.query('code');
+  if (!code) {
+    return withCallbackHeaders(c, connectPage('GitHub did not confirm your account', [
+      'GitHub came back without confirming who you are there, so nothing was connected. Connect GitHub again from the dashboard.',
+    ], 400));
+  }
+  const confirmed = await confirmUserInstallation(cfg, userAuth, code, installationId);
+  if ('refused' in confirmed) {
+    console.log(JSON.stringify({ event: 'dashboard.github-connect-refused', tenantId: node.tenantId, reason: confirmed.refused }));
+    const [title, line, status] = {
+      'code-rejected': ['GitHub did not confirm your account', 'The confirmation from GitHub had expired or was already used, so nothing was connected. Connect GitHub again from the dashboard.', 400],
+      'lookup-failed': ['GitHub could not be reached', 'Your GitHub installations could not be read, so nothing was connected. Try again in a moment.', 502],
+      'not-admin': ['You do not administer every repository', 'Connecting needs admin rights on every repository the installation covers, so nothing was connected. Ask an owner of that GitHub account to connect it, or install the app on fewer repositories.', 403],
+      'too-many': ['Too many repositories', 'The installation covers more repositories than can be checked, so nothing was connected. Install the app on fewer repositories.', 403],
+      'no-repositories': ['No repositories', 'The installation covers no repositories, so nothing was connected. Add a repository to it and connect again.', 403],
+      'no-account': ['This installation has no account', 'GitHub named no account for that installation, so nothing was connected.', 403],
+    }[confirmed.refused] as [string, string, 400 | 403 | 502];
+    return withCallbackHeaders(c, connectPage(title, [escapeHtml(line)], status));
+  }
+  const { account } = confirmed;
   // Reconnect the SAME account cleanly (a reinstall mints a new installationId) —
   // other connected accounts stay untouched: uniqueness is per account, and adding
   // a second org must never sever the first.
   const existing = await host.admin.listConnections(STAFF, { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' });
   for (const conn of existing) {
-    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
+    if ((conn.externalAccountRef ?? '').toLowerCase() === account.toLowerCase()) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
   }
   await host.admin.createConnection(STAFF, {
     id: connectionId.parse(ulid()),
     tenantId: node.tenantId,
     vertical: GIT_VERTICAL,
     provider: 'github',
-    label: account ? `GitHub — ${account}` : 'GitHub',
-    externalAccountRef: account ?? undefined,
+    label: `GitHub — ${account}`,
+    externalAccountRef: account,
     scopes: ['contents:read', 'metadata:read'],
     secret: { installationId },
     createdBy: node.principal, // B: the authorizing principal, never STAFF.

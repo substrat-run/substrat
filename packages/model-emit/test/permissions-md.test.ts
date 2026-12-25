@@ -179,4 +179,14 @@ describe('renderPermissionsMd', () => {
     expect(md).toContain('| `acme.files` | `ticket:read` | `ticket` | `desk` |');
     expect(renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules, roles, entityGrants } })).not.toContain('Source reads');
   });
+  it("renders which key uploads to a source provider's storage, how large and which types, and nothing when none is declared (#4315)", () => {
+    const writes = [{ provider: 'acme.files', permission: 'ticket:write', entityType: 'ticket', maxBytes: 1048576, contentTypes: ['video/*'] }];
+    const writing = [{ ...modules[0]!, manifest: { ...modules[0]!.manifest, sourceWrites: writes } }];
+    const md = renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: writing, roles, entityGrants } });
+    expect(md).toContain('Source uploads — who may upload a file straight to its source');
+    expect(md).toContain('| `acme.files` | `ticket:write` | `ticket` | 1048576 bytes | `video/*` | `desk` |');
+    const anyType = [{ ...modules[0]!, manifest: { ...modules[0]!.manifest, sourceWrites: [{ ...writes[0]!, contentTypes: undefined }] } }];
+    expect(renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: anyType, roles, entityGrants } })).toContain('any type that is not active');
+    expect(renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules, roles, entityGrants } })).not.toContain('Source uploads');
+  });
 });

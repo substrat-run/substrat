@@ -210,6 +210,9 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -340,6 +343,13 @@ import {
   settleSourceRead,
   sourceReadRefused,
   type SourceReadPolicy,
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  type SourceWritePolicy,
   mintStoreProof,
   redeemStoreProof,
   confirmStoreProof,
@@ -1351,6 +1361,7 @@ import {
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRoleRefusal,
+  roleNotOnScopeType,
   scopeTypeRuns,
   type ChildScopeCaller,
   type ScopeTypePlan,
@@ -2160,6 +2171,9 @@ const KERNEL_DDL = `
   -- #4315: presigned source reads, a single-use proof that an operation checked a person's read of
   -- one item at its source, and the audit row of the link it led to. Shared with the other adapter.
   ${SOURCE_READ_DDL}
+  -- #4315: presigned uploads, one session row per upload (its audit row) and a single-use proof per
+  -- call. Shared with the other adapter.
+  ${SOURCE_UPLOAD_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -3142,6 +3156,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly uploadLinkPolicies = new Map<string, UploadLinkPolicy>();
   /** provider → the key and entity type a module's `sourceReads` declares for its items (#4315). */
   private readonly sourceReadPolicies = new Map<string, SourceReadPolicy>();
+  /** provider → the key, entity type, size and types a module's `sourceWrites` declares for its uploads (#4315). */
+  private readonly sourceWritePolicies = new Map<string, SourceWritePolicy>();
   /** operation name → who binds it: the owning module, its entitlementKey and its declared
    *  schedules — the §4.3 gate's input, resolved per invoke by `requiredEntitlementFor` (#1654). */
   private readonly operationEntitlement = new Map<string, OperationEntitlement>();
@@ -4645,6 +4661,21 @@ export class SqliteScopeHost implements ScopeHost {
         throw new Error(`conflicting sourceReads for provider '${read.provider}'`);
       }
       this.sourceReadPolicies.set(read.provider, policy);
+    }
+    // #4315: which key uploads to a file-source provider's storage, on which entity, how large and
+    // which types. Declared alike twice is idempotent; differently is refused, as reads are.
+    for (const write of manifest.sourceWrites ?? []) {
+      const policy: SourceWritePolicy = {
+        permission: write.permission as PermissionKey,
+        entityType: write.entityType,
+        maxBytes: write.maxBytes,
+        contentTypes: write.contentTypes ?? null,
+      };
+      const known = this.sourceWritePolicies.get(write.provider);
+      if (known && JSON.stringify(known) !== JSON.stringify(policy)) {
+        throw new Error(`conflicting sourceWrites for provider '${write.provider}'`);
+      }
+      this.sourceWritePolicies.set(write.provider, policy);
     }
     // WITHDRAWAL (K-17): suppress another module's default binding. Order
     // independent — a manifest may withdraw an operation whose module has not
@@ -7877,7 +7908,8 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private refuseRoleOutsideType(scopeId: ScopeId, roleKey: string): void {
     const refusal = scopeTypeRoleRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), roleKey);
-    if (refusal) throw substratError('forbidden', refusal);
+    // #4137: said as itself, so a platform reconciling the scope ends the attempt instead of retrying it.
+    if (refusal) throw roleNotOnScopeType(refusal);
   }
 
   /**
@@ -8018,6 +8050,37 @@ export class SqliteScopeHost implements ScopeHost {
     if (!held) return false;
     const rt = this.runtime(held.tenantId, scopeId);
     return rt.actor.enqueue(() => settleSourceRead({ sql: spineSql(rt.db), now: this.clock() }, input));
+  }
+
+  /**
+   * #4315: redeem a source upload proof in `scopeId` for the platform (`redeemSourceUpload`): spent on
+   * the scope's queue, then its minter's key checked again. A scope this host does not hold, or one of
+   * another tenant, is refused the same way as an unknown proof.
+   */
+  async sourceUploadRedeemLocal(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed> {
+    const held = this.heldScopeRow(scopeId);
+    if (!held || held.tenantId !== input.tenantId) throw sourceUploadRefused();
+    const rt = this.runtime(held.tenantId, scopeId);
+    return redeemSourceUpload(
+      {
+        sql: spineSql(rt.db),
+        now: this.clock(),
+        queue: (work) => rt.actor.enqueue(work),
+        writeOf: (provider) => this.sourceWritePolicies.get(provider),
+        checkAs: async (principal, permission, entity) =>
+          (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, permission, { tenantId: held.tenantId, scopeId }, entity)).allowed,
+      },
+      input.proof,
+      input,
+    );
+  }
+
+  /** #4315: move an upload session on once (`settleSourceUpload`). False when its state does not admit the move. */
+  async sourceUploadSettleLocal(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean> {
+    const held = this.heldScopeRow(scopeId);
+    if (!held) return false;
+    const rt = this.runtime(held.tenantId, scopeId);
+    return rt.actor.enqueue(() => settleSourceUpload({ sql: spineSql(rt.db), now: this.clock() }, input.sessionId, input.event));
   }
 
   /** A scope this host holds (not reaped, with storage), without creating its storage, or undefined. */
@@ -19651,6 +19714,38 @@ export class SqliteScopeHost implements ScopeHost {
               readOf: (provider) => this.sourceReadPolicies.get(provider),
             },
             input,
+          ),
+        // #4315: an upload's start, and each later call of it, proven for the platform to redeem.
+        mintUpload: (input) =>
+          mintSourceUpload(
+            {
+              sql: spineSql(rt.db),
+              subject,
+              consumer: Boolean(overrideActor),
+              throughAgent: false,
+              now: this.clock(),
+              check: runCheck,
+              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              minted,
+              writeOf: (provider) => this.sourceWritePolicies.get(provider),
+            },
+            input,
+          ),
+        continueUpload: (sessionId, step) =>
+          continueSourceUpload(
+            {
+              sql: spineSql(rt.db),
+              subject,
+              consumer: Boolean(overrideActor),
+              throughAgent: false,
+              now: this.clock(),
+              check: runCheck,
+              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              minted,
+              writeOf: (provider) => this.sourceWritePolicies.get(provider),
+            },
+            sessionId,
+            step,
           ),
       },
       // #1672: mint / revoke / list, written once in the kernel. The raw spine seam (this

@@ -239,6 +239,7 @@ import {
   connectorAttachmentMetaRefusal,
   connectorAttachmentSizeRefusal,
   LOAD_STAMP_HEADER,
+  RUNNING_VERSION_HEADER,
   WRITE_REVISION_HEADER,
   entityGrantShape,
   ATTACHMENT_FIELD_MAX,
@@ -4027,6 +4028,13 @@ export function mountPlatformSurface<Env extends object>(
     });
   });
 
+  // #4137: every answer of the reconcile, a refusal included, names the version this deployment runs,
+  // so the platform ends an ask on a refusal only when the code that refused is the code it is due.
+  app.use('/internal/reconcile', async (c, next) => {
+    await next();
+    const running = (c.env as { SUBSTRAT_VERSION_ID?: unknown } | undefined)?.SUBSTRAT_VERSION_ID;
+    if (typeof running === 'string' && running !== '') c.res.headers.set(RUNNING_VERSION_HEADER, running);
+  });
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
     const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;

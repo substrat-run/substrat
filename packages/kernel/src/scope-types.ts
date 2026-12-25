@@ -227,6 +227,19 @@ export function scopeTypeRoleRefusal(plan: ScopeTypePlan, type: string, roleKey:
 }
 
 /**
+ * The `reason` a `forbidden` refusal carries when it is `scopeTypeRoleRefusal`'s (#4137). Nothing a
+ * retry changes can lift it: a scope's type is fixed at its first provision, and the roles each type
+ * holds are the version's declaration. So a platform that reconciles a scope ends the attempt on it
+ * at once, rather than retrying it as a blip until its ceiling, and says which seat was asked for.
+ */
+export const ROLE_NOT_ON_SCOPE_TYPE = 'role_not_on_scope_type';
+
+/** `scopeTypeRoleRefusal`'s answer as the `forbidden` throw a seat door raises, said as itself (#4137). */
+export function roleNotOnScopeType(refusal: string) {
+  return substratError('forbidden', refusal, { reason: ROLE_NOT_ON_SCOPE_TYPE });
+}
+
+/**
  * The role a scope of `type` seats its owner in (#3962): the type's declared `ownerRole`, or `fallback`,
  * the app's one owner role (`ownerRoleKey`), when the type names none or the host declares no types.
  * Provisioning and the owner hand-over both ask it, so the two seat the same role.

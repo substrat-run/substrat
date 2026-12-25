@@ -494,9 +494,15 @@ describe('platform source releases', () => {
       // A CLI released before the header waits and names nobody.
       expect((await push({ version: '1.0.1', revision })).status).toBe(201);
       expect(lines()).toEqual([
-        { substrat: 'deploy-build', build: 'accepted', asked: true, client: 'cli', clientVersion: '0.42.0', vertical: 'acme/demo', tenantId: tenant },
-        { substrat: 'deploy-build', build: 'waited', asked: false, client: 'unnamed', clientVersion: null, vertical: 'acme/demo', tenantId: tenant },
+        { message: 'deploy-build accepted by cli 0.42.0', substrat: 'deploy-build', build: 'accepted', asked: true, client: 'cli', clientVersion: '0.42.0', vertical: 'acme/demo', tenantId: tenant },
+        { message: 'deploy-build waited by unnamed', substrat: 'deploy-build', build: 'waited', asked: false, client: 'unnamed', clientVersion: null, vertical: 'acme/demo', tenantId: tenant },
       ]);
+      // The staff logs route's search is a case-sensitive substring match on `message` (cf-observability's
+      // `includes` filter), so each outcome and the client are found by it, and no other line is.
+      const found = (search: string) => lines().filter((l) => typeof l.message === 'string' && l.message.includes(search));
+      expect(found('deploy-build waited')).toHaveLength(1);
+      expect(found('cli 0.42.0')).toHaveLength(1);
+      expect(found('deploy-build')).toHaveLength(2);
     } finally {
       log.mockRestore();
     }

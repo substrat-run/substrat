@@ -3,6 +3,7 @@ import { moduleId, permissionKey, verticalSlug } from './ids.js';
 import { eventType } from './events.js';
 import { uploadLinkPolicy } from './attachments.js';
 import { sourceReadDeclaration } from './source-item.js';
+import { sourceWriteDeclaration } from './source-upload.js';
 import { offerSpec, peerSpec, useSpec } from './peer.js';
 import { contractMemberName, parseContractName } from './app-contracts.js';
 import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
@@ -849,6 +850,14 @@ export const moduleManifest = z.object({
   // into PERMISSIONS.md, so a new or widened source read is a reviewed permission diff. Optional and
   // additive (D-28): absent, no read link can be minted, and every earlier manifest parses unchanged.
   sourceReads: z.array(sourceReadDeclaration).max(8).optional(),
+  // #4315 (source-item-presign.md §5.3): which key uploads a file straight to a file-source
+  // connector's storage, on which of this module's entities (the folder the file goes under), how
+  // large, and which types. CONSUMED by `ctx.sourceItems.mintUpload` and `continueUpload`, which
+  // refuse a provider with no entry and check the key on the entity as the caller on every step; the
+  // key is checked again as the minter when the platform redeems each proof. Rendered into
+  // PERMISSIONS.md, so a new or widened upload door is a reviewed permission diff. Reading never
+  // implies writing. Optional and additive (D-28): absent, no upload can be started.
+  sourceWrites: z.array(sourceWriteDeclaration).max(8).optional(),
   // Entity types whose CHANGES this module is willing to announce on a live read
   // (#938). CONSUMED by the hosted host's live-read surface: after an operation
   // commits, every event about a declared entityType is offered to each subscriber

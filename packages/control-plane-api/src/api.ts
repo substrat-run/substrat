@@ -18211,7 +18211,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
       const logDeployBuild = (build: 'accepted' | 'waited' | 'refused', vertical: string, tenantId: string | null) =>
-        console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
+        console.log(JSON.stringify({ message: `deploy-build ${build} by ${deployClient.client}${deployClient.version === null ? '' : ` ${deployClient.version}`}`, substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
       const acceptStreams = acceptable && sourceBuilds.acceptStream !== undefined;
