@@ -600,6 +600,9 @@ export const ADMIN_LOG_HISTORY: DirectoryHistorySpec<AdminLogEntry, AuditLogFilt
     ...(f.actor !== undefined ? { actor: f.actor } : {}),
     ...(f.action !== undefined ? { kind: f.action } : {}),
   }),
+  // K-68 3f: the envelope has no app, so one app's rows are the stored row's own `vertical`, judged after
+  // the query, as the directory's filter judges it (`if (filter.vertical)` in both adapters).
+  select: (f, rows) => (given(f.vertical) ? rows.filter((r) => r['vertical'] === f.vertical) : [...rows]),
   entryOf: adminLogEntryOfLakeRow,
   idOf: (e) => e.id,
   atOf: (e) => e.at,

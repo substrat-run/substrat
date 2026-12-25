@@ -2739,6 +2739,8 @@ const auditLogQuery = z.object({
   tenantId: tenantIdSchema.optional(),
   scopeId: scopeIdSchema.optional(),
   actor: z.string().optional(),
+  // K-68 3f: one app's rows; with `action=provisionScope`, what was installed of it and when.
+  vertical: z.string().optional(),
   action: z.array(adminAction).optional(),
   since: z.string().optional(),
   until: z.string().optional(),
@@ -22729,6 +22731,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       tenantId: c.req.query('tenantId'),
       scopeId: c.req.query('scopeId'),
       actor: c.req.query('actor'),
+      vertical: c.req.query('vertical'),
       action: c.req.queries('action'),
       since: c.req.query('since'),
       until: c.req.query('until'),

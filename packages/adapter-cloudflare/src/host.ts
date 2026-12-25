@@ -14455,6 +14455,7 @@ export class CloudflareScopeHost implements ScopeHost {
           tenantId: filter?.tenantId,
           scopeId: filter?.scopeId,
           actor: filter?.actor,
+          vertical: filter?.vertical,
           // Normalised to an array here so the DO has one shape to handle.
           action: filter?.action
             ? Array.isArray(filter.action)
