@@ -25,6 +25,8 @@ interface ScopeStub {
   readonly tenantId: TenantId;
   readonly scopeId: ScopeId;
   invoke<O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O>;
+  // Optional, present only on a stub minted for a person acting as themselves:
+  attachments?(): Promise<ScopeAttachments>;
 }
 ```
 
@@ -41,6 +43,19 @@ and `serveContainerPass`, the door a [container pass](/concepts/platform#contain
 and child scopes under a parent (`getChildScope`, see
 [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
 the rest of these docs introduce where they belong.
+
+The stub has more optional members than the sketch shows: `heldPermissions()`, `readTogether()`,
+`watchReads()`, `runStatus()` and `attachments()`. Each exists only on a stub minted for a person
+acting as themselves, and is absent on a delegated, impersonated, system, connection, capability
+or peer stub. Code that wraps a stub and drops one reads as "not offered", so it calls `invoke`
+instead.
+
+**Files come from the stub.** `(await host.getScope(principal, tenantId, scopeId)).attachments?.()`
+returns the files surface for the person the stub already acts as, under the same gate as `getScope`.
+`host.attachments(principal, tenantId, scopeId)` still works but is deprecated: a bare `principal`
+argument lets any code holding the host act on files as anyone, which the stub cannot be made to
+do. It stays until the next major release, which drops it from the public host surface.
+See [Attachments](/concepts/attachments).
 
 A queued peer write can start a process on a person's behalf if that person has the
 start permission without the roles carried by the call. The run records the calling app
@@ -150,7 +165,7 @@ interface OperationContext {
   emit(event: DomainEventInput): void;
   check(permission: PermissionKey, entity?: EntityRef): Promise<Decision>;
   search(entityType: string, term: string, options?: SearchOptions): SearchHit[];
-  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T>;
+  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T> | PositionedPage<T>;
   versionOf(entity: EntityRef): EntityVersion | null;
   entitlement(key: string): Promise<EntitlementView | null>;
   entitlements(): Promise<EntitlementView[]>;
@@ -165,6 +180,12 @@ interface OperationContext {
   atomic<T>(fn: () => T | Promise<T>): Promise<T>;
 }
 ```
+
+This is the core of the context. It also carries `relink`, the archive and trash moves
+(`archive`, `unarchive`, `trash`, `restore`, `entityState`, `pageTrashed`, `searchTrashed`),
+`grantedEntities`, `attachments`, `jobs` and a few smaller reads; the pages on
+[archive and trash](/concepts/archive-and-trash), [attachments](/concepts/attachments) and
+[permissions](/concepts/permissions) describe them.
 
 - **`sql`** queries the scope's own database — synchronously, because the data is local
   to the execution domain. One network hop to reach the scope, then local queries.
@@ -197,7 +218,10 @@ interface OperationContext {
   node, optionally narrowed to one entity. See [Permissions](/concepts/permissions).
 - **`search`** returns entity ids from the FTS index the kernel derived from the
   manifest's `searchables` — a module never writes a `MATCH` of its own. An entity type
-  nobody declared searchable throws `NotSearchable` rather than returning nothing.
+  nobody declared searchable throws `NotSearchable` rather than returning nothing. Archived
+  and trashed rows are left out. `options.where` adds a condition on the source row, aliased
+  `src` and written with `?` placeholders only, that applies **before** the limit, so rows the
+  caller may not see never fill the ranked page and push visible ones out.
 - **`page`** reads one page of a declared entity: the kernel composes the `WHERE` from
   the operation's declared `filterable` columns, the `ORDER BY` from the caller's
   choice among `sortable`, the keyset cursor, the `LIMIT`, and — when the declaration
@@ -450,6 +474,14 @@ A consumer can also take events from **another app of the same tenant**. It decl
 `imports`, never `consumers`. Delivery keeps the same at-least-once journal, and the watermark
 lives in the consumer's own store. See
 [Between apps: exports and imports](/guide/architecture#between-verticals-exports-and-imports).
+
+An [executor](/concepts/events#the-connector-seam) delivery is also at-least-once, but callers
+that overlap on one delivery (an operation's own tail, a platform pass, the scope's own alarm)
+make the attempt once, not once each. On the hosted adapter the scope's object hands the attempt
+to one caller through an in-memory claim and answers no for a delivery that is no longer due.
+The claim lapses after `scheduleClaimMs`, and an attempt that dies before its journal row is
+made again, so an executor handler stays idempotent. A due [schedule](/concepts/modules#recurring-work-schedules)
+is claimed the same way on both adapters: overlapping callers run it once.
 
 A module can also declare a contract member in `events.uses` and register its handler
 under `imports[contract][event]`. If a stamped event matches both declarations, the
