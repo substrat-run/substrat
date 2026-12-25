@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-182 decisions · 98 plan · 84 kernel
+183 decisions · 99 plan · 84 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -193,3 +193,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-83](decisions/K-083-a-shared-issuer-runs-better-auth-in-its-stateless-worker-and-its-configuration-object-keeps-configuration-only.md) | 2026-12-17 | kernel | A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only <br>*amends K-71* |  |
 | [D-98](decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md) | 2026-12-19 | plan | A connection may reach the address its customer typed in, for its own calls and no other <br>*amends D-46* | #4846 |
 | [K-84](decisions/K-084-the-backups-of-a-deleted-app-are-deleted-30-days-after-it.md) | 2026-12-22 | kernel | The backups of a deleted app are deleted 30 days after it <br>*amends K-79* | #36, #557 |
+| [D-99](decisions/D-099-a-tenant-s-connection-may-be-used-by-the-scopes-its-holder-names-and-by-no-other.md) | 2026-12-24 | plan | A tenant's connection may be used by the scopes its holder names, and by no other | #4823 |
