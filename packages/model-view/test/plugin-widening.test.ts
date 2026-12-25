@@ -53,8 +53,9 @@ describe('a plugin release that widens what the install review showed', () => {
     expect(changes).toEqual([expect.objectContaining({ level: 'major', artifact: 'manifest', flagged: true, path: expect.stringContaining(field) })]);
   });
 
+  // `outbound` is the one field whose removal widens, and is held below.
   it.each(Object.entries(GROWTH))('%s dropped by the head, or not moving, is not growth', (field, [, grown]) => {
-    expect(pluginWidening(manifest({ [field]: grown }), manifest({ [field]: undefined }))).toEqual([]);
+    if (field !== 'outbound') expect(pluginWidening(manifest({ [field]: grown }), manifest({ [field]: undefined }))).toEqual([]);
     expect(pluginWidening(manifest({ [field]: grown }), manifest({ [field]: grown }))).toEqual([]);
   });
 
@@ -117,5 +118,16 @@ describe('a plugin release that widens what the install review showed', () => {
     expect(classify(base, head)).toMatchObject({ bump: 'major', changes: [{ artifact: 'manifest', level: 'major' }] });
     expect(classify(art, art).bump).toBe('none');
     expect(classify(base, art).bump).toBe('none');
+  });
+
+  // `outbound: []` restricts direct egress to nothing; a manifest that omits `outbound` leaves egress
+  // unenforced. Dropping a declared list lifts the restriction the admin reviewed, so it is growth.
+  it('ranks dropping a declared outbound list major, an empty one included, and not an omitted one staying omitted', () => {
+    for (const declared of [[], ['a']]) {
+      const [change] = pluginWidening(manifest({ outbound: declared }), manifest());
+      expect(change).toMatchObject({ level: 'major', artifact: 'manifest', path: 'outbound', flagged: true });
+      expect(change?.detail).toContain('no longer restricted');
+    }
+    expect(pluginWidening(manifest(), manifest())).toEqual([]);
   });
 });
