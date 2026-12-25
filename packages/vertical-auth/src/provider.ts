@@ -137,6 +137,42 @@ export function recordPresentedPersonToken(subject: AuthSubject, presented: Pres
 }
 
 /**
+ * #4532 (D-96 step 6): a presented bearer that is the person's own at this app's MCP endpoint, recorded
+ * against the subject it resolved to, for the MCP chain's master to exchange at the team issuer.
+ *
+ * The bearer door records a token here only when it verified it against `issuer`, admitted it, it is no
+ * delegation (no `act`, no exchange assertion, not a peer call's person token), and its audience names
+ * an MCP resource of the request's own origin, held by one client: the MCP client the person uses,
+ * whichever it is (the subject's `client`). That is the subject the issuer's person exchange takes; the
+ * issuer still judges it (one audience, a resource registered to this app). It admits nothing: only a
+ * token the bearer door already admitted is recorded.
+ *
+ * Kept beside the subject rather than on it, as `PresentedPersonToken` is, so spreading, serializing or
+ * printing a subject never carries the token. The one reader is `presentedMcpBearer`, which the door's
+ * `mcpApps` asks and hands to the issuer's token endpoint, nowhere else.
+ */
+export interface PresentedMcpBearer {
+  readonly token: string;
+  readonly issuer: string;
+}
+
+const PRESENTED_MCP = new WeakMap<AuthSubject, PresentedMcpBearer>();
+
+/** Record the person's own bearer at this app's MCP endpoint for `subject`. Called by the bearer door alone. */
+export function recordPresentedMcpBearer(subject: AuthSubject, presented: PresentedMcpBearer): void {
+  PRESENTED_MCP.set(subject, Object.freeze({ token: presented.token, issuer: presented.issuer }));
+}
+
+/**
+ * The person's own bearer at this app's MCP endpoint that `subject` was resolved from (see
+ * `PresentedMcpBearer`). Undefined for a cookie session, a delegated token, a peer call and every bearer
+ * whose audience names no MCP resource of this origin.
+ */
+export function presentedMcpBearer(subject: AuthSubject): PresentedMcpBearer | undefined {
+  return PRESENTED_MCP.get(subject);
+}
+
+/**
  * The bearer `subject` was resolved from, when the bearer door recorded one for it (see
  * `PresentedPersonToken`). Undefined for a cookie session, a delegated token, a peer call and every
  * bearer not issued to this app's own client.
