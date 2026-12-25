@@ -9654,6 +9654,18 @@ export default {
           binders: connectionBindersFor(env),
           binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
+        // #4315 (source-item-presign.md §11 Q3, Q4): the tenant's door to a bound folder's mode, read
+        // or read-write, read the way the upload relay reads it. Off unless SOURCE_ITEM_UPLOAD=on, which
+        // no environment sets; off, its routes answer 404 as before. The abort of the folder's open
+        // uploads on a switch to read (§5.8, §12 step 13) is passed here as `abortOpenUploads` once built.
+        ...(env.SOURCE_ITEM_UPLOAD === 'on'
+          ? {
+              sourceBindingModes: () => ({
+                uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR)),
+                now: () => Date.now(),
+              }),
+            }
+          : {}),
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),
         // #2343: a mail connection's send test, through the senders the email relay uses.

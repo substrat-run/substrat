@@ -187,6 +187,17 @@ const integrationActivity = connectionActivity.extend({
   /** #2343: the addresses a send test may go from; empty for a provider that sends no mail. */
   mailSenders: z.array(z.string()),
   connection: integrationConnection,
+  /**
+   * #4315 (§11 Q3, Q4): the bound folder's mode, for a connection whose storage takes uploads, where
+   * the platform has uploads on. Null or absent otherwise, and the page offers no choice.
+   * `conditionalCreate: false` is a server that cannot refuse an overwrite by itself.
+   */
+  // The mode is the plane's vocabulary, so a string here (#2401, VERSION SKEW).
+  uploads: z.object({
+    mode: z.string(), conditionalCreate: z.boolean(), folder: z.string(),
+    // D-99: a connection shared with the app is widened by its holder alone.
+    holderOnly: z.boolean(), mayAllowUploads: z.boolean(), setAt: z.string().nullable(),
+  }).nullable().optional(),
   sweepRuns: z.array(integrationSweepRun),
   intents: z.array(z.object({
     id: z.string(), status: z.string(), attempts: z.number(), lastError: z.string().nullable(),
@@ -2040,6 +2051,15 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1) }),
     output: z.object({ removed: z.string() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding' },
+  },
+  'dashboard/set-app-connection-upload-mode': {
+    summary: "Choose whether this app may only read the connection's bound folder, or may also upload to it",
+    input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1), mode: z.enum(['read', 'read-write']) }),
+    output: z.object({
+      mode: z.string(), conditionalCreate: z.boolean(), folder: z.string(), holderOnly: z.boolean(), mayAllowUploads: z.boolean(),
+      setAt: z.string().nullable(), changed: z.boolean(),
+    }),
+    http: { method: 'PUT', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/upload-mode' },
   },
   'dashboard/verify-app-integration': {
     summary: 'Verify the current connection against its provider',
