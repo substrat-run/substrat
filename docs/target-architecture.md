@@ -640,3 +640,43 @@ not belong in a scaffolded project.
 The build statuses were read from `main` on 2026-11-29, by checking the code and the
 tracking issues, not the documents' own accounts of themselves. No gate holds them. A reader
 who finds one wrong fixes the row.
+
+## 17. Questions the target does not answer yet
+
+These came out of a review of the direction on 2026-12-25. They are kept here so that they are
+not lost. A question leaves this list when a record answers it, or when a row in §1 to §11 does,
+in the PR that adds the record or the row. Until then nothing below is a decision, and no code
+should be written as if it were.
+
+**The owner's word on 2026-12-25**, which several of the questions turn on: the platform keeps
+as few concepts as it can, so the ones it has must be right, and changing them and moving data is
+cheap now, before there are many tenants. The work goes forward at the pace it has; no part of it
+is paused to close the others first.
+
+### What the target lacks
+
+| # | Question | Why it is open | The owner's word |
+|---|---|---|---|
+| Q1 | What can a person outside the platform do when the target is reached? | Every row in §1 to §11 is an inner part. No row says that someone who is not us can sign up, build an app and run it, so the target can be fully built with that still untried. | Agreed that it is missing (2026-12-25). What the goal says is not written. |
+| Q2 | What does a tenant at rest cost, as a number that is read? | [D-79](decisions/D-079-a-tenant-at-rest-costs-storage-only-and-every-platform-change-is-held-to-that.md) is a rule held in review (§10). Nothing measures what an idle tenant writes and reads in a day, so a change that breaks the rule is found on the invoice. | Agreed that it is missing (2026-12-25). |
+| Q3 | What holds the platform's own size down? | No row counts the switches on `main`, the control plane's memory at rest ([#4442](https://github.com/substrat-run/substrat/issues/4442)) or the size of its bundle. Each grows with every part that is built, and a `switched` row is removed only when someone takes the switch out. | Agreed that it is missing (2026-12-25). |
+| Q4 | What is a region outside Cloudflare for, what is built first, and what waits? | [#4642](https://github.com/substrat-run/substrat/issues/4642) and its parts, with inbound TCP for mail in [#5228](https://github.com/substrat-run/substrat/issues/5228), are issues only. This document has no row and no record for a region: the runtime, what may leave a region and how mail arrives are settled in issue comments. Open with it: whether a TCP bridge for mail is the first step of a region or a part of its own beside it. | Not answered. |
+
+### Facets and plugins (§1, §7)
+
+A plugin inside the host app is the last step of D-84 and waits for facets (§1). Apps that need
+plugins wait for it, so §7 is on the path of apps that are asked for, and is not isolation for
+its own sake.
+
+| # | Question | Why it is open | The owner's word |
+|---|---|---|---|
+| Q5 | Is §7 ratified? | All three rows of §7 are `rfc`, and the third is marked parked. Apps wait on them, so the direction should stand in a record and not as a working assumption. | Not answered as a record. |
+| Q6 | Does a scope have one form or two? | With facets for new scopes only, the object form and the facet form live side by side for good, which is two concepts where the target means one. With the move of §7's third row, every scope is a facet and the object form is removed. | Few concepts, and moving data is cheap now (2026-12-25). Read as: one form, and the move is not parked. To be confirmed in the record that answers Q5. |
+| Q7 | Must a host's existing home scope be a facet before it can be the parent of a plugin's scope? | Not checked in code. If it must, the move of existing scopes is on the path to the first plugin inside a host. If not, a plugin needs only new scopes as facets. | Not answered. |
+| Q8 | Where do a plugin's screens live? | §1's row on places a host declares is `rfc` and `not built`, and D-84 leaves it open: in such places, or in a frame that acts through a capability (K-56). It is the next thing a plugin inside a host stops on once facets are there. | Not answered. |
+
+### Transitions
+
+| # | Question | Why it is open | The owner's word |
+|---|---|---|---|
+| Q9 | Does a change keep a window for the old path while every app on the platform is our own? | Several rows keep one: the refusal of the old dependency spellings not before 15 March 2027 (§3), a version's retirement date at least 90 days out (§3), an earlier major's 90 days (§9), and the rows that wait for every app to be pushed again (§3, §5). A window keeps two paths and a switch on `main` for as long as it runs. Without one, a change is: push every app again, switch over, and delete the old path. | Changes are made fast now, before there are many tenants (2026-12-25). Whether the dated windows are shortened is not answered. |
