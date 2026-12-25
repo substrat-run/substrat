@@ -228,6 +228,8 @@ export interface ServeOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** The control plane the model relay signs in to (`--cp`); else SUBSTRAT_CP_URL, the current environment. */
+  cp?: string;
   /** `--any-outbound`: every served app's own `fetch` may reach any host in this run (D-93 Q1). */
   anyOutbound?: boolean;
   /**
