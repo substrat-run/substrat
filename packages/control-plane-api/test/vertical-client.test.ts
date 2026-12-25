@@ -25,7 +25,9 @@ it('requires explicit issuer confirmation for an installer save', async () => {
   });
   await expect(deliver({ applied: 1 })).rejects.toThrow('did not confirm');
   await expect(deliver({ administratorReady: false })).rejects.toThrow('did not confirm');
-  await expect(deliver({ administratorReady: true })).resolves.toBeUndefined();
+  await expect(deliver({ administratorReady: true })).resolves.toEqual({ enforces: [] });
+  // What the instance says it enforces (#4395) comes back as names alone.
+  await expect(deliver({ administratorReady: true, enforces: ['outside-api', 'Not A Name', 7] })).resolves.toEqual({ enforces: ['outside-api'] });
 });
 
 /**

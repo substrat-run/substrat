@@ -360,6 +360,7 @@ import { PersonInstallRefused, personInstallFor, personUpdateFor } from './perso
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
+import { enforcesOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
@@ -2307,8 +2308,10 @@ export function environmentSettingKind(manifestJson: string | null, key: string,
 const configureInstanceBody = z.object({
   installer: principalIdSchema.optional(),
   predecessor: principalIdSchema.optional(),
-  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
-});
+  // Empty asks the instance what it enforces and delivers nothing (#4395): the dashboard asks a team
+  // auth-server before it hands it an app's API resource. Never with an installer's proof.
+  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })),
+}).refine((b) => b.entries.length > 0 || b.installer === undefined, { message: 'an installer setup carries settings', path: ['entries'] });
 
 const bindHostnameBody = z.object({
   hostname: hostnameSchema,
@@ -10908,17 +10911,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!vertical) {
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }
+    // What the instance says it enforces (#4395), passed back so the dashboard can decide what is safe
+    // to deliver next. A regional deliverer that answers nothing passes on nothing.
+    let enforces: string[] = [];
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
-        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs }));
+        async (deadlineMs) => {
+          const answer = await vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs });
+          enforces = enforcesOf(answer?.enforces);
+        });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
       }
       throw e;
     }
-    return c.json({ applied: input.entries.length });
+    return c.json({ applied: input.entries.length, enforces });
   });
 
   // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):
