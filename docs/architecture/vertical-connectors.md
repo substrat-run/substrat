@@ -446,9 +446,25 @@ export const connectors = defineConnectors({
   (`vc:oauth:refresh`), and writes it back with `updateConnectionSecret`. A token request (a refresh or
   a code exchange) is given up after 10 s, well inside the 30 s lease, and a refresh re-takes the lease
   before each write and writes only if it is still its own, so a caller that outlived its lease cannot
-  overwrite a newer token or lapse a live grant. A reconnect stores its credential without the lease, so a refresh also reads the credential again just before it writes and writes only over the one it renewed; a reconnect landing in the few milliseconds between that read and the write is the one case left, and closing it needs a conditional secret write in the directory (a stored version). A renewed token is judged again on a fresh clock before it is injected, and only the provider's exact error code lapses a grant. A due token is never injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
+  overwrite a newer token or lapse a live grant. A reconnect and a typed credential write under the same lease (#5269), so the credential has one writer at a time: one that finds the lease held is refused with a 503 to try again, and a refresh still reads the credential again just before it writes and writes only over the one it renewed. A renewed token is judged again on a fresh clock before it is injected, and only the provider's exact error code lapses a grant. A due token is never injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
   records the connection's health as needing a new round; a new round for the same account renews the
   connection in place. Any other error leaves the credential as it was.
+- **With a webhook (#5269).** A connector may declare `oauth` and `webhook` together, for a provider whose
+  app is both signed into and calls back. The field `webhook.secretField` names is the one field besides
+  `accessField` that may be required, and it keeps every rule of §6.5. The connection is written one half
+  at a time by the upsert relay: the round writes the access token and the `_oauth_*` keys and keeps the
+  signing secret of the connection it renews; a person types the signing secret for a named account (the
+  platform's form asks for it alone) and keeps the round's keys. Each half is read only from the same
+  account's connection, never from the other write's input, never from another connection, and never from
+  a row no account owns that a round adopts; a typed credential naming a key of the round's half is
+  refused (400), and one naming no account is refused (409). The account is the one the app names in its
+  connect request, and a secret typed for an account before that account's first round is adopted by that
+  round. Each write reads the half it keeps, merges and writes under the connection's refresh lease
+  (`vc:oauth:refresh`, as every write of an OAuth connection's credential does), so a round, a typed secret
+  and a token refresh on one connection run one at a time: one that finds the lease held is refused with a
+  503 to try again, and one that outlived its lease writes nothing. The signing secret is held per
+  connection, never per app: one value per app would make every tenant of the app depend on it. A round-made connection holds no signing secret until
+  one is typed, and its webhook is refused as any unverified call is.
 
 Not built yet: a door for an app's owner to register its client, and a reconnect view in the dashboard.
 

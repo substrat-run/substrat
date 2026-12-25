@@ -154,8 +154,10 @@ export const verticalConnectorDeclaration = z
         refuse(`oauth.accessField '${access.key}' is the access token, so it is secret, names the hosts it is sent to and declares injectAs`, ['oauth', 'accessField']);
       }
       // The round fills the access field alone, so any other field a person would have to type is refused.
+      // #5269: but the webhook's signing secret, which the webhook rules below require, is typed by a person
+      // beside the round's token: the round never writes it, and keeps it when it renews the connection.
       for (const [i, f] of d.fields.entries()) {
-        if (f.key !== d.oauth.accessField && !f.optional) refuse(`'${f.key}' is not filled by the consent round, so it is optional on a connector the platform connects by OAuth`, ['fields', i, 'optional']);
+        if (f.key !== d.oauth.accessField && f.key !== d.webhook?.secretField && !f.optional) refuse(`'${f.key}' is not filled by the consent round, so it is optional on a connector the platform connects by OAuth`, ['fields', i, 'optional']);
       }
     }
     if (d.webhook) {

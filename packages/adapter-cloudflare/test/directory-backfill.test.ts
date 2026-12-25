@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { MIRRORED_TABLES, mirrorKeyColumns, mirrorOwnerRowsSql, mirrorTargetsSql } from '../src/directory-mirror.js';
-import { readOwnerRows } from '../src/directory-mirror-backfill.js';
+import { installBackfillStore, ownerFilledByBackfill, readOwnerRows } from '../src/directory-mirror-backfill.js';
 import { compareMirrorRange } from '../src/directory-mirror-verify.js';
 import { forgetTheSwitch, insertOf, NOW, seed } from './directory-split-fixture.js';
 
@@ -158,6 +158,217 @@ describe('directory backfill (K-68 step 3c)', () => {
       expect.objectContaining({ owner: `tenant:${world.t}`, failures: 1, error: expect.stringMatching(/not tenant:/), retryAt: expect.any(String), filledAt: null }),
     ]);
     expect(await rowsOf(tenantObject(world.other), `SELECT tenant_id FROM tenants`)).toEqual([{ tenant_id: world.other }]);
+  });
+
+  it('a table added to the mirror is the only one filled again, for every owner; removed and added again, it is filled again', async () => {
+    const directory = backfillDirectory();
+    const TENANTS = 12;
+    const world = await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const world = seed(sql);
+      // More tenants, each with rows in a table the first fill copies and in the one added later.
+      for (let i = 0; i < TENANTS - 2; i++) {
+        const t = ulid();
+        insertOf(sql, 'tenants', { tenant_id: t, slug: `m-${t.toLowerCase()}`, status: 'active', created_at: NOW });
+        insertOf(sql, '_substrat_admin_log', { id: ulid(), tenant_id: t, scope_id: null, at: NOW });
+        sql.exec(`INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'O', ?)`, ulid(), t, `o-${ulid().toLowerCase()}`, NOW);
+      }
+      forgetTheSwitch(sql);
+      // `orgs` is not mirrored yet: the switch did not name it when the first fill ran.
+      sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl = 'orgs'`);
+      return world;
+    });
+    await directory.settleDirectoryBackfill();
+    // `rows` is what the run sent, summed over its owners, whether this call or the directory's alarm drove it.
+    const firstFill = await filledStatus(directory);
+    expect(firstFill).toMatchObject({ run: 1, phase: 'done', filled: TENANTS + 1, failing: 0 });
+    const orgRows = Number((await rowsOf(directory, `SELECT COUNT(*) AS n FROM orgs`))[0]!.n);
+
+    // The switch now names `orgs`, as `install` records it: a row with a later `since`. No owner counts
+    // as filled until its `orgs` rows are in its object.
+    const addOrgs = () => runInDurableObject(directory, (instance, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_tables (tbl, since) VALUES ('orgs', ?)`, new Date(Date.now() + 1).toISOString());
+      return (instance as unknown as { directoryBackfill: { filled(owner: string): boolean | null } }).directoryBackfill.filled(`tenant:${world.t}`);
+    });
+    expect(await addOrgs()).toBe(false);
+    await directory.settleDirectoryBackfill();
+    const added = await filledStatus(directory);
+    expect(added).toMatchObject({ run: 2, phase: 'done', filled: TENANTS + 1, failing: 0 });
+    expect(await runInDurableObject(directory, (_i, state) => ownerFilledByBackfill(state.storage.sql, `tenant:${world.t}`))).toBe(true);
+    const { fromDirectory, fromObject } = await bothSides(directory, world.t, 'orgs');
+    expect(fromObject).toEqual(fromDirectory);
+    console.log(JSON.stringify({ directoryBackfillAddedTable: { owners: TENANTS + 1, orgRows, rowsSentFirstFill: firstFill.rows, rowsSentAddedTable: added.rows } }));
+    // Only the added table's rows were sent: every other table kept its fill.
+    expect(added.rows).toBe(orgRows);
+
+    // Removed from the switch, then named again: a new `since`, so it is filled again, and only it.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl = 'orgs'`));
+    await directory.settleDirectoryBackfill();
+    expect(await filledStatus(directory)).toMatchObject({ run: 3, phase: 'done', rows: 0 });
+    expect(await addOrgs()).toBe(false);
+    await directory.settleDirectoryBackfill();
+    expect(await filledStatus(directory)).toMatchObject({ run: 4, phase: 'done', filled: TENANTS + 1, failing: 0, rows: orgRows });
+  });
+
+  it('a fill interrupted by another added table resumes: what an owner finished is not sent again', async () => {
+    const directory = backfillDirectory();
+    const world = await runInDurableObject(directory, (_i, state) => {
+      const world = seed(state.storage.sql);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl IN ('orgs', '_substrat_admin_log')`);
+      return world;
+    });
+    await directory.settleDirectoryBackfill();
+    const count = async (sql: string) => Number((await rowsOf(directory, sql))[0]!.n);
+    const [orgRows, logRows, everyRow] = [
+      await count(`SELECT COUNT(*) AS n FROM orgs`),
+      await count(`SELECT COUNT(*) AS n FROM _substrat_admin_log`),
+      (await filledStatus(directory)).rows,
+    ];
+    const add = (table: string) => runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO directory_mirror_tables (tbl, since) VALUES (?, ?)`, table, new Date(Date.now() + 1).toISOString());
+    });
+    // One pass (three pages of two rows), then the second table: the run moves with part of the owners
+    // holding their `orgs` (how many depends on the directory's alarm, which drives the fill too).
+    await add('orgs');
+    await directory.settleDirectoryBackfill(1);
+    await add('_substrat_admin_log');
+    await directory.settleDirectoryBackfill();
+    const last = await filledStatus(directory);
+    expect(last).toMatchObject({ run: 3, phase: 'done', filled: 3, failing: 0 });
+    // The last run sends each owner what it lacks: never the tables filled before, never an `orgs` row an
+    // owner already finished.
+    expect(last.rows).toBeGreaterThanOrEqual(logRows);
+    expect(last.rows).toBeLessThanOrEqual(orgRows + logRows);
+    expect(everyRow).toBeGreaterThan(orgRows + logRows);
+    for (const table of ['orgs', '_substrat_admin_log']) {
+      const { fromDirectory, fromObject } = await bothSides(directory, world.t, table);
+      expect({ table, rows: fromObject }).toEqual({ table, rows: fromDirectory });
+    }
+  });
+
+  it('a directory whose fill was recorded before tables were tracked one by one takes its filled owners over, and trusts no other', async () => {
+    const directory = backfillDirectory();
+    const world = await runInDurableObject(directory, (_i, state) => {
+      const world = seed(state.storage.sql);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl = 'orgs'`);
+      return world;
+    });
+    await directory.settleDirectoryBackfill();
+    const objectTenants = async (t: string) => Number((await rowsOf(tenantObject(t), `SELECT COUNT(*) AS n FROM tenants`))[0]!.n);
+    // The store as the previous build left it: no per-table record, and one tenant whose fill had not
+    // finished (its object emptied of what the run had sent it).
+    await runInDurableObject(tenantObject(world.other), (_i, state) => state.storage.sql.exec(`DELETE FROM tenants`));
+    expect(await objectTenants(world.other)).toBe(0);
+    const expected = await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`ALTER TABLE directory_mirror_fill DROP COLUMN tables_filled`);
+      sql.exec(`UPDATE directory_mirror_fill SET filled_at = NULL, ord = 0, after = NULL WHERE owner = ?`, `tenant:${world.other}`);
+      installBackfillStore(sql);
+      sql.exec(`INSERT INTO directory_mirror_tables (tbl, since) VALUES ('orgs', ?)`, new Date(Date.now() + 1).toISOString());
+      // What the next run owes: the filled tenant's `orgs`, and every row of the one the old run had not filled.
+      const rowsOf = (owner: string, tables: readonly string[]) => tables.reduce((n, table) => {
+        const where = `'${owner}' IN (${mirrorTargetsSql(table, 't').join(', ')})`;
+        return n + Number((sql.exec(`SELECT COUNT(*) AS n FROM "${table}" t WHERE ${where}`).one() as { n: number }).n);
+      }, 0);
+      const tables = (sql.exec(`SELECT tbl FROM directory_mirror_tables`).toArray() as { tbl: string }[]).map((r) => r.tbl);
+      return rowsOf(`tenant:${world.t}`, ['orgs']) + rowsOf(`tenant:${world.other}`, tables);
+    });
+    await directory.settleDirectoryBackfill();
+    expect(await filledStatus(directory)).toMatchObject({ run: 2, phase: 'done', filled: 3, failing: 0, rows: expected });
+    expect(await objectTenants(world.other)).toBe(1);
+  });
+
+  describe('the fills an owner holds survive only the resets this build makes', () => {
+    type Backfill = { fillAgain(owner: string): readonly string[]; filled(owner: string): boolean | null };
+    const backfillOf = (instance: unknown) => (instance as { directoryBackfill: Backfill & { target(): { tables: string[]; signature: string } } }).directoryBackfill;
+    const objectRows = async (t: string, table: string) => Number((await rowsOf(tenantObject(t), `SELECT COUNT(*) AS n FROM "${table}"`))[0]!.n);
+
+    /**
+     * The previous build's two resets of an owner, which rewrite `started_at` and never touch the column it
+     * does not know: its `fillAgain`, and its new-run upsert in `nextOwner` (with the run moved by its
+     * `ensureRun`, to the signature this build would start too). `at` is the owner's cursor into that
+     * build's whole table list; `filled` is that build having finished the owner.
+     */
+    const asPreviousBuild = (directory: Stub, owner: string, how: { newRun: boolean; at?: string; filled?: boolean }) =>
+      runInDurableObject(directory, async (instance, state) => {
+        const sql = state.storage.sql;
+        await new Promise((r) => setTimeout(r, 2)); // a later `started_at` than the one this build stamped
+        const now = new Date().toISOString();
+        let run = (sql.exec(`SELECT run FROM directory_mirror_fill_run`).one() as { run: number }).run;
+        let ord = 0;
+        if (how.newRun) {
+          const { tables, signature } = backfillOf(instance).target();
+          run += 1;
+          sql.exec(`UPDATE directory_mirror_fill_run SET run = ?, signature = ?, tables = ?, phase = 'walk', current = ?, after_tenant = NULL, started_at = ?, finished_at = NULL`,
+            run, signature, JSON.stringify(tables), how.filled ? null : owner, now);
+          const own = tables.filter((t) => mirrorOwnerRowsSql(t, 't', 'tenant') !== null);
+          if (how.at) ord = own.indexOf(how.at);
+          if (how.filled) ord = own.length;
+        } else {
+          sql.exec(`UPDATE directory_mirror_fill_run SET phase = 'retry', finished_at = NULL`);
+        }
+        sql.exec(
+          `UPDATE directory_mirror_fill SET run = ?, ord = ?, after = NULL, rows = 0, pages = 0, parked = 0, failures = 0, error = NULL, retry_at = NULL,
+             started_at = ?, filled_at = ? WHERE owner = ?`,
+          run, ord, now, how.filled ? now : null, owner,
+        );
+      });
+
+    it('A: an owner filled again by this build is sent every table again', async () => {
+      const directory = backfillDirectory();
+      const world = await runInDurableObject(directory, (_i, state) => seed(state.storage.sql));
+      await directory.settleDirectoryBackfill();
+      await runInDurableObject(tenantObject(world.t), (_i, state) => state.storage.sql.exec(`DELETE FROM tenants`));
+      await runInDurableObject(directory, (instance) => { backfillOf(instance).fillAgain(`tenant:${world.t}`); });
+      await directory.settleDirectoryBackfill();
+      expect(await objectRows(world.t, 'tenants')).toBe(1);
+    });
+
+    it('B: an owner the previous build filled again after a rollback is sent every table again', async () => {
+      const directory = backfillDirectory();
+      const world = await runInDurableObject(directory, (_i, state) => seed(state.storage.sql));
+      await directory.settleDirectoryBackfill();
+      await runInDurableObject(tenantObject(world.t), (_i, state) => state.storage.sql.exec(`DELETE FROM tenants`));
+      await asPreviousBuild(directory, `tenant:${world.t}`, { newRun: false });
+      await directory.settleDirectoryBackfill();
+      expect(await objectRows(world.t, 'tenants')).toBe(1);
+      expect(await filledStatus(directory)).toMatchObject({ phase: 'done', filled: 3 });
+    });
+
+    it('C: an owner the previous build left part-way through a new run resumes on its whole table list', async () => {
+      const directory = backfillDirectory();
+      const world = await runInDurableObject(directory, (_i, state) => {
+        const world = seed(state.storage.sql);
+        state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl = 'orgs'`);
+        return world;
+      });
+      await directory.settleDirectoryBackfill();
+      await runInDurableObject(directory, (_i, state) => {
+        state.storage.sql.exec(`INSERT INTO directory_mirror_tables (tbl, since) VALUES ('orgs', ?)`, new Date(Date.now() + 1).toISOString());
+      });
+      await asPreviousBuild(directory, `tenant:${world.t}`, { newRun: true, at: 'orgs' });
+      await directory.settleDirectoryBackfill();
+      const { fromDirectory, fromObject } = await bothSides(directory, world.t, 'orgs');
+      expect(fromObject).toEqual(fromDirectory);
+      expect(await filledStatus(directory)).toMatchObject({ phase: 'done', filled: 3, failing: 0 });
+    });
+
+    it('an owner the previous build finished in the run is filled, and the run ends', async () => {
+      const directory = backfillDirectory();
+      const world = await runInDurableObject(directory, (_i, state) => {
+        const world = seed(state.storage.sql);
+        state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl = 'orgs'`);
+        return world;
+      });
+      await directory.settleDirectoryBackfill();
+      await runInDurableObject(directory, (_i, state) => {
+        state.storage.sql.exec(`INSERT INTO directory_mirror_tables (tbl, since) VALUES ('orgs', ?)`, new Date(Date.now() + 1).toISOString());
+      });
+      await asPreviousBuild(directory, `tenant:${world.t}`, { newRun: true, filled: true });
+      expect(await runInDurableObject(directory, (instance) => backfillOf(instance).filled(`tenant:${world.t}`))).toBe(true);
+      await directory.settleDirectoryBackfill();
+      expect(await filledStatus(directory)).toMatchObject({ phase: 'done', filled: 3, failing: 0 });
+    });
   });
 
   // Opt-in (`SUBSTRAT_PROBE_DIRECTORY_MIRROR=1`): rows written per row backfilled, in the directory
