@@ -1,5 +1,27 @@
 # @substrat-run/control-plane
 
+## 0.22.29
+
+### Patch Changes
+
+- 6eb82da: An app's Settings tab lists the outside apps that may call its API for a person who signs in, edited by whoever may change the app's sign-in settings. The dashboard registers the app's API at its team auth-server beside its MCP endpoint, and delivers the list there, only when that auth-server says it enforces the list and the person's consent; an older one gets the MCP endpoint alone, and the list applies once it is updated. A configure through the control plane now answers what the instance says it enforces (`enforces`), and a configure with no entries only asks.
+- 37f61d0: The control plane's `deploy-build` line, and a few operator lines beside it, carry a short `message`, so the staff logs search finds them.
+- 4609b97: K-68: the fleet's connection list (`GET /connections/health` naming no tenant) has its own switch, `DIRECTORY_CONNECTION_LIST`, off unless set. Under `compare` the directory's copy answers and the lake's list is compared after the answer, at most one comparison at a time and one a minute per isolate, each given 20 s, the difference logged as counts. Under `lake` the lake answers, as `DIRECTORY_FLEET_LISTS=registry` used to make it. `DIRECTORY_FLEET_LISTS` no longer moves the connection list.
+- d837ebc: #4137: seating a role at a scope whose type does not declare it is refused with `reason: role_not_on_scope_type` (`ROLE_NOT_ON_SCOPE_TYPE`, `roleNotOnScopeType` in the kernel), on both hosts. `/internal/reconcile` answers name the version the deployment runs (`x-substrat-running-version`, from `SUBSTRAT_VERSION_ID`). A `provision-reconcile` intent refused for that reason by a deployment stating it runs the due version now ends on its first attempt instead of retrying a hundred times; its error quotes the app's refusal as one capped line. A refusal from a deployment on another version, or one that names none, is retried as before. A reconcile run from the tenant's alarm stops for the same reason instead of backing off. Any other refusal still retries. The failed intent records `{ outcome: 'cannot-reconcile', versionId, reason }`, so the scope does not ask again on that version; the next promote asks afresh.
+- 103d2e7: Reads at the customer's storage (#4315), behind the switch that is off: one person's hourly share of an install (600 read links, 300 `process` calls) is also counted across every scope of the install when a proof is redeemed, so a person in many scopes cannot use up the install's hour alone. `SourceReadRelayOptions.withinPersonCap` asks it; over it the answer is `rate_limited`.
+- Updated dependencies [6eb82da]
+- Updated dependencies [37f61d0]
+- Updated dependencies [3725b80]
+- Updated dependencies [4609b97]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+- Updated dependencies [653ae21]
+  - @substrat-run/control-plane-api@0.290.0
+  - @substrat-run/contracts@0.281.0
+  - @substrat-run/adapter-cloudflare@0.290.0
+  - @substrat-run/kernel@0.290.0
+  - @substrat-run/vertical-host@0.290.0
+
 ## 0.22.28
 
 ### Patch Changes
