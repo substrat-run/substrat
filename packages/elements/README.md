@@ -50,6 +50,12 @@ element's attributes or slots.
   label, so a form needs no `wa-select` with every row loaded. Form-associated (`name`, `required`,
   reset), and the ARIA combobox pattern: focus stays in the field, `aria-activedescendant`, a live
   region for "3 results". `ReferencePickerModel` is its logic with no DOM.
+- **`<sub-entity-form>`** — a form for one entity from a list of fields: text, long text, number, money,
+  switch, choice, date (`<sub-date-input>`) and reference (`<sub-reference-picker>`). It refuses an
+  empty required field and a bad number before sending, puts the server's `errors: [{ path, message }]`
+  on the fields they name, says a 403 is a wall, and on a 412 offers the latest while keeping what was
+  typed. A create sends every field and empties for the next; an edit sends only what changed.
+  `EntityFormModel` is its logic with no DOM.
 - **`<sub-user-menu>`** — the account menu: who is signed in, your own items (slotted
   `<wa-dropdown-item>`s), then "Switch user" and "Sign out", which it owns because it knows
   the auth endpoints (`/api/auth/*`). Every built-in part is a slot with a default, and
@@ -88,7 +94,7 @@ import '@substrat-run/elements/themes/ledger.css';
 
 The package root registers every element, and a bundler cannot remove them. An app that uses only
 some imports those by subpath: `@substrat-run/elements/assistant`, `/avatar`, `/user-menu`,
-`/entity-table`, `/kanban`, `/date-input` or `/reference-picker`. `/assistant-model`, `/entity-table-model`, `/kanban-model`, `/date-input-model`, `/reference-picker-model` and `/session` carry the helpers with
+`/entity-table`, `/kanban`, `/date-input`, `/reference-picker` or `/entity-form`. `/assistant-model`, `/entity-table-model`, `/kanban-model`, `/date-input-model`, `/reference-picker-model`, `/entity-form-model` and `/session` carry the helpers with
 no element.
 
 ## How it is built

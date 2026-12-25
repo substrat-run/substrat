@@ -76,6 +76,8 @@ function world(
     verified?: boolean | 'throws';
     sign?: () => { ok: true; answer: SourcePresignAnswer } | { ok: false };
     capped?: boolean;
+    /** The people whose hourly share of the install is used. */
+    shareUsed?: string[];
   } = {},
 ) {
   const redeems: unknown[] = [];
@@ -83,6 +85,7 @@ function world(
   const signs: SourcePresignRequest[] = [];
   const faults: string[] = [];
   const installs: unknown[] = [];
+  const people: { tenantId: string; vertical: string; person: string }[] = [];
   const host = {
     admin: {
       getScopeRecord: async () => ({ id: SCOPE, tenantId: TENANT, vertical: 'files', status: 'active', kind: over.kind ?? 'install', forkedFrom: null }),
@@ -128,10 +131,13 @@ function world(
     now: () => NOW,
     linkRefused: (_, why) => void faults.push(why),
     ...(over.capped !== undefined ? { withinInstallCap: async (install) => (installs.push(install), !over.capped) } : {}),
+    ...(over.shareUsed !== undefined
+      ? { withinPersonCap: async (at) => (people.push(at), !over.shareUsed!.includes(at.person)) }
+      : {}),
   };
   const body = (itemId = ITEM) => ({ tenantId: TENANT, scopeId: SCOPE, proof: PROOF, connectionId: 'conn-1', itemId });
   const run = (itemId?: string) => relaySourceItemPresign(host, actor, body(itemId), options);
-  return { run, redeems, settled, signs, faults, installs };
+  return { run, redeems, settled, signs, faults, installs, people };
 }
 
 const refusedWith = async (p: Promise<unknown>) => {
@@ -165,6 +171,18 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
     expect(errorCodeOf(await refusedWith(over.run()))).toBe('rate_limited');
     expect(over.redeems).toEqual([]);
     expect(over.settled).toEqual([]);
+  });
+
+  it("holds one person to their share of the install's hour across its scopes, while another person is served (§4.14)", async () => {
+    const heavy = world({ shareUsed: ['P1'] });
+    expect(errorCodeOf(await refusedWith(heavy.run()))).toBe('rate_limited');
+    expect(heavy.people).toEqual([{ tenantId: TENANT, vertical: 'files', person: 'P1' }]);
+    // Counted at redemption, the only place the person is known: the proof is spent and its row settled.
+    expect(heavy.settled).toEqual([{ scopeId: SCOPE, readId: 'R1', outcome: 'source_read_refused' }]);
+    expect(heavy.signs).toEqual([]);
+    const other = world({ shareUsed: ['P1'], redeemed: { mintedBy: 'P2' } });
+    expect(await other.run()).toEqual({ url: link(), expiresAt: '2026-12-24T12:01:00.000Z' });
+    expect(other.people).toEqual([{ tenantId: TENANT, vertical: 'files', person: 'P2' }]);
   });
 
   it('2: refuses a caller not proven to be the scope, and a preview, redeeming nothing', async () => {

@@ -1,6 +1,7 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Segmented } from '@substrat-run/ui/wa';
-import { isApiError, teamApi } from '../lib/api';
+import type { teamApi } from '../lib/api';
+import { reads, useLive } from '../lib/live';
 import { shortBytes, shortNumber, verticalLabel, type VerticalNames } from '../lib/usage-days';
 import { LINE_COLORS } from './TrafficChart';
 import { card, Pill } from './ui';
@@ -10,7 +11,7 @@ type Quantities = NonNullable<Reading['days'][number]['quantities']>;
 type Day = Reading['days'][number];
 type Period = '7' | '30' | '90';
 type Split = 'app' | 'kind';
-type Result = { key: string; reading: Reading | null; error: 'forbidden' | 'unavailable' | 'absent' | null };
+type Result = { reading: Reading | null; error: 'forbidden' | 'unavailable' | 'absent' | null };
 
 const PERIODS: { value: Period; label: string }[] = [
   { value: '7', label: '7 days' },
@@ -340,26 +341,16 @@ function EmptyState({ reading }: { reading: Reading }) {
  * What the team's apps used of the platform, per day, and what it would cost at the platform's
  * price. Usage over the free allowance is charged monthly from January 2027 (D-88).
  */
-export function PlatformUsage({ teamId, names }: { teamId: string; names: VerticalNames }) {
+export function PlatformUsage({ names }: { names: VerticalNames }) {
   const [period, setPeriod] = useState<Period>('30');
   const [split, setSplit] = useState<Split>('app');
-  const [result, setResult] = useState<Result | null>(null);
-  const key = `${teamId}:${period}`;
-
-  useEffect(() => {
-    let current = true;
-    void teamApi(teamId).readPlatformUsage({ days: Number(period) }).then(
-      (reading) => { if (current) setResult({ key, reading, error: null }); },
-      (error: unknown) => {
-        if (!current) return;
-        const status = isApiError(error) ? error.status : 0;
-        setResult({ key, reading: null, error: status === 403 ? 'forbidden' : status === 501 ? 'absent' : 'unavailable' });
-      },
-    );
-    return () => { current = false; };
-  }, [teamId, period, key]);
-
-  const shown = result?.key === key ? result : null;
+  // A live read (#4454), asked again every ten minutes. Another period is another read, so its answer
+  // is not shown under the old one's label while it loads.
+  const live = useLive(reads.readPlatformUsage({ days: Number(period) }));
+  const shown: Result | null =
+    live.status === 'ready' ? { reading: live.data, error: null }
+    : live.status === 'refused' || live.status === 'failed' ? { reading: null, error: live.error.status === 403 ? 'forbidden' : live.error.status === 501 ? 'absent' : 'unavailable' }
+    : null;
   const reading = shown?.reading ?? null;
   const section = { ...card, marginTop: 12, overflow: 'hidden' } satisfies CSSProperties;
   const header = (
