@@ -1,6 +1,6 @@
 /**
  * D-84 (plugin-listing.md §3 and Q8): a team's install catalog shows a plugin only where its host is
- * installed, behind `PLUGIN_CATALOG_HOST_FILTER=on`. The host is judged by the control plane's install
+ * installed. The host is judged by the control plane's install
  * preflight (#3611), the plan the install route refuses on: a plugin is offered when an active install
  * in the team, not itself a plugin, fits every contract it uses (`ContractBindingPlan.hosts`).
  *

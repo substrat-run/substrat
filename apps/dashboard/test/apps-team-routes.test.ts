@@ -390,21 +390,22 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect((await json(await get(`/api/teams/${tenant}/apps`))).entries).toHaveLength(apps.length);
   });
 
-  it('marks a plugin in the catalog, and behind PLUGIN_CATALOG_HOST_FILTER asks the preflight of it alone (D-84)', async () => {
+  it('marks a plugin in the catalog, lists it only where a host is installed, and asks the preflight of it alone (D-84)', async () => {
     await host.admin.registerVertical(staff, { slug: 'second/shop', name: 'Shop', source: 'cli', ownerTenant: second });
     await host.admin.registerVertical(staff, { slug: 'second/notes', name: 'Notes', source: 'cli', ownerTenant: second, plugin: true });
     const slugs = async () => ((await (await get(`/api/teams/${second}/catalog`, second)).json()) as Array<{ slug: string; plugin?: boolean }>)
       .filter((r) => r.slug.startsWith('second/'));
-    // Off: today's catalog, with the plugin marked.
-    const off = await slugs();
-    expect(off.find((r) => r.slug === 'second/notes')).toMatchObject({ plugin: true });
-    expect(off.find((r) => r.slug === 'second/shop')).not.toHaveProperty('plugin');
-    // On, with a plane whose plan finds no host: the plugin is left out, and only it was asked about.
-    env = {
-      ...env,
-      PLUGIN_CATALOG_HOST_FILTER: 'on',
-      CONTROL_PLANE_SVC: rewrittenPlane(env.CONTROL_PLANE_SVC, (p) => p.endsWith('/install-preflight'), () => ({ contracts: { plugin: true, hosts: [] } })),
+    const plane = env.CONTROL_PLANE_SVC;
+    const planned = (hosts: string[]) => {
+      env = { ...env, CONTROL_PLANE_SVC: rewrittenPlane(plane, (p) => p.endsWith('/install-preflight'), () => ({ contracts: { plugin: true, hosts } })) };
     };
+    // A plane whose plan finds a host: the plugin is listed, and marked.
+    planned(['host-install']);
+    const hosted = await slugs();
+    expect(hosted.find((r) => r.slug === 'second/notes')).toMatchObject({ plugin: true });
+    expect(hosted.find((r) => r.slug === 'second/shop')).not.toHaveProperty('plugin');
+    // A plane whose plan finds no host: the plugin is left out, and only it was asked about.
+    planned([]);
     planeCalls = [];
     expect((await slugs()).map((r) => r.slug)).toEqual(['second/shop']);
     expect(planeCalls.filter((c) => c.includes('install-preflight'))).toEqual([expect.stringContaining('vertical=second%2Fnotes')]);

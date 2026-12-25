@@ -255,12 +255,6 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    */
   LOGIN_TEAMS_FROM_KV?: string;
   /**
-   * D-84 (plugin-listing.md §3, Q8): `'on'` shows a plugin in a team's install catalog only where an
-   * install offers every contract it uses, as the install preflight plans it (`withPluginHosts`).
-   * Anything else is today's catalog, with the plugin marked.
-   */
-  PLUGIN_CATALOG_HOST_FILTER?: string;
-  /**
    * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
    * which the control plane's directory writes: one namespace has one writer (`substrat-dashboard-routes`,
    * and `-test`). Bound in wrangler.jsonc, and inert until `LOGIN_TEAMS_FROM_KV` is on: the directory
@@ -1542,7 +1536,8 @@ async function teamCatalogIn(ctx: TeamContext) {
       installable: v.source === 'builtin' || (await cp.listChannels(v.slug)).some((ch) => ch.channel === 'prod'),
     })),
   );
-  return ctx.c.env.PLUGIN_CATALOG_HOST_FILTER === 'on' ? withPluginHosts(offered, (slug) => cp.installPreflight(slug)) : offered;
+  // D-84: a plugin is listed only where an install in the team could host it (`withPluginHosts`).
+  return withPluginHosts(offered, (slug) => cp.installPreflight(slug));
 }
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
