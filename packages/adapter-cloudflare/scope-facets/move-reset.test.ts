@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { SCOPE_TRANSITION_KEY } from '../src/scope-facet-move.js';
+import { FACET_COPY_KEY, FACET_ROLLBACK_KEY, FacetMoveError, OBJECT_COPY_KEY, SCOPE_TRANSITION_KEY } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
@@ -75,6 +75,10 @@ const resetThen = async (stub: DurableObjectStub, call: () => Promise<unknown>) 
   return call();
 };
 
+/** What the object form's key-value storage holds under `key`, read in the object. */
+const kvOf = (s: ScopeId, key: string) =>
+  runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => state.storage.kv.get(key) ?? null);
+
 describe("a scope's transition claim when its object resets during a move or a rollback", () => {
   it('frees the claim of a move whose object form reset, so the next move goes through at once', async () => {
     const { t, s } = await existingScope();
@@ -82,6 +86,8 @@ describe("a scope's transition claim when its object resets during a move or a r
       /reset/,
     );
     expect(await routed.scopeClassLocal(s)).toBe('object');
+    // Its copy in the facet was wiped, through a stub that did not see the reset.
+    expect(await kvOf(s, FACET_COPY_KEY)).toBeNull();
     expect(await routed.moveScopeIntoFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'supervised' });
     expect(await count(t, s)).toBe(2);
   });
@@ -94,7 +100,45 @@ describe("a scope's transition claim when its object resets during a move or a r
       hostOver(objectFormWith({ noteFacetRollback: { nth: 2, around: resetThen } })).rollbackScopeFromFacetLocal(s, { tenantId: t }),
     ).rejects.toThrow(/reset/);
     expect(await routed.scopeClassLocal(s)).toBe('supervised');
-    expect(await routed.rollbackScopeFromFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'object' });
+    // A reset says nothing about the copy: it is kept, with the record of how far it got.
+    expect(await kvOf(s, OBJECT_COPY_KEY)).toBe(s);
+    expect(await kvOf(s, FACET_ROLLBACK_KEY)).not.toBeNull();
+    let resumed: unknown = null;
+    const continuing = objectFormWith({
+      facetRollbackCopy: async (_stub, call) => (resumed = await call()),
+    });
+    expect(await hostOver(continuing).rollbackScopeFromFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'object' });
+    expect(resumed).not.toBeNull();
+    expect(await count(t, s)).toBe(2);
+  });
+
+  it('wipes the copy of a rollback whose object form reset and that then failed for good, and the facet still serves', async () => {
+    const { t, s } = await existingScope();
+    await routed.moveScopeIntoFacetLocal(s, { tenantId: t });
+    const resetThenGiveUp = async (stub: DurableObjectStub) => {
+      await runInDurableObject(stub, (_i, state) => state.abort('reset in the middle of a class move')).catch(() => undefined);
+      throw new FacetMoveError('the rollback gave up');
+    };
+    await expect(
+      hostOver(objectFormWith({ noteFacetRollback: { nth: 2, around: resetThenGiveUp } })).rollbackScopeFromFacetLocal(s, { tenantId: t }),
+    ).rejects.toThrow('the rollback gave up');
+    expect(await kvOf(s, OBJECT_COPY_KEY)).toBeNull();
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect(await count(t, s)).toBe(2);
+  });
+
+  it('wipes nothing that serves when a move routed, its object form reset, and the answer was lost', async () => {
+    const { t, s } = await existingScope();
+    const routedThenReset = async (stub: DurableObjectStub, call: () => Promise<unknown>) => {
+      await call();
+      await runInDurableObject(stub, (_i, state) => state.abort('reset after the route moved')).catch(() => undefined);
+      // The answer is lost the way a reset loses it: the next call on this stub is refused.
+      return (stub as unknown as { scopeClassHere(): Promise<unknown> }).scopeClassHere();
+    };
+    await expect(
+      hostOver(objectFormWith({ setScopeClassHere: routedThenReset })).moveScopeIntoFacetLocal(s, { tenantId: t }),
+    ).rejects.toThrow(/reset/);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
     expect(await count(t, s)).toBe(2);
   });
 
