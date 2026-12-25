@@ -433,6 +433,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_DDL',
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
+  // #4137: a seat refused because the scope's type lacks the role, said as itself so a reconcile ends.
+  'ROLE_NOT_ON_SCOPE_TYPE',
   'ReadSignalSession',
   'RequestRollupSaturated',
   // The default length of a schedule run's claim, which overlapping callers meet (`ScheduleClaims`); both adapters read it.
@@ -1646,6 +1648,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'revokeSupportGrant',
+  'roleNotOnScopeType',
   'rowCountTable',
   'rowSequencesOf',
   'rowlessAttachmentIds',
