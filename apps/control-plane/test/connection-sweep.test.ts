@@ -145,6 +145,26 @@ describe("one run of a connection's own sweep", () => {
     expect(await sweepOwnConnection({ ...deps, host: hostWith([]).host }, refOf(c))).toEqual({ gone: true });
     expect(swept).toHaveLength(1);
   });
+  it("#4315: cleans up the connection's expired uploads after its sweep, and a failed clean-up does not fail the run", async () => {
+    const c = conn('hourly');
+    const order: string[] = [];
+    const deps = {
+      host: hostWith([c]).host,
+      actor: ACTOR,
+      settle: async () => void order.push('settle'),
+      options: {
+        actor: ACTOR,
+        fetch: (() => Promise.reject(new Error('unused'))) as never,
+        sweepers: { hourly: async () => void order.push('sweep') },
+        sweepEveryMinutes: { hourly: 60 },
+        recordSweepRun: () => undefined,
+      },
+    };
+    await sweepOwnConnection({ ...deps, cleanUpUploads: async (x: Connection) => void order.push(`clean ${x.id}`) }, refOf(c));
+    expect(order).toEqual(['sweep', 'settle', `clean ${c.id}`]);
+    const failing = { ...deps, cleanUpUploads: async () => Promise.reject(new Error('the provider is down')) };
+    expect(await sweepOwnConnection(failing, refOf(c))).toEqual({ intervalMs: 60 * 60_000 });
+  });
 });
 
 describe("the pilot's receipts in the tenant due index's evidence (#3376)", () => {
