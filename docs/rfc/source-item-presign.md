@@ -1818,6 +1818,12 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   The ceiling is on calls, because a call's links are only known at the relay: `parts` takes
   `sourceUploadPartsCallCeiling` (twice the plan's parts, so a client asking one part at a time still gets each, and two more for a resume), `status` 20, `complete` 5, each `rate_limited`. The ceiling bounds calls, not links: a call asks for at most the plan's
   parts, which the relay holds, so a session cannot ask without end. A refused completion
+  The per-session ceiling holds for the whole session: the mint's prune of expired proofs skips the
+  proofs of a session that is still open (or minted and unexpired), which go when it ends or expires, and
+  the ceilings bound how many there are. The count reads the proofs table by session, which has no index
+  of its own; the rows are few (a session's ceiling, within the five open sessions a person may hold) and
+  an index would be a stored change for a later PR if a scope shows otherwise.
+  A refused completion
   leaves the session open, as a failed one does: the person may abort it, and it expires 24 hours
   after its last call and is aborted by the platform. `abort` is never limited.
 - **One gate for uploads.** The typed-host sender the upload calls leave by is built when either

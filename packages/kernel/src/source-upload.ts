@@ -205,8 +205,16 @@ export function sourceWriteTypeAdmitted(policy: Pick<SourceWritePolicy, 'content
 
 async function writeProof(deps: SourceUploadVerbDeps, sessionId: string, step: SourceUploadStep): Promise<{ secret: string; expiresAt: string }> {
   const now = Date.parse(deps.now);
-  // Spent or not, an expired proof redeems nothing: it is deleted at the next mint.
-  deps.sql.exec('DELETE FROM _substrat_source_upload_proofs WHERE expires_at < ?', [deps.now]);
+  // Spent or not, an expired proof redeems nothing (redemption checks `expires_at`). It is deleted at the
+  // next mint, unless its session is still live: those rows are what the per-session ceiling counts, so
+  // they stay until the session ends (`settleSourceUpload` deletes them) or expires.
+  deps.sql.exec(
+    `DELETE FROM _substrat_source_upload_proofs
+      WHERE expires_at < ? AND NOT EXISTS (
+        SELECT 1 FROM _substrat_source_uploads s
+         WHERE s.id = _substrat_source_upload_proofs.session_id AND s.status IN ('minted', 'open') AND s.expires_at > ?)`,
+    [deps.now, deps.now],
+  );
   const secret = mintSecret();
   const expiresAt = at(now + SOURCE_UPLOAD_PROOF_TTL_SECONDS * 1000);
   deps.sql.exec(
@@ -535,7 +543,7 @@ export function settleSourceUpload(deps: { sql: ScopedSql; now: Instant }, sessi
     );
   }
   const completed = event.outcome === 'completed';
-  return (
+  const moved =
     deps.sql.query<{ id: string }>(
       `UPDATE _substrat_source_uploads SET status = 'ended', outcome = ?, ended_at = ?, final_size = ?, etag_hash = ?, key_hash = ?
         WHERE id = ? AND ${completed ? "status = 'open'" : "status IN ('minted', 'open')"} RETURNING id`,
@@ -547,6 +555,8 @@ export function settleSourceUpload(deps: { sql: ScopedSql; now: Instant }, sessi
         event.keyHash ?? null,
         sessionId,
       ],
-    ).length === 1
-  );
+    ).length === 1;
+  // An ended session leaves no proof rows: its ceiling no longer matters.
+  if (moved) deps.sql.exec('DELETE FROM _substrat_source_upload_proofs WHERE session_id = ?', [sessionId]);
+  return moved;
 }

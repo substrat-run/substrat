@@ -272,6 +272,27 @@ export function sourceUploadContractSuite(adapterName: string, makeFixture: () =
       await expect(cont(frank, open.sessionId, 'abort')).resolves.toMatchObject({ step: 'abort' });
     });
 
+    it('the per-session ceiling holds for the whole session: past the proof lifetime the next is still refused, and an ended session leaves no proof rows (a host whose clock the test moves)', async () => {
+      if (!fixture.advance) return;
+      const grace = await uploader();
+      const open = await started(grace);
+      const proofRows = async (id: string) => (await (await host.getScope(auditor, tenant, s1)).invoke<{ session_id: string }[]>('su/proofs')).filter((r) => r.session_id === id).length;
+      for (let i = 0; i < 5; i += 1) await cont(grace, open.sessionId, 'complete');
+      fixture.advance(61_000);
+      await refusedWith(cont(grace, open.sessionId, 'complete'), 'rate_limited');
+      // Another person's mint prunes expired proofs, and this live session's stay.
+      await mint(await uploader(), { size: 1 });
+      expect(await proofRows(open.sessionId)).toBeGreaterThanOrEqual(6);
+      await refusedWith(cont(grace, open.sessionId, 'complete'), 'rate_limited');
+      // An expired proof still redeems nothing.
+      const stale = await cont(grace, open.sessionId, 'status');
+      fixture.advance(61_000);
+      await refused(redeem(body(stale, { step: 'status' })), 'an expired status proof');
+      // The end of the session takes its proofs with it; a read's, and other sessions', are untouched.
+      expect(await settle(open.sessionId, { kind: 'ended', outcome: 'aborted' })).toBe(true);
+      expect(await proofRows(open.sessionId)).toBe(0);
+    });
+
     it('caps one person at five open uploads and 100 GiB declared, in a scope', async () => {
       const dave = await uploader();
       await mint(dave, { size: 50 * GiB });
