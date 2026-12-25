@@ -31,7 +31,7 @@ import {
   connectorSweepResult,
   sourcePresignAnswer,
   type ProviderUploadLimits,
-  type SourceUploadSigning,
+  type SourcePresignSigning,
   sourcePresignSampleAnswer,
   sourceProcessAnswer,
   type SourcePresignAnswer,
@@ -132,7 +132,7 @@ export interface ConnectorDefinition {
   process?: SourceProcessDefinition;
   /**
    * #4315: uploads straight to the customer's storage (§5.1), each step made and signed by the platform
-   * as the connection after it redeemed a person's proof, with the key fields `signing` names (§17).
+   * as the connection after it redeemed a person's proof, with the key fields `presign.signing` names (§18).
    * Declared beside `presign`, whose scheme the links follow: the platform plans within `limits`, builds
    * every key itself, and judges every link and every resolution before anyone sees it. `conditionalCreate` says the provider honours
    * `If-None-Match: *` on PutObject and CompleteMultipartUpload; `false` leaves a window, which the
@@ -182,6 +182,12 @@ export interface SourcePresignDefinition {
   scheme: 's3-sigv4';
   /** How the link names the bucket: in the path, or as the host's first label. The platform judges the link by it. */
   urlStyle: 'path' | 'virtual-hosted';
+  /**
+   * #4315 §18: which credential fields are the scheme's key, for the platform's own signer. The key
+   * fields declare `injectAs: { as: 'sigv4' }`, so no hook is handed them. Today the platform signs
+   * uploads with it, and `upload` needs it; read links are still signed by `sign`.
+   */
+  signing?: SourcePresignSigning;
   sign(ctx: SourcePresignContext, request: SourcePresignRequest): Promise<SourcePresignAnswer>;
   /**
    * The id of one file under the binding's root, or `null` when it holds none: the platform's header
@@ -206,7 +212,7 @@ export interface SourceProcessDefinition {
 /**
  * #4315 (`docs/rfc/source-item-presign.md` §11 Q2, §17): how a connector takes uploads to its provider.
  * It is a declaration and no code: the platform signs every link and makes every provider call itself,
- * as the connection, with the key fields `signing` names, which declare `injectAs: { as: 'sigv4' }` and
+ * as the connection, with the key fields `presign.signing` names, which declare `injectAs: { as: 'sigv4' }` and
  * so reach no hook. A connector that would answer upload steps in its own code is refused: a forged or
  * leaked write link would plant a file in the customer's storage, and only the platform's signer binds
  * each link to one key, one method and one length.
@@ -214,7 +220,6 @@ export interface SourceProcessDefinition {
 export interface SourceUploadDefinition {
   limits: ProviderUploadLimits;
   conditionalCreate: boolean;
-  signing: SourceUploadSigning;
 }
 
 /** The hooks an upload had before the platform signed it (§17); any of them on a definition is refused. */
@@ -321,12 +326,15 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (def.upload && !def.presign) {
       throw new Error(`defineConnectors: ${provider} defines upload but no presign — its links are signed by the presign scheme`);
     }
-    // #4315 §17: the platform signs uploads; a connector supplies no upload code.
+    // #4315 §18: the platform signs uploads, with the presign scheme's key fields; a connector supplies no upload code.
     const hooks = def.upload ? UPLOAD_HOOKS.filter((h) => h in (def.upload as object)) : [];
     if (hooks.length > 0) {
       throw new Error(
-        `defineConnectors: ${provider} defines upload code (${hooks.join(', ')}); an upload is signed by the platform, so name the key's fields in upload.signing and drop the code`,
+        `defineConnectors: ${provider} defines upload code (${hooks.join(', ')}); an upload is signed by the platform, so name the key's fields in presign.signing and drop the code`,
       );
+    }
+    if (def.upload && !def.presign?.signing) {
+      throw new Error(`defineConnectors: ${provider} defines upload, and presign names no signing key: the platform signs every upload with the key fields presign.signing names`);
     }
   }
   const table = new Map(Object.entries(defs));
@@ -352,13 +360,13 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
           // #4315: present only when the connector signs read links.
-          ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle } } : {}),
+          ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle, ...(d.presign.signing ? { signing: d.presign.signing } : {}) } } : {}),
           // #4806: present only when the platform connects it by OAuth.
           ...(d.oauth ? { oauth: d.oauth } : {}),
           // #4315 §4.11: present only when the connector processes items.
           ...(d.process ? { process: { tasks: d.process.tasks } } : {}),
           // #4315: present only when the connector answers uploads.
-          ...(d.upload ? { upload: { limits: d.upload.limits, conditionalCreate: d.upload.conditionalCreate, signing: d.upload.signing } } : {}),
+          ...(d.upload ? { upload: { limits: d.upload.limits, conditionalCreate: d.upload.conditionalCreate } } : {}),
           // #4806: present only when the provider calls back.
           ...(d.webhook ? { webhook: { scheme: d.webhook.scheme, secretField: d.webhook.secretField } } : {}),
         })),

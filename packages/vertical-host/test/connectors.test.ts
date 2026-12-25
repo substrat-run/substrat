@@ -681,24 +681,26 @@ describe('webhook (#4806)', () => {
 describe('upload (#4315)', () => {
   const MiB = 1024 * 1024;
   const limits = { singlePutMaxBytes: 5 * 1024 * MiB, partMinBytes: 5 * MiB, partMaxBytes: 5 * 1024 * MiB, maxParts: 10_000, maxObjectBytes: 5 * 1024 * 1024 * MiB, uniformParts: true };
-  const presign = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never, sample: async () => null };
   const signing = { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', region: 'region' };
+  const unsigned = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never, sample: async () => null };
+  const presign = { ...unsigned, signing };
   const fields = [
     { key: 'readKey', label: 'Read key', secret: true, sentTo: { hosts: [] } },
     { key: 'accessKeyId', label: 'Access key id', secret: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' as const } },
     { key: 'secretKey', label: 'Secret key', secret: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' as const } },
     { key: 'region', label: 'Region', secret: false },
   ];
-  const upload = { limits, conditionalCreate: true, signing };
+  const upload = { limits, conditionalCreate: true };
   const start = { op: 'start', key: 'inbox/a.mov', size: 40 * MiB, contentType: 'video/mp4', plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 3 } };
 
-  it('declares the limits and the signing fields, and refuses an upload with no presign to sign it', () => {
-    expect(defineConnectors({ [P]: def({ fields, presign, upload }) }).declarations()[0]).toMatchObject({ upload: { limits, conditionalCreate: true, signing } });
-    expect(defineConnectors({ [P]: def({ presign }) }).declarations()[0]).not.toHaveProperty('upload');
+  it('declares the limits and the presign scheme\'s signing fields, and refuses an upload with no key to sign it', () => {
+    expect(defineConnectors({ [P]: def({ fields, presign, upload }) }).declarations()[0]).toMatchObject({ presign: { signing }, upload: { limits, conditionalCreate: true } });
+    expect(defineConnectors({ [P]: def({ presign: unsigned }) }).declarations()[0]).not.toHaveProperty('upload');
     expect(() => defineConnectors({ [P]: def({ fields, upload }) })).toThrow(/defines upload but no presign/);
+    expect(() => defineConnectors({ [P]: def({ fields, presign: unsigned, upload }) })).toThrow(/presign names no signing key/);
   });
 
-  it('refuses upload code beside the signing fields: the platform signs and makes every step (§17)', () => {
+  it('refuses upload code beside the signing fields: the platform signs and makes every step (§18)', () => {
     expect(() => defineConnectors({ [P]: def({ fields, presign, upload: { ...upload, start: async () => ({ ok: true, uploadId: 'u1' }) } as never }) })).toThrow(
       /defines upload code \(start\); an upload is signed by the platform/,
     );

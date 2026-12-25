@@ -42,11 +42,9 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
  *
  * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
- * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked.
- *
- * An upload the platform signs (#4315 §17) sends its calls through the egress worker's
- * `PlatformConnectionCalls` (`SOURCE_EGRESS`) only where `SOURCE_ITEM_UPLOAD=on`; neither is set or
- * bound anywhere, so no upload is served.
+ * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked. The
+ * calls of an upload the platform signs (#4315 §18) leave by the same sender (`sendToTypedHost`), so
+ * none is made without it, and the upload relay itself is behind `SOURCE_ITEM_UPLOAD=on`.
  */
 export function verticalConnectorDepsFor(
   env: {
@@ -56,8 +54,6 @@ export function verticalConnectorDepsFor(
     SECRET_BOX_KEY?: string;
     SECRET_BOX_KEY_ID?: string;
     SOURCE_ITEM_PRESIGN?: string;
-    SOURCE_ITEM_UPLOAD?: string;
-    SOURCE_EGRESS?: { send(caller: unknown, request: Request): Promise<Response> };
   } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
@@ -72,8 +68,6 @@ export function verticalConnectorDepsFor(
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     ...(typedHosts ? { typedHosts } : {}),
     ...(env.SOURCE_ITEM_PRESIGN === 'on' ? { sourceHeaderCheck: sourceHeaderCheckFor(env) } : {}),
-    // #4315 §17: the platform's own calls to a connection's storage leave through the egress worker only.
-    ...(env.SOURCE_ITEM_UPLOAD === 'on' && env.SOURCE_EGRESS ? { sourceUploadSend: (caller, request) => env.SOURCE_EGRESS!.send(caller, request) } : {}),
     now: () => new Date().toISOString(),
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {

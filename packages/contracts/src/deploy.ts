@@ -2409,10 +2409,10 @@ export function pushedOwnerGrantProblems(manifest: { ownerGrants?: readonly stri
  * version's declared `outbound` ({@link credentialBindingProblems}). Judged here rather than in the
  * schema, so a version stored before the binding existed still parses.
  *
- * #4315: an `upload` names the fields the platform signs with (`upload.signing`).
+ * #4315: an `upload` is signed with the key fields the presign scheme names (`presign.signing`).
  */
 export function pushedConnectorProblems(manifest: {
-  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly (BoundField & { reaches?: true })[]; upload?: { signing?: unknown } })[];
+  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly (BoundField & { reaches?: true })[]; upload?: unknown; presign?: { signing?: unknown } })[];
   registry?: Pick<PermissionRegistry, 'permissions' | 'connectors'>;
   outbound?: readonly string[];
 }): string[] {
@@ -2447,9 +2447,9 @@ export function pushedConnectorProblems(manifest: {
   // #4315 §11 Q2: the platform signs every upload, so the key never reaches app code. Judged here, not in
   // the schema, so a version stored with upload code still parses (and gets no uploads).
   for (const c of connectors) {
-    if (c.upload && c.upload.signing === undefined) {
+    if (c.upload && c.presign?.signing === undefined) {
       problems.push(
-        `connector ${c.provider}: an upload is signed by the platform, so the connector names its key's fields in upload.signing and supplies no upload code; a provider that does not speak S3 gets no uploads yet`,
+        `connector ${c.provider}: an upload is signed by the platform, so the connector names its key's fields in presign.signing and supplies no upload code; a provider that does not speak S3 gets no uploads yet`,
       );
     }
   }

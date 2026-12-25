@@ -16,7 +16,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
-import { platformS3UploadCalls, relaySourceUpload, type PlatformS3Target, type PlatformS3Use, type SourceUploadPrepared } from '../src/index.js';
+import { platformS3UploadCalls, relaySourceUpload, type PlatformS3Target, type PlatformS3Use, type SourceUploadPrepared, type TypedHostFetch } from '../src/index.js';
 import { parseS3Xml } from '../src/s3-xml.js';
 
 /**
@@ -30,8 +30,9 @@ const SECRET = 'S3CR3T/k+ey-0123456789abcdefABCDEF';
 const TOKEN = 'session/token+1';
 const KEY_ID = 'AKIDPLATFORM';
 const MiB = 1024 * 1024;
+const PLATFORM = ['substrat.test'];
 
-type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-garbage' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number };
+type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number };
 
 /** An S3-compatible server: objects, multipart uploads, every request's SigV4 checked against the key it was given. */
 class SigningS3 {
@@ -111,8 +112,8 @@ class SigningS3 {
     return (await this.serve(new Request(link, { method, headers: { ...headers, 'content-length': String(size) } }), size)).status;
   }
 
-  /** The platform's egress hop ends here. */
-  send = (request: Request): Promise<Response> => this.serve(request);
+  /** The platform's own fetch ends here, after `sendToTypedHost` admitted the host. */
+  fetch: TypedHostFetch = (url, init) => this.serve(new Request(url, init));
 
   private async serve(request: Request, bytes?: number): Promise<Response> {
     const url = new URL(request.url);
@@ -165,6 +166,7 @@ class SigningS3 {
       if (as === '200-error') return this.xml(200, '<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>');
       if (as === '200-error-precondition') return this.xml(200, '<Error><Code>PreconditionFailed</Code></Error>');
       if (as === '200-garbage') return this.xml(200, 'not xml at all');
+      if (as === '409-conflict') return this.xml(409, '<Error><Code>ConditionalRequestConflict</Code></Error>');
       const upload = this.uploads.get(uploadId);
       if (!upload) return this.xml(404, '<Error><Code>NoSuchUpload</Code></Error>');
       if (request.headers.get('if-none-match') === '*' && this.mode.conditionalCreate !== false && this.objects.has(key)) return this.xml(412, '<Error><Code>PreconditionFailed</Code></Error>');
@@ -197,7 +199,7 @@ function calls(mode: Mode = {}, over: Partial<PlatformS3Target> = {}) {
   const host = t.urlStyle === 'path' ? 'files.example.net' : 'archive.files.example.net';
   const s3 = new SigningS3(host, t.urlStyle === 'path' ? '/archive/' : '/', mode);
   const uses: PlatformS3Use[] = [];
-  const platform = platformS3UploadCalls(t, { send: s3.send, now: () => NOW, onUse: (u) => void uses.push(u) });
+  const platform = platformS3UploadCalls(t, { fetch: s3.fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
   const call = <C extends SourceUploadCall>(request: C) => platform.call(request as Extract<SourceUploadCall, { op: C['op'] }>);
   return { s3, uses, call };
 }
@@ -258,6 +260,7 @@ describe('the five calls, made and signed by the platform', () => {
 
   it.each<[string, Mode, string]>([
     ['a 412 at completion', { completeAs: 412 }, 'exists'],
+    ['a 409 ConditionalRequestConflict, a concurrent conditional write', { completeAs: '409-conflict' }, 'exists'],
     ['a 200 whose body is a PreconditionFailed error', { completeAs: '200-error-precondition' }, 'exists'],
     ['a 200 whose body is an internal error', { completeAs: '200-error' }, 'unreachable'],
     ['a 200 whose body is not XML', { completeAs: '200-garbage' }, 'unreachable'],
@@ -288,14 +291,33 @@ describe('the five calls, made and signed by the platform', () => {
     expect(s3.seen).toEqual([]);
   });
 
-  it('gives each call a time limit and asks the hop never to follow a redirect', async () => {
-    const send = vi.fn(async (request: Request) => {
-      expect(request.redirect).toBe('manual');
-      expect(request.signal).toBeInstanceOf(AbortSignal);
+  it('asks the fetch never to follow a redirect, and sends nothing to a host that is not the typed one, or is the platform\'s', async () => {
+    const fetch = vi.fn<TypedHostFetch>(async (_url, init) => {
+      expect(init.redirect).toBe('manual');
       return new Response(null, { status: 404 });
     });
-    await platformS3UploadCalls(target(), { send, now: () => NOW }).call({ op: 'status', key: 'team/a', uploadId: null });
-    expect(send).toHaveBeenCalledOnce();
+    await platformS3UploadCalls(target(), { fetch, platformDomains: PLATFORM, now: () => NOW }).call({ op: 'status', key: 'team/a', uploadId: null });
+    expect(fetch).toHaveBeenCalledOnce();
+    fetch.mockClear();
+    const uses: PlatformS3Use[] = [];
+    const platformOwn = platformS3UploadCalls(target({ typedHost: 'files.substrat.test' }), { fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
+    expect(await platformOwn.call({ op: 'status', key: 'team/a', uploadId: null })).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/not the connection's own typed host/) }]);
+  });
+
+  // The limit is the platform's own, never trusted to the runtime: a fetch that ignores the signal is
+  // given up on at the deadline, whether it never answers or never finishes its body.
+  it.each<[string, TypedHostFetch]>([
+    ['never answers', () => new Promise(() => {})],
+    ['answers, then never finishes the body', async () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('<ListPartsResult>')) }), { status: 200 })],
+  ])('answers unreachable on time from a fetch that ignores the signal and %s', async (_name, fetch) => {
+    const uses: PlatformS3Use[] = [];
+    const platform = platformS3UploadCalls(target(), { fetch, platformDomains: PLATFORM, now: () => NOW, timeoutMs: 20, onUse: (u) => void uses.push(u) });
+    const started = Date.now();
+    expect(await platform.call({ op: 'status', key: 'team/a', uploadId: 'up/1' })).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/did not answer in time/) }]);
   });
 });
 
@@ -345,13 +367,13 @@ describe('the relay on the platform-signed calls (the relay does not change)', (
         listConnectorState: async (_c: string, prefix: string) => [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
       },
     } as unknown as ScopeHost;
-    const platform = platformS3UploadCalls(target(), { send: s3.send, now: () => NOW, onUse: (u) => void uses.push(u) });
+    const platform = platformS3UploadCalls(target(), { fetch: s3.fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
     const prepared: SourceUploadPrepared = {
       ok: true,
       binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
       mode: 'read-write',
-      presign: { scheme: 's3-sigv4', urlStyle: 'path' },
-      upload: { limits: LIMITS, conditionalCreate: true, signing: { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 't', region: 'r' } },
+      presign: { scheme: 's3-sigv4', urlStyle: 'path', signing: { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 't', region: 'r' } },
+      upload: { limits: LIMITS, conditionalCreate: true },
       typedHost: 'files.example.net',
       call: (request) => platform.call(request),
       land: async (change) => void landed.push(change),

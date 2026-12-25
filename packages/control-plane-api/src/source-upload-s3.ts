@@ -1,5 +1,5 @@
 import {
-  SOURCE_UPLOAD_DEFAULT_REGION,
+  SOURCE_SIGNING_DEFAULT_REGION,
   presignSigV4,
   sigV4PayloadHash,
   signSigV4Headers,
@@ -12,6 +12,7 @@ import {
   type SourceUploadCallRefusal,
 } from '@substrat-run/contracts';
 import { parseS3Xml, xmlChild, xmlChildren, type XmlElement } from './s3-xml.js';
+import { sendToTypedHost, type TypedHostSender } from './typed-host-fetch.js';
 
 /**
  * The platform signs an upload (#4315, `docs/rfc/source-item-presign.md` §11 Q2, §17's proposal steps
@@ -21,11 +22,13 @@ import { parseS3Xml, xmlChild, xmlChildren, type XmlElement } from './s3-xml.js'
  * - `parts` presigns each part (or the single `PUT`) with the platform's signer, for `PUT` and nothing
  *   else, with the length, the type, `If-None-Match` and the checksum signed as the relay asks. No call.
  * - `start`, `status`, `complete` and `abort` are CreateMultipartUpload, `HEAD` or ListParts,
- *   CompleteMultipartUpload and AbortMultipartUpload, each signed in its headers and sent through
- *   `send`, the platform's egress hop (D-46), to the connection's typed host and nowhere else (D-98).
+ *   CompleteMultipartUpload and AbortMultipartUpload, each signed in its headers and sent by
+ *   `sendToTypedHost` (`typed-host-fetch.ts`), the one path the platform's own code reaches a typed host
+ *   by, which the header check takes too: to the connection's typed host and nowhere else (D-98).
  *
- * Every request is bounded: no redirect followed (a 3xx is a provider that did not answer), a time
- * limit, and at most {@link SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES} of answer read. The XML is read strictly
+ * Every request is bounded: no redirect followed (a 3xx is a provider that did not answer), one
+ * deadline over the send and the answer's read that holds even when the runtime ignores the signal,
+ * and at most {@link SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES} of answer read. The XML is read strictly
  * (`s3-xml.ts`), and a CompleteMultipartUpload that answers 200 with an `<Error>` body, as S3 may once
  * it has started sending, is read as the error it is.
  *
@@ -49,19 +52,16 @@ export interface PlatformS3Target {
   bucket: string;
   /** The binding's prefix: an item id is a key relative to it, as every change of the binding names it. */
   prefix: string;
-  /** Empty signs for {@link SOURCE_UPLOAD_DEFAULT_REGION}. */
+  /** Empty signs for {@link SOURCE_SIGNING_DEFAULT_REGION}. */
   region: string;
   credentials: SigV4Credentials;
 }
 
-/** One request through the platform's egress hop. Handed a request that follows no redirect. */
-export type PlatformS3Send = (request: Request) => Promise<Response>;
 
 /** What a call came to, for the connection's uses: a class, never the server's text or anything signed. */
 export type PlatformS3Use = { ok: true } | { ok: false; error: string };
 
-export interface PlatformS3Options {
-  send: PlatformS3Send;
+export interface PlatformS3Options extends TypedHostSender {
   /** The platform's clock, in milliseconds. */
   now(): number;
   timeoutMs?: number;
@@ -92,35 +92,18 @@ class Failed {
   ) {}
 }
 
-/** Read at most `max` bytes of `body`, or null when it holds more. */
-async function bounded(body: ReadableStream<Uint8Array> | null, max: number): Promise<string | null> {
-  if (!body) return '';
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.byteLength;
-  }
-  return new TextDecoder('utf-8', { fatal: false }).decode(all);
-}
+/** What each way a send gave nothing is recorded as: a class, never the runtime's text. */
+const FAILURES = {
+  refused: 'the storage is not the connection\'s own typed host',
+  redirected: 'the storage redirected, which the platform does not follow',
+  'too-large': 'the storage answered more than the platform reads',
+  unreachable: 'the storage did not answer in time',
+} as const;
 
 /** The platform's half of one connection's upload calls: `call`, with the answers a connector's hooks gave. */
 export function platformS3UploadCalls(target: PlatformS3Target, options: PlatformS3Options) {
   const host = platformS3Host(target);
-  const region = target.region === '' ? SOURCE_UPLOAD_DEFAULT_REGION : target.region;
+  const region = target.region === '' ? SOURCE_SIGNING_DEFAULT_REGION : target.region;
   const pathOf = (key: string) => (target.urlStyle === 'path' ? `/${target.bucket}/${key}` : `/${key}`);
   const itemIdOf = (key: string) => (target.prefix === '' ? key : key.startsWith(`${target.prefix}/`) ? key.slice(target.prefix.length + 1) : key);
   const use = (u: PlatformS3Use) => {
@@ -140,26 +123,16 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
       { method, host, path: pathOf(key), query, headers, credentials: target.credentials, region, service: 's3', now: options.now() },
       { payloadHash, contentSha256: true },
     );
-    let response: Response;
-    const signal = AbortSignal.timeout(options.timeoutMs ?? SOURCE_UPLOAD_S3_TIMEOUT_MS);
-    try {
-      response = await options.send(new Request(signed.url, { method, headers: signed.headers, ...(body !== undefined ? { body } : {}), redirect: 'manual', signal }));
-    } catch {
-      throw new Failed('the storage did not answer', 'unreachable');
-    }
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-      await response.body?.cancel().catch(() => {});
-      throw new Failed('the storage redirected, which the platform does not follow', 'unreachable');
-    }
-    let text: string | null;
-    try {
-      text = method === 'HEAD' ? '' : await bounded(response.body, options.maxAnswerBytes ?? SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES);
-    } catch {
-      throw new Failed('the storage did not finish answering', 'unreachable');
-    }
-    if (text === null) throw new Failed('the storage answered more than the platform reads', 'unreachable');
+    const sent = await sendToTypedHost(
+      options,
+      new URL(signed.url),
+      { method, headers: signed.headers, ...(body !== undefined ? { body } : {}) },
+      { host, timeoutMs: options.timeoutMs ?? SOURCE_UPLOAD_S3_TIMEOUT_MS, maxAnswerBytes: method === 'HEAD' ? 0 : (options.maxAnswerBytes ?? SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES) },
+    );
+    if (!sent.ok) throw new Failed(FAILURES[sent.failure], 'unreachable');
+    const response = sent;
     if (response.status === 401 || response.status === 403) throw new Failed(`the storage refused the credential (HTTP ${response.status})`, 'credential');
-    return { status: response.status, headers: response.headers, text };
+    return { status: response.status, headers: response.headers, text: response.text };
   }
 
   const failedAt = (status: number): never => {
@@ -261,7 +234,8 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
           .join('')}</CompleteMultipartUpload>`;
         const r = await exchange('POST', request.key, [['uploadId', request.uploadId]], { 'content-type': 'application/xml', ...(request.ifNoneMatch ? { 'if-none-match': '*' } : {}) }, body);
         const refusalOf = (code: string | null): SourceUploadCallRefusal | null => {
-          if (code === 'PreconditionFailed') return 'exists';
+          // A concurrent conditional write to the same key (409 ConditionalRequestConflict): another writer took it.
+          if (code === 'PreconditionFailed' || code === 'ConditionalRequestConflict') return 'exists';
           if (code === 'InvalidPart' || code === 'InvalidPartOrder' || code === 'EntityTooSmall' || code === 'NoSuchUpload') return 'incomplete';
           if (code === 'AccessDenied' || code === 'SignatureDoesNotMatch' || code === 'InvalidAccessKeyId') return 'credential';
           return null;

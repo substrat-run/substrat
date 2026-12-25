@@ -69,7 +69,7 @@ import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './fa
 import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
-import { platformS3Host, platformS3UploadCalls } from './source-upload-s3.js';
+import { platformS3UploadCalls } from './source-upload-s3.js';
 
 /**
  * The platform side of a vertical-defined connector (docs/architecture/vertical-connectors.md §6):
@@ -143,25 +143,12 @@ export interface VerticalConnectorDeps {
    * #4315 §4.9: run the header check of a connector that declares `presign` when a folder is bound and
    * when the connection is tested, and record it on the connection. Absent, neither runs, and a read
    * runs it when one is due ({@link sourceReadHeadersAdmit}). `host` is this deps' own.
+   *
+   * Its `fetch` and `platformDomains` are also how the calls of an upload the platform signs (#4315 §17)
+   * leave (`sendToTypedHost`, the one path the platform reaches a typed host by): absent, no upload is
+   * served either.
    */
   sourceHeaderCheck?: Omit<SourceHeaderCheckDeps, 'host'>;
-  /**
-   * #4315 §17: the platform's egress hop for the calls it makes to a connection's storage when it signs an
-   * upload itself (`platformS3UploadCalls`): one request, to the host named, for the connection named.
-   * Absent, no upload is served (`unsupported`): the platform never sends one any other way.
-   */
-  sourceUploadSend?(caller: SourceUploadEgressCaller, request: Request): Promise<Response>;
-}
-
-/** #4315 §17: who a platform-signed upload call is made for, as the egress hop meters and judges it. */
-export interface SourceUploadEgressCaller {
-  tenantId: string;
-  vertical: string;
-  connectionId: string;
-  /** The connection's typed host (D-98). */
-  connectionHost: string;
-  /** The one host the call may reach: the typed host, or `<bucket>.<typed host>` in virtual-hosted style. */
-  host: string;
 }
 
 /**
@@ -1155,8 +1142,9 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
     if ('refused' in resolved) return { ok: false, why: 'disconnected' };
     const { presign, upload } = resolved.declaration;
     // §11 Q2, §17: the platform signs every upload. A version whose connector would sign them itself, or a
-    // control plane with no egress hop for the platform's own calls, serves none.
-    if (!presign || !upload?.signing || !deps.sourceUploadSend) return { ok: false, why: 'unsupported' };
+    // control plane that does not reach typed hosts itself, serves none.
+    const sender = deps.sourceHeaderCheck;
+    if (!presign?.signing || !upload || !sender) return { ok: false, why: 'unsupported' };
     const opened = await openFor(deps, connection);
     const through = await callThrough(deps, resolved, opened);
     const typedHost = through.target.connectionHost;
@@ -1167,7 +1155,7 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
     const mode = sourceBindingModeOf(binding, await deps.host.admin.getConnectorState(connection.id, sourceBindingModeKey(scopeId), at));
     // The key from the connection's own opened credential, never from a request, and never handed to code.
     const secret = opened.secret as Readonly<Record<string, string>>;
-    const { signing } = upload;
+    const { signing } = presign;
     const sessionToken = signing.sessionToken !== undefined ? secret[signing.sessionToken] : undefined;
     const target = {
       typedHost,
@@ -1181,10 +1169,9 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
         ...(sessionToken ? { sessionToken } : {}),
       },
     };
-    const send = deps.sourceUploadSend.bind(deps);
-    const caller = { tenantId: connection.tenantId, vertical: connection.vertical, connectionId: connection.id, connectionHost: typedHost, host: platformS3Host(target) };
     const calls = platformS3UploadCalls(target, {
-      send: (request) => send(caller, request),
+      fetch: sender.fetch,
+      platformDomains: sender.platformDomains,
       now: () => Date.parse(deps.now()),
       onUse: (use) => void deps.host.admin.recordConnectionUse(connection.id, use, at).catch(() => {}),
     });

@@ -94,12 +94,13 @@ describe('the connector declaration', () => {
   it('refuses upload with contradictory limits', () => {
     expect(verticalConnectorDeclaration.safeParse({ ...DECL, presign, upload: { limits: { ...AWS, partMinBytes: 6 * GiB }, conditionalCreate: true } }).success).toBe(false);
   });
-  // §17 step 3: the key the platform signs uploads with, kept from the code.
+  // §17 step 3 (§18): the key the platform signs uploads with, on the presign scheme, kept from the code.
   const signed = { as: 'sigv4' } as const;
   const nowhere = { hosts: [] };
+  const signing = { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', sessionToken: 'token', region: 'region' };
   const SIGNED = {
     ...DECL,
-    presign,
+    presign: { ...presign, signing },
     fields: [
       { key: 'readKey', label: 'Read key', secret: true, sentTo: nowhere },
       { key: 'accessKeyId', label: 'Access key id', secret: true, sentTo: nowhere, injectAs: signed },
@@ -107,10 +108,10 @@ describe('the connector declaration', () => {
       { key: 'token', label: 'Session token', secret: true, optional: true as const, sentTo: nowhere, injectAs: signed },
       { key: 'region', label: 'Region', secret: false },
     ],
-    upload: { limits: AWS, conditionalCreate: true, signing: { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', sessionToken: 'token', region: 'region' } },
+    upload: { limits: AWS, conditionalCreate: true },
   };
 
-  it('admits upload.signing over sigv4 fields, which no code is handed and the fence never injects', () => {
+  it('admits presign.signing over sigv4 fields, which no code is handed and the fence never injects', () => {
     const d = verticalConnectorDeclaration.parse(SIGNED);
     expect(credentialForCode(d, { readKey: 'r', accessKeyId: 'a', secretKey: 's', token: 't', region: 'eu' })).toEqual({ readKey: 'r', region: 'eu' });
     expect(d.fields.map((f) => injectionSchemeOf(f))).toEqual([null, null, null, null, null]);
@@ -119,11 +120,13 @@ describe('the connector declaration', () => {
   });
 
   it.each<[string, (d: typeof SIGNED) => unknown, RegExp]>([
-    ['a part naming no field', (d) => ({ ...d, upload: { ...d.upload, signing: { ...d.upload.signing, sessionToken: 'nope' } } }), /names 'nope', which is no field/],
+    ['a part naming no field', (d) => ({ ...d, presign: { ...d.presign, signing: { ...signing, sessionToken: 'nope' } } }), /names 'nope', which is no field/],
     ['a key field without the sigv4 mark', (d) => ({ ...d, fields: d.fields.map((f) => (f.key === 'secretKey' ? { ...f, injectAs: undefined } : f)) }), /declares injectAs: \{ as: 'sigv4' \}/],
     ['a secret region', (d) => ({ ...d, fields: d.fields.map((f) => (f.key === 'region' ? { ...f, secret: true, sentTo: nowhere } : f)) }), /holds the region, which is not secret/],
-    ['one field for two parts', (d) => ({ ...d, upload: { ...d.upload, signing: { ...d.upload.signing, accessKeyId: 'secretKey' } } }), /a field of its own/],
-    ['a sigv4 field nothing signs with', (d) => ({ ...d, upload: { ...d.upload, signing: { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', region: 'region' } } }), /names no such part/],
+    ['one field for two parts', (d) => ({ ...d, presign: { ...d.presign, signing: { ...signing, accessKeyId: 'secretKey' } } }), /a field of its own/],
+    ['a sigv4 field nothing signs with', (d) => ({ ...d, presign: { ...d.presign, signing: { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', region: 'region' } } }), /names no such part/],
+    // Reads are still signed by the connector's code, which is handed no sigv4 field (`credentialForCode`).
+    ['read links with only platform-signed secrets', (d) => ({ ...d, fields: d.fields.filter((f) => f.key !== 'readKey') }), /signs read links holds the secret it signs with/],
   ])('refuses %s', (_name, patch, message) => {
     expect(() => verticalConnectorDeclaration.parse(patch(SIGNED))).toThrow(message);
   });

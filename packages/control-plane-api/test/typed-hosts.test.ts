@@ -106,14 +106,15 @@ describe("the address of a customer's own server", () => {
       binds: true,
       dispatches: true,
       ...(declares.sweepsConnection ? { sweepsConnection: true } : {}),
-      ...(declares.presign ? { presign: { scheme: 's3-sigv4', urlStyle: 'path' } } : {}),
+      ...(declares.presign
+        ? { presign: { scheme: 's3-sigv4', urlStyle: 'path', ...(declares.upload === 'signed' ? { signing: { accessKeyId: 'keyId', secretAccessKey: 'secretKey', region: 'region' } } : {}) } }
+        : {}),
       ...(declares.process ? { process: { tasks: ['extract-text'] } } : {}),
       ...(declares.upload
         ? {
             upload: {
               limits: { singlePutMaxBytes: 5 * 2 ** 30, partMinBytes: 5 * 2 ** 20, partMaxBytes: 5 * 2 ** 30, maxParts: 10_000, maxObjectBytes: 5 * 2 ** 40, uniformParts: false },
               conditionalCreate: true,
-              ...(declares.upload === 'signed' ? { signing: { accessKeyId: 'keyId', secretAccessKey: 'secretKey', region: 'region' } } : {}),
             },
           }
         : {}),
@@ -238,7 +239,7 @@ describe("the address of a customer's own server", () => {
     });
   });
 
-  describe('an upload the platform signs (#4315, §17)', () => {
+  describe('an upload the platform signs (#4315, §18)', () => {
     const SECRET = 'platform-only/secret+key';
     const rooted = async (who: { t: TenantId; s: ScopeId }) =>
       host.admin.putConnectorState((await rowOf(who)).id, verticalConnectorBindingKey(who.s), {
@@ -249,37 +250,46 @@ describe("the address of a customer's own server", () => {
         declared: {},
         boundAt: NOW,
       });
+    // The one path the platform reaches a typed host by: the header check's sender (`sendToTypedHost`).
+    const sending = () => {
+      const sent: { url: string; auth: string | null; redirect: string }[] = [];
+      const sourceHeaderCheck = {
+        platformDomains: ['substrat.test'],
+        now: () => Date.parse(NOW),
+        fetch: async (url: string, init: { headers: Record<string, string>; redirect: string }) => (
+          sent.push({ url, auth: init.headers.authorization ?? null, redirect: init.redirect }), new Response(null, { status: 404 })
+        ),
+      };
+      return { sent, sourceHeaderCheck };
+    };
 
-    it('serves no upload a connector would sign itself, nor one with no egress hop for the platform', async () => {
+    it('serves no upload a connector would sign itself, nor one where the control plane does not reach typed hosts itself', async () => {
       declares = { reaches: true, presign: true, upload: 'unsigned' };
       await save(one, { endpoint: A, token: 'a' });
       await rooted(one);
-      const sent: unknown[] = [];
-      const hop = { sourceUploadSend: async (caller: unknown) => (sent.push(caller), new Response(null, { status: 404 })) };
-      expect(await verticalConnectorUploader(deps(hop))(await rowOf(one), one.s)).toEqual({ ok: false, why: 'unsupported' });
+      const { sent, sourceHeaderCheck } = sending();
+      expect(await verticalConnectorUploader(deps({ sourceHeaderCheck }))(await rowOf(one), one.s)).toEqual({ ok: false, why: 'unsupported' });
       declares = { reaches: true, presign: true, upload: 'signed' };
       await save(one, { endpoint: A, token: 'a', keyId: 'AKIDTEAM', secretKey: SECRET });
-      expect(await verticalConnectorUploader(deps())(await rowOf(one), one.s)).toEqual({ ok: false, why: 'unsupported' });
+      expect(await verticalConnectorUploader(deps({ sourceHeaderCheck: undefined }))(await rowOf(one), one.s)).toEqual({ ok: false, why: 'unsupported' });
       expect([sent, calls.filter((c) => c.request.role === 'upload')]).toEqual([[], []]);
     });
 
-    it("makes the call itself through the hop, for its own connection's typed host, signed with a key no app code is handed", async () => {
+    it("makes the call itself, to its own connection's typed host, signed with a key no app code is handed", async () => {
       declares = { reaches: true, presign: true, upload: 'signed' };
       await save(one, { endpoint: A, token: 'a', keyId: 'AKIDTEAM', secretKey: SECRET });
       await rooted(one);
       calls = [];
-      const sent: { caller: unknown; url: string; auth: string | null }[] = [];
-      const prepared = await verticalConnectorUploader(
-        deps({ sourceUploadSend: async (caller, request) => (sent.push({ caller, url: request.url, auth: request.headers.get('authorization') }), new Response(null, { status: 404 })) }),
-      )(await rowOf(one), one.s);
+      const { sent, sourceHeaderCheck } = sending();
+      const prepared = await verticalConnectorUploader(deps({ sourceHeaderCheck }))(await rowOf(one), one.s);
       if (!prepared.ok) throw new Error('unprepared');
       expect(await prepared.call({ op: 'status', key: 'team/a.pdf', uploadId: null })).toEqual({ ok: true, answer: { ok: true, single: null } });
       const row = await rowOf(one);
       expect(sent).toEqual([
         {
-          caller: { tenantId: one.t, vertical: SLUG, connectionId: row.id, connectionHost: 'files-a.example.com', host: 'files-a.example.com' },
           url: 'https://files-a.example.com/archive/team/a.pdf',
           auth: expect.stringMatching(/^AWS4-HMAC-SHA256 Credential=AKIDTEAM\/\d{8}\/us-east-1\/s3\/aws4_request, /),
+          redirect: 'manual',
         },
       ]);
       // The app's worker was never called, and nothing it could read holds the secret.

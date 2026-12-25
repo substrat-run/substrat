@@ -104,7 +104,7 @@ export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme
  * SigV4's access key id, secret and session token. Like any `injectAs`, it keeps the value from the
  * connector's code on every call (D-91); unlike a header scheme, the fence never injects it, since the
  * key never travels: the platform signs each request with it and only the signature leaves. Such a
- * field is sent nowhere (`sentTo: { hosts: [] }`), and the connector names it in `upload.signing`.
+ * field is sent nowhere (`sentTo: { hosts: [] }`), and the connector names it in `presign.signing`.
  */
 export const platformSignedField = z.object({ as: z.literal('sigv4') }).strict();
 

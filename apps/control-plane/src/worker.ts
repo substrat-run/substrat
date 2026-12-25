@@ -2368,13 +2368,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SOURCE_ITEM_UPLOAD?: string;
   /**
-   * #4315 §17: the egress worker's `PlatformConnectionCalls` entrypoint, through which the platform sends
-   * the calls it makes to a connection's storage when it signs an upload itself (D-46, D-98). Bound in
-   * no environment: until it is, no upload is served even with `SOURCE_ITEM_UPLOAD=on`. The egress worker
-   * must export the entrypoint before a deploy binds it.
-   */
-  SOURCE_EGRESS?: { send(caller: unknown, request: Request): Promise<Response> };
-  /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
    * record, exactly as before. Sent through the same `EMAIL` binding as the relay, so
