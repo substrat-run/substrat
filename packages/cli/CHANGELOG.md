@@ -1,5 +1,12 @@
 # @substrat-run/cli
 
+## 0.107.1
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/contracts@0.285.0
+
 ## 0.107.0
 
 ### Minor Changes
