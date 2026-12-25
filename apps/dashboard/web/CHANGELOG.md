@@ -1,5 +1,25 @@
 # @substrat-run/dashboard-web
 
+## 0.23.50
+
+### Patch Changes
+
+- 35c59ca: With a named environment selected, Data → Schema shows the model of the version that environment runs, and Settings → Members lists the members of its own scope, instead of a notice that the section is not narrowed yet.
+- d85180d: The team's apps and members, the findings and the usage and billing pages stay current while the tab is visible, without a reload. A finished install, a new member and a new finding show by themselves; usage is asked for every ten minutes, findings every five, and an install in flight is no longer looked at while the tab is hidden.
+- 1e94498: The catalog, Domains, and the health, traffic and metrics on Overview, Apps, an app's header and Pulse stay current while the tab is visible, without a reload. A domain that finishes verifying shows as active by itself; telemetry is asked for every two minutes, and nothing is asked for while the tab is hidden.
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [2469f6a]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/elements@0.14.0
+
 ## 0.23.49
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/platform-host",
-  "version": "0.288.0",
+  "version": "0.289.0",
   "description": "Substrat's own host for an app version whose scopes and routes all run in their facets, prebuilt: dist/platform-host.js is the one module a release carries in place of the app's entry, reading the app's declarations as data, and the platform trusts it by its digest (scope-facets.md §9, broker RFC §6.4).",
   "license": "AGPL-3.0-only",
   "repository": {

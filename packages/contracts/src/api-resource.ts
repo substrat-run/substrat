@@ -30,3 +30,12 @@ export function apiResourceOf(origin: string, basePath: string = API_BASE_PATH):
  * empty, the issuer mints a token for the app's API to nobody.
  */
 export const OUTSIDE_CLIENTS_CONFIG_PREFIX = 'substrat:outside-clients:';
+
+/**
+ * What a team auth-server answers in `enforces` from `/internal/configure` once it holds the
+ * outside-app gate whole: an app's API resource minted only to an outside app its tenant lists,
+ * and only with the person's consent to that resource, at `/authorize` and at `/token` (#4395).
+ * The platform delivers an app's API resource, and its list of outside apps, only to an issuer
+ * that says so. One that does not (an older release) is given the MCP resources alone.
+ */
+export const OUTSIDE_API_ENFORCED = 'outside-api';

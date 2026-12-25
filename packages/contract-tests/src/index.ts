@@ -25,6 +25,7 @@ export { BIND_INVITE, BIND_MEMBER, BIND_SHAPE, bindMod } from './bind-module.js'
 export { capabilityAttachmentContractSuite } from './capability-attachment-suite.js';
 export { attachmentRefusalContractSuite } from './attachment-refusal-suite.js';
 export { systemAttachmentRemoveContractSuite } from './system-attachment-remove-suite.js';
+export { stubAttachmentsContractSuite } from './stub-attachments-suite.js';
 export {
   retentionMod,
   retentionModManifest,

@@ -147,11 +147,32 @@ it.each(['push', 'preview'] as const)('%s refuses a source with no pnpm lockfile
   expect(result.uploaded).toBe(false);
 });
 
+it.each([['package-lock.json', false], ['pnpm-lock.yaml', true]] as const)('push --check with %s: passes %s (#4433)', (lockfile, passes) => {
+  const dir = mkdtempSync(join(tmpdir(), 'worker-check-lock-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@acme/board', type: 'module', substrat: { slug: 'board', permissions: 'permissions.mjs' } }));
+    writeFileSync(join(dir, 'permissions.mjs'), 'export const permissions = { modules: [], roles: [], entityGrants: [] };');
+    writeFileSync(join(dir, 'wrangler.jsonc'), JSON.stringify({ main: 'worker.js', compatibility_date: '2026-07-01' }));
+    writeFileSync(join(dir, 'worker.js'), "export default { fetch: () => new Response('ok') };");
+    writeFileSync(join(dir, lockfile), '');
+    installFakeWrangler(dir);
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../dist/cli.js', import.meta.url)), 'push', dir, '--check'], { encoding: 'utf8' });
+    if (passes) expect(result.status, result.stderr).toBe(0);
+    else {
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain(PNPM_LOCKFILE_REQUIRED);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it.each([false, true])('push --check --json stays parseable with a configured build: %s', (withBuild) => {
   const dir = mkdtempSync(join(tmpdir(), 'worker-check-json-'));
   try {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@acme/board', type: 'module', substrat: { slug: 'board', permissions: 'permissions.mjs' } }));
     writeFileSync(join(dir, 'permissions.mjs'), 'export const permissions = { modules: [], roles: [], entityGrants: [] };');
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), '');
     writeFileSync(join(dir, 'wrangler.jsonc'), JSON.stringify({
       main: 'worker.js', compatibility_date: '2026-07-01',
       ...(withBuild ? { build: { command: 'node generate.mjs' } } : {}),

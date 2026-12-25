@@ -483,6 +483,7 @@ export function processContractSuite(
       // the held entity; the app reads it through its own door.
       expect(await (await host.getScope(starter, t, s)).runStatus!(runId)).toBeNull();
       const asApp = await host.getVerticalScope(app, t, s);
+      expect(asApp.attachments).toBeUndefined(); // #3140: a peer's stub carries no person's files
       expect(await asApp.runStatus!(runId)).toMatchObject({ id: runId, status: 'running' });
       expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
       expect(await asApp.runStatus!(runId)).toMatchObject({ status: 'done' });

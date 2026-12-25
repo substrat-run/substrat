@@ -120,3 +120,61 @@ describe('backgroundPauseReader (D-88)', () => {
     }
   });
 });
+
+describe("a team held at the serving ceiling waits as a paused one does (D-88, #4280)", () => {
+  // The hold sits on the tenant's own row beside the pause; the host's one read answers the later of
+  // the two (`backgroundHoldOf`), so a held team costs no read more than a paused one.
+  const HELD = tenantId.parse('01JZ00000000000000000000HD');
+
+  it("skips a held tenant's scopes and connections, one read each, and runs them on the pass after the hold", async () => {
+    const [hs, rs] = [scopeId.parse('01JZ000000000000000000SC03'), scopeId.parse('01JZ000000000000000000SC04')];
+    const [hc, rc] = ['01K00000000000000000000004', '01K00000000000000000000005'].map((id) => connectionId.parse(id));
+    const holds: Partial<Record<TenantId, string>> = { [HELD]: UNTIL };
+    const reads: TenantId[] = [];
+    const ran: string[] = [];
+    const swept: string[] = [];
+    const host = {
+      admin: {
+        backgroundHoldOf: async (_a: unknown, t: TenantId) => (reads.push(t), holds[t] ?? null),
+        backgroundPauseOf: async () => { throw new Error('the hold read answers for the pause'); },
+        listScopes: async () => [
+          { id: hs, tenantId: HELD, status: 'active', forkedFrom: null },
+          { id: rs, tenantId: RUNNING, status: 'active', forkedFrom: null },
+        ],
+        listConnections: async () => [
+          { id: hc, provider: 'acme', tenantId: HELD, vertical: 'v', revokedAt: null },
+          { id: rc, provider: 'acme', tenantId: RUNNING, vertical: 'v', revokedAt: null },
+        ],
+        listSweepRuns: async () => [],
+      },
+      drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }),
+      registeredSchedules: () => [{ moduleId: '@test/sched', schedules: [{ operation: 'sched/tick' }] }],
+      runDueSchedules: async (_m: string, _t: TenantId, s: string) => (ran.push(s), { fired: 1, skipped: 0, failed: 0, errors: [] }),
+    } as unknown as ScopeHost;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const sweep = (now: number) => runConnectorSweep(host, {
+        actor: ACTOR, fetch: FETCH, clock: () => now, concurrency: 1, sweepers: { acme: async (_h, id) => { swept.push(id); } }, recordSweepRun: () => undefined,
+      });
+      const schedules = () => runPlatformSweep(host, { actor: ACTOR, fetch: FETCH, sweepers: {}, drainRetries: false, gcSnapshots: false, reconcileMigrations: false });
+      expect((await schedules()).schedules).toMatchObject({ scopes: 1, paused: 1 });
+      expect(ran).toEqual([rs]);
+      await sweep(BEFORE);
+      expect(swept).toEqual([rc]);
+      // Once a reader: the platform pass's schedules and its own connector sweep, then the sweep alone.
+      expect(reads.filter((t) => t === HELD)).toHaveLength(3);
+      // The hold lapses at the month's turn: the next sweep reaches the held connection. Cleared, the next pass runs its scope.
+      await sweep(AFTER);
+      expect(swept).toEqual([rc, hc, rc]);
+      delete holds[HELD];
+      expect((await schedules()).schedules).toEqual({ scopes: 2, fired: 2, skipped: 0, failed: 0 });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('with no hold and no pause, reads the one row and changes nothing', async () => {
+    const reader = backgroundPauseReader({ backgroundHoldOf: async () => null, backgroundPauseOf: async () => UNTIL }, ACTOR, 'schedules');
+    expect(await reader(RUNNING)).toBeNull();
+  });
+});

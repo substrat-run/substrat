@@ -122,6 +122,15 @@ export const LOAD_STAMP_HEADER = 'x-substrat-load-stamp';
  */
 export const WRITE_REVISION_HEADER = 'x-substrat-write-revision';
 
+/**
+ * The RESPONSE header on `/internal/reconcile`, refusals included, naming the version the answering
+ * deployment runs: its `SUBSTRAT_VERSION_ID` binding, the registry id the platform attaches to every
+ * pushed script (#4137). During a promote an isolate on the old code can still answer, so the platform
+ * treats a refusal as final for a version only when the refusing deployment names that version here.
+ * Absent (a host too old to send it, or no binding) reads as unknown.
+ */
+export const RUNNING_VERSION_HEADER = 'x-substrat-running-version';
+
 /** The name the uploader binds the control plane's entrypoint under, in every pushed script. */
 export const SCOPE_PROMPTS_BINDING = 'SUBSTRAT_SCOPE_PROMPTS';
 

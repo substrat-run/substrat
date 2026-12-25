@@ -278,6 +278,10 @@ async function main() {
     //    picture rather than the first thing that broke.
     const results = [];
     for (const gate of GATES) {
+      // `push --check` judges what a push would send, and a push needs pnpm-lock.yaml (#4433): the
+      // platform builds with pnpm. The npm-installed project has none, so that gate runs below, in
+      // the project installed the way the scaffold's README says (pnpm).
+      if (gate.argv.includes('push')) continue;
       log(`\n## ${gate.name}\n`);
       const r = run('npm', gate.argv, dir);
       log(r.output.trimEnd());
@@ -301,6 +305,17 @@ async function main() {
     if (!pnpmInstall.ok) {
       log(`\nFAIL  pnpm install exited ${pnpmInstall.status}; fresh scaffold: ${pnpmDir}`);
       failed = true;
+    }
+
+    // The push gate, in the project a user pushes from: pnpm-installed, so it carries the lockfile.
+    for (const gate of GATES.filter((g) => g.argv.includes('push'))) {
+      log(`\n## ${gate.name} (pnpm-installed scaffold)\n`);
+      const r = pnpmInstall.ok
+        ? run('npx', ['--yes', 'pnpm@latest', 'exec', 'substrat', ...gate.argv.slice(gate.argv.indexOf('substrat') + 1)], pnpmDir)
+        : { ok: false, status: pnpmInstall.status, output: 'The pnpm install did not succeed.' };
+      log(r.output.trimEnd());
+      results.push({ ...gate, ...r });
+      if (!r.ok) failed = true;
     }
 
     // 5. The verdict, and — when red — the surface that moved.

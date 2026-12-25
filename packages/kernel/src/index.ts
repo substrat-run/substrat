@@ -388,6 +388,8 @@ export {
   parentlessScopeRefusal,
   provisionedParent,
   provisionedScopeType,
+  ROLE_NOT_ON_SCOPE_TYPE,
+  roleNotOnScopeType,
   SCOPE_TYPE_META_KEY,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,

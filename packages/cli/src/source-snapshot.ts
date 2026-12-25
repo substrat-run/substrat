@@ -11,6 +11,51 @@ export class SourceOverUploadLimit extends Error {
   }
 }
 
+type Manifest = Record<string, Record<string, string> | undefined>;
+
+function manifestOf(directory: string): Manifest {
+  return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Manifest;
+}
+
+const namesIn = (pkg: Manifest, fields: readonly string[]) => fields.flatMap((field) => Object.keys(pkg[field] ?? {}));
+
+/** A setting that lets a name resolve from the workspace root without the root declaring it. */
+const HOISTING = /^\s*(?:node-linker\s*[=:]\s*hoisted|shamefully-hoist\s*[=:]\s*true|public-hoist-pattern|publicHoistPattern|nodeLinker\s*:\s*hoisted|shamefullyHoist\s*:\s*true)/m;
+
+function hoistingConfigured(root: string, dir: string): boolean {
+  return [join(root, '.npmrc'), join(dir, '.npmrc'), join(root, 'pnpm-workspace.yaml')]
+    .some((file) => existsSync(file) && HOISTING.test(readFileSync(file, 'utf8')));
+}
+
+/**
+ * An app inside a pnpm workspace that does not list it (#4433). The platform runs
+ * `pnpm install --frozen-lockfile` at the workspace root, which installs nothing for a directory
+ * that is not a member. What the check can prove is narrow: a name in the app's `dependencies`
+ * (its runtime imports) that the root does not declare, with no hoisting setting that could bring
+ * it in anyway, would fail the build after the upload. Everything else it cannot prove (a name only
+ * a dev tool, peer or optional entry lists, or any name when the config hoists) builds today, so it
+ * is a note naming the names.
+ */
+function refuseUnlistedApp(root: string, dir: string): void {
+  const app = relative(root, dir).split(sep).join('/');
+  const pkg = manifestOf(dir);
+  const rootDeclares = new Set(namesIn(manifestOf(root), ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']));
+  const absent = (fields: readonly string[]) => [...new Set(namesIn(pkg, fields))].filter((name) => !rootDeclares.has(name)).sort();
+  const runtime = absent(['dependencies']);
+  const others = absent(['devDependencies', 'peerDependencies', 'optionalDependencies']).filter((name) => !runtime.includes(name));
+  const hoisting = hoistingConfigured(root, dir);
+  if (runtime.length > 0 && !hoisting) {
+    throw new Error([
+      `${app} is inside the pnpm workspace at ${root} but is not a member of it, so the platform would install the workspace and not this app.`,
+      `The root package.json does not declare: ${runtime.join(', ')}.`,
+      `Add it to \`packages\` in ${join(root, 'pnpm-workspace.yaml')}, or give the app its own pnpm-workspace.yaml and pnpm-lock.yaml.`,
+    ].join('\n'));
+  }
+  const unproven = [...runtime, ...others];
+  const why = hoisting ? 'a hoisting setting may bring them from the root' : 'they may not be needed by the build';
+  console.warn(`note: ${app} is inside the pnpm workspace at ${root} but is not a member of it, and the root package.json does not declare ${unproven.length > 0 ? unproven.join(', ') : 'nothing it needs'}${unproven.length > 0 ? ` (${why})` : ''}. It builds only through the root's declarations; list it in packages in pnpm-workspace.yaml.`);
+}
+
 /**
  * Include workspace manifests and local packages when pushing a monorepo member. With `held`, the
  * contents the platform's builder holds (#4196), a file it holds is named by its SHA-256 instead of
@@ -34,11 +79,18 @@ export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet
     // Resolve the workspace graph without installing or building anything. Include
     // nested browser packages as well as the vertical's declared dependencies.
     // A constant shell command also resolves pnpm.cmd on Windows; no project input is interpolated.
-    const members = JSON.parse(execSync('pnpm -r list --depth -1 --json',
-      { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })) as Array<{ name?: string; path: string }>;
+    let listed: string;
+    try {
+      listed = execSync('pnpm -r list --depth -1 --json',
+        { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (cause) {
+      throw new Error(`${relative(root, dir) || '.'} is inside the pnpm workspace at ${root}, and reading that workspace's members needs pnpm: \`pnpm -r list\` failed. Install pnpm (corepack enable) where this runs.`, { cause });
+    }
+    const members = JSON.parse(listed) as Array<{ name?: string; path: string }>;
     // Resolve Windows short-name aliases as well as separators before comparing paths.
     for (const member of members) member.path = realpathSync.native(resolve(member.path));
     const byName = new Map(members.filter((m) => m.name).map((m) => [m.name!, m]));
+    if (!members.some((m) => m.path === dir)) refuseUnlistedApp(root, dir);
     const selected = new Set(members.filter((m) => {
       const child = relative(dir, m.path);
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`));

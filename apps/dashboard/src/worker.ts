@@ -41,13 +41,13 @@ import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } 
 import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, PLUGIN_EXPORT_NOT_OFFERED, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
-import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
+import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type OutsideClientsView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
 import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
-import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
+import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
 import { machineClientsReconcile, reconcileMachineClients, removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { PROVIDERS, parseProviderSecret, liveConnectionFor, liveConnectionsFor, providerSpecsFor, servesApp, undeclaredConnectorSpec, upsertLocalConnection, type ProviderSpec } from './integrations.js';
 import { deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from './schedules.js';
@@ -1299,6 +1299,14 @@ async function teamIssuersFor(
   return teamIssuers(apps, (a) => slugs.has(a.vertical_slug), cp);
 }
 
+/** An app's saved list of outside apps (#4395, `outside-clients.ts`). */
+async function outsideClientsOf(
+  dash: { invoke(op: string, input: unknown): Promise<unknown> },
+  appScopeId: string,
+): Promise<OutsideClientsView> {
+  return (await dash.invoke('dashboard/get-app-outside-clients', { appScopeId })) as OutsideClientsView;
+}
+
 /** The team auth-server an app's STORED identity names, if it names one. */
 async function mcpIssuerOf(
   dash: { invoke(op: string, input: unknown): Promise<unknown> },
@@ -2036,10 +2044,13 @@ async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScope
       isIssuer: (a) => slugs.has(a.vertical_slug),
       issuerOf: async (appScopeId) =>
         ((await dash.invoke('dashboard/get-app-auth', { appScopeId })) as { issuer?: string } | null)?.issuer ?? null,
+      outsideClientsOf: async (appScopeId) => (await outsideClientsOf(dash, appScopeId)).clientIds,
       controlPlane: cp,
     });
     logUnsettled(node.tenantId, outcomes);
-    return reconcileConverged(outcomes);
+    // An issuer that does not enforce the outside-app gate yet is asked again after a while, so a
+    // promote makes the team's list apply on a later load, with nobody saving again (#4395).
+    return reconcileConverged(outcomes) && (reconcileAwaitsIssuer(outcomes) ? 'recheck' : true);
   });
   if (pass) {
     c.executionCtx.waitUntil(
@@ -4967,6 +4978,68 @@ async function getAppAuthIn({ c, host, node }: TeamContext, appScopeId: string) 
   return { auth, callbackUrl: hostname ? `https://${hostname}/api/auth/callback` : null };
 }
 
+/** The team's list of outside apps for one of its apps (#4395); 404 for an app the team does not hold. */
+async function getAppOutsideClientsIn({ host, node }: TeamContext, appScopeId: string): Promise<OutsideClientsView> {
+  const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const appRow = await appByScopeId(dash, appScopeId);
+  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  return outsideClientsOf(dash, appRow.app_scope_id);
+}
+
+/**
+ * Save which outside apps may reach one of the team's apps' API (#4395, `outside-clients.ts`), then
+ * deliver it, with the app's resources, to the team auth-server the app signs in with. The module
+ * operation checks the same key as the app's sign-in settings and refuses an app the team does not
+ * hold; an app outside this team is a 404 here before anything is written or sent.
+ *
+ * Saved and not applied when the app signs in anywhere else: a hand-configured issuer decides who
+ * may call the API by its own `audience` setting, and the list follows the app to a team auth-server
+ * when its Identity moves there (`setAppAuthIn`, and the Apps list's reconcile).
+ */
+async function setAppOutsideClientsIn(
+  { c, host, node }: TeamContext,
+  appScopeId: string,
+  clientIds: string[],
+): Promise<OutsideClientsView & { delivered: boolean; note?: string }> {
+  const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const apps = await allApps(dash);
+  const appRow = apps.find((a) => a.app_scope_id === appScopeId);
+  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  const saved = await dash.invoke<OutsideClientsView>('dashboard/set-app-outside-clients', {
+    appScopeId: appRow.app_scope_id,
+    clientIds,
+  });
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const issuer = await mcpIssuerOf(dash, appRow.app_scope_id, await teamIssuersFor(host, cp, apps));
+  if (!issuer) {
+    return {
+      ...saved,
+      delivered: false,
+      note: 'Saved. It applies once this app signs in with one of the team’s auth servers; any other issuer decides for itself who may call the API.',
+    };
+  }
+  try {
+    const { api } = await registerAppMcpResources(cp, {
+      appScopeId: scopeId.parse(appRow.app_scope_id),
+      issuerScopeId: issuer,
+      outsideClients: saved.clientIds,
+    });
+    if (!api) {
+      // The issuer is a release that does not enforce the list and the person's consent, so it is
+      // given neither the list nor the API resource (`issuerEnforcesOutsideApi`). Once it is
+      // updated, the Apps list's reconcile delivers the list saved here.
+      return { ...saved, delivered: false, note: OUTSIDE_CLIENTS_NOT_APPLIED_YET };
+    }
+    return { ...saved, delivered: true };
+  } catch (e) {
+    return { ...saved, delivered: false, note: `Saved, but not applied: ${e instanceof Error ? e.message : String(e)}. Save again to retry.` };
+  }
+}
+
+/** What a save answers while the team's auth server is too old to apply the list (#4395). */
+const OUTSIDE_CLIENTS_NOT_APPLIED_YET =
+  'Saved, but not applied yet: the team’s auth server runs a version that cannot apply this list. No outside app can call the API until it is updated, and then the list applies without saving again.';
+
 /**
  * Update the app's Identity choice. Authors the record first (a blank clientSecret
  * keeps the stored one), then DELIVERS it to the running scope — and reports honestly:
@@ -5040,7 +5113,14 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
     work.catch((e: unknown) =>
       console.error('dashboard: MCP resource registration failed', e instanceof Error ? e.message : String(e)),
     );
-  if (nextIssuer) await settle(registerAppMcpResources(cp, { appScopeId: appScope, issuerScopeId: nextIssuer }));
+  // The team's list of outside apps goes with it (#4395), so the new issuer holds it from the start.
+  if (nextIssuer) {
+    await settle(
+      outsideClientsOf(dash, appScope).then(({ clientIds }) =>
+        registerAppMcpResources(cp, { appScopeId: appScope, issuerScopeId: nextIssuer, outsideClients: clientIds }),
+      ),
+    );
+  }
   if (previousIssuer && previousIssuer !== nextIssuer) {
     await settle(clearAppMcpResources(cp, { appScopeId: appScope, issuerScopeId: previousIssuer }));
   }
@@ -7452,6 +7532,8 @@ const routeHandlers = {
   'dashboard/app-remove-member': async (ctx, { scopeId: app, principal }) => appRemoveMemberIn(ctx, app, principal),
   'dashboard/get-app-auth': async (ctx, { scopeId: app }) => getAppAuthIn(ctx, app),
   'dashboard/set-app-auth': async (ctx, { scopeId: app, choice }) => thenSyncDelegations(ctx, setAppAuthIn(ctx, app, choice)),
+  'dashboard/get-app-outside-clients': async (ctx, { scopeId: app }) => getAppOutsideClientsIn(ctx, app),
+  'dashboard/set-app-outside-clients': async (ctx, { scopeId: app, clientIds }) => setAppOutsideClientsIn(ctx, app, clientIds),
   'dashboard/list-app-snapshots': async (ctx, { scopeId: app }) => listAppSnapshotsIn(ctx, app),
   'dashboard/create-app-snapshot': async (ctx, { scopeId: app, ttlDays }) => createAppSnapshotIn(ctx, app, ttlDays),
   'dashboard/delete-app-snapshot': async (ctx, { scopeId: app, snapshotId }) => deleteAppSnapshotIn(ctx, app, snapshotId),

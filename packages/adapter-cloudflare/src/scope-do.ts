@@ -2878,6 +2878,8 @@ function scopeClass(
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
      */
     readonly #scheduleClaims = new ScheduleClaims();
+    /** The executor attempts under way here, by delivery and event (`claimExecutorAttempt`). In memory only, like the schedule claims. */
+    readonly #executorClaims = new ScheduleClaims();
     /** #116: the operations that declared `idempotency: false` — refusals, not participants. */
     private readonly operationIdempotencyOptOut = new Set<string>();
     /** #2821: the operations that declared `impersonation: 'refused'` — no session may invoke them. */
@@ -5182,7 +5184,7 @@ function scopeClass(
             if (checkedAt) {
               const checked = await this.judgeAnswers(reads, answers, ran.records, ran.rows, ran.at, checkedAt);
               for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
-              this.signals.charge(principal, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+              this.signals.charge(principal, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
               if (own) this.signals.rememberGiven(principal, reads, checked);
             }
             // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
@@ -10924,6 +10926,23 @@ function scopeClass(
       const token = this.#scheduleClaims.take(operation, claimMs);
       if (token === null) return null;
       return { token, lastRunAt: await this.scheduleLastRun(operation) };
+    }
+
+    /**
+     * A caller's claim on making one executor attempt, or null while another caller's attempt of the same
+     * delivery is under way, or when the delivery is no longer due (a terminal row, or a retry not yet
+     * due): the caller read its due list before another attempt was recorded. An attempt is journaled only
+     * after its handler ran, so without this a tail and a pass that overlap both ran the handler, and an
+     * outside system saw the event twice. Asked and taken in one call, so no attempt falls between.
+     */
+    async claimExecutorAttempt(eventId: string, deliveryId: string, claimMs: number): Promise<string | null> {
+      if (!this.executorDeliveryDue(eventId, deliveryId, new Date().toISOString())) return null;
+      return this.#executorClaims.take(`${deliveryId}\u0000${eventId}`, claimMs);
+    }
+
+    /** Give back the claim `claimExecutorAttempt` handed out, once the attempt is journaled. */
+    async releaseExecutorAttempt(eventId: string, deliveryId: string, token: string): Promise<void> {
+      this.#executorClaims.release(`${deliveryId}\u0000${eventId}`, token);
     }
 
     /** Give back the claim `claimScheduleRun` handed out, once its run is recorded or did not happen. */

@@ -219,6 +219,8 @@ import {
   createControlPlaneApi,
   gateAllowanceCache,
   wireCountsCache,
+  fleetConnectionsComparer,
+  type FleetConnectionsComparer,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   pruneArchiveScripts,
@@ -521,7 +523,7 @@ import {
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
-import { sourceReadInstallCap } from './source-reads.js';
+import { sourceReadInstallCap, sourceReadPersonCap } from './source-reads.js';
 import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -1088,6 +1090,7 @@ export async function reconcileOwnConnectionScope(
       connection,
     );
     console.log(JSON.stringify({
+      message: `environment-own-reconcile ${outcome.outcome}`,
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -1096,6 +1099,7 @@ export async function reconcileOwnConnectionScope(
     }));
   } catch (e) {
     console.error(JSON.stringify({
+      message: 'environment-own-reconcile failed',
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -1486,10 +1490,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * default): the directory's copy. `registry`: the team list (`GET /tenants`) reads the summary each
    * tenant object projects into the registry, with `asOf`; it needs `DIRECTORY_TENANT_SUMMARY` on and its
    * backfill run, or tenants at rest are missing. Off in every environment until the owner says go.
-   * The fleet's connection list (`GET /connections/health` naming no tenant) then reads the lake, where
-   * `DIRECTORY_CONNECTIONS_LAKE` feeds it.
+   * The fleet's connection list has its own switch, `DIRECTORY_CONNECTION_LIST`.
    */
   DIRECTORY_FLEET_LISTS?: string;
+  /**
+   * K-68 step 3f, part B3: where the fleet's connection list (`GET /connections/health` naming no tenant)
+   * reads. Unset, `off` or `copy` (the default): the directory's copy. `compare`: the copy answers, and
+   * after the answer the lake's list (fed by `DIRECTORY_CONNECTIONS_LAKE`) is read and compared, at most one
+   * comparison at a time and one a minute per isolate, each given 20 s, as counts on a log line. `lake`: the
+   * lake answers, dated, the copy where it cannot be read. Needs the lake bound (`LAKE_BUCKET`); without it
+   * `compare` says so once a minute and `lake` reads the copy. Anything else refuses to start. Off in every environment.
+   */
+  DIRECTORY_CONNECTION_LIST?: string;
   /**
    * D-89 (Q5): `on` refuses a push that still writes a spelling the one dependency replaces (`substrat.calls`,
    * `substrat.people`, an import naming its sender), naming what replaces it. Unset or anything else (the
@@ -2953,7 +2965,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   const now = Date.now();
   const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
   if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -3015,6 +3027,18 @@ function fleetListsFor(env: Env): { fleetListsFrom?: 'registry' } {
   if (value === 'registry') return { fleetListsFrom: 'registry' };
   throw new Error(`DIRECTORY_FLEET_LISTS must be 'copy' or 'registry', not ${JSON.stringify(value)}`);
 }
+
+/** K-68 step 3f, part B3: `DIRECTORY_CONNECTION_LIST`, the fleet connection list's source. A typo refuses to start. */
+function connectionListFor(env: Env): { connectionListFrom?: 'compare' | 'lake'; fleetConnectionsCompare?: FleetConnectionsComparer } {
+  const value = env.DIRECTORY_CONNECTION_LIST;
+  if (value === undefined || value === '' || value === 'off' || value === 'copy') return {};
+  if (value === 'compare') return { connectionListFrom: 'compare', fleetConnectionsCompare: FLEET_CONNECTIONS_COMPARER };
+  if (value === 'lake') return { connectionListFrom: 'lake' };
+  throw new Error(`DIRECTORY_CONNECTION_LIST must be 'off', 'compare' or 'lake', not ${JSON.stringify(value)}`);
+}
+
+/** One per isolate: the plane builds its API per request, and the comparisons are bounded per isolate. */
+const FLEET_CONNECTIONS_COMPARER = fleetConnectionsComparer();
 
 function lakeQueryFor(env: Env): LakeQueryEngine | undefined {
   if (!env.CF_ACCOUNT_ID || !env.R2_SQL_TOKEN || !env.LAKE_BUCKET) return undefined;
@@ -4442,7 +4466,7 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       if (now - heldTruncatedReportedAt >= HELD_TRUNCATED_REPORT_MS) {
         heldTruncatedReportedAt = now;
         const message = `the held per-deployment digests outgrew ${DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX} records; an unknown value now costs a read of the named scope's script`;
-        console.error(JSON.stringify({ substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
+        console.error(JSON.stringify({ message: 'deployment-values-truncated', substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
         void admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'relay.deployment-values', stage: 'held-truncated', message }).catch(() => undefined);
       }
       return Object.assign(digests, { truncated: true as const });
@@ -6507,11 +6531,13 @@ function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVe
  * D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
  * queued peer calls left waiting, on every path into the drain, the broker's own delivery included.
  * Never the sign-in issuer's or the billing app's: a person signs in to read, and a card is what lifts
- * the pause. Read only while `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause.
+ * the pause. A team held at the serving ceiling waits the same way (#4280). Read only while
+ * `BILLING_ALLOWANCE_PAUSE` or `BILLING_SERVING_CEILING` is on, the two switches that write a pause or
+ * a hold: with both off, nothing is read and nothing waits.
  */
 function drainBackgroundPauseFor(env: Env, host: ReturnType<typeof hostFor>, t: TenantId, vertical: string) {
   return drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
-    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
+    on: env.BILLING_ALLOWANCE_PAUSE === 'on' || env.BILLING_SERVING_CEILING === 'on',
     exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
   });
 }
@@ -8421,6 +8447,7 @@ export default {
               redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
               settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
               withinInstallCap: sourceReadInstallCap(c.env, path),
+              withinPersonCap: sourceReadPersonCap(c.env, path),
             }),
           );
         } catch (e) {
@@ -9274,6 +9301,8 @@ export default {
         lakeQuery: lakeQueryFor(env),
         // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
         ...directoryRegistryFor(env),
+        // K-68 3f, B3: the fleet's connection list, off unless `DIRECTORY_CONNECTION_LIST` says otherwise.
+        ...connectionListFor(env),
         ...(env.REFUSE_OLD_SPELLINGS?.trim() === 'on' ? { refuseOldSpellings: true } : {}),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
