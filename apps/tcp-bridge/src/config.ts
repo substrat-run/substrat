@@ -12,8 +12,16 @@ export interface Limits {
   /** New connections a source may open a minute, refilled evenly; the burst is `perAddress`. */
   newPerAddressPerMinute: number;
   total: number;
-  /** Sources the bridge and the node's firewall remember at once; a new one is refused while full. */
+  /** Sources the bridge remembers at once; a new one is refused while full. */
   sources: number;
+  /**
+   * Sources the node's firewall remembers at once, per address family; a new one is refused while
+   * full. Far above `sources`, because a blind ACK from a spoofed address takes an entry for about
+   * 2 s: keeping 500,000 full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s).
+   * Kernel memory, by the structures and not yet measured: about 180 bytes an entry, so up to about
+   * 90 MB per family, taken only while entries are held (RFC §13).
+   */
+  firewallSources: number;
   idleMs: number;
   stallMs: number;
   upgradeMs: number;
@@ -43,6 +51,7 @@ export const DEFAULT_LIMITS: Limits = {
   newPerAddressPerMinute: 120,
   total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
   sources: 50_000,
+  firewallSources: 500_000,
   idleMs: 31 * 60_000,
   stallMs: 60_000,
   upgradeMs: 10_000,

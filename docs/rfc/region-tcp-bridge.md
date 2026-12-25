@@ -168,7 +168,8 @@ Per node, held in the worker's memory (one isolate serves every connection):
 |---|---|---|
 | connections per source | 200 | an office behind one address: 10 people, each client holding one connection per watched folder (3 to 6), is 30 to 60, and all of them reconnect at once when a node drains for a release (§9) |
 | new connections per source | 120 a minute, refilled evenly, with a burst of 200 (as many as it may hold) | stops a reconnect loop or a scan from costing upgrades, without dropping that office's reconnect |
-| sources remembered | 50,000 | bounds the bridge's tables and the firewall's sets; a new source is refused while they are full, and one whose rate has refilled is forgotten |
+| sources remembered | 50,000 | bounds the bridge's tables; a new source is refused while they are full, and one whose rate has refilled is forgotten |
+| sources the firewall remembers | 500,000 per address family | a blind ACK holds an entry for about 2 s, so keeping the sets full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s); about 180 bytes an entry by the kernel's structures, not yet measured, so up to about 90 MB per family, taken only while entries are held |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
@@ -186,7 +187,9 @@ bridge never saw either. So the node's firewall holds the limits before workerd 
 `writeBridge` writes beside `config.capnp` from the same listener ports and limits
 ([`scripts/config.ts`](../../apps/tcp-bridge/scripts/config.ts), `renderFirewall`). Every limit
 counts a connection once its TCP handshake has completed. The client's SYN and the node's SYN-ACK
-on the listener ports are left untracked, so connection tracking first meets a connection at the
+on the listener ports are left untracked, for connections to this node only (`fib daddr type local`):
+a connection the node forwards to the same port, such as a container's behind NAT, stays tracked,
+since NAT runs on its entry. So connection tracking first meets a connection at the
 client's ACK, the packet a forged source address can never send, and takes it up as new there (the
 kernel's default, `nf_conntrack_tcp_loose`; no setting is changed). A SYN counts against nothing,
 so spoofed SYNs cannot fill the total or the sets, and the kernel's SYN cookies absorb a SYN flood
@@ -204,7 +207,7 @@ node.)
 - across all sources, the bridge's total plus a tenth, for connections still in their TLS
   handshake, which the bridge has not seen yet. This is the fence against many sources, a botnet or
   one IPv6 /48 holding 65,536 /64s;
-- a new source the per-source sets cannot take, because they remember 50,000 already, is refused,
+- a new source the per-source sets cannot take, because they remember 500,000 already, is refused,
   as the bridge refuses it `busy`. A rule whose set cannot take an element does not apply, so
   without a check after each insert the per-source limit would fail open.
 
@@ -217,7 +220,8 @@ when nftables reloads (a stock `nftables.conf` begins with `flush ruleset`) or
 drained, and loads it again. A test loads the rules into a Linux network namespace and probes each
 limit with real connections from a second namespace, a veth hop away as a remote client is: a
 source whose handshakes never complete uses up none of them, a blind ACK leaves no count behind, a
-completed connection counts once, and a source is forgotten once its connections close. The node's own kernel is checked before the port opens (§13).
+completed connection counts once, a source is forgotten once its connections close, and a
+connection from a third namespace masqueraded through the node to the same port still connects. The node's own kernel is checked before the port opens (§13).
 
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
@@ -378,7 +382,18 @@ Before port 993 opens, on each node, none of which is done yet:
 - [ ] The node's other rules let the handshake through as the table expects: an untracked SYN on
   the port is accepted (no rule drops `ct state untracked`), the client's ACK taken up as new is
   not dropped (no `ct state new tcp flags != syn drop`), and `nf_conntrack_tcp_loose` reads 1.
-  Read, never changed: it holds for every service on the node.
+  Read, never changed: it holds for every service on the node. If those rules drop
+  `ct state invalid`, a connection refused at its ACK leaves its request socket retransmitting
+  SYN-ACKs for `tcp_synack_retries`, since the client's RST answering them has no entry: bounded by
+  the backlog, and harmless.
+- [ ] The firewall's sets measured on that kernel: the memory an entry takes in `conn4`/`conn6`
+  (estimated at 180 bytes, so up to about 90 MB per family at 500,000), and the size kept or changed
+  with the total (N4).
+- [ ] workerd's full TLS handshakes per second per core measured. Nothing limits completed
+  handshakes per source before the bridge sees them, since a rate limit before TLS would be spent by
+  blind ACKs: if one source's 200 connections can saturate a core, limit the rate on a packet only a
+  real peer sends, such as the client's first payload in an entry that has had a reply other than a
+  RST.
 - [ ] The firewall's total sized from a measured cost of a connection still in its TLS handshake in
   workerd, rather than from the bridge's 1,000 (six sources at 200 fill 1,100 today), and
   `MemoryMax` raised if it needs room.

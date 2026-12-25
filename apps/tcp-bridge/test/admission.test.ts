@@ -11,6 +11,7 @@ const limits: Limits = {
   newPerAddressPerMinute: 100,
   total: 3,
   sources: 50_000,
+  firewallSources: 500_000,
   idleMs: 1,
   stallMs: 1,
   upgradeMs: 1,

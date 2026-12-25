@@ -60,7 +60,9 @@ function assertLoopback(admin: string): void {
  * Written from the same ports and limits as the bridge, so the two cannot differ.
  *
  * Every limit counts a connection once its TCP handshake has completed. The client's SYN and the
- * node's SYN-ACK on the listener ports are left untracked (`notrack`), so conntrack first meets a
+ * node's SYN-ACK on the listener ports are left untracked (`notrack`), only for connections to this
+ * node (`fib daddr type local`): one the node forwards to the same port, a container's behind NAT,
+ * stays tracked, since NAT runs on the conntrack entry. So conntrack first meets a
  * connection at the client's ACK, which it takes up as new (`nf_conntrack_tcp_loose`, on by
  * default; no sysctl is changed). A forged source address never sends that ACK, so spoofed SYNs
  * count against nothing, and the kernel's SYN cookies absorb a SYN flood as before. A blind ACK is
@@ -69,7 +71,7 @@ function assertLoopback(admin: string): void {
  *
  * - Per source (IPv4 address or IPv6 /64): `perAddress` at once. The rate of new connections is
  *   the bridge's to limit, after TLS: here a blind ACK from a spoofed address would spend it.
- * - A source the per-source sets cannot take, because they hold `sources` already, is refused
+ * - A source the per-source sets cannot take, because they hold `firewallSources` already, is refused
  *   (reset): a rule whose set cannot take an element does not apply, so without the check after
  *   each insert the per-source limit would fail open.
  * - Across all sources: the bridge's total plus a tenth, for connections still in their TLS
@@ -97,18 +99,19 @@ table inet tcp_bridge
 delete table inet tcp_bridge
 
 table inet tcp_bridge {
-	set conn4 { type ipv4_addr; size ${n(l.sources)}; flags dynamic; }
-	set conn6 { type ipv6_addr; size ${l.sources}; flags dynamic; }
+	set conn4 { type ipv4_addr; size ${n(l.firewallSources)}; flags dynamic; }
+	set conn6 { type ipv6_addr; size ${l.firewallSources}; flags dynamic; }
 
 	# Conntrack first meets a connection at the client's ACK, which a forged source never sends.
+	# Only connections to this node: one it forwards (a container's, behind NAT) stays tracked.
 	chain handshake_untracked_in {
 		type filter hook prerouting priority raw; policy accept;
-		tcp dport { ${p} } tcp flags & (fin | syn | rst | ack) == syn notrack
+		fib daddr type local tcp dport { ${p} } tcp flags & (fin | syn | rst | ack) == syn notrack
 	}
 
 	chain handshake_untracked_out {
 		type filter hook output priority raw; policy accept;
-		tcp sport { ${p} } tcp flags & (fin | syn | rst | ack) == syn | ack notrack
+		fib saddr type local tcp sport { ${p} } tcp flags & (fin | syn | rst | ack) == syn | ack notrack
 	}
 
 	chain input {

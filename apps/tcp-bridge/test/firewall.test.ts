@@ -27,12 +27,23 @@ const tag = randomBytes(4).toString('hex');
 const server = `tcpb-s-${tag}`;
 /** The internet: every probe's source addresses live here, one veth hop away, as a remote client's would. */
 const client = `tcpb-c-${tag}`;
+/** A container behind the node's NAT, connecting out through it. */
+const inner = `tcpb-i-${tag}`;
 const SERVER4 = '10.99.255.1';
 const SERVER6 = '2001:db8:1:ff::1';
 const dir = mkdtempSync(join(tmpdir(), 'tcp-bridge-nft-'));
 const exec = (ns: string, ...cmd: string[]) => execFileSync('sudo', ['-n', 'ip', 'netns', 'exec', ns, ...cmd], { encoding: 'utf8' });
 const inServer = (...cmd: string[]) => exec(server, ...cmd);
 const inClient = (...cmd: string[]) => exec(client, ...cmd);
+const inInner = (...cmd: string[]) => exec(inner, ...cmd);
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Starts the drain-until-EOF server in `ns` on the probe's port and waits until it listens. */
+function serve(ns: string): void {
+  spawn('sudo', ['-n', 'ip', 'netns', 'exec', ns, 'python3', join(dir, 'server.py'), String(PORT)], { stdio: 'ignore', detached: true }).unref();
+  const until = Date.now() + 10_000;
+  while (!exec(ns, 'ss', '-Hltn', `sport = :${PORT}`).trim() && Date.now() < until) pause(100);
+}
 
 /** The rules for the probe's port; `limits` as a node's config.json would set them. */
 function load(limits: Partial<Limits> = {}): void {
@@ -147,17 +158,17 @@ for i in range(n):
   inServer('ip', '-6', 'addr', 'add', `${SERVER6}/48`, 'dev', 'vs', 'nodad');
   inServer('ip', 'link', 'set', 'vs', 'up');
   inClient('ip', 'link', 'set', 'vc', 'up');
-  spawn('sudo', ['-n', 'ip', 'netns', 'exec', server, 'python3', join(dir, 'server.py'), String(PORT)], { stdio: 'ignore', detached: true }).unref();
-  const until = Date.now() + 10_000;
-  while (!inServer('ss', '-Hltn', `sport = :${PORT}`).trim() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  serve(server);
 });
 
 afterAll(() => {
   if (usable) {
-    // Deleting a namespace leaves its processes running: stop the server, which is ours, first.
-    const pids = spawnSync('sudo', ['-n', 'ip', 'netns', 'pids', server], { encoding: 'utf8' }).stdout.split(/\s+/).filter(Boolean);
-    if (pids.length) spawnSync('sudo', ['-n', 'kill', ...pids]);
-    for (const ns of [server, client]) spawnSync('sudo', ['-n', 'ip', 'netns', 'del', ns]);
+    // Deleting a namespace leaves its processes running: stop the servers, which are ours, first.
+    for (const ns of [server, client, inner]) {
+      const pids = spawnSync('sudo', ['-n', 'ip', 'netns', 'pids', ns], { encoding: 'utf8' }).stdout.split(/\s+/).filter(Boolean);
+      if (pids.length) spawnSync('sudo', ['-n', 'kill', ...pids]);
+      spawnSync('sudo', ['-n', 'ip', 'netns', 'del', ns]);
+    }
   }
   rmSync(dir, { recursive: true, force: true });
 });
@@ -179,7 +190,7 @@ describe.skipIf(!usable)('the firewall before the handshake', { timeout: 30_000 
   });
 
   it('refuses a new source while the per-source sets are full, rather than let it past them', () => {
-    load({ sources: 2, perAddress: 3 });
+    load({ firewallSources: 2, perAddress: 3 });
     // Two sources fill the sets; a known one still gets in, the third is refused.
     expect(probe(['10.99.2.1', '10.99.2.2', '10.99.2.1', '10.99.2.3', '10.99.2.3'], 5)).toEqual({ ok: 3, reset: 2, dropped: 0 });
   });
@@ -216,12 +227,31 @@ describe.skipIf(!usable)('the firewall before the handshake', { timeout: 30_000 
     expect(probe(['2001:db8:1:2::1'], 50)).toEqual({ ok: 50, reset: 0, dropped: 0 });
   });
 
+  it('leaves a connection the node forwards to a listener port tracked, so its NAT still runs', () => {
+    load();
+    // A container behind the node's masquerade, fetching mail from a remote server on the same port.
+    execFileSync('sudo', ['-n', 'ip', 'netns', 'add', inner]);
+    execFileSync('sudo', ['-n', 'ip', 'link', 'add', 'vi', 'netns', server, 'type', 'veth', 'peer', 'name', 've', 'netns', inner]);
+    inServer('ip', 'addr', 'add', '192.168.77.1/24', 'dev', 'vi');
+    inServer('ip', 'link', 'set', 'vi', 'up');
+    inInner('ip', 'addr', 'add', '192.168.77.2/24', 'dev', 've');
+    inInner('ip', 'link', 'set', 've', 'up');
+    inInner('ip', 'route', 'add', 'default', 'via', '192.168.77.1');
+    inServer('sysctl', '-qw', 'net.ipv4.ip_forward=1');
+    writeFileSync(join(dir, 'nat.nft'), 'table ip probe_nat {\n\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\toifname "vs" masquerade\n\t}\n}\n');
+    inServer('nft', '-f', join(dir, 'nat.nft'));
+    own(['10.99.250.1']); // the remote server, on the far side of the node
+    serve(client);
+    const connect = `import socket\ntry:\n    socket.create_connection(('10.99.250.1', ${PORT}), timeout=2).sendall(b'x'); print('connected')\nexcept OSError as e: print(type(e).__name__)\n`;
+    expect(inInner('python3', '-c', connect).trim()).toBe('connected');
+  });
+
   it('forgets a source once its connections have closed', () => {
     load();
     probe(['10.99.3.1'], 3); // the probe's exit closes all three
     const listed = () => inServer('nft', 'list', 'set', 'inet', 'tcp_bridge', 'conn4');
     const until = Date.now() + 10_000;
-    while (listed().includes('10.99.3.1') && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    while (listed().includes('10.99.3.1') && Date.now() < until) pause(250);
     expect(listed()).not.toContain('10.99.3.1');
   });
 });
