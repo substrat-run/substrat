@@ -147,6 +147,17 @@ describe.each(hosts)('the inbound contract over $host', ({ via, port }) => {
 
 // Only the bridge's host can be evicted: a connect() invocation lives as long as its connection.
 describe('the bridge host after an eviction', () => {
+  // About 1 s: this world's sign-in deadline, which the eviction must not cancel.
+  it('still closes a connection that has not signed in by its deadline', async () => {
+    const c = await open(w.bridgePort);
+    await c.wait(/^\* OK/);
+    const id = w.logs().filter((l) => l.event === 'open' && l.listener).at(-1)!.connection as string;
+    expect((await fetch(`http://127.0.0.1:${w.backendPort}/__evict?connection=${id}`, { method: 'POST' })).ok).toBe(true);
+    await c.ended;
+    expect(c.text()).toMatch(/\* BYE timed out\r\n$/);
+    expect(w.logs().some((l) => l.event === 'inbound-close' && l.reason === 'timeout' && l.connection === id)).toBe(true);
+  });
+
   it('closes a connection whose handler held unsaved bytes, rather than parse the rest as commands', async () => {
     const c = await open(w.bridgePort);
     await login(c);
