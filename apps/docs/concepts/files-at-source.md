@@ -239,7 +239,7 @@ Reads at the source need `@substrat-run/vertical-host` 0.289.0 or later and `@su
 `processSourceItem`, and `audience` on the mint. `@substrat-run/kernel` is released with
 `vertical-host`, at the same version.
 
-Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.293.0 or later, and
-`@substrat-run/contracts` 0.284.0 or later: `sourceWrites`, `mintUpload` and `continueUpload`, and
+Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.294.0 or later, and
+`@substrat-run/contracts` 0.285.0 or later: `sourceWrites`, `mintUpload` and `continueUpload`, and
 `uploadSourceItem`. An older app host answers no upload, and the caps and the MCP mark above are in
 that release too.

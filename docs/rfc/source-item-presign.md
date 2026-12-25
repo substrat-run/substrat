@@ -1810,7 +1810,7 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   answer carrying an upload proof is withheld whole, as a read proof's is.
 - **Documentation** (step 14): `apps/docs/concepts/files-at-source.md` gains the CORS rule for
   uploads, the lifecycle rule, what a leaked upload link gives, and the versions (the next release,
-  vertical-host and kernel 0.293.0, contracts 0.284.0: 0.292.0 was released without uploads, checked against the pending changesets), the storage key's permissions (`s3:ListBucket` on the prefix among them), and a lifecycle paragraph that names team delete and app uninstall beside revoke, unbind and the switch to `read`.
+  vertical-host and kernel 0.294.0, contracts 0.285.0: 0.293.0 was released without uploads, checked against the pending changesets), the storage key's permissions (`s3:ListBucket` on the prefix among them), and a lifecycle paragraph that names team delete and app uninstall beside revoke, unbind and the switch to `read`.
 - **A ceiling on one session's later steps** (§4.14), with no new column: the per-session ceiling is
   reserved when the proof is written, and complete has one. The proofs already minted for the session
   count (`_substrat_source_upload_proofs`, by session and step), in the transaction that writes the
