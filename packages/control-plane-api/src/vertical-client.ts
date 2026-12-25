@@ -208,6 +208,7 @@ import {
 import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -1051,12 +1052,17 @@ export class VerticalClient {
    *
    * `deadlineMs` bounds the whole exchange and aborts it on expiry (504): a held sign-in delivery
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
+   *
+   * Answers what the instance says it enforces (`enforces`, #4395): a caller delivers what is safe
+   * only where it is enforced (an app's API resource, at a team auth-server) only when the instance
+   * names it. An instance that names nothing, as every older release does, answers `[]`.
    */
-  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<ConfigureAnswer> {
+    const ack = await this.postInternal<{ administratorReady?: boolean; enforces?: unknown }>('/internal/configure', input, 'configure', options.deadlineMs);
     if (input.installerSetup && ack?.administratorReady !== true) {
       throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
     }
+    return { enforces: enforcesOf(ack?.enforces) };
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
