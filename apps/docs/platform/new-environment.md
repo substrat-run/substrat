@@ -327,8 +327,21 @@ own it, then fill:
 
 The App's settings, in one place:
 
-- **Repository permissions:** Checks, Contents, Repository hooks, Secrets, Commit statuses and
-  Workflows are **Read and write**; Metadata and Pull requests are **Read-only**.
+- **Repository permissions**, each at the level the code needs:
+  - Metadata: **Read-only**, which every App holds.
+  - Contents: **Read and write**. The dashboard reads a repository's files and branches and
+    commits the deploy workflow (`apps/dashboard/src/github.ts`); the control plane mints a write
+    token for a connected repository's source (`githubRepositoryAccess` in
+    `apps/control-plane/src/worker.ts`).
+  - Workflows: **Read and write**, for committing under `.github/workflows`.
+  - Secrets: **Read and write**, for the repository secret the deploy workflow reads
+    (`setupRepoCi`).
+  - Pull requests: **Read and write**. The dashboard writes a preview's comment and labels a pull
+    request (`apps/dashboard/src/github.ts`); the control plane lists open pull requests
+    (`github-changes.ts`).
+  - Checks: **Read and write**. The control plane creates and updates build check runs
+    (`github-check-runs.ts`) and reads a head's check runs (`github-changes.ts`).
+  - Commit statuses: **Read-only**, for a head's statuses (`github-changes.ts`).
 - **Subscribe to events:** Check run, Pull request, Push.
 - **Callback URL:** `https://<dashboard host>/api/github/callback`.
 - **Request user authorization (OAuth) during installation:** on.
