@@ -259,7 +259,6 @@ export {
 } from './scope-copy-ledger.js';
 export {
   SCRIPT_HOLDS_INDEX_DDL,
-  SCRIPT_HOLDS_MAX_REFS,
   scriptHoldsIn,
   type ScriptHoldScope,
   type ScriptHolds,
