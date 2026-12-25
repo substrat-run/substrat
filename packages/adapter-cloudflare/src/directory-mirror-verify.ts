@@ -207,7 +207,7 @@ export interface VerifyOwner {
   /** The last finished comparison: when, and what it found. Null until one finished. */
   checkedAt: string | null;
   result: (VerifyTally & { verified: boolean }) | null;
-  /** The comparison in progress in the current run, if this owner's is not finished. */
+  /** The comparison in progress in the current run, if this owner's is not finished: as the last pass left it. */
   inProgress: VerifyTally | null;
 }
 
@@ -525,50 +525,76 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     });
   }
 
+  /**
+   * One pass. The owner in progress keeps its cursor and tally here between its pages, and they are
+   * written once: when it finishes, or when the pass ends with it unfinished, whichever way the pass ends.
+   * An owner that spans passes therefore resumes where the last pass stopped; one whose pass the isolate
+   * dropped resumes where the pass before it stopped, and reads those pages again. Passes never overlap
+   * (the mirror runs them one at a time), so nothing else moves the cursor while it is held.
+   */
   async pass(): Promise<MirrorBackfillPass> {
     const before = this.runRow()?.phase;
     const out: MirrorBackfillPass = {
       pages: 0, rows: 0, filled: 0, failed: 0, claims: false, more: false, nextAt: null, deferred: false, rowsWrittenDirectory: 0, rowsWrittenObjects: 0,
     };
-    for (let i = 0; i < this.limits.pagesPerPass; i++) {
-      if (!this.options.quiet()) {
-        out.deferred = true;
-        out.more = true;
-        return out;
-      }
-      const picked = this.options.transaction(() => {
-        const run = this.ensureRun();
-        if (!run || run.phase === 'done') return null;
-        const owner = this.nextOwner(run);
-        if (!owner) return null;
-        const row = this.ownerRow(owner);
-        // An owner in progress whose row is gone: start it again on the next page.
-        if (!row || row.run !== run.run) {
-          this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`);
-          if (run.after_tenant !== null && owner !== REGISTRY_OWNER) this.sql.exec(`UPDATE ${RUN} SET after_tenant = ? WHERE id = 1`, previousTenantOf(this.sql, owner.slice(tenantPrefix.length)));
-          return 'again' as const;
+    type Progress = { at: { ord: number; after: string | null }; tally: VerifyTally };
+    let held: (Progress & { run: RunRow; owner: string }) | null = null;
+    try {
+      for (let i = 0; i < this.limits.pagesPerPass; i++) {
+        if (!this.options.quiet()) {
+          out.deferred = true;
+          out.more = true;
+          return out;
         }
-        return { run, owner, row };
-      });
-      if (picked === 'again') continue;
-      if (!picked) break;
-      const { run, owner, row } = picked;
-      const tally = JSON.parse(row.tally) as VerifyTally;
-      let at: { ord: number; after: string | null; done: boolean };
-      try {
-        at = await this.comparePage(run, owner, row, tally);
-        if (at.done) tally.entries = tally.missing + tally.extra + tally.differs === 0 ? await this.compareEntries(owner) : null;
-      } catch (err) {
-        console.error(`directory verify: ${owner} stopped on an error; the next run compares it again`, err);
-        tally.error = String((err as Error)?.message ?? err).slice(0, 500);
-        out.rowsWrittenDirectory += this.save(run, owner, { ord: row.ord, after: row.after }, tally, true);
-        out.failed += 1;
-        continue;
+        const picked = this.options.transaction(() => {
+          const run = this.ensureRun();
+          if (!run || run.phase === 'done') return null;
+          const owner = this.nextOwner(run);
+          if (!owner) return null;
+          const row = this.ownerRow(owner);
+          // An owner in progress whose row is gone: start it again on the next page.
+          if (!row || row.run !== run.run) {
+            this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`);
+            if (run.after_tenant !== null && owner !== REGISTRY_OWNER) this.sql.exec(`UPDATE ${RUN} SET after_tenant = ? WHERE id = 1`, previousTenantOf(this.sql, owner.slice(tenantPrefix.length)));
+            return 'again' as const;
+          }
+          return { run, owner, row };
+        });
+        if (picked === 'again') {
+          // Its row is gone, so it starts again from its first table, and what this pass held of it goes too.
+          held = null;
+          continue;
+        }
+        if (!picked) break;
+        const { run, owner } = picked;
+        // This pass's own progress on the owner (the walk stays on an unfinished owner), else what the last pass saved.
+        const from: Progress = held ?? { at: { ord: picked.row.ord, after: picked.row.after }, tally: JSON.parse(picked.row.tally) as VerifyTally };
+        held = null;
+        const tally = from.tally;
+        const readBefore = tally.rows;
+        let at: { ord: number; after: string | null; done: boolean };
+        try {
+          at = await this.comparePage(run, owner, { ...picked.row, ord: from.at.ord, after: from.at.after }, tally);
+          if (at.done) tally.entries = tally.missing + tally.extra + tally.differs === 0 ? await this.compareEntries(owner) : null;
+        } catch (err) {
+          console.error(`directory verify: ${owner} stopped on an error; the next run compares it again`, err);
+          tally.error = String((err as Error)?.message ?? err).slice(0, 500);
+          out.rowsWrittenDirectory += this.save(run, owner, from.at, tally, true);
+          out.failed += 1;
+          continue;
+        }
+        out.pages += 1;
+        out.rows += tally.rows - readBefore;
+        if (at.done) {
+          out.rowsWrittenDirectory += this.save(run, owner, at, tally, true);
+          out.filled += 1;
+        } else {
+          held = { run, owner, at: { ord: at.ord, after: at.after }, tally };
+        }
       }
-      out.pages += 1;
-      out.rows += tally.rows - JSON.parse(row.tally).rows;
-      out.rowsWrittenDirectory += this.save(run, owner, at, tally, at.done);
-      if (at.done) out.filled += 1;
+    } finally {
+      // The pass ends with an owner unfinished (its page budget spent, a running method, a throw): save where it stands.
+      if (held) out.rowsWrittenDirectory += this.save(held.run, held.owner, held.at, held.tally, false);
     }
     const run = this.runRow();
     if (run?.phase === 'done' && (out.pages > 0 || out.failed > 0 || before !== 'done')) this.logRun(run);
