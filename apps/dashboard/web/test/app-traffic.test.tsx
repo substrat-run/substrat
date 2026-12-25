@@ -10,6 +10,8 @@ import { useTenantMetrics } from '../src/lib/use-tenant-metrics';
 import { classTotals, rangeLabel, resolveClockRange, seriesWindow, sizeCoverage, surfaceRows } from '../src/lib/app-traffic';
 import { applyOverlayPrefs, OVERLAY_PREFS_KEY, parseOverlayPrefs, resetOverlayPrefs } from '../src/lib/overlay-prefs';
 import { buttons, type } from './wa';
+import { goLive } from '../src/lib/live';
+import { settle } from './settle';
 
 const day = { since: '2026-09-01T00:00:00.000Z', until: '2026-09-02T00:00:00.000Z' };
 const hourly = Array.from({ length: 24 }, (_, i) => ({
@@ -32,6 +34,7 @@ const series: TrafficSeries = {
 
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
+  goLive(teamApi('team-a') as never, { retryAfterMs: 1 });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);
@@ -265,8 +268,8 @@ describe('App › Overview traffic card (#1767)', () => {
 
   it('shares one overlay switch across charts, and persists it for the viewer', async () => {
     await mount();
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
     vi.spyOn(api, 'appSchedules').mockRejectedValue(new Error('unavailable'));
     // Two live charts over the same day: the app page's traffic card and Pulse's one-clock
     // card, each with its own row of chips.
@@ -305,8 +308,8 @@ describe('App › Overview traffic card (#1767)', () => {
   it('shows the plane-unavailable state when the generated traffic client returns 501', async () => {
     vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockRejectedValue(new GeneratedApiError(501, 'traffic unavailable', null));
     vi.spyOn(teamApi('team-a'), 'getAppOverlays').mockResolvedValue({ markers: [], spans: [], truncated: false });
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
     vi.spyOn(api, 'appSchedules').mockRejectedValue(new Error('unavailable'));
     await act(async () => root.render(
       <Pulse
@@ -327,6 +330,7 @@ describe('App › Overview traffic card (#1767)', () => {
         onMarker={vi.fn()}
       />,
     ));
+    await settle();
     expect(container.textContent).toContain('Traffic over time is not available on this plane');
   });
 

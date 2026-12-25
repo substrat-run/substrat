@@ -4126,6 +4126,14 @@ export interface HostAdmin {
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
+   * What a tenant's background work waits for (D-88, #4280): the later of its background pause and its
+   * serving hold, both on its own row and read together (K-69), or null for neither. The readers that
+   * skip background work ask this (`backgroundPauseReader`); `backgroundPauseOf` stays the pause alone,
+   * which the allowance route shows. Optional: a host without it is read through `backgroundPauseOf`.
+   * Unknown tenant: null.
+   */
+  backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,

@@ -5,11 +5,13 @@ import type { AppRow } from '../src/lib/api';
 import { Apps, Onboarding } from '../src/views/Apps';
 import { setTeamSlug } from '../src/lib/router';
 import { button, choose, type } from './wa';
+import { goLive } from '../src/lib/live';
 
 const app = { app_scope_id: 'scope-a', name: 'Example', vertical_slug: 'protocol', status: 'active', hostname: null, created_at: '2026-10-01T00:00:00Z' } as AppRow;
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  goLive({} as never, { retryAfterMs: 1 });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);

@@ -813,10 +813,22 @@ export {
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
   verticalConnectorPresigner,
+  verticalConnectorProcessor,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared } from './vertical-connectors.js';
 // #4315: a read link for one item at the customer's own storage.
-export { relaySourceItemPresign, sourceReadRefusal, type SourceItemPresignRelayOptions } from './source-item-presign.js';
+export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceReadRelayOptions } from './source-item-presign.js';
+export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
+export {
+  checkSourceReadHeaders,
+  runSourceHeaderCheck,
+  sourceHeaderCheckFact,
+  sourceReadHeadersAdmit,
+  storedSourceHeaderCheck,
+  sourceReadLinkHostOf,
+  type SourceHeaderCheckDeps,
+  type SourceHeaderCheckFetch,
+} from './source-read-headers.js';
 // #3377: the platform's half of a first-party connector keyed on an external account (WooCommerce, Shopify).
 export {
   KEYED_SYNC_STATE,

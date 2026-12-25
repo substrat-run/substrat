@@ -12,7 +12,7 @@ import {
   type SourceReadRedeemed,
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
-import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { SOURCE_PROCESS_PER_PERSON_PER_MINUTE, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { SR_PROVIDER, SR_READ, sourceReadMod } from './source-read-module.js';
 
@@ -153,6 +153,40 @@ export function sourceReadContractSuite(adapterName: string, makeFixture: () => 
       expect(errorCodeOf(await refusal(mint(alice, { entity: { entityType: 'folder', entityId: 'x' } })))).toBe('validation_failed');
       expect(errorCodeOf(await refusal(mint(alice, { itemId: 'team/../secret.pdf' })))).toBe('validation_failed');
       expect((await rows()).length).toBe(before);
+    });
+
+    it("mints nothing for a person's call another app or an agent makes for them (the MCP surface's exchange, a peer)", async () => {
+      const before = (await rows()).length;
+      for (const delegation of [
+        { actor: 'mcp-client', scope: [SR_READ], client: 'an-mcp-client' },
+        { actor: 'another-app', scope: [SR_READ] },
+      ]) {
+        const e = await refusal(
+          (await host.getScope(alice, tenant, s1, { delegation })).invoke('sr/mint', { provider: SR_PROVIDER, connectionId: 'conn-1', itemId: item, entity: file }),
+        );
+        expect(errorCodeOf(e), delegation.actor).toBe('forbidden');
+        expect(reasonOf(e), delegation.actor).toBe('source_link_delegation');
+      }
+      expect((await rows()).length).toBe(before);
+    });
+
+    it("a proof minted for 'process' redeems as one, and each audience has its own cap a minute per person", async () => {
+      const proof = await mint(alice, { audience: 'process' }, s2);
+      expect(proof.audience).toBe('process');
+      expect(await fixture.redeem(s2, body(proof, { scopeId: s2 }))).toMatchObject({ audience: 'process', inline: false });
+      const many = async (audience: string, times: number) =>
+        (await host.getScope(alice, otherTenant, t2)).invoke<{ minted: number; refused: string | null }>('sr/mint-many', {
+          provider: SR_PROVIDER,
+          connectionId: 'conn-1',
+          itemId: item,
+          entity: file,
+          audience,
+          times,
+        });
+      expect(await many('process', SOURCE_PROCESS_PER_PERSON_PER_MINUTE + 1)).toEqual({ minted: SOURCE_PROCESS_PER_PERSON_PER_MINUTE, refused: 'rate_limited' });
+      // The browser cap is counted apart, so a person's previews do not take their clicks.
+      expect(await many('browser', 1)).toEqual({ minted: 1, refused: null });
+      expect(await many('elsewhere', 1)).toEqual({ minted: 0, refused: 'validation_failed' });
     });
 
     it('a proof minted by an operation that rolled back leaves no row to redeem', async () => {

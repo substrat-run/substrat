@@ -9277,7 +9277,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checked = await this.judgeAnswers(rt, signals, reads, ran, checkedAt);
           for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
           if (person !== null) {
-            signals.session.charge(person, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+            signals.session.charge(person, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
             if (session === undefined && delegation === undefined) signals.session.rememberGiven(person, reads, checked);
           }
         }
@@ -15620,6 +15620,14 @@ export class SqliteScopeHost implements ScopeHost {
       },
       backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      backgroundHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) => {
+        // #4280: what the tenant's background work waits for, the later of its pause and its serving
+        // hold, in one read of its own row. Both are ISO instants, so the later sorts last.
+        const row = this.directory.prepare('SELECT background_paused_until AS paused, serving_held_until AS held FROM tenants WHERE tenant_id = ?')
+          .get(tenantId) as { paused: string | null; held: string | null } | undefined;
+        const [paused, held] = [row?.paused ?? null, row?.held ?? null];
+        return paused === null ? held : held === null || paused >= held ? paused : held;
+      },
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -19545,9 +19553,9 @@ export class SqliteScopeHost implements ScopeHost {
               sql: spineSql(rt.db),
               subject,
               consumer: Boolean(overrideActor),
-              // The MCP surface's mark is not carried to the context yet: such a call is refused by
-              // its operation's `mcp: false` and the open route's browser-session rule (§4.2).
-              throughAgent: false,
+              // §4.2: a call an app or an agent makes for the person (the MCP surface's person
+              // exchange, a peer's call, any delegation) mints no link, which would reach that caller.
+              throughAgent: delegation !== undefined,
               now: this.clock(),
               check: runCheck,
               assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),

@@ -485,16 +485,35 @@ calls active (`isActiveContentType`) is never served inline.
 server that ignores them would serve a third party's stored `.html` as HTML on its own origin. So:
 
 - When a connection is tested (its probe) and when a folder is bound, the platform asks the connector
-  to presign a read of one file under the root, with distinctive override values.
+  to presign a read of one file under the root, with distinctive override values. The connector names
+  the file through a `presign-sample` role, which may list the folder (it is handed `fetch`) but lands
+  nothing; the platform then signs that file through `presign` with a type and a file name no stored
+  object carries, both made of a fresh nonce (`application/x-<nonce>`, `<nonce>.bin`) so a server or a
+  proxy cannot recognise the check and honour only its values, and judges the resolved item and the
+  link as every read link is judged. One sample shows that the server honours the overrides in general,
+  which is all this claims.
 - The platform then fetches that link itself, `GET` with `Range: bytes=0-0`, after judging it by §4.6.
   It compares the answered `Content-Type` and `Content-Disposition` with the values it chose.
-- **That fetch goes through D-98's egress checks, as a connection's own call does.** The typed host is
-  resolved again at the fetch, not trusted from when the address was saved; the fetch is refused
-  unless every address it resolves to is public, the port is 443, and no redirect is followed. A name
-  that pointed at a public address when it was saved and points at a private one now gets no probe,
-  and so no browser link.
-- The result is recorded on the connection, with the time and the typed host it was checked against.
-- It is checked again when the address changes, and every 7 days at the connection's sweep.
+- **That fetch goes through D-98's egress checks, as a connection's own call does.** The link is held to
+  `typedHostRefusal` at the moment of sending, the rule the egress worker holds every typed-host request
+  to (`https`, port 443, a public DNS name that is not the platform's); the name is resolved by the
+  platform's network at the fetch, which refuses a private address, so a name that pointed at a public
+  address when it was saved and points at a private one now gets no answer, and so no browser link; and
+  no redirect is followed (`redirect: 'manual'`): a server that redirects a signed read does not pass.
+  The read has a 10-second limit and its body is cancelled unread.
+- The result is recorded on the connection (its connector state, under `vc:source-headers:<link host>`,
+  outside the state a connector is handed), against **the host the link names**: the typed host for a
+  path-style link, `<bucket>.<typed host>` for a virtual-hosted one. So two bindings of one connection
+  to different buckets reach two servers and are checked apart, and a pass earned on one never admits
+  links to another, nor a pass from before a connector changed its URL style. The record holds the
+  time, that host, and one of
+  `verified`, `ignored`, `redirected`, `unreachable`, `no-file` or `refused`. No item, link or header
+  value is recorded, and a failure is an outcome, never the runtime's error text.
+- **It is checked again when the host a link names changes** (an address, a bucket or a URL style:
+  a pass names the host it ran against, so a new one has none), **and after 7 days**: as built, the read that finds no current pass runs the check
+  itself before it answers, rather than a sweep. A check that did not pass is not run again by a read
+  for 60 minutes, so a read cannot make the platform call a server on every click.
+- Testing the connection shows the outcome as a fact, "Files open in a browser".
 
 A connection that has not passed gets no browser link (`source_presign_unsupported`). It keeps
 `process`. A folder with no file yet cannot be verified, so it gets no browser link until it has one.
@@ -538,8 +557,9 @@ call**: a connector role the platform calls for the connection, as it calls `swe
   holds the item id to the grammar, and calls the connector's `process` role as the connection.
 - **The connector.** It reads the item as its sweep reads, inside a dispatch for the connection, where
   D-98 already admits the typed host. It derives what the task asks for (with
-  `@substrat-run/attachment-extractors`, for text), and lands the result through the binding's own
-  operation, as the connection, as a sweep lands a change. It answers with `resolved`.
+  `@substrat-run/attachment-extractors`, for text), and answers with `resolved` and the inputs to land.
+  The platform lands them through the binding's own operation, as the connection, as it lands a
+  whole-connection sweep (§15).
 - **Judged by the same rules.** The platform judges `resolved` inside the root (§4.5). If it is not,
   the call is refused as `gone`, and the landing is refused with it.
 - **Recorded the same way.** One audit row, the proof's, with the audience `process`.
@@ -667,8 +687,8 @@ egress worker's `connection` verdict, which today counts requests only.
 
 | Cap | Per person | Per (tenant, app) |
 |---|---|---|
-| Read links | 120 a minute | 6 000 an hour |
-| `process` calls | 60 a minute | 3 000 an hour |
+| Read links | 120 a minute, 600 an hour | 6 000 an hour |
+| `process` calls | 60 a minute, 300 an hour | 3 000 an hour |
 | Open upload sessions | 5 | 50 |
 | Declared bytes of open upload sessions | 100 GiB | 1 TiB |
 
@@ -1320,13 +1340,88 @@ control plane's `/internal/connections/presign` answers 404:
 - `x-id=GetObject` is admitted on a read and every SDK checksum parameter is refused (§4.6).
 
 **Not built, and what holds meanwhile:**
-- **Header verification** (§4.9) and its D-98 egress checks. The control plane answers "not verified"
-  for every connection, so a browser link is refused `source_presign_unsupported` even with the switch
-  on. Nothing a browser can use is issued before that step lands.
-- **`process`** (§4.11). The relay already answers a `process` audience without the header check, for
-  that step to use; **per-install caps** (§4.14);
-- **the MCP-surface mark** on a mint: an MCP call is not yet told apart, so until it is, a person's
-  call through MCP mints as their call from a page would (it still needs the key on the entity);
-- **documentation** (§12 step 7);
+- **Header verification** (§4.9): built by the second PR (§14).
+- **`process`** (§4.11), **per-install caps** (§4.14), **the MCP-surface mark** on a mint and the
+  **documentation** (§12 step 7): built by the third PR (§15). The presign relay no longer answers a
+  `process` audience: it refuses one;
 - **uploads**, all of §5, in later PRs, the contract shaped to take them beside reads.
 
+## 14. What the second build PR made (the header check)
+
+Part of #4315, on top of §13, with the switch still off. **Built:**
+
+- **A `presign-sample` connector role** and a required `sample` hook beside `sign` on a connector's
+  `presign` definition: the id of one file under the bound folder, or none. It is handed `fetch` to
+  list the folder, and no landing, invoke or state.
+- **The check** (`runSourceHeaderCheck` in control-plane-api), as §4.9 now reads: the sample, the
+  check's own header values signed through `presign`, the item and link judged, D-98's rule held at the
+  moment of sending, one ranged `GET` with no redirect followed, and the answered headers compared.
+- **When it runs:** when a folder is bound, when the connection is tested (on its first bound folder,
+  with the outcome shown as a fact), and from a browser read that finds no current pass: never checked,
+  an address change, a pass older than 7 days, or a failure older than 60 minutes. A bind or a test is
+  never failed by the check.
+- **The relay** asks it (`sourceReadHeadersAdmit`) in place of the fixed "not verified" answer. A check
+  that throws refuses the link, `source_presign_unsupported`.
+
+Bind and test run it only where `SOURCE_ITEM_PRESIGN=on`, so with the switch off nothing reaches a
+customer's server.
+
+**Decided while building:** the sample is the connector's own role rather than an item from the app or
+a sweep, because the platform must check before any read and holds no list of a folder's items; the
+re-check after 7 days runs from the read rather than a connection's sweep, so that no new work is
+added to a scheduled pass, and a read that needs it is the one moment it matters; the stored record lives in the connection's existing connector state, so no table or
+column is added; and it is kept per link host, not per connection, because in virtual-hosted style each
+bucket is its own server (review of #5193). Not done: a guard that keeps one probe per due window while
+several reads find the check due at once; the per-person cap bounds them meanwhile.
+
+## 15. What the third build PR made (`process`, the caps, the MCP mark, the documentation)
+
+Part of #4315, on top of §14, with the switch still off. **Built:**
+
+- **`process`** (§4.11). A connector's `process: { tasks, run }`, declared as `process: { tasks }`, and a
+  `process` connector role handed `fetch` and no landing. The mint takes `audience: 'process'`. The
+  control plane's `/internal/connections/process`, behind the same switch, redeems the proof, refuses a
+  proof minted for a browser and a task the connector does not declare, holds the item to the grammar,
+  calls the connector as the connection with no state, judges `resolved` inside the root, and only then
+  lands each input through the binding's operation in the scope, as the connection. It settles the row
+  `issued` with the size. `processSourceItem` in vertical-host calls it.
+- **The presign relay refuses a proof minted for `process`**, as `source_read_refused`, so no proof
+  reaches a browser without the header check.
+- **The caps** (§4.14). Per person, counted at the mint in the scope for each audience apart, from the
+  same rows: 120 read links and 60 `process` calls a minute, and 600 and 300 an hour. The hourly share is
+  a tenth of the install's line, so one member cannot close the install's hour for the others; a minute
+  cap alone allowed one person 7 200 links an hour against the install's 6 000. Per install (tenant, app) and hour, counted by the control plane before the
+  proof is redeemed: 6 000 links, 3 000 `process` calls, each a fixed window on the quota object the
+  typed-host count uses. Over a cap the answer is `rate_limited`, and no proof is spent.
+- **The MCP-surface mark** (§4.2). A mint refuses any call made with a delegation: the MCP surface's
+  person exchange, a peer's call, any app or agent acting for the person (`source_link_delegation`).
+  An agent using a person's own token reaches the scope as the person, and no mark can tell it apart
+  there. For that call the MCP mount withholds a tool answer that holds a proof's secret, whole, with
+  an error saying the operation should be `mcp: false`; the proof expires unspent. Declaring the minting
+  operation `mcp: false` stays the app's duty (the docs page says so), and the mount's guard is what holds
+  when an app forgets.
+- **Schema refusals.** A declaration with `presign` is refused when its code holds no secret to sign
+  with (`credential: 'injected'`, or every secret field injected), and one with `process` when it does
+  not bind.
+- **The documentation:** `apps/docs/concepts/files-at-source.md`.
+
+**Decided while building:**
+- the connector answers what to land and lands nothing itself, so an item judged outside the folder
+  lands nothing (§4.11 said the connector lands, and the platform refuses the landing with the call:
+  only the platform landing makes that refusal possible);
+- the MCP mark is every delegation, not the MCP surface alone, because each is another app or agent
+  the link would reach;
+- the install caps use a fixed window, which can let up to twice the line through across the hour's
+  edge. They bound a walk, they are not a meter;
+- a person's hourly share is per scope, since the scope is where the rows are: a person who mints in
+  several scopes of one install has a share in each. Ten full shares reach the install's line.
+
+**Not built, and what holds meanwhile:**
+- **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's
+  requests are counted as a sweep's are, and its bytes are not;
+- **uploads**, all of §5, built by another worker.
+
+**Before the switch goes on** (the docs page lists the same): every app that mints declares the minting
+operation `mcp: false` and its `sourceReads`; the control plane carries typed hosts; the header check has
+passed against the first install's storage; and a trial in TEST has opened a file in a browser, refused a
+cross-site open, and landed text through `process`.
