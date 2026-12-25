@@ -10307,6 +10307,9 @@
                             "conditionalCreate": {
                               "type": "boolean"
                             },
+                            "folder": {
+                              "type": "string"
+                            },
                             "setAt": {
                               "anyOf": [
                                 {
@@ -10321,6 +10324,7 @@
                           "required": [
                             "mode",
                             "conditionalCreate",
+                            "folder",
                             "setAt"
                           ],
                           "additionalProperties": false
@@ -12818,6 +12822,9 @@
                             "conditionalCreate": {
                               "type": "boolean"
                             },
+                            "folder": {
+                              "type": "string"
+                            },
                             "setAt": {
                               "anyOf": [
                                 {
@@ -12832,6 +12839,7 @@
                           "required": [
                             "mode",
                             "conditionalCreate",
+                            "folder",
                             "setAt"
                           ],
                           "additionalProperties": false
@@ -35059,6 +35067,9 @@
                     "conditionalCreate": {
                       "type": "boolean"
                     },
+                    "folder": {
+                      "type": "string"
+                    },
                     "setAt": {
                       "anyOf": [
                         {
@@ -35076,6 +35087,7 @@
                   "required": [
                     "mode",
                     "conditionalCreate",
+                    "folder",
                     "setAt",
                     "changed"
                   ],

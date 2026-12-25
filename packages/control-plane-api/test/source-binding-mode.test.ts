@@ -42,7 +42,7 @@ const target = { tenantId: TENANT, scopeId: SCOPE, connectionId: 'conn-1' };
 const connection = (over: Partial<Connection> = {}): Connection =>
   ({ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: null, externalAccountRef: null, ...over }) as Connection;
 
-function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupported'; conditionalCreate?: boolean; writeFails?: boolean } = {}) {
+function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupported'; conditionalCreate?: boolean; writeFails?: boolean; noRoot?: boolean; abortFails?: boolean } = {}) {
   const state = new Map<string, unknown>();
   const audit: ConnectionBindingAudit[] = [];
   const order: string[] = [];
@@ -66,7 +66,7 @@ function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupport
       const stored = state.get(sourceBindingModeKey(SCOPE)) as { mode: 'read' | 'read-write'; boundAt: string } | undefined;
       return {
         ok: true,
-        binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: {}, declared: {}, boundAt: BOUND_AT } as never,
+        binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: over.noRoot ? {} : { fileSourceRoot: { bucket: 'archive', prefix: 'team/contracts' } }, declared: {}, boundAt: BOUND_AT } as never,
         mode: stored?.boundAt === BOUND_AT ? stored.mode : 'read',
         presign: { scheme: 's3-sigv4', urlStyle: 'path' } as never,
         upload: { conditionalCreate: over.conditionalCreate ?? true } as never,
@@ -78,6 +78,7 @@ function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupport
     now: () => NOW,
     abortOpenUploads: async () => {
       order.push('abort');
+      if (over.abortFails) throw new Error('the storage did not answer');
     },
   };
   return { host, options, state, audit, order };
@@ -91,6 +92,7 @@ describe('the tenant door to a bound folder’s mode', () => {
       scopeId: SCOPE,
       mode: 'read',
       conditionalCreate: false,
+      folder: 'archive/team/contracts',
       setAt: null,
     });
   });
@@ -106,37 +108,46 @@ describe('the tenant door to a bound folder’s mode', () => {
     expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read-write', setAt: '2026-12-25T12:00:00.000Z' });
   });
 
-  it('ends the open uploads before a switch back to read writes it', async () => {
+  it('writes read first and ends the open uploads after, on a switch back to read', async () => {
     const w = world();
-    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write' }, w.options);
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P1' }, w.options);
     w.order.length = 0;
-    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read' }, w.options);
-    expect(w.order).toEqual(['abort', 'write']);
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'P1' }, w.options);
+    expect(w.order).toEqual(['write', 'abort']);
+    expect(w.audit.at(-1)).toMatchObject({ phase: 'applied', mode: 'read' });
+  });
+
+  it('still switches to read when the abort throws, leaving what is open to the alarm', async () => {
+    const w = world({ abortFails: true });
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P1' }, w.options);
+    expect(await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'P1' }, w.options)).toMatchObject({ mode: 'read', changed: true });
+    expect(w.state.get(sourceBindingModeKey(SCOPE))).toMatchObject({ mode: 'read' });
     expect(w.audit.at(-1)).toMatchObject({ phase: 'applied', mode: 'read' });
   });
 
   it('writes and audits nothing for the mode the folder already has', async () => {
     const w = world();
-    expect(await setSourceBindingMode(w.host, actor, { ...target, mode: 'read' }, w.options)).toMatchObject({ mode: 'read', changed: false });
+    expect(await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'P1' }, w.options)).toMatchObject({ mode: 'read', changed: false });
     expect(w.audit).toEqual([]);
     expect(w.order).toEqual([]);
   });
 
   it('records a write that failed as failed, and answers its error', async () => {
     const w = world({ writeFails: true });
-    await expect(setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write' }, w.options)).rejects.toThrow('the directory is down');
+    await expect(setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P1' }, w.options)).rejects.toThrow('the directory is down');
     expect(w.audit.map((a) => a.phase)).toEqual(['intent', 'failed']);
   });
 
   it.each([
     ['a connector with no upload', { prepared: 'unsupported' as const }, 'source_presign_unsupported'],
     ['a provider that is no vertical connector', { conn: connection({ provider: 'fortnox' }) }, 'source_presign_unsupported'],
+    ['a binding with no root to build a key under', { noRoot: true }, 'source_presign_unsupported'],
     ['a folder the connection does not bind', { prepared: 'disconnected' as const }, 'source_disconnected'],
     ['a revoked connection', { conn: connection({ status: 'revoked' }) }, 'source_disconnected'],
   ])('refuses %s, on the read and the change alike, writing nothing', async (_name, over, reason) => {
     const w = world(over);
     await expect(readSourceBindingMode(w.host, actor, target, w.options)).rejects.toMatchObject({ extensions: { reason } });
-    await expect(setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write' }, w.options)).rejects.toMatchObject({ extensions: { reason } });
+    await expect(setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P1' }, w.options)).rejects.toMatchObject({ extensions: { reason } });
     expect(w.state.size).toBe(0);
     expect(w.audit).toEqual([]);
   });
@@ -173,7 +184,9 @@ describe('the door over HTTP', () => {
           ...(body ? { body: JSON.stringify(body) } : {}),
         });
 
-      expect(await (await call(on, 'GET')).json()).toMatchObject({ mode: 'read', conditionalCreate: true, setAt: null });
+      expect(await (await call(on, 'GET')).json()).toMatchObject({ mode: 'read', conditionalCreate: true, folder: 'archive/team/contracts', setAt: null });
+      // No change without a person to name on the audit row.
+      expect((await call(on, 'PUT', t, { mode: 'read-write' })).status).toBe(400);
       const set = await call(on, 'PUT', t, { mode: 'read-write', changedBy: 'P1' });
       expect(await set.json()).toMatchObject({ mode: 'read-write', changed: true });
       expect(await (await call(on, 'GET')).json()).toMatchObject({ mode: 'read-write' });
@@ -182,9 +195,9 @@ describe('the door over HTTP', () => {
 
       const other = tenantId.parse(ulid());
       await host.admin.createTenant(actor, { id: other, slug: 'other', name: 'Other' });
-      expect((await call(on, 'PUT', other, { mode: 'read' })).status).toBe(403);
+      expect((await call(on, 'PUT', other, { mode: 'read', changedBy: 'P1' })).status).toBe(403);
       expect((await call(off, 'GET')).status).toBe(404);
-      expect((await call(off, 'PUT', t, { mode: 'read' })).status).toBe(404);
+      expect((await call(off, 'PUT', t, { mode: 'read', changedBy: 'P1' })).status).toBe(404);
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

@@ -707,8 +707,9 @@ function IntegrationDetail({
 
 /**
  * #4315 (source-item-presign.md §11 Q3, Q4): read only, or read and upload, for the folder this
- * connection binds for the app. A storage that cannot refuse an overwrite by itself is said so, with
- * the moment it leaves, before anyone chooses uploads.
+ * connection binds for the app. It names the folder, and says plainly, on a storage that cannot refuse
+ * an overwrite by itself, the moment in which one upload can replace another (§5.4). Going back to
+ * read only ends the uploads in progress, so it asks first.
  */
 function UploadMode({
   teamId,
@@ -727,28 +728,38 @@ function UploadMode({
   const known = (v: UploadModeView): UploadModeView => ({ ...v, mode: v.mode === 'read-write' ? 'read-write' : 'read' });
   const [view, setView] = useState<UploadModeView>(known(current));
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // The radio is a web component that keeps the pick it was given; remounted to drop a declined one.
+  const [declined, setDeclined] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => setView(known(current)), [current]);
 
-  const choose = async (mode: UploadModeView['mode']) => {
-    if (saving || mode === view.mode) return;
+  const save = async (mode: UploadModeView['mode']) => {
+    setConfirming(false);
     setSaving(true);
     setErr(null);
     try {
       if (DEV_MOCK) setView({ ...view, mode, setAt: new Date().toISOString() });
       else {
         const next = await teamApi(teamId).setAppConnectionUploadMode({ scopeId, provider, connectionId, mode });
-        setView(known({ mode: next.mode as UploadModeView['mode'], conditionalCreate: next.conditionalCreate, setAt: next.setAt }));
+        setView(known({ mode: next.mode as UploadModeView['mode'], conditionalCreate: next.conditionalCreate, folder: next.folder, setAt: next.setAt }));
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
     setSaving(false);
   };
+  const choose = (mode: UploadModeView['mode']) => {
+    if (saving || mode === view.mode) return;
+    // Back to read only ends what is uploading now: ask before it does.
+    if (mode === 'read') setConfirming(true);
+    else void save(mode);
+  };
 
   return (
     <div style={{ ...card, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
       <RadioGroup<UploadModeView['mode']>
+        key={declined}
         label="What this app may do in the connected folder"
         value={view.mode}
         onChange={choose}
@@ -758,14 +769,35 @@ function UploadMode({
         ]}
       />
       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-        Uploads never replace a file that is already there.{' '}
-        {view.conditionalCreate
-          ? 'This storage refuses to overwrite a file by itself.'
-          : 'This storage cannot refuse to overwrite a file by itself, so the platform checks that the name is free just before an upload finishes. If someone outside this app saves a file with the same name in the moment between that check and the upload finishing, their file is overwritten.'}
+        Uploads go to <MonoTag>{view.folder}</MonoTag>, and nowhere else.
       </div>
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+        {view.conditionalCreate
+          ? 'This storage refuses to overwrite a file that is already there, so an upload never replaces one.'
+          : 'This storage cannot refuse to overwrite a file by itself, so the platform checks that the name is free just before an upload finishes. If another upload, from this app or from anywhere else, saves a file with the same name in the moment between that check and the upload finishing, the earlier file is replaced.'}
+      </div>
+      {confirming && (
+        <div style={{ ...card, padding: 10, display: 'flex', alignItems: 'center', gap: 8, borderColor: 'var(--status-warning-fg)' }}>
+          <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: 'var(--text-primary)' }}>
+            Switching to read only stops every upload still in progress in this folder. Files already uploaded stay.
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setConfirming(false);
+              setDeclined((n) => n + 1);
+            }}
+          >
+            Keep uploads
+          </Button>
+          <Button variant="danger" size="sm" onClick={() => void save('read')}>
+            Switch to read only
+          </Button>
+        </div>
+      )}
       <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-        Going back to read only stops any upload still in progress.
-        {view.setAt && ` Chosen ${relativeTime(view.setAt)}.`}
+        {view.setAt ? `Chosen ${relativeTime(view.setAt)}.` : 'Read only until someone chooses otherwise.'}
         {saving && ' Saving…'}
       </div>
       {err && <div style={{ fontSize: 12, color: 'var(--status-danger-fg)' }}>Couldn’t change it — {err}</div>}

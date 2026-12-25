@@ -1,11 +1,13 @@
 import {
   SOURCE_READ_REASON,
+  fileSourceRoot,
   isVerticalConnectorProvider,
   permissionKey,
   sourceBindingModeKey,
   sourceBindingModeView,
   storedSourceBindingMode,
   type Connection,
+  type FileSourceRoot,
   type PlatformActorId,
   type ScopeId,
   type SourceBindingMode,
@@ -30,9 +32,15 @@ import type { SourceUploadPrepared } from './vertical-connectors.js';
  *   or has no typed host to send one to, answers `source_presign_unsupported`, as an upload would.
  *   The read answers the same, so a page offers no choice that the write would refuse.
  * - **Audited** as a binding change (`recordConnectionBindingChange` with `mode`), intent and outcome,
- *   naming the person whose check passed. A change to the mode the folder already has writes nothing.
- * - **A switch to `read` ends the folder's open uploads first** (§5.8), through
- *   {@link SourceBindingModeOptions.abortOpenUploads}, and only then writes `read`.
+ *   naming the person whose check passed, whom every call must name. A change to the mode the folder
+ *   already has writes nothing.
+ * - **A switch to `read` writes `read` first, then ends the folder's open uploads** (§5.8), through
+ *   {@link SourceBindingModeOptions.abortOpenUploads}. In that order no start can slip in between: once
+ *   `read` is written every step but an abort is refused, and an abort skips the mode (§17), so the
+ *   abort after it still reaches every upload recorded before. (A revoke aborts first, because its
+ *   credential is about to go; a switch to `read` keeps the credential.)
+ * - **The folder is named** in the answer (`bucket/prefix` of the binding's root), so the page says
+ *   which folder an app may upload into.
  *
  * Reached only where `SOURCE_ITEM_UPLOAD=on`; elsewhere the route is not served, and the door answers
  * as it did before it existed.
@@ -44,10 +52,10 @@ export interface SourceBindingModeOptions {
   now(): number;
   /**
    * The seam §12 step 13 fills: abort every open upload the platform recorded for this binding, and
-   * settle each session `aborted`, before the folder reads `read` (§5.8). Best effort; it must not
-   * throw for an abort the provider refused. Until it is passed, a folder switched to `read` keeps its
-   * open uploads until their expiry, when the connection's alarm aborts them (§17): no later step but
-   * an abort is served meanwhile, since every other step checks the mode first.
+   * settle each session `aborted`. Called once `read` is written and its change recorded (§5.8). Best
+   * effort: a throw is logged and the switch still answers, since the connection's alarm aborts what
+   * is left at its expiry (§17). Until it is passed, that alarm is all there is; no step but an abort
+   * is served for those uploads meanwhile, since every other step checks the mode first.
    */
   abortOpenUploads?(connection: Connection, scopeId: ScopeId): Promise<void>;
 }
@@ -58,7 +66,7 @@ export interface SourceBindingModeTarget {
   connectionId: string;
 }
 
-type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, { ok: true }> };
+type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, { ok: true }>; root: FileSourceRoot };
 
 async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: SourceBindingModeTarget, options: SourceBindingModeOptions): Promise<Bound> {
   const connection = (await host.admin.listConnections(actor, { tenantId: target.tenantId })).find((c) => c.id === target.connectionId);
@@ -66,7 +74,10 @@ async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: 
   if (!isVerticalConnectorProvider(connection.provider)) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.uploader(connection, target.scopeId);
   if (!prepared.ok) throw sourceUploadRefusal(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
-  return { connection, prepared };
+  // The relay refuses a binding with no root it can build a key under; so does the door.
+  const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
+  if (!root.success) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
+  return { connection, prepared, root: root.data };
 }
 
 async function storedChoice(host: ScopeHost, connection: Connection, scopeId: ScopeId): Promise<StoredSourceBindingMode | null> {
@@ -81,6 +92,7 @@ function viewOf(bound: Bound, scopeId: ScopeId, mode: SourceBindingMode, stored:
     scopeId,
     mode,
     conditionalCreate: bound.prepared.upload.conditionalCreate,
+    folder: bound.root.prefix === '' ? bound.root.bucket : `${bound.root.bucket}/${bound.root.prefix}`,
     setAt: current?.setAt ?? null,
   });
 }
@@ -100,7 +112,7 @@ export async function readSourceBindingMode(
 export async function setSourceBindingMode(
   host: ScopeHost,
   actor: PlatformActorId,
-  input: SourceBindingModeTarget & { mode: SourceBindingMode; changedBy?: string },
+  input: SourceBindingModeTarget & { mode: SourceBindingMode; changedBy: string },
   options: SourceBindingModeOptions,
 ): Promise<SourceBindingModeView & { changed: boolean; auditWarning?: string }> {
   const bound = await boundForUploads(host, actor, input, options);
@@ -113,11 +125,7 @@ export async function setSourceBindingMode(
   const done = await auditedChange({
     flow: 'source-binding-mode',
     operationId,
-    run: async () => {
-      // §5.8: the open uploads first, while the folder still admits them, then the mode.
-      if (input.mode === 'read') await options.abortOpenUploads?.(connection, input.scopeId);
-      await host.admin.putConnectorState(connection.id, sourceBindingModeKey(input.scopeId), value, { tenantId: connection.tenantId });
-    },
+    run: () => host.admin.putConnectorState(connection.id, sourceBindingModeKey(input.scopeId), value, { tenantId: connection.tenantId }),
     refused: () => false,
     record: (phase) =>
       host.admin.recordConnectionBindingChange(actor, {
@@ -129,11 +137,24 @@ export async function setSourceBindingMode(
         operation: prepared.binding.operation,
         permission: permissionKey.parse(prepared.binding.permission),
         mode: input.mode,
-        ...(input.changedBy ? { requestedBy: input.changedBy } : {}),
+        requestedBy: input.changedBy,
         ...(phase.phase === 'applied' ? { phase: 'applied' } : phase),
       }),
   });
   if ('error' in done) throw done.error;
+  // §5.8: `read` is written, so no step but an abort is served from here; now end what is open.
+  if (input.mode === 'read' && options.abortOpenUploads) {
+    try {
+      await options.abortOpenUploads(connection, input.scopeId);
+    } catch (err) {
+      // Best effort: the connection's alarm aborts what is left at its expiry (§17).
+      console.error('source-binding-mode: the open uploads were not all aborted; the alarm ends them at expiry', {
+        connectionId: connection.id,
+        scopeId: input.scopeId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
   return {
     ...viewOf(bound, input.scopeId, input.mode, value),
     changed: true,

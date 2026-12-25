@@ -127,7 +127,7 @@ describe("the door choosing an app's payment account (#3221)", () => {
           if (method === 'PUT' && path === `/tenants/${tenant}/connections/${second}/bindings/${appScope}/mode`) {
             const body = JSON.parse(String(init?.body)) as { mode: string };
             modes.push(body);
-            return Response.json({ connectionId: second, scopeId: appScope, mode: body.mode, conditionalCreate: false, setAt: '2026-12-25T12:00:00.000Z', changed: true });
+            return Response.json({ connectionId: second, scopeId: appScope, mode: body.mode, conditionalCreate: false, folder: 'archive/team', setAt: '2026-12-25T12:00:00.000Z', changed: true });
           }
           return Response.json({ error: `unexpected ${method} ${path}` }, { status: 500 });
         },
@@ -192,7 +192,7 @@ describe("the door choosing an app's payment account (#3221)", () => {
     expect(modes).toEqual([]);
     const res = await setMode('owner', second);
     expect(res.status, await res.clone().text()).toBe(200);
-    expect(await res.json()).toEqual({ mode: 'read-write', conditionalCreate: false, setAt: '2026-12-25T12:00:00.000Z', changed: true });
+    expect(await res.json()).toEqual({ mode: 'read-write', conditionalCreate: false, folder: 'archive/team', setAt: '2026-12-25T12:00:00.000Z', changed: true });
     expect(modes).toEqual([{ mode: 'read-write', changedBy: ownerPrincipal }]);
   });
 });

@@ -700,6 +700,8 @@ export interface ConnectionActivityView {
 export interface UploadModeView {
   mode: 'read' | 'read-write';
   conditionalCreate: boolean;
+  /** The folder uploads go to, `bucket/prefix`. */
+  folder: string;
   setAt: string | null;
 }
 

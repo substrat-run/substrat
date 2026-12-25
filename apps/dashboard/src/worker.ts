@@ -4013,8 +4013,8 @@ async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provi
 async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection: Connection, appScopeId: string) {
   if (!isVerticalConnectorProvider(connection.provider)) return null;
   try {
-    const { mode, conditionalCreate, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId));
-    return { mode, conditionalCreate, setAt };
+    const { mode, conditionalCreate, folder, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId));
+    return { mode, conditionalCreate, folder, setAt };
   } catch {
     return null;
   }
@@ -4028,8 +4028,8 @@ async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection:
  */
 async function setAppConnectionUploadModeIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string, mode: 'read' | 'read-write') {
   const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
-  const { conditionalCreate, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
-  return { mode, conditionalCreate, setAt, changed };
+  const { conditionalCreate, folder, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
+  return { mode, conditionalCreate, folder, setAt, changed };
 }
 
 /**

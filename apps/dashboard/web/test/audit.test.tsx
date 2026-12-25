@@ -145,6 +145,13 @@ describe('audit activity derivations (#1825)', () => {
     expect(entrySentence({ action: 'subjectAccess', scopeId: 'a' }, appName)).toBe('downloaded personal data about one person from Acme HR');
   });
 
+  it('reads a connected folder’s mode change as that, never as a bind (#4315)', () => {
+    const change = (phase: string, mode: string) => ({ action: 'bindConnectionScope', scopeId: 'a', after: { phase, mode, connectionId: 'c1' } });
+    expect(entrySentence(change('applied', 'read-write'), appName)).toBe('set a connected folder to read and upload on Acme HR');
+    expect(entrySentence(change('intent', 'read'), appName)).toBe('requested: set a connected folder to read only on Acme HR');
+    expect(entrySentence({ action: 'bindConnectionScope', scopeId: 'a', after: { phase: 'applied', connectionId: 'c1' } }, appName)).toBe('bound connection scope on Acme HR');
+  });
+
   it('leaves an action it does not know untensed, and labelled', () => {
     expect(actionWords('frobnicateScope')).toBe('admin action: frobnicate scope');
     // #2401: a verb named like an Object.prototype key is one it does not know, not Object's.

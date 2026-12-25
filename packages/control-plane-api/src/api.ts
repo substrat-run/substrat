@@ -6893,7 +6893,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await setSourceBindingMode(
         c.var.host,
         c.get('actor'),
-        { ...modeTarget(c), mode: body.mode, ...(body.changedBy ? { changedBy: body.changedBy } : {}) },
+        { ...modeTarget(c), mode: body.mode, changedBy: body.changedBy },
         modes(c.var.host),
       ),
     );

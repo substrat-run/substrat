@@ -1578,7 +1578,7 @@ takes the whole `s3-sigv4` scheme:
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
 
-## What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
+## 19. What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
 
 Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
 
@@ -1602,13 +1602,34 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Bui
   `dashboard:manage-integrations`, the key that already gates taking an app off a connection; no
   permission key is added.
 
-**The seam for §12 step 13.** A switch to `read` calls `SourceBindingModeOptions.abortOpenUploads(connection,
-scopeId)` before it writes `read`, and only then. The abort PR implements it (abort every recorded open
-upload of that binding and settle each `aborted`, best effort, never throwing for a refused abort) and
-passes it where the control plane builds the door's options (`sourceBindingModes` in
-`apps/control-plane/src/worker.ts`). Until then nothing is passed: a folder switched to `read` keeps its
-open uploads until their expiry, when the connection's alarm aborts them (§17), and no step but an abort
-is served for them meanwhile, since every other step checks the mode first.
+**The seam for §12 step 13, and the order.** A switch to `read` writes `read` and records the change
+first, then calls `SourceBindingModeOptions.abortOpenUploads(connection, scopeId)`. Once `read` is
+written every upload step but an abort is refused, and an abort skips the mode (§17), so the abort after
+it still reaches every upload recorded before, and no start can slip in between the abort's listing and
+the write. (A revoke aborts first because its credential is about to go; a switch to `read` keeps the
+credential, so §5.8's "abort first" applies to a revoke and an unbind, not to this.) The abort PR
+implements the seam (abort every recorded open upload of that binding and settle each `aborted`, best
+effort) and passes it where the control plane builds the door's options (`sourceBindingModes` in
+`apps/control-plane/src/worker.ts`). A throw from it is logged and the switch still answers. Until it is
+passed, a folder switched to `read` keeps its open uploads until their expiry, when the connection's
+alarm aborts them (§17), and no step but an abort is served for them meanwhile.
+
+**What the page says.** It names the folder uploads go to (`bucket/prefix` of the binding's root). On a
+server without conditional writes it says that another upload, from this app or from anywhere else,
+saving the same name between the platform's last check and the completion replaces the earlier file:
+the relay holds no claim on a name between a start and its completion, so two uploads through the
+platform can meet there too, not only a writer outside it. Switching back to read only asks first.
+
+**The audit row.** A change is recorded under `bindConnectionScope` with `mode` and `requestedBy`, which
+every call must give. The dashboard's audit view reads such a row as "set a connected folder to read
+only" or "to read and upload", never as a bind; the console's admin log shows its `after` whole.
+
+**Open, for the owner (review of #5275):** who may turn on `read-write` for a tenant connection shared
+with the app under D-99. As built, anyone holding `dashboard:manage-integrations` in the app can,
+which makes the holder's account a writer to the holder's storage, while D-99 leaves offering that
+account to a scope to the holder alone (`connection-shares.ts`). It needs a decision before the switch
+goes on: hold `read-write` on a shared connection to the holder, or to a mode carried on the share, or
+record that the scope's key is enough.
 
 **Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
 documentation (step 14), and platform signing (§11 Q2).
