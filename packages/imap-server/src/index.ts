@@ -8,7 +8,8 @@ export { parseSequenceSet, resolveSequenceSet, MAX_SEQUENCE_PARTS, type Sequence
 export { MAX_DEPTH, MAX_TAG, parseCommand, type ParsedCommand, type Part, type Token } from './tokens.js';
 export { MAX_MAILBOX_NAME, decodeMailboxName, encodeMailboxName } from './utf7.js';
 export type { Connection, ConnectionInfo, Handler } from './contract.js';
-export { DEFAULT_MAX_MESSAGE, ImapHandler, MAX_FAILURES, quote, type ImapDeps, type ImapState } from './handler.js';
+export { MAX_WILDCARDS, collapseWildcards, matchGlob, wildcardCount, type Meter } from './glob.js';
+export { ImapHandler, MAX_FAILURES, quote, type ImapDeps, type ImapState } from './handler.js';
 export { MemoryStore } from './memory-store.js';
 export type { Authenticator, FolderInfo, LoginResult, MailStore } from './store.js';
 export { MAX_NESTING, MAX_PARTS, bodyStructure, envelope, nstring, parseAddresses, parseMessage, sectionOf, toBinaryString, fromBinaryString, type Header, type MimePart, type ParsedMessage } from './mime.js';

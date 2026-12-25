@@ -3,6 +3,7 @@ import { ImapSyntaxError } from './errors.js';
 import { CommandReader, type ReaderEvent } from './reader.js';
 import type { ParsedCommand, Token } from './tokens.js';
 import type { Authenticator, FolderInfo, MailStore } from './store.js';
+import { MAX_WILDCARDS, matchGlob, wildcardCount } from './glob.js';
 import { decodeMailboxName, encodeMailboxName } from './utf7.js';
 
 export interface ImapDeps {
@@ -13,8 +14,11 @@ export interface ImapDeps {
   log?(event: Record<string, unknown>): void;
   /** How long a connection may stay unauthenticated. Default 60 s. */
   preAuthMs?: number;
-  /** The largest message APPEND takes. Default 25 MiB, what the platform's mail-in takes. */
-  maxMessage?: number;
+  /**
+   * How long a signed-in connection may be silent before it is closed with a goodbye; renewed by every
+   * byte received. Unset, none: the host's own idle limit applies (RFC 3501 §5.4 asks for 30 minutes at least).
+   */
+  idleMs?: number;
 }
 
 export interface ImapState {
@@ -24,15 +28,17 @@ export interface ImapState {
   selected?: { name: string; readOnly: boolean };
 }
 
-export const DEFAULT_MAX_MESSAGE = 25 * 1024 * 1024;
 export const MAX_FAILURES = 3;
 /** Before sign-in a line holds a tag, LOGIN, a user name and a password: nothing needs more. */
 const PRE_AUTH_LINE = 2 * 1024;
 const PRE_AUTH_LITERAL = 1024;
 /** A signed-in client's long lines are sequence sets and search keys. */
 const LINE = 64 * 1024;
-/** A literal that is not a message is a name or a search string. */
+/** A literal is a name or a search string until a command takes a message: no command does yet. */
 const SMALL_LITERAL = 8 * 1024;
+const MAX_LITERALS = 8;
+/** What one command may hold in memory, its lines and literals together, once signed in. */
+const MAX_COMMAND = 1024 * 1024;
 const CAPABILITIES = 'IMAP4rev1 ID NAMESPACE CHILDREN UNSELECT SPECIAL-USE LITERAL+';
 const FLAGS = '(\\Seen \\Answered \\Flagged \\Deleted \\Draft)';
 const STATUS_ITEMS = new Set(['MESSAGES', 'RECENT', 'UIDNEXT', 'UIDVALIDITY', 'UNSEEN']);
@@ -54,12 +60,6 @@ function mailboxName(t: Token | undefined): string {
   return name.toUpperCase() === 'INBOX' ? 'INBOX' : name;
 }
 
-/** `%` matches within one level, `*` across levels. */
-function listPattern(p: string): RegExp {
-  const re = [...p].map((c) => (c === '*' ? '.*' : c === '%' ? '[^/]*' : c.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))).join('');
-  return new RegExp(`^${re}$`, 'u');
-}
-
 /**
  * IMAP4rev1 for the inbound-connection contract. The handler object may be dropped and rebuilt
  * between events, so what must live on is in `ImapState`; only a partial command is kept in the
@@ -72,16 +72,15 @@ export class ImapHandler implements Handler<ImapState> {
 
   constructor(private readonly deps: ImapDeps) {
     const self = this;
-    const maxMessage = deps.maxMessage ?? DEFAULT_MAX_MESSAGE;
     this.reader = new CommandReader({
       get maxLine() {
         return self.signedIn ? LINE : PRE_AUTH_LINE;
       },
       get maxCommand() {
-        return self.signedIn ? maxMessage + LINE : 4 * PRE_AUTH_LINE;
+        return self.signedIn ? MAX_COMMAND : 4 * PRE_AUTH_LINE;
       },
-      maxLiteral: (name) => (!self.signedIn ? PRE_AUTH_LITERAL : name === 'APPEND' ? maxMessage : SMALL_LITERAL),
-      maxLiterals: 8,
+      maxLiteral: () => (self.signedIn ? SMALL_LITERAL : PRE_AUTH_LITERAL),
+      maxLiterals: MAX_LITERALS,
     });
   }
 
@@ -93,16 +92,25 @@ export class ImapHandler implements Handler<ImapState> {
     // Port 993 is implicit TLS. A stream nobody decrypted is ciphertext here: refuse rather than answer it.
     if (!c.tlsEnded) {
       this.deps.log?.({ event: 'refused', reason: 'tls not ended', connection: c.id });
-      return c.close('tls not ended');
+      return this.closing(c, 'tls not ended');
     }
     c.deadline(this.deps.preAuthMs ?? 60_000);
     await c.write(`* OK [CAPABILITY ${CAPABILITIES}] substrat IMAP ready\r\n`);
   }
 
+  /** Closes, and remembers that the session is over, so no byte that follows is read, even after a sleep. */
+  private closing(c: Connection<ImapState>, reason: string): void {
+    c.save({ ...c.state, phase: 'logout' });
+    c.close(reason);
+  }
+
   async data(c: Connection<ImapState>, bytes: Uint8Array): Promise<void> {
+    // A session that is closing reads nothing more: what the client pipelined behind a goodbye is not run.
+    if (c.state.phase === 'logout') return;
+    if (this.deps.idleMs && c.state.phase !== 'notauth') c.deadline(this.deps.idleMs);
     this.signedIn = c.state.phase !== 'notauth';
     for (const ev of this.reader.push(bytes)) {
-      if (c.state.phase === 'logout') break;
+      if ((c.state.phase as ImapState['phase']) === 'logout') break;
       if (!(await this.event(c, ev))) break;
       this.signedIn = c.state.phase !== 'notauth';
     }
@@ -114,17 +122,17 @@ export class ImapHandler implements Handler<ImapState> {
   }
 
   async end(c: Connection<ImapState>): Promise<void> {
-    c.close('client eof');
+    this.closing(c, 'client eof');
   }
 
   async timeout(c: Connection<ImapState>): Promise<void> {
     await c.write('* BYE timed out\r\n');
-    c.close('timeout');
+    this.closing(c, 'timeout');
   }
 
   async drain(c: Connection<ImapState>): Promise<void> {
     await c.write('* BYE server restarting, please reconnect\r\n');
-    c.close('drain');
+    this.closing(c, 'drain');
   }
 
   async notify(_c: Connection<ImapState>, _topic: string, _payload: unknown): Promise<void> {}
@@ -138,7 +146,7 @@ export class ImapHandler implements Handler<ImapState> {
       case 'reject':
         if (ev.fatal) {
           await c.write(`* BYE ${ev.text}\r\n`);
-          c.close(ev.text);
+          this.closing(c, ev.text);
           return false;
         }
         await c.write(`${ev.tag ?? '*'} ${ev.code === 'TOOBIG' ? 'NO [TOOBIG]' : 'BAD'} ${ev.text}\r\n`);
@@ -162,7 +170,8 @@ export class ImapHandler implements Handler<ImapState> {
     const bad = (t: string) => c.write(`${tag} BAD ${t}\r\n`);
 
     // A UID prefix only means something to the commands that take one, and none do yet.
-    switch (cmd.uid ? `UID ${cmd.name}` : cmd.name) {
+    if (cmd.uid) return bad(`UID does not go with ${cmd.name || 'that'}`);
+    switch (cmd.name) {
       case 'CAPABILITY':
         await c.write(`* CAPABILITY ${CAPABILITIES}\r\n`);
         return ok('CAPABILITY completed');
@@ -178,7 +187,7 @@ export class ImapHandler implements Handler<ImapState> {
         c.save(s);
         await c.write('* BYE logging out\r\n');
         await ok('LOGOUT completed');
-        return c.close('logout');
+        return this.closing(c, 'logout');
       case 'LOGIN':
         return this.login(c, s, cmd);
     }
@@ -198,11 +207,12 @@ export class ImapHandler implements Handler<ImapState> {
           await c.write(`* ${cmd.name} (\\Noselect) "/" ""\r\n`);
           return ok(`${cmd.name} completed`);
         }
-        const match = listPattern(decodeMailboxName(reference + pattern));
+        const wanted = decodeMailboxName(reference + pattern);
+        if (wildcardCount(wanted) > MAX_WILDCARDS) return bad('pattern too complex');
         const all = await store.folders();
         const names = all.map((f) => f.name);
         for (const f of all) {
-          if (!match.test(f.name) || (cmd.name === 'LSUB' && !f.subscribed)) continue;
+          if (!matchGlob(wanted, f.name) || (cmd.name === 'LSUB' && !f.subscribed)) continue;
           const attrs = [names.some((n) => n.startsWith(`${f.name}/`)) ? '\\HasChildren' : '\\HasNoChildren'];
           if (f.specialUse && cmd.name === 'LIST') attrs.push(f.specialUse);
           await c.write(`* ${cmd.name} (${attrs.join(' ')}) "/" ${quote(encodeMailboxName(f.name))}\r\n`);
@@ -264,7 +274,7 @@ export class ImapHandler implements Handler<ImapState> {
       s.phase = 'auth';
       s.account = r.account;
       c.save(s);
-      c.deadline(null);
+      c.deadline(this.deps.idleMs ?? null);
       this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
       return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
     }
@@ -273,12 +283,12 @@ export class ImapHandler implements Handler<ImapState> {
     this.deps.log?.({ event: 'login', outcome: r.reason, connection: c.id, client: c.client.address });
     if (r.reason === 'throttled') {
       await c.write(`${tag} NO [UNAVAILABLE] too many attempts, try again later\r\n* BYE too many attempts\r\n`);
-      return c.close('throttled');
+      return this.closing(c, 'throttled');
     }
     await c.write(`${tag} NO [AUTHENTICATIONFAILED] invalid credentials\r\n`);
     if (s.failures >= MAX_FAILURES) {
       await c.write('* BYE too many failures\r\n');
-      c.close('failures');
+      this.closing(c, 'failures');
     }
   }
 }

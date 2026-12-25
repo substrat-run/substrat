@@ -96,4 +96,57 @@ describe('CommandReader framing', () => {
     expect(fatal).toBe(true);
     expect(r.heldBytes).toBeLessThanOrEqual(1024 + 997);
   });
+
+  it('refuses a command whose lines alone pass maxCommand, though each line is within maxLine', () => {
+    const r = new CommandReader(limits({ maxLine: 64, maxCommand: 20 }));
+    expect(feed(r, 'a ' + 'x'.repeat(30) + '\r\n')[0]).toMatchObject({ kind: 'reject', fatal: true, text: 'command too large' });
+  });
+
+  it('refuses a literal whose announcement alone passes maxCommand, before reading any of it', () => {
+    const r = new CommandReader(limits({ maxLine: 64, maxLiteral: () => 100, maxCommand: 50 }));
+    const evs = feed(r, 'a1 X {60}\r\n');
+    expect(evs).toEqual([{ kind: 'reject', tag: 'a1', code: 'TOOBIG', text: 'literal too large', fatal: false }]);
+    expect(r.heldBytes).toBe(0);
+  });
+
+  it('answers a TOOBIG with a tag only if the tag is one the parser would take', () => {
+    const r = new CommandReader(limits({ maxLiteral: () => 1 }));
+    expect(feed(r, '+\u001b[0m X {5}\r\n')[0]).toMatchObject({ kind: 'reject', tag: null });
+  });
+});
+
+describe('CommandReader cost grows with the input, not its square', () => {
+  const big = limits({ maxLine: 64 * 1024, maxCommand: 1 << 20, maxLiteral: () => 1 << 20 });
+
+  it('reads a megabyte of pipelined commands in a few passes over the bytes', () => {
+    const r = new CommandReader(big);
+    const input = enc.encode('a NOOP\r\n'.repeat(131072));
+    const evs = r.push(input);
+    expect(evs).toHaveLength(131072);
+    expect(r.work).toBeLessThanOrEqual(4 * input.byteLength);
+  });
+
+  it('reads the same bytes in 64 KiB chunks in a few passes too', () => {
+    const r = new CommandReader(big);
+    const input = enc.encode('a NOOP\r\n'.repeat(131072));
+    let n = 0;
+    for (let i = 0; i < input.byteLength; i += 65536) n += r.push(input.subarray(i, i + 65536)).length;
+    expect(n).toBe(131072);
+    expect(r.work).toBeLessThanOrEqual(4 * input.byteLength);
+  });
+
+  it('reads a 64 KiB line sent a byte at a time without rescanning it each time', () => {
+    const r = new CommandReader(big);
+    const line = enc.encode('a ' + 'x'.repeat(65000) + '\r\n');
+    for (const b of line) r.push(new Uint8Array([b]));
+    expect(r.work).toBeLessThanOrEqual(4 * line.byteLength);
+  });
+
+  it('holds a literal once, not twice, as it arrives', () => {
+    const r = new CommandReader(big);
+    r.push(enc.encode('a X {500000+}\r\n'));
+    for (let i = 0; i < 5; i++) r.push(new Uint8Array(100000));
+    expect(r.heldBytes).toBeLessThanOrEqual(500000 + 64);
+    expect(r.work).toBeLessThanOrEqual(4 * 500100);
+  });
 });
