@@ -5,8 +5,10 @@ import { raw, serve, type TestHost } from './harness.js';
 
 const PASSWORD = 'correct horse battery';
 let attempts: { user: string; address: string }[] = [];
+let calls = 0;
 const auth: Authenticator = {
   async login(user, password, from) {
+    calls++;
     attempts.push({ user, address: from.address });
     if (user === 'locked') return { ok: false, reason: 'throttled' };
     return user === 'ann@example.test' && password === PASSWORD ? { ok: true, account: 'ann' } : { ok: false, reason: 'invalid' };
@@ -197,5 +199,112 @@ describe('limits from the open internet', () => {
     await s.closed();
     expect(s.text()).toBe('');
     await h.stop();
+  });
+});
+
+describe('what a client pipelines behind a close, and the cost of what it asks', () => {
+  it('runs no further LOGIN once the failure cap has closed the session', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    calls = 0;
+    s.send(Array.from({ length: 50 }, (_, i) => `${i + 1} LOGIN ann@example.test wrong\r\n`).join(''));
+    await s.closed();
+    expect(calls).toBe(MAX_FAILURES);
+  });
+
+  it('runs no LOGIN after a throttled answer', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    calls = 0;
+    s.send(Array.from({ length: 50 }, (_, i) => `${i + 1} LOGIN locked x\r\n`).join(''));
+    await s.closed();
+    expect(calls).toBe(1);
+  });
+
+  it('runs nothing after LOGOUT in the same write', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    calls = 0;
+    s.send('1 LOGOUT\r\n2 LOGIN ann@example.test "' + PASSWORD + '"\r\n');
+    await s.closed();
+    expect(calls).toBe(0);
+  });
+
+  it('answers UID before a command that takes none with BAD, and runs nothing', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send(`1 LOGIN ann@example.test "${PASSWORD}"\r\n2 UID SELECT INBOX\r\n3 UID LIST "" "*"\r\n4 UID\r\n5 NOOP\r\n`);
+    const t = await s.until(/5 OK/);
+    expect(t).toContain('2 BAD UID does not go with SELECT');
+    expect(t).toContain('3 BAD UID does not go with LIST');
+    expect(t).toContain('4 BAD');
+    expect(t).not.toContain('EXISTS');
+    s.destroy();
+  });
+
+  it('refuses a LIST pattern with more wildcards than a client can mean', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send(`1 LOGIN ann@example.test "${PASSWORD}"\r\n2 LIST "" "${'a*'.repeat(17)}"\r\n3 LIST "" "${'a*'.repeat(16)}"\r\n`);
+    const t = await s.until(/3 OK/);
+    expect(t).toContain('2 BAD pattern too complex');
+    s.destroy();
+  });
+
+  it('closes an idle signed-in connection when asked to', async () => {
+    const h = await serve(() => new ImapHandler(deps({ idleMs: 150 })), { sleep: true });
+    const s = await raw(h.port);
+    await s.until(/ready/);
+    s.send(`1 LOGIN ann@example.test "${PASSWORD}"\r\n`);
+    await s.until(/1 OK/);
+    await s.until(/\* BYE timed out/);
+    await s.closed();
+    await h.stop();
+  });
+});
+
+describe('the limits a signed-in or unsigned client meets, each held by a test', () => {
+  const lit = (n: number) => 'x'.repeat(n);
+
+  it('closes an unsigned command whose lines and literals add up past what a login needs', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    // Five literals of 1 KiB with 1.5 KiB lines between: each within its limit, the command over 8 KiB.
+    let cmd = `1 X ${lit(1500)} {1024+}\r\n${lit(1024)}`;
+    for (let i = 0; i < 4; i++) cmd += ` ${lit(1500)} {1024+}\r\n${lit(1024)}`;
+    s.send(cmd + '\r\n');
+    await s.until(/\* BYE command too large/);
+    await s.closed();
+  });
+
+  it('closes a command with more literals than a client needs', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send('1 X ' + '{1+}\r\na '.repeat(9) + '\r\n');
+    await s.until(/\* BYE too many literals/);
+    await s.closed();
+  });
+
+  it('closes a signed-in line over 64 KiB, and takes one just under', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send(`1 LOGIN ann@example.test "${PASSWORD}"\r\n`);
+    await s.until(/1 OK/);
+    s.send(`2 NOOP ${lit(60000)}\r\n`);
+    await s.until(/2 OK/);
+    s.send(`3 NOOP ${lit(70000)}\r\n`);
+    await s.until(/\* BYE line too long/);
+    await s.closed();
+  });
+
+  it('refuses a literal that is more than a name or a search string, even signed in', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send(`1 LOGIN ann@example.test "${PASSWORD}"\r\n2 SELECT {9000}\r\n3 NOOP\r\n`);
+    const t = await s.until(/3 OK/);
+    expect(t).toContain('2 NO [TOOBIG]');
+    s.send('4 SELECT {9000+}\r\n');
+    await s.until(/\* BYE literal too large/);
+    await s.closed();
   });
 });

@@ -55,7 +55,8 @@ export async function serve<S>(factory: () => Handler<S>, o: { sleep?: boolean; 
         saved = json;
       },
       write(data) {
-        if (closed || socket.destroyed) return Promise.reject(new Error('closed'));
+        // As the real host does: a write after close is dropped, not an error, so a handler that kept going would run on.
+        if (closed || socket.destroyed) return Promise.resolve();
         return new Promise((resolve) => {
           if (socket.write(data)) resolve();
           else socket.once('drain', () => resolve());
