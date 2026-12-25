@@ -41,6 +41,7 @@ import {
   appDependencies,
   connectorsOfManifestJson,
   INSTALL_REVIEW_REASONS,
+  INSTALL_REVIEW_SOURCES,
   substratError,
   type AdmissionReview,
   outboundOfManifestJson,
@@ -87,6 +88,15 @@ export interface InstallReviewFacts {
   /** The manifest fields that are present and do not parse, so the review cannot show them. */
   readonly unreadable: readonly string[];
 }
+
+/**
+ * Every fact the review shows has its source fields named in `INSTALL_REVIEW_SOURCES`, which is what
+ * ranks a listed plugin's release that grows one as major (#3615). A fact added above without an
+ * entry there fails here, at compile time, so it cannot be shown and left out of the ranking.
+ */
+const _everyFactIsRanked: Record<Exclude<keyof InstallReviewFacts, 'versionId' | 'version' | 'major' | 'migrations' | 'unreadable'>, readonly string[]> =
+  INSTALL_REVIEW_SOURCES;
+void _everyFactIsRanked;
 
 const publicReadField = z.object({ maxBytes: z.number().int().min(1).max(PUBLIC_READ_MAX_BYTES_CEILING) }).strict();
 

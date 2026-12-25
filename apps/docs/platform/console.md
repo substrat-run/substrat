@@ -60,7 +60,7 @@ a filter recipe over Fleet.
   (a picker: all, new, regressed, resolved, ignored) and a text box filters the loaded rows by
   operation, code, message or app.
 - **Sweeps** — the fleet's sweep record, read over `/sweep-runs`: every connector poll, every
-  schedule fired or skipped and every freshness verdict, newest first — plus one
+  schedule that ran, was switched off or held, and every freshness verdict (a schedule that was simply not due leaves no row; each scope shows one `skipped` pulse row about every ten minutes, which is what tells the dashboard its sweeper is alive), newest first — plus one
   `platform-request` row per pass (unit `fleet`), the platform-request drain's totals across
   every app it reached, which is where the Services page reads its pending count from. When a scope's drain
   fails, that row names the scope ids under each reason, as many as fit in the row, and counts the rest. A

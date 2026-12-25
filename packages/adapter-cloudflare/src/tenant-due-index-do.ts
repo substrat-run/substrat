@@ -52,8 +52,12 @@ export const TENANT_DUE_INDEX_OVERDUE_MS = 60 * 60_000;
 export const TENANT_DUE_INDEX_PAGE = 100;
 export const TENANT_DUE_INDEX_LAG_CAP = 1_000;
 
-/** What a note did: `kept` replaced the row (or wrote the first), `stale` was older than it and was dropped. */
-export type TenantDueNote = 'kept' | 'stale';
+/**
+ * What a note did: `kept` replaced the row (or wrote the first), `stale` was older than it and was dropped,
+ * `unchanged` found the row already holding the note the object named (`unchangedSince`) at the same
+ * earliest and wrote nothing. Only a tenant's note answers `unchanged`.
+ */
+export type TenantDueNote = 'kept' | 'stale' | 'unchanged';
 
 export interface TenantDueOverdueQuery {
   /** Epoch ms the selection is judged at. */
@@ -127,7 +131,12 @@ export interface TenantDueIndexRow {
 
 /** The RPC surface a `defineTenantDueIndexDO` class exposes over its stub. */
 export interface TenantDueIndexDo {
-  note(tenantId: string, stamp: number, earliestAt: number | null): Promise<TenantDueNote>;
+  /**
+   * `unchangedSince` is the stamp of the note the object last recorded the index as having taken. When
+   * the row still holds that note at `earliestAt`, nothing is written and the answer is `unchanged`; any
+   * other row (none, another stamp, another earliest) is written as a plain note would be.
+   */
+  note(tenantId: string, stamp: number, earliestAt: number | null, unchangedSince?: number): Promise<TenantDueNote>;
   overdue(query: TenantDueOverdueQuery): Promise<TenantDueOverduePage>;
   lag(query: { now: number; overdueAfterMs?: number; cap?: number }): Promise<TenantDueLag>;
   /**
@@ -219,9 +228,22 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       return readTenantDueEvidence(this.ctx.storage.sql, query);
     }
 
-    async note(tenantId: string, stamp: number, earliestAt: number | null): Promise<TenantDueNote> {
-      if (!tenantId || !Number.isSafeInteger(stamp) || (earliestAt !== null && !Number.isSafeInteger(earliestAt))) {
-        throw new Error(`not a tenant due note: ${JSON.stringify({ tenantId, stamp, earliestAt })}`);
+    async note(tenantId: string, stamp: number, earliestAt: number | null, unchangedSince?: number): Promise<TenantDueNote> {
+      if (
+        !tenantId || !Number.isSafeInteger(stamp) || (earliestAt !== null && !Number.isSafeInteger(earliestAt)) ||
+        (unchangedSince !== undefined && !Number.isSafeInteger(unchangedSince))
+      ) {
+        throw new Error(`not a tenant due note: ${JSON.stringify({ tenantId, stamp, earliestAt, unchangedSince })}`);
+      }
+      // A pass that changed nothing confirms the note the object recorded, and is answered by a read: the
+      // row is that note exactly, so writing it again would change only its stamp. The read and the write
+      // below run in one turn of this object, so no other note lands between them.
+      if (unchangedSince !== undefined && earliestAt !== null) {
+        const same = this.ctx.storage.sql.exec(
+          `SELECT 1 FROM tenant_due WHERE tenant_id = ? AND stamp = ? AND earliest_at = ?`,
+          tenantId, unchangedSince, earliestAt,
+        ).toArray();
+        if (same.length > 0) return 'unchanged';
       }
       // One statement, so a note is judged and written at once: the newer stamp wins, ties to the later arrival.
       const changed = this.ctx.storage.sql.exec(

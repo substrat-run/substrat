@@ -446,17 +446,16 @@ A plugin declares where its people come from in its `package.json`, and may shor
 
 ```json
 "substrat": {
-  "calls": ["todo"],
-  "people": { "master": "todo", "ttlSeconds": 60 }
+  "dependencies": [{ "app": "todo", "people": { "ttlSeconds": 60 } }]
 }
 ```
 
-The same declaration can be one dependency on the other app, which `substrat push` reads as both
-fields above: `"dependencies": [{ "app": "todo", "people": { "ttlSeconds": 60 } }]`. Written in both
-places, the two must agree.
+That is one dependency on the other app: it is the master, and it is called. The older spelling,
+`"calls": ["todo"]` with `"people": { "master": "todo", "ttlSeconds": 60 }`, is still accepted until
+its refusal date (March 2027) and pushes the same thing; written in both places, the two must agree.
 
 `ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
-it, and refuses a `master` that `calls` does not name. The declaration is what the platform reads;
+it, and, in the older spelling, refuses a `master` that `calls` does not name. The declaration is what the platform reads;
 the door does not read it at run time. The time an answer is actually kept is the door's own
 wiring (`people.ttlSeconds` on `workerDoor`, `ttlSeconds` on `devPeople`), so **give the wiring the
 value you declare**. Left out, the door keeps an answer 300 seconds. Whatever the wiring says is
@@ -521,7 +520,7 @@ Each side wires one thing more:
   `--delegations`.
 - **The calling app keeps refresh tokens and makes the call.** Hosted, `workerDoor({ refreshTokens:
   true })`, then `door.peerAs(c, 'notes', 'notes/add-note', { text })`, with the plugin in
-  `substrat.calls` as for any peer call. Locally, `devLogin({ refreshStore: devRefreshStore(db) })`
+  `substrat.dependencies` as for any peer call. Locally, `devLogin({ refreshStore: devRefreshStore(db) })`
   and `devDelegate({ login, store, peer })`. Sign-in then asks for `offline_access`. A session
   started before that has no refresh token, and the call is `401` until the person signs in again.
 
@@ -578,7 +577,7 @@ declares three things, and an app that declares none of them refuses every such 
 - **Who may call for a person, and with which keys**: an entry in its manifest's `delegations` for the
   calling app, with `channels: ['peer']`.
 - **The calling app as a peer**, in `peers`. Switching that peer off stops these calls too.
-- **The calling app in `substrat.calls`**. The door asks it which sign-in client it is, so that a token
+- **The calling app in `substrat.dependencies`**. The door asks it which sign-in client it is, so that a token
   minted for another app is not taken from it.
 
 The generated entry then hands the door the declared delegations. A hand-written worker passes them

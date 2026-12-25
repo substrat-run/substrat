@@ -587,8 +587,7 @@ export function peopleMasterAppIn(
  * running version takes its people from, as its name reaches it (`peopleMasterAppIn`; null: none);
  * `binding` is the caller's row the call's name reaches (`peerBindingFor`), with its `people` record.
  * True only for a call to that very app whose row is absent or does not record the tenant's choice: a
- * master the platform resolved by name, or a row an older write left, which the backfill records. The
- * refusal itself is the caller's to switch on (`PEOPLE_MASTER_BINDING=enforce`).
+ * master the platform resolved by name, or a row an older write left, which the backfill records.
  */
 export function peopleMasterUnbound(
   masterApp: string | null | undefined,
