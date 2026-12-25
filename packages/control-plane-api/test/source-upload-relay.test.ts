@@ -13,9 +13,10 @@ import {
   type SourceUploadSettleBody,
   type SourceUploadStep,
   type TenantId,
+  sourceBindingModeKey,
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
-import { cleanUpExpiredSourceUploads, endSourceUploads, SOURCE_UPLOAD_GONE_ATTEMPTS, relaySourceUpload, type SourceUploadEndDeps, type SourceUploadPrepared, type SourceUploadRelayOptions } from '../src/index.js';
+import { cleanUpExpiredSourceUploads, endSourceUploads, SOURCE_UPLOAD_GONE_ATTEMPTS, relaySourceUpload, setSourceBindingMode, type SourceUploadEndDeps, type SourceUploadPrepared, type SourceUploadRelayOptions } from '../src/index.js';
 
 /**
  * #4315 (§5.1–§5.11, §12 steps 10–12): the upload relay's checks, one case per refusal it answers, with
@@ -175,6 +176,7 @@ function world(over: WorldOptions = {}) {
         else state.set(key, value);
       },
       listConnectorState: async (_c: string, prefix: string) => [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+      recordConnectionBindingChange: async () => {},
     },
   } as unknown as ScopeHost;
   const prepared = async (): Promise<SourceUploadPrepared> =>
@@ -183,7 +185,8 @@ function world(over: WorldOptions = {}) {
       : {
           ok: true,
           binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
-          mode: over.mode ?? 'read-write',
+          // The tenant's door (§19) writes `vc:mode:<scopeId>`; a world with none reads `over.mode`.
+          mode: (state.get(sourceBindingModeKey(SCOPE)) as { mode?: 'read' | 'read-write' } | undefined)?.mode ?? over.mode ?? 'read-write',
           presign: { scheme: 's3-sigv4', urlStyle: 'path' },
           upload: { limits: LIMITS, conditionalCreate: s3.opts.conditionalCreate },
           typedHost: 'files.example.net',
@@ -236,7 +239,7 @@ function world(over: WorldOptions = {}) {
     state.set(sourceUploadRecordKey(sessionId), { ...(state.get(sourceUploadRecordKey(SESSION)) as object), sessionId, scopeId, uploadId, key: `team/clips/${sessionId}.mov` });
   };
   return {
-    s3, state, redeems, settled, landed, faults, step, start, record, cleanUp, end, plant,
+    host, prepared, s3, state, redeems, settled, landed, faults, step, start, record, cleanUp, end, plant,
     advance: (ms: number) => void (now += ms),
   };
 }
@@ -596,15 +599,24 @@ describe('endSourceUploads: abort before revoke, unbind, the switch to read, a t
     expect(records(w)).toEqual([]);
   });
 
-  it('the switch to read: with read already written, the abort still ends the upload', async () => {
+  it('the switch to read: the door writes read, then its seam, filled as the control plane fills it, ends the upload', async () => {
     const w = world();
     await w.start({ size: 40 * MiB });
-    const read = world({ mode: 'read' });
-    read.state.set(sourceUploadRecordKey(SESSION), w.record());
-    read.s3.uploads.set('up-1', { key: 'team/clips/a.mov', parts: new Map() });
-    expect(await read.end({ scopeId: SCOPE, keep: true })).toEqual({ aborted: 1, left: 0, kept: 0 });
-    expect(read.s3.uploads.size).toBe(0);
-    expect(ended(read)).toEqual([{ kind: 'ended', outcome: 'aborted' }]);
+    const modeAtAbort: unknown[] = [];
+    const view = await setSourceBindingMode(w.host, actor, { tenantId: TENANT, scopeId: SCOPE, connectionId: 'conn-1', mode: 'read', changedBy: 'P1' }, {
+      uploader: w.prepared,
+      now: () => NOW,
+      // As apps/control-plane fills it: this binding's uploads, keeping a refused one for the alarm.
+      abortOpenUploads: async (c, scopeId) => {
+        modeAtAbort.push([(w.state.get(sourceBindingModeKey(scopeId)) as { mode: string }).mode, c.id]);
+        await w.end({ scopeId, keep: true });
+      },
+    });
+    expect(view).toMatchObject({ mode: 'read', changed: true });
+    expect(modeAtAbort).toEqual([['read', 'conn-1']]);
+    expect(w.s3.uploads.size).toBe(0);
+    expect(ended(w)).toEqual([{ kind: 'ended', outcome: 'aborted' }]);
+    expect(w.record()).toBeUndefined();
   });
 
   it('the switch to read keeps a failed abort, made due, for the next alarm to retry while the credential stays', async () => {

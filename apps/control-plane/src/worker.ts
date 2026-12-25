@@ -911,9 +911,10 @@ function sourceUploadEndingFor(env: Env, host: ReturnType<typeof hostFor>): Pick
 /**
  * #4315 (§5.8): the host's `beforeConnectionsEnd` where uploads are on. A revoke, a team's delete and an
  * app's archive first abort the open uploads the platform started as the connections that end, while
- * the credential is still stored, and settle them; the host bounds the wait and swallows a failure.
+ * the credential is still stored, and settle them; the host bounds the wait and swallows a failure. A
+ * switch of a folder to `read` calls it too, after `read` is written, with `keep` (§20).
  */
-async function endSourceUploadsBefore(env: Env, host: ScopeHost, ending: ConnectionsEnding): Promise<void> {
+async function endSourceUploadsBefore(env: Env, host: ScopeHost, ending: ConnectionsEnding & { keep?: boolean }): Promise<void> {
   const h = host as ReturnType<typeof hostFor>;
   const report = await endSourceUploads(
     {
@@ -9687,6 +9688,20 @@ export default {
           binders: connectionBindersFor(env),
           binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
+        // #4315 (source-item-presign.md §11 Q3, Q4): the tenant's door to a bound folder's mode, read
+        // or read-write, read the way the upload relay reads it. Off unless SOURCE_ITEM_UPLOAD=on, which
+        // no environment sets; off, its routes answer 404 as before. A switch to read, once written, ends
+        // the folder's open uploads (§5.8, §20), keeping one the storage refused for the alarm to retry.
+        ...(env.SOURCE_ITEM_UPLOAD === 'on'
+          ? {
+              sourceBindingModes: () => ({
+                uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR)),
+                now: () => Date.now(),
+                abortOpenUploads: (connection, scopeId) =>
+                  endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
+              }),
+            }
+          : {}),
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),
         // #2343: a mail connection's send test, through the senders the email relay uses.

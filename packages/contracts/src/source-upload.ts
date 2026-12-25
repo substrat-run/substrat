@@ -154,6 +154,36 @@ export function sourceBindingModeOf(binding: { boundAt: string }, stored: unknow
   return parsed.data.mode;
 }
 
+/**
+ * What the tenant's door answers for one bound folder (§11 Q3, Q4): its mode, and whether the
+ * provider refuses an overwrite by itself. `conditionalCreate: false` is the server whose window the
+ * connection's page states (§5.4). `folder` names where uploads go. `setAt` is when the mode was chosen,
+ * null while it is the default.
+ */
+export const sourceBindingModeView = z
+  .object({
+    connectionId: z.string().min(1),
+    scopeId,
+    mode: sourceBindingMode,
+    conditionalCreate: z.boolean(),
+    /** The folder uploads go to: the binding root's `bucket/prefix`, or the bucket alone for an empty prefix. */
+    folder: z.string().min(1),
+    /**
+     * The connection is not the scope's own: the tenant's, shared with this scope by its holder (D-99) or
+     * bound here by an `every-install` landing, so only that holder may let the app upload to it. Anyone permitted may still switch it back to `read`.
+     */
+    holderOnly: z.boolean(),
+    /** Whether the person asking may choose `read-write`: false only where `holderOnly` and they are not the holder. */
+    mayAllowUploads: z.boolean(),
+    setAt: instant.nullable(),
+  })
+  .strict();
+export type SourceBindingModeView = z.infer<typeof sourceBindingModeView>;
+
+/** The tenant's change of one bound folder's mode, attributed to the person whose check passed, whom it must name. */
+export const sourceBindingModeChange = z.object({ mode: sourceBindingMode, changedBy: z.string().min(1).max(200) }).strict();
+export type SourceBindingModeChange = z.infer<typeof sourceBindingModeChange>;
+
 // ─── The provider's limits and the plan (§5.2) ───────────────────────────────────────────────────
 
 const bytes = z.number().int().positive();

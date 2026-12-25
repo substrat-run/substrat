@@ -1663,6 +1663,67 @@ leaves the connector's key in place), and whether the platform later makes the l
 too (which would let a connector hold no key at all); and whether a provider that does not speak S3
 ever gets uploads (for now, it is refused at push).
 
+## 19. What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
+
+- **The door** (`source-binding-mode.ts` in control-plane-api): `GET` and `PUT
+  /tenants/:tenantId/connections/:id/bindings/:scopeId/mode`, tenant-callable on the same pin as taking
+  an app off a connection. The control plane serves them only where `SOURCE_ITEM_UPLOAD=on`; elsewhere
+  they answer 404, as before the door existed, and the dashboard shows no choice.
+- **One stored value, the one §16 made:** `vc:mode:<scopeId>`, with the binding's `boundAt`. No new
+  key, column or table. The binding, its mode and the `upload` declaration are read through the same
+  `verticalConnectorUploader` the relay reads them through, so the door and an upload cannot disagree.
+- **Refused for a provider that cannot upload**: a connector with no `upload`, no key fields for the
+  platform to sign with (`presign.signing`, §18), no typed host, or a provider that is no vertical connector answers `source_presign_unsupported`; a folder the connection
+  does not bind, or a connection that is not live, `source_disconnected`. The read refuses the same,
+  so the page offers no choice the change would refuse.
+- **Audited** as a binding change: `recordConnectionBindingChange` with a new optional `mode` field,
+  intent then outcome, naming the person whose check passed (`requestedBy`). A change to the mode the
+  folder already has writes and records nothing.
+- **The dashboard**: the connection's page shows, for a folder whose storage takes uploads, *Read
+  files only* or *Read files and upload new ones*, through the shared `RadioGroup`. On a server
+  without conditional writes it states the window §5.4 leaves, in plain words. The change is gated by
+  `dashboard:manage-integrations`, the key that already gates taking an app off a connection; no
+  permission key is added.
+
+**The seam for §12 step 13, and the order.** A switch to `read` writes `read` and records the change
+first, then calls `SourceBindingModeOptions.abortOpenUploads(connection, scopeId)`. Once `read` is
+written every upload step but an abort is refused, and an abort skips the mode (§17), so the abort after
+it still reaches every upload recorded before, and no start can slip in between the abort's listing and
+the write. (A revoke aborts first because its credential is about to go; a switch to `read` keeps the
+credential, so §5.8's "abort first" applies to a revoke and an unbind, not to this.) The abort PR
+implements the seam (§20: abort every recorded open upload of that binding and settle each one the
+provider aborted `aborted`; one it refused keeps its record, made due, for the connection's alarm to
+retry; it never throws) and passes it where the control plane builds the door's options (`sourceBindingModes` in
+`apps/control-plane/src/worker.ts`). A throw from it is logged and the switch still answers. Until it is
+passed, a folder switched to `read` keeps its open uploads until their expiry, when the connection's
+alarm aborts them (§17), and no step but an abort is served for them meanwhile.
+
+**What the page says.** It names the folder uploads go to (`bucket/prefix` of the binding's root). On a
+server without conditional writes it says that another upload, from this app or from anywhere else,
+saving the same name between the platform's last check and the completion replaces the earlier file:
+the relay holds no claim on a name between a start and its completion, so two uploads through the
+platform can meet there too, not only a writer outside it. Switching back to read only asks first.
+
+**The audit row.** A change is recorded under `bindConnectionScope` with `mode` and `requestedBy`, which
+every call must give. The dashboard's audit view reads such a row as "set a connected folder to read
+only" or "to read and upload", never as a bind; the console's admin log shows its `after` whole.
+
+**A connection shared with the app is widened by its holder alone** (the owner's decision, 2026-12-25,
+on the review of #5275). For a tenant connection shared with the scope under D-99, only the person who
+connected it may set `read-write`, as only they may share it: the door asks `isConnectionHolder`, the
+check `shareConnectionScope` makes, beside `sharedWithScope`, so holding the scope's integrations key is
+not enough to make a colleague's account a writer to their storage. Anyone holding that key may still set
+`read`, since that only narrows. The read answers `holderOnly` and, for the person it is shown to,
+`mayAllowUploads`, so everyone else sees the choice and why. No key, column or stored field is added:
+the share list and the connection's `createdBy` are what D-99 already keeps. A tenant connection that is
+not on a share list (an `every-install` landing) and a scope's own connection keep the scope's key as
+the rule. (§20 changes that for the landing: only a scope's own connection keeps it.)
+
+**Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
+documentation (step 14), and platform signing (§11 Q2).
+
 ## 20. What the abort-on-revoke PR made (§12 step 13)
 
 Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
@@ -1706,8 +1767,8 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   Its order is the other way round from the rest: the tenant's door (§19) writes `read` first and then
   calls the abort (its `abortOpenUploads` seam), so no upload can start between the abort's listing and
   the write. That is safe because nothing here needs `read-write`: the abort skips the mode, as the
-  person's abort and the clean-up do. The control plane fills that seam (`sourceBindingModes`) once the
-  door is on `main`.
+  person's abort and the clean-up do. The control plane fills that seam at `sourceBindingModes`, as the
+  platform's service actor, with the same settlement a revoke uses.
   Revoke, unbind, a team's delete and an app's archive keep aborting first, since each removes what the
   abort is made with.
 
@@ -1720,6 +1781,13 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   forever. Only the switch to `read` keeps one.
 - **The hook is generic** (`ConnectionsEnding`: a tenant, and a connection or a scope), so the kernel knows
   nothing of uploads, and the one revoke function stays the only revoke.
+- **A tenant connection landed in every install is widened by its holder alone too** (the strict reading,
+  decided on the review of #5275; the owner may change it). §19 asked `isConnectionHolder` only for a
+  connection on the scope's share list, so a colleague holding an install's integrations key could make a
+  team connection that an `every-install` landing bound there a writer to its holder's storage. The door
+  now asks it for every connection that is not the scope's own (`ownerScopeId` other than the scope):
+  the share list and the landing alike, and any later way a team connection reaches an install. A scope's
+  own connection keeps the scope's key as the rule. Nothing is stored for it.
 - **The expiry clean-up stops asking after `SOURCE_UPLOAD_GONE_ATTEMPTS` (3) alarms** for an upload whose
   binding or scope stays gone (an unbind or an archive whose abort did not get through): it is then
   settled `source_disconnected` and left, so no record is retried for ever. A provider that is only down

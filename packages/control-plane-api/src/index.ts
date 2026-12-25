@@ -876,6 +876,12 @@ export {
 } from './source-upload-s3.js';
 export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
+  readSourceBindingMode,
+  setSourceBindingMode,
+  type SourceBindingModeOptions,
+  type SourceBindingModeTarget,
+} from './source-binding-mode.js';
+export {
   checkSourceReadHeaders,
   runSourceHeaderCheck,
   sourceHeaderCheckFact,
