@@ -939,8 +939,8 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   if (isServingHeld(row.caller.heldUntil, Date.now())) {
     return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
   }
-  // K-63: a directory enforcing the people binding (`PEOPLE_MASTER_BINDING=enforce`) answers a call to the
-  // caller's people master this way when the tenant has not bound which install that is. Before the
+  // K-63: the directory answers a call to the caller's people master this way when the tenant has not
+  // bound which install that is. Before the
   // named-scope guard, so a call naming its master's scope is told what it lacks, not that no such scope exists.
   if (row.outcome === 'master-unbound') {
     return {

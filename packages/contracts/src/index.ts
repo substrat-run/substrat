@@ -225,3 +225,4 @@ export * from './provision-reconcile.js';
 export * from './platform-host-data.js';
 // RFC §6.4: the platform host builds the platform trusts, by digest (also at the zod-free ./platform-host-builds subpath).
 export * from './platform-host-builds.js';
+export * from './install-review-sources.js';
