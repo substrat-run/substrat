@@ -341,7 +341,7 @@ export function servingScopeStub<T extends object>(
     ) as T;
   }
   const supervisor = () => supervised.get(supervised.idFromName(scopeId)) as unknown as AnyRpc;
-  const call = async (method: string, args: unknown[]): Promise<unknown> => {
+  const call = async (method: string, args: unknown[], again = false): Promise<unknown> => {
     // A request (a live read's handshake) is not a method call: ask, then make it there.
     if (!SCOPE_RPC.has(method)) {
       return ((await object.scopeClassHere!()) === 'supervised' ? supervisor() : object)[method]!(...args);
@@ -363,6 +363,10 @@ export function servingScopeStub<T extends object>(
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();
       movedHints.set(supervised, hints.set(scopeId, answer.under));
+      // Made again under the hint, once: through the supervisor's door (`serveCall`), where a rollback's
+      // hold waits it out, rather than past it. A route that moved back meanwhile is asked of the object
+      // form again there, and only a second answer that it moved falls through to the call below.
+      if (!again && !signed(method) && !REACHES_OBJECT_COPY.has(method)) return call(method, args, true);
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
@@ -659,10 +663,17 @@ export interface CopyAndSealInput {
   fence?: number;
   /**
    * Hold the source's calls for at most this long, ms, in each attempt after this try first copied again,
-   * from its last page to its seal (`FACET_MOVE_CALL_HOLD_MS`). For an object-form source only, which
-   * implements `holdCalls`. Absent or 0: no hold.
+   * from its last page to its seal (`FACET_MOVE_CALL_HOLD_MS`): at the object form's door on a move into a
+   * facet, at the supervisor's on a rollback (`holdCalls`, `CallDoor` on both). Absent or 0: no hold.
    */
   holdCallsMs?: number;
+  /**
+   * Run once the source is sealed by this call, before the hold on its calls ends: the caller moves the
+   * route here, so a held call runs where the scope is served next. A rollback needs it: until the record
+   * moves back, the object form sends a call to the facet, which is sealed now and refuses it. Not run
+   * when the source was sealed already (`alreadySealed`); a throw is the call's.
+   */
+  afterSeal?: () => Promise<void>;
 }
 
 export interface CopyAndSealAnswer {
@@ -1062,7 +1073,10 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
           },
         );
-        if (sealed) return { attempt, pages, batches, check: b };
+        if (sealed) {
+          if (input.afterSeal) await input.afterSeal();
+          return { attempt, pages, batches, check: b };
+        }
         copyAgain('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
       } finally {
         if (holdUntil > 0) await settle(() => from.releaseCalls?.(holdId));

@@ -111,6 +111,10 @@ import {
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
+import { CallDoor } from './call-door.js';
+
+/** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
+const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -733,6 +737,8 @@ export function defineScopeSupervisorDO(
      * because a restart must wait for all of them (#3784 review).
      */
     #inFacet = 0;
+    /** The door the route's calls come through, and a rollback's hold on it (`holdCalls`). Memory only. */
+    readonly #door = new CallDoor();
     /** Why this object refuses every call (the forward fence), or null. */
     readonly #fenced: string | null;
     /** The isolate id the running facet was started under, or null before the first start. */
@@ -1028,11 +1034,13 @@ export function defineScopeSupervisorDO(
      * (`routedUnder`) answers that the scope moved, and nothing ran.
      */
     async serveCall(method: string, args: unknown[], routedUnder: number): Promise<ServedCall> {
-      if (!scopeOwn.has(method) || method === 'serveCall' || method === 'serveSigned') {
+      if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
-      const answer = await this.#forward(method, args, routedUnder);
-      return answer.moved ? { moved: true } : { served: answer.value };
+      return this.#door.through(async () => {
+        const answer = await this.#forward(method, args, routedUnder);
+        return answer.moved ? { moved: true } : { served: answer.value };
+      });
     }
 
     /**
@@ -1043,11 +1051,29 @@ export function defineScopeSupervisorDO(
      * never handed to the facet. Any other method ignores it.
      */
     async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<ServedCall> {
-      if (!scopeOwn.has(method) || method === 'serveCall' || method === 'serveSigned') {
+      if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
-      const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
-      return answer.moved ? { moved: true } : { served: answer.value };
+      return this.#door.through(async () => {
+        const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
+        return answer.moved ? { moved: true } : { served: answer.value };
+      });
+    }
+
+    /**
+     * Track B, a rollback of a busy scope (`FACET_MOVE_CALL_HOLD_MS`): the facet is then the move's source,
+     * so the calls the route sends it (`serveCall`, `serveSigned`, which reach it here) are held at this
+     * door, as a move into the facet holds them at the object form's: the same hold (`CallDoor`), the
+     * same bound. Here, never in the facet, which never sees the route's calls before this door does.
+     * The move's own calls are made by name, past the door, so a hold never waits on itself.
+     */
+    async holdCalls(holdId: string, ms: number): Promise<{ held: boolean }> {
+      return this.#door.hold(holdId, ms);
+    }
+
+    /** End the hold `holdId` began (`holdCalls`), letting the calls it held run. */
+    async releaseCalls(holdId: string): Promise<{ released: boolean }> {
+      return this.#door.release(holdId);
     }
 
     async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
