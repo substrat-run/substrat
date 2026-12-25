@@ -373,7 +373,8 @@ All five need the TEST account; none can run against production.
 
 ## 10. Open questions
 
-1. Which object counts concurrency per `(tenant, app)`: the K-74 broker, or one of its own?
+1. Which object counts concurrency per `(tenant, app)`: the K-74 broker, or one of its own? K-86 (proposed) caps a
+   job's passes per scope instead, which needs neither; a count across a tenant's scopes of one app stays open.
 2. The default daily public read budget per `(tenant, app)`, and whether a listed app's public read
    needs the admitter's explicit tick.
 3. The platform maximum for `passDeadline`, and which instance sizes each plan allows.

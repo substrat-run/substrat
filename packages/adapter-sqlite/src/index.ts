@@ -736,6 +736,7 @@ import {
   admissionMissOutcome,
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
+  JOB_RUN_LIVE_PASSES_SQL,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_LIST_SQL,
   jobPassOf,
@@ -935,6 +936,9 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -1227,6 +1231,7 @@ import {
   processRunStatusFor,
   startedUnderOf,
   jobRunEndedOutbox,
+  startThenRun,
   closeJobPass,
   loseSettledJobPasses,
   loseVanishedJobPasses,
@@ -1392,6 +1397,7 @@ import {
   type DirectoryObjects,
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
+import { withStoreAppHold } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -1423,7 +1429,7 @@ import {
   newMarkupRow,
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, jobKeySeats, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
@@ -1777,6 +1783,8 @@ interface RegisteredModule {
    * calls (`platformCalledOfferKeysOf`).
    */
   systemKeys: readonly string[];
+  /** #3823: the keys its declared jobs' passes hold (`jobSystemKeysOf`), which every drive seats (`jobKeySeats`). */
+  jobKeys: readonly string[];
 }
 
 /** A manifest guard, bound to the module whose manifest declared it (K-17). */
@@ -4652,6 +4660,7 @@ export class SqliteScopeHost implements ScopeHost {
       offers: manifest.offers ?? [],
       purgeOnlyKeys: purgeOnlyKeysOf(manifest.schedules ?? []),
       systemKeys: [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])],
+      jobKeys: jobSystemKeysOf(registration.jobs),
     });
     for (const [operation, schedule] of dueByEventSchedulesOf(manifest.schedules)) this.dueSchedules.set(operation, schedule);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
@@ -4800,7 +4809,14 @@ export class SqliteScopeHost implements ScopeHost {
     this.operations.set(name, handler as OperationHandler<never, unknown>);
   }
 
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // and clears its quiet records, so the store-script retention never deletes a script between a
+  // scope coming or going and its own next look (`withStoreAppHold`).
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.provisionScopeHeld(actor, input));
+  }
+
+  private async provisionScopeHeld(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
     // Mandatory active tenant (control-plane.md §4.1/§4.2): a scope with no
     // tenant record is the "tenant is an FK string" hole the registry closes —
     // fail closed, never silently create the scope orphaned.
@@ -5842,7 +5858,7 @@ export class SqliteScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
   ): Promise<void> {
-    await this.importScopeFrom(actor, input, dump, true);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -5884,6 +5900,7 @@ export class SqliteScopeHost implements ScopeHost {
     // #2993 part 3: a copy is a scope of its source's type — the type names the tables the dump
     // carries. The caller's type when it names one, else the source's, when this directory holds it.
     const copiedType = input.scopeType ?? this.recordedScopeType(dump.scopeId as ScopeId);
+    // `provisionScope`, not its held body: the caller's app hold is shared, so taking it again is free.
     await this.provisionScope(actor, {
       ...input,
       ...(copiedType === undefined ? {} : { scopeType: copiedType }),
@@ -6096,6 +6113,16 @@ export class SqliteScopeHost implements ScopeHost {
     dump: ScopeDumpInput,
     opts?: { sourceScopeId?: ScopeId },
   ): Promise<StoreErasureReplay | void> {
+    return withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.restoreScopeHeld(actor, tenantId, scopeId, dump, opts));
+  }
+
+  private async restoreScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    dump: ScopeDumpInput,
+    opts?: { sourceScopeId?: ScopeId },
+  ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!existing) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
@@ -6148,6 +6175,15 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     opts?: { kind?: string; expiresAt?: string },
   ): Promise<ScopeId> {
+    return withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.snapshotScopeHeld(actor, tenantId, scopeId, opts));
+  }
+
+  private async snapshotScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts?: { kind?: string; expiresAt?: string },
+  ): Promise<ScopeId> {
     const source = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!source) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
     const dump = await this.admin.exportScope(actor, tenantId, scopeId);
@@ -6177,6 +6213,18 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    await withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+  }
+
+  /** The app of a scope of the tenant, read for its store hold only: no access row, and null for a scope it does not hold. */
+  private scopeVerticalOf(tenantId: TenantId, scopeId: ScopeId): string | null {
+    const row = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ? AND tenant_id = ?').get(scopeId, tenantId) as
+      | { vertical: string | null }
+      | undefined;
+    return row?.vertical ?? null;
+  }
+
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -10281,6 +10329,10 @@ export class SqliteScopeHost implements ScopeHost {
       for (const rec of records) db.prepare(rec.sql).run(...rec.params);
       db.prepare(st.sql).run(...st.params);
       endedHere = true;
+      // #3822: a done run's declared `then` starts in this transaction; one whose payload is refused
+      // is failed on its record and announced the same way.
+      const then = startThenRun(spineSql(db), ended, this.declaredJobs, ulid, stamp.now);
+      if (then.kind === 'failed') announceEnd(then.run.id);
     };
     // The flag is read after the transaction commits, so a rolled-back end announces nothing.
     const afterCommit = <T>(fn: () => T): T => {
@@ -10477,6 +10529,9 @@ export class SqliteScopeHost implements ScopeHost {
           return openPassRow.run(open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).changes > 0;
         }),
       listPasses: (page: JobPassPage) => turn(() => db.prepare(JOB_PASS_LIST_SQL).all(...jobPassPageArgs(page)) as JobPassRow[]),
+      // #3823: the job's passes running now, by this store's clock: what a container pass's slot is judged by.
+      livePasses: (moduleId: string, job: string, exceptRunId: string) =>
+        turn(() => (db.prepare(JOB_RUN_LIVE_PASSES_SQL).get(now(), moduleId, job, exceptRunId) as { n: number }).n),
       // D-85, K-70: off, nothing is counted (no record is open to count it on).
       recordPassEgress: (runId: string, owner: string, host: string, bytes: number, requests?: number) =>
         turn(() => passRecords && recordJobPassEgress(passDb, runId, owner, host, bytes, requests)),
@@ -10535,9 +10590,17 @@ export class SqliteScopeHost implements ScopeHost {
     // The recheck likewise, in the same turn, once per change of extractor set: what an older
     // set recorded `unsupported` and this one reads is queued again (`startAttachmentTextRecheck`).
     const extractorSet = attachmentExtractorSetKey(this.attachmentExtractors);
+    // #3823: the keys the scope's modules' jobs declare, seated before any pass runs, with the
+    // provision's statement: a scope provisioned before its module had the job holds them now, a
+    // revoked key stays revoked and a switched-off module gets none (`jobKeySeats`).
+    const jobSeats = jobKeySeats(this.modulesOf(scopeId), scopeId);
     await rt.actor.enqueue(() => {
       startAttachmentTextBackfill(spineSql(rt.db), ulid(), this.clock());
       startAttachmentTextRecheck(spineSql(rt.db), extractorSet, ulid(), this.clock());
+      for (const tuple of jobSeats) {
+        const seat = seatScopeTuple(tuple.subject, tuple.relation, tuple.object, null);
+        rt.db.prepare(seat.sql).run(...seat.params);
+      }
     });
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(rt),
@@ -10571,6 +10634,8 @@ export class SqliteScopeHost implements ScopeHost {
           scopeId,
           // D-85: the pass record, behind `passRecords`.
           ...(this.passRecords ? { record: this.jobStore(rt) } : {}),
+          // #3823: the job's slots, counted whatever `passRecords` says.
+          slots: this.jobStore(rt),
           door: async (ticket) => ({
             store: this.jobStore(rt, () => {
               void rt.actor.enqueue(async () => {
@@ -15998,6 +16063,22 @@ export class SqliteScopeHost implements ScopeHost {
       releaseStoreDriverHold: async (_actor, input) => {
         releaseStoreDriverHoldIn(switchSqlOf(this.directory), input);
       },
+      // D-70, option 1: the store-script retention's quiet records. Bookkeeping, as a hold is, so not
+      // audited; the delete they lead to is.
+      storeScriptQuiet: async (_actor, input) => storeScriptQuietIn(switchSqlOf(this.directory), input.scriptName),
+      noteStoreScriptQuiet: async (_actor, input) =>
+        this.directory.transaction(() => noteStoreScriptQuietIn(switchSqlOf(this.directory), { ...input, at: this.clock() }))(),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        clearStoreScriptQuietIn(switchSqlOf(this.directory), input);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        this.directoryWriteAndAudit(() => {
+          clearStoreScriptQuietIn(switchSqlOf(this.directory), { scriptName: input.scriptName });
+          return true;
+        }, () => this.recordAdmin(actor, 'deleteStoreScript', { tenantId: null },
+          { quietSince: input.quietSince },
+          { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical }));
+      },
       beginStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
         let row!: ReturnType<typeof beginStoreDriverRolloutIn>;
@@ -16342,10 +16423,16 @@ export class SqliteScopeHost implements ScopeHost {
         const children = rec?.tenant_id === tenantId ? this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended', 'archived']) : [];
         for (const child of children) assertReapable(tenantId, child, opts);
         assertReapable(tenantId, scopeId, opts);
-        // A child's audit row names its parent and no backup: the caller's `backupRef` is a copy of the
-        // parent, and naming it on a child would say a copy of the child was taken.
-        for (const child of children) await reapOne(actor, tenantId, child, { force: opts?.force, withParent: scopeId });
-        await reapOne(actor, tenantId, scopeId, opts);
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // store-script retention's quiet window, the children's apps with the parent's.
+        const verticalOf = (id: string) =>
+          (this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(id) as { vertical: string | null } | undefined)?.vertical;
+        await withStoreAppHold(this.admin, actor, [scopeId, ...children].map(verticalOf), async () => {
+          // A child's audit row names its parent and no backup: the caller's `backupRef` is a copy of the
+          // parent, and naming it on a child would say a copy of the child was taken.
+          for (const child of children) await reapOne(actor, tenantId, child, { force: opts?.force, withParent: scopeId });
+          await reapOne(actor, tenantId, scopeId, opts);
+        });
       },
       // -- subject erasure (#37) ----------------------------------------------
       sealSubjectPayloads: async (actor, tenantId, scopeId, items) => {

@@ -255,6 +255,10 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -5728,6 +5732,31 @@ export class ControlPlaneDO extends DurableObject {
     releaseStoreDriverHoldIn(this.kernelSql, input);
   }
 
+  /** D-70, option 1: the store-script retention's quiet record of a script (`store_script_quiet`). */
+  storeScriptQuiet(input: { scriptName: string }): StoreScriptQuietRecord | null {
+    return storeScriptQuietIn(this.kernelSql, input.scriptName);
+  }
+
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): StoreScriptQuietRecord {
+    return this.ctx.storage.transactionSync(() => noteStoreScriptQuietIn(this.kernelSql, { ...input, at: new Date().toISOString() }));
+  }
+
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): void {
+    clearStoreScriptQuietIn(this.kernelSql, input);
+  }
+
+  /** The retention deleted the script: its record goes, with the delete's admin row in the same unit. */
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntryInput): void {
+    this.writeAndAudit(() => {
+      clearStoreScriptQuietIn(this.kernelSql, { scriptName: input.scriptName });
+      return true;
+    }, () => ({
+      ...audit,
+      before: { quietSince: input.quietSince },
+      after: { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical },
+    }));
+  }
+
   beginStoreDriverRollout(input: {
     driver: string;
     sha256: string;
@@ -6002,6 +6031,11 @@ export class ControlPlaneDO extends DurableObject {
    * install (its feed is late) and can hold one the copy has moved, removed or deleted (its row stale),
    * so a union would hide no install but would show ones that are gone, to a promote's gates and to walks that write.
    * An index that cannot be read is logged; the copy answers either way.
+   *
+   * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
+   * here to decide that no install of an app is left, and deletes the app's store script on that answer.
+   * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
+   * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
    */
   private fromInstallIndex<T>(
     what: string,
@@ -7067,6 +7101,9 @@ export class ControlPlaneDO extends DurableObject {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
+      // D-89 with D-83: an environment's contract call goes through its app's binding only while
+      // environments are bound for contracts at all, the one switch every derived binding reads.
+      environmentBindings: this.environmentBindingsHeld(),
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
       ...(opts?.serving === undefined ? {} : { serving: opts.serving }),
     });

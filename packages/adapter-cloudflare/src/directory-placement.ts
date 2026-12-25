@@ -191,6 +191,7 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   store_driver_rebuilds: { to: 'registry', rfc: 'G' },
   store_driver_rollouts: { to: 'registry', rfc: 'G' },
   store_driver_rollout_walks: { to: 'registry', rfc: 'G' },
+  store_script_quiet: { to: 'registry', rfc: 'G (not in the rfc: D-70 option 1), beside the store driver it belongs to' },
   vertical_version_migrations: { to: 'registry', rfc: 'G, or R2 by version id' },
   vertical_scope_stores: { to: 'registry', rfc: 'G' },
   vertical_scope_store_versions: { to: 'registry', rfc: 'G' },

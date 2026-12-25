@@ -139,6 +139,7 @@ import {
   JOB_LEASE_EXPIRED_NOTE,
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
+  JOB_RUN_LIVE_PASSES_SQL,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
@@ -645,6 +646,7 @@ import {
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
+  startThenRun,
   closeJobPass,
   loseSettledJobPasses,
   loseVanishedJobPasses,
@@ -11340,8 +11342,8 @@ function scopeClass(
     ): Promise<T> {
       const liveSince = scope ? this.liveHighWaterMark() : null;
       let ended = false;
-      const out = this.revision.transactionSync(() =>
-        write((id) => {
+      const out = this.revision.transactionSync(() => {
+        const announce = (id: string): void => {
           if (!scope) return;
           const run = this.sql.exec('SELECT * FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as unknown as JobRunRow | undefined;
           if (!run) return;
@@ -11364,10 +11366,15 @@ function scopeClass(
           for (const rec of records) this.sql.exec(rec.sql, ...rec.params);
           this.sql.exec(st.sql, ...st.params);
           ended = true;
-        }, () => {
+          // #3822: a done run's declared `then` starts in this transaction; one whose payload is
+          // refused is failed on its record and announced the same way.
+          const then = startThenRun(doSpineSql(this.sql), run, this.declaredJobs, ulid, stamp.now);
+          if (then.kind === 'failed') announce(then.run.id);
+        };
+        return write(announce, () => {
           ended = true;
-        }),
-      );
+        });
+      });
       if (ended && scope) {
         // #1525: null — a pass's end is the platform's write, not a vertical caller's.
         await this.queue.enqueue(() => this.settleCommitted(scope.tenantId, scope.scopeId, liveSince, null));
@@ -11610,6 +11617,12 @@ function scopeClass(
       return (
         this.sql.exec(JOB_PASS_OPEN_SQL, open.id, open.runtime, open.instanceType, at, at, open.runId, open.owner).rowsWritten > 0
       );
+    }
+
+    /** #3823: how many of a job's runs other than one are running a pass now (`JOB_RUN_LIVE_PASSES_SQL`), by this object's clock. */
+    async jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number> {
+      const [row] = this.sql.exec(JOB_RUN_LIVE_PASSES_SQL, new Date().toISOString(), moduleId, job, exceptRunId).toArray();
+      return Number((row as { n: number } | undefined)?.n ?? 0);
     }
 
     /** D-85: a page of this scope's pass records (`JOB_PASS_LIST_SQL`). */

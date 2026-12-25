@@ -136,8 +136,10 @@ bundles:
   each job with the key that starts it and the schema of its payload. An operation starts a run with
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
   checked against that key as the caller, so the run commits with the operation or not at all. A job
-  can be started only in a scope whose type runs its module. The host drives the run's passes under
-  a lease. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
+  can be started only in a scope whose type runs its module. A job may name the job that continues
+  it (`then`): a run that ends done starts the next one's run for the same instance, with its result
+  as the payload, in the write that ended it. The host drives the run's passes under a lease, and
+  seats the keys a job declares before its first pass. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
   the sweeper the platform supplies leaves that option off. When the due-by-event switch above is
   on and a sweeper is bound, a Durable Object scope's own alarm drives them too (K-69). The run's
   end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the

@@ -345,9 +345,15 @@ export const peerInvokePayload = z.object({
    * The target vertical's registry slug, held to the slug grammar here rather than at
    * delivery (#1719 review): a malformed target would otherwise pass the enqueue, sit in the
    * outbox and fail a drain pass later, where the author who wrote it is no longer looking.
-   * The synchronous leg's `peerCallRequest` parses the same way.
+   * The synchronous leg's `peerCallRequest` parses the same way. A queued call names an app: one naming
+   * a contract (D-89) is refused here in its own words, since only the synchronous leg resolves a contract.
    */
-  vertical: verticalSlug,
+  vertical: z
+    .string()
+    .refine((v) => !v.startsWith('@'), {
+      message: 'a queued call names an app; a call naming a contract is made synchronously (door.peerAs with { contract }) — a queued one cannot name a contract yet (D-89)',
+    })
+    .pipe(verticalSlug),
   operation: z.string().min(1),
   input: z.unknown().optional(),
 });

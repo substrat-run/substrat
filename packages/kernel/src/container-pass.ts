@@ -53,12 +53,15 @@ export {
   CONTAINER_INSTANCES,
   CONTAINER_PASS_DEADLINE_DEFAULT_MS,
   CONTAINER_PASS_DEADLINE_MAX_MS,
+  CONTAINER_PASS_CONCURRENCY_DEFAULT,
+  CONTAINER_PASS_CONCURRENCY_MAX,
   CONTAINER_RUNTIMES,
+  containerPassConcurrencyOf,
   containerPlacementOf,
   type ContainerPlacement,
   type ContainerRuntime,
 } from '@substrat-run/contracts';
-import type { ContainerPlacement } from '@substrat-run/contracts';
+import { containerPassConcurrencyOf, type ContainerPlacement } from '@substrat-run/contracts';
 
 /**
  * A container pass's lease. Short, so a container that dies is taken over within minutes rather than
@@ -95,6 +98,12 @@ export interface ContainerPassLauncher {
   launch(launch: ContainerPassLaunch): Promise<void>;
 }
 
+/**
+ * #3823: the note a container pass that waited for a slot reports (`deferred`). Not on the run's
+ * record: a wait is no attempt and no error.
+ */
+export const CONTAINER_PASS_AT_CAPACITY = 'container_pass_at_capacity';
+
 /** The global key the platform entry publishes its launcher under, as `SCOPE_DUE_HOST_KEY` is published. */
 export const CONTAINER_PASSES_KEY = 'substrat.container-passes';
 
@@ -116,7 +125,7 @@ export function registeredContainerPasses(): ContainerPassLauncher | undefined {
  */
 export function containerPassRegistration(
   launcher: ContainerPassLauncher | undefined,
-  run: { readonly module_id: string; readonly job: string },
+  run: { readonly id: string; readonly module_id: string; readonly job: string },
   context: {
     tenantId: TenantId;
     scopeId: ScopeId;
@@ -126,15 +135,31 @@ export function containerPassRegistration(
      * under its lease before its container starts, and a pass that lost its run starts none.
      */
     record?: Pick<JobRunStore, 'openPass'>;
+    /**
+     * #3823: the scope's store, counting the job's passes running now (`JobRunStore.livePasses`). A
+     * pass with `containerPassConcurrencyOf(placement)` of them running waits without an attempt, so
+     * no more containers than the job declares (or the platform's default) run in one scope at once.
+     */
+    slots?: Pick<JobRunStore, 'livePasses'>;
   },
 ): JobRegistration | undefined {
   const placement = launcher?.placementOf(run.module_id as ModuleId, run.job);
   if (!launcher || !placement) return undefined;
   const door = context.door;
   const record = context.record;
+  const slots = context.slots;
+  const max = containerPassConcurrencyOf(placement);
   return {
     leaseMs: CONTAINER_PASS_LEASE_MS,
     ...(placement.retry ? { retry: placement.retry } : {}),
+    ...(slots?.livePasses
+      ? {
+          admit: async () => {
+            const live = await slots.livePasses!(run.module_id, run.job, run.id);
+            return live >= max ? `${CONTAINER_PASS_AT_CAPACITY}: ${live} of ${max} of job '${run.job}' running in this scope` : null;
+          },
+        }
+      : {}),
     handler: async (pass) => {
       const ticket = pass.detach();
       if (record?.openPass) {

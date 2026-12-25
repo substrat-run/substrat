@@ -230,6 +230,8 @@ import {
   erasePersonAtScope,
   sweepScopeScriptCopies,
   pruneArchiveScripts,
+  pruneStoreScripts,
+  storeScriptRetentionMode,
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
@@ -1878,6 +1880,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ARCHIVE_SCRIPT_RETENTION?: string;
   /**
+   * D-70, option 1: the store-script retention (`pruneStoreScripts`). `off` (the default, and any other
+   * value) runs nothing; `report` reads and logs what holds each app store script, writing and deleting
+   * nothing; `delete` holds a script's driver, records when it first found nothing holding it, and
+   * deletes it once nothing has held it for `STORE_SCRIPT_QUIET_DAYS` (30), at most
+   * `STORE_SCRIPT_RETENTION_PER_PASS` scripts judged a pass. Set in no environment.
+   */
+  STORE_SCRIPT_RETENTION?: string;
+  /**
    * #2309: the subrequests the scheduled pass may spend rebuilding store scripts after the key
    * lists, the store entry or its verifier changed (`STORE_REBUILD_PASS_SUBREQUESTS` by default,
    * `STORE_REBUILD_SUBREQUESTS_PER_SCRIPT` a script). `0` pauses the phase. A garbled value is the
@@ -3058,6 +3068,27 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
     console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
+  }
+}
+
+/** One scheduled pass of the store-script retention (D-70, option 1), in the mode STORE_SCRIPT_RETENTION names. */
+async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
+  const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
+  const deleteScript = deleteVerticalScriptFor(env);
+  if (!mode || !deleteScript) return;
+  const now = Date.now();
+  const pass = await pruneStoreScripts({
+    admin,
+    actor: SWEEP_ACTOR,
+    drivers: STORE_DRIVERS,
+    listScripts: () => listDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: dispatchNamespaceOf(env), fetch: globalFetch }),
+    deleteScript,
+    backups: env.SCOPE_BACKUPS ? createR2BackupStore(env.SCOPE_BACKUPS) : undefined,
+    now,
+  }, { mode, rotation: Math.floor(now / 900_000) });
+  if (pass.scripts) {
+    console.log(JSON.stringify({ substrat: 'store-script-retention', mode: pass.mode, scripts: pass.scripts, judged: pass.judged, kept: pass.kept,
+      quiet: pass.quiet, candidates: pass.candidates, deleted: pass.deleted, busy: pass.busy, failed: pass.failed }));
   }
 }
 
@@ -7644,6 +7675,12 @@ export default {
       // Contained like the store rebuild above: loud, never sunk.
       await pruneArchiveScriptsPass(env, host.admin).catch((err: unknown) => {
         console.error('archive-script-retention failed', err instanceof Error ? err.message : String(err));
+      });
+
+      // D-70, option 1: the store-script retention, a few app store scripts a pass, each past
+      // `storeScriptDeleteRefusal`. Off unless STORE_SCRIPT_RETENTION says `report` or `delete`.
+      await pruneStoreScriptsPass(env, host.admin).catch((err: unknown) => {
+        console.error('store-script-retention failed', err instanceof Error ? err.message : String(err));
       });
 
       // #2064 — an audited change (owner hand-over, member change) whose intent row has had no
