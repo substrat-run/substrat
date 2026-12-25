@@ -455,6 +455,20 @@ export const JOB_RUN_RENEW_SQL = `UPDATE _substrat_job_runs SET next_attempt_at 
    WHERE id = ? AND status = 'running' AND lease_owner IS ?`;
 
 /**
+ * #3823: how many of one job's runs, other than `id`, hold a BEGUN lease that runs past the store's
+ * now: the passes of that job running at this moment, a detached container pass among them for as
+ * long as it renews. A pass counts itself out and every other begun one in, so of two drives that
+ * begin passes together, neither can miss the other: the second to count sees the first, whose BEGIN
+ * came before either count. A pass whose container died stops counting when its lease ends, so a
+ * slot is never held by nothing. Reads the due index's range of live runs, not the finished ones.
+ *
+ * Params: store now, module_id, job, id.
+ */
+export const JOB_RUN_LIVE_PASSES_SQL = `SELECT COUNT(*) AS n FROM _substrat_job_runs
+   WHERE status = 'running' AND next_attempt_at > ? AND module_id = ? AND job = ? AND id <> ?
+     AND lease_began_at IS NOT NULL`;
+
+/**
  * Record one step attempt — only while its run is still `running` (#1632) and the pass
  * still holds its lease (#2034). Both adapters run it after `JOB_RUN_RENEW_SQL`, in one
  * transaction, and only when the renewal held.
@@ -1018,6 +1032,13 @@ export interface JobRegistration {
   readonly retry?: ExecutorRetryPolicy;
   /** Default `JOB_LEASE_MS`. */
   readonly leaseMs?: number;
+  /**
+   * #3823: asked after the pass began and before its handler runs: why it must wait, or null. A
+   * reason defers the pass as a door's "not now" does (#1834): no attempt, no error on the record,
+   * due again after `JOB_DEFER_MS`. The kernel's container registration sets it to take a slot
+   * (`containerPassRegistration`); a handler cannot defer itself.
+   */
+  readonly admit?: () => Promise<string | null>;
 }
 
 /** What `runDueJobs` did in one call. */
@@ -1258,6 +1279,11 @@ export interface JobRunStore {
    * write them in their own transactions (`JOB_PASS_STAMP_SQL`, `JOB_PASS_CLOSE_SQL`).
    */
   openPass?(open: JobPassOpen): Promise<boolean>;
+  /**
+   * #3823: how many of `moduleId`'s `job` runs other than `exceptRunId` are running a pass now, by the
+   * store's clock (`JOB_RUN_LIVE_PASSES_SQL`). Absent: nothing is counted, and no pass waits for a slot.
+   */
+  livePasses?(moduleId: string, job: string, exceptRunId: string): Promise<number>;
   /** D-85: a page of the scope's pass records (`JOB_PASS_LIST_SQL`). Absent: none. */
   listPasses?(page: JobPassPage): Promise<JobPassRow[]>;
   /**
@@ -1696,6 +1722,8 @@ export async function runJobPass(options: {
    * the mark as it answers yes. Absent: nothing defers.
    */
   deferral?: (err: unknown, pass: object) => boolean;
+  /** #3823: the registration's `admit`, asked just before the handler. */
+  admit?: () => Promise<string | null>;
   /**
    * Process v0 (`process.ts`): why the process may not take its next step, or null. Asked before
    * the handler runs and before every step that has not already committed; an answer fails the run
@@ -2122,6 +2150,9 @@ export async function runJobPass(options: {
       if (!proc) throw new ProcessStepRefused(before);
       stop(new ProcessStepRefused(before));
     }
+    // #3823: no slot for this pass now. The kernel's own wait, tied to this pass, so it defers.
+    const wait = !halt.by && options.admit ? await options.admit() : null;
+    if (wait !== null) throw new PassDeferred(passToken, new Error(wait));
     const result = (await handler(pass)) ?? {};
     if (halt.by) throw halt.by;
     if (proc && result.done !== true) throw stop(new ProcessStepRefused(PROCESS_UNFINISHED_NOTE));
@@ -2416,7 +2447,7 @@ function countersOfPass(raw: Readonly<Record<string, unknown>>): Record<string, 
 export async function runDueJobRuns(options: {
   store: JobRunStore;
   /** job name → its handler and policy, as `registerJob` recorded them. */
-  handlerFor: (run: Pick<JobRunRow, 'module_id' | 'job'>) => JobRegistration | undefined;
+  handlerFor: (run: Pick<JobRunRow, 'id' | 'module_id' | 'job'>) => JobRegistration | undefined;
   /**
    * D-85: whether a module this host registers declares the run's job. Such a run with no handler is
    * this deployment's and cannot be run by it, so it is FAILED with `JOB_NOT_PLACED_NOTE` rather
@@ -2596,6 +2627,7 @@ export async function runDueJobRuns(options: {
         ...processHooksFor(options.process, run),
         ...(openAttachments ? { openAttachments: (pass: object) => openAttachments(run, pass) } : {}),
         deferral: options.deferral,
+        ...(registered.admit ? { admit: registered.admit } : {}),
       });
       count(run.id, outcome);
       if (outcome.status !== 'advanced') break;
