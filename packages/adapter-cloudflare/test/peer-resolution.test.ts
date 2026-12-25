@@ -4,6 +4,7 @@ import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/
 import { heldVersion } from '@substrat-run/contract-tests';
 import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
+import { readPeerCallTarget } from '../src/peer-call-target.js';
 import { peerCallEntryOf } from '../src/route-read-model-publisher.js';
 import { createScopeLinkReader } from '../src/route-resolver.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -336,4 +337,126 @@ it("the directory confirms a gated call's caller by its own rows: tenant, app, s
   expect(await ask(scopeId.parse(ulid()))).toEqual({ state: 'unknown', primary: false });
   await host.admin.suspendScope(actor, tenant, install);
   expect(await ask(install)).toEqual({ state: 'inactive', primary: false });
+});
+
+it('a call naming a contract reaches the install the caller is bound to for it, with the members its running version offers (D-89)', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const [caller, home, second] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+  const contract = '@acme/crm/notes@1';
+  await host.admin.createTenant(actor, { id: tenant, slug: `peer-${tenant.toLowerCase()}`, name: 'Peer' });
+  await host.admin.registerVertical(actor, { slug: 'acme/crm', name: 'CRM', source: 'cli' });
+  const version = ulid();
+  await host.admin.publishVersion(actor, await heldVersion({
+    id: version, verticalSlug: 'acme/crm', version: `1.0.${version.toLowerCase()}`, manifestDigest: `m-${version}`, permissionDigest: 'p',
+    migrationDigest: 'g', deploymentRef: `crm-${version.toLowerCase()}`,
+    manifestJson: JSON.stringify({
+      version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+      model: { offers: { [contract]: { operations: { list: { operation: 'crm/list-notes', input: { type: 'object' }, output: { type: 'object' } } } } } },
+    }),
+  }));
+  await host.admin.admitVersion(actor, version);
+  for (const [scope, vertical] of [[caller, 'acme/board-room'], [home, 'acme/crm'], [second, 'acme/crm']] as const) {
+    await host.provisionScope(actor, { tenantId: tenant, scopeId: scope, vertical });
+    await host.admin.activateScope(actor, tenant, scope);
+    if (vertical === 'acme/crm') await host.admin.bindScopeVersion(actor, tenant, scope, version);
+  }
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const read = () => dir.peerCallTarget(tenant, caller, 'acme/board-room', contract);
+  // No binding for the contract: nothing is reached, not even the app's home scope a call by name would reach.
+  expect((await read())).toMatchObject({ outcome: 'not-installed', target: null });
+  // A binding made for no contract does not stand for one.
+  await host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', second);
+  expect((await read())).toMatchObject({ outcome: 'not-installed', target: null });
+  await host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', second, [contract]);
+  const bound = await read();
+  expect(bound).toMatchObject({ outcome: 'resolved', target: { scope_id: second, vertical: 'acme/crm' }, operations: { list: 'crm/list-notes' } });
+  // The published entry carries the members, so a router reading the model maps them as the directory would.
+  expect(peerCallEntryOf({ tenantId: tenant, callerScopeId: caller, callerVertical: 'acme/board-room', vertical: contract }, {
+    row: bound, source: { target: { serving_ref: null, version_ref: `crm-${version.toLowerCase()}` }, pinned: false },
+  })).toMatchObject({ operations: { list: 'crm/list-notes' } });
+  // A call by name carries no members: only a contract has them.
+  expect(await dir.peerCallTarget(tenant, caller, 'acme/board-room', 'acme/crm')).not.toHaveProperty('operations');
+  await host.admin.suspendScope(actor, tenant, second);
+  expect((await read()).outcome).toBe('bound-unavailable');
+});
+
+/** One tenant where `acme/board` uses a contract that two apps offer, each with an install (D-89 Q2). */
+async function twoOfferingApps() {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const contract = '@acme/notes@1';
+  await host.admin.createTenant(actor, { id: tenant, slug: `peer-${tenant.toLowerCase()}`, name: 'Peer' });
+  const live = async (vertical: string, extra: Record<string, unknown> = {}) => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(actor, { tenantId: tenant, scopeId: s, vertical, ...extra });
+    await host.admin.activateScope(actor, tenant, s);
+    return s;
+  };
+  const offering = async (app: string) => {
+    await host.admin.registerVertical(actor, { slug: app, name: app, source: 'cli' });
+    const v = ulid();
+    await host.admin.publishVersion(actor, await heldVersion({
+      id: v, verticalSlug: app, version: `1.0.${v.toLowerCase()}`, manifestDigest: `m-${v}`, permissionDigest: 'p',
+      migrationDigest: 'g', deploymentRef: `${app.replace('/', '-')}-${v.toLowerCase()}`,
+      manifestJson: JSON.stringify({
+        version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+        registry: { permissions: [], roles: [], entityGrants: [] },
+        model: { offers: { [contract]: { operations: { list: { operation: `${app}/list`, input: { type: 'object' }, output: { type: 'object' } } } } } },
+      }),
+    }));
+    await host.admin.admitVersion(actor, v);
+    const install = await live(app);
+    await host.admin.bindScopeVersion(actor, tenant, install, v);
+    return { install, version: v };
+  };
+  const board = await live('acme/board');
+  const [a, b] = [await offering('acme/a-notes'), await offering('acme/b-notes')];
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  return { host, actor, tenant, contract, live, board, a, b, dir };
+}
+
+it('a contract call takes the live binding, whichever app sorts first, and two live ones are a conflict naming both (D-89)', async () => {
+  const { host, actor, tenant, contract, board, a, b, dir } = await twoOfferingApps();
+  const read = () => dir.peerCallTarget(tenant, board, 'acme/board', contract);
+  // Bound to a's install, which is archived: its row is kept, invalidated, with the contract on it.
+  await host.admin.setPeerBinding(actor, tenant, board, 'acme/a-notes', a.install, [contract]);
+  await host.admin.archiveScope(actor, tenant, a.install);
+  expect((await read()).outcome).toBe('bound-unavailable');
+  // The use bound to b's install now: b is reached, though a sorts first and its row still lists the contract.
+  await host.admin.setPeerBinding(actor, tenant, board, 'acme/b-notes', b.install, [contract]);
+  expect(await read()).toMatchObject({ outcome: 'resolved', target: { scope_id: b.install }, operations: { list: 'acme/b-notes/list' } });
+  // a returned and bound again beside b: two live bindings for one contract, and neither is reached.
+  await host.admin.unarchiveScope(actor, tenant, a.install);
+  await host.admin.setPeerBinding(actor, tenant, board, 'acme/a-notes', a.install, [contract]);
+  const both = await read();
+  expect(both).toMatchObject({ outcome: 'ambiguous', count: 2, target: null });
+  expect(both.boundTo).toEqual([`acme/a-notes (install ${a.install})`, `acme/b-notes (install ${b.install})`]);
+});
+
+it("a named environment's contract call goes through its app's binding to that app's pair, only while environments are bound, and never to production (D-89, D-83)", { timeout: 30_000 }, async () => {
+  const { host, actor, tenant, contract, live, board, a, dir } = await twoOfferingApps();
+  const environment = async (vertical: string, install: ScopeId) => {
+    const s = await live(vertical, { kind: 'preview', slug: previewScopeSlug(vertical, 'staging'), forkedFrom: install, forkedAt: new Date().toISOString() });
+    await host.admin.defineEnvironment(actor, { tenantId: tenant, vertical, name: 'staging' });
+    return s;
+  };
+  const boardStaging = await environment('acme/board', board);
+  const aStaging = await environment('acme/a-notes', a.install);
+  await host.admin.bindScopeVersion(actor, tenant, aStaging, a.version);
+  await host.admin.setPeerBinding(actor, tenant, board, 'acme/a-notes', a.install, [contract]);
+  const read = (environmentBindings: boolean) => runInDurableObject(dir, (_do, state) =>
+    readPeerCallTarget(state.storage.sql, tenant, boardStaging, 'acme/board', contract, { environments: true, environmentBindings }).row);
+  // Bound for it in production: staging reaches a's staging, with the members a's version there offers.
+  expect(await read(true)).toMatchObject({
+    caller: { state: 'ok', environment: 'staging' }, outcome: 'resolved', target: { scope_id: aStaging }, operations: { list: 'acme/a-notes/list' },
+  });
+  // Environments not bound for contracts: nothing, and never production's install in its place.
+  expect(await read(false)).toMatchObject({ outcome: 'not-installed', target: null });
+  // Production's binding cleared: staging reaches nothing either.
+  await host.admin.setPeerBinding(actor, tenant, board, 'acme/a-notes', null);
+  expect(await read(true)).toMatchObject({ outcome: 'not-installed', target: null });
 });

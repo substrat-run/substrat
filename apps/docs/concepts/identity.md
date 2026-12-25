@@ -504,25 +504,36 @@ lets the call in.
 
 Each side wires one thing more:
 
-- **The plugin declares who may act for its people, and with which of its keys**, in its manifest:
+- **The plugin offers a contract, and the calling app uses it as the person.** Notes offers
+  `@notes/notepad@1` in its model, each member served by one of its operations, and Todo uses it
+  with `as: 'person'`:
 
   ```ts
-  delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }],
+  // Notes (spec/model.ts)
+  offers: { '@notes/notepad@1': { operations: { add: 'notes/add-note', list: 'notes/list-notes', itemNotes: 'notes/list-item-notes' } } },
+  // Todo (spec/model.ts)
+  uses: { '@notes/notepad@1': { as: 'person', optional: true, operations: { add: { input, output }, list: { input, output }, itemNotes: { input, output } } } },
   ```
 
-  `PERMISSIONS.md` renders it, so letting another app act for people is in the reviewed permission
-  diff. The dashboard delivers it to the team's auth server, which exchanges no token it was
-  not given a grant for. The dashboard manages that grant from the declarations alone: see
-  [the MCP page](/concepts/mcp#a-call-made-for-a-user-by-another-app) if you delivered one by hand.
-  Hosted, the plugin's door takes such a call from its `people.master` only. Locally,
-  `devLogin({ clientId, delegation: { actors: ['todo'], channels: ['peer'] } })` and
-  `devPeople({ master: 'todo', … })` do the same, and the dev issuer takes the grant with
+  `PERMISSIONS.md` renders both, so letting another app act for people is in the reviewed permission
+  diff. Neither app names the other. A tenant installs both and binds Todo's install to Notes' for
+  the contract, and that binding is what lets Todo's install act for a person at Notes, with the keys
+  the offer opens, and never as itself. The dashboard gives the team's auth server the grant that
+  binding needs: see [the MCP page](/concepts/mcp#a-call-made-for-a-user-by-another-app) if you
+  delivered one by hand. Locally, `devLogin({ clientId, delegation: { actors: ['todo'], channels: ['peer'] } })`
+  and `devPeople({ master: 'todo', … })` stand in for it, and the dev issuer takes the grant with
   `--delegations`.
-- **The calling app keeps refresh tokens and makes the call.** Hosted, `workerDoor({ refreshTokens:
-  true })`, then `door.peerAs(c, 'notes', 'notes/add-note', { text })`, with the plugin in
-  `substrat.dependencies` as for any peer call. Locally, `devLogin({ refreshStore: devRefreshStore(db) })`
-  and `devDelegate({ login, store, peer })`. Sign-in then asks for `offline_access`. A session
-  started before that has no refresh token, and the call is `401` until the person signs in again.
+- **The calling app keeps refresh tokens and calls the contract, never the app.** Hosted,
+  `workerDoor({ refreshTokens: true })`, then `door.peerAs(c, { contract: '@notes/notepad@1' }, 'add', { text })`.
+  The call names the contract and one of its members. The platform reaches the install the caller's
+  install is bound to for that contract, and runs the operation that install's version offers the
+  member through. A use bound to nothing is `404`, and a use bound to two installs is `409` until one
+  binding is cleared. Locally, `devLogin({ refreshStore: devRefreshStore(db) })` and
+  `devDelegate({ login, store, peer })`, whose `invoke` takes the contract in the same place. Sign-in
+  then asks for `offline_access`. A session started before that has no refresh token, and the call is
+  `401` until the person signs in again. Only this synchronous call can name a contract. A queued call
+  (`ctx.requestPlatform('peer-invoke', …)`) still names an app, and one naming a contract is refused
+  when it is queued.
 
 What a call made this way can do:
 

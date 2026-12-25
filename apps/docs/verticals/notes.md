@@ -111,7 +111,11 @@ on an expired answer while Todo is down.
 ## Todo calling Notes as a person
 
 Todo also calls Notes **as the person signed in to Todo**. Todo's API has four routes that do it
-(`src/notes-plugin-routes.ts`, through `door.peerAs`), and its screens read the item notes from them:
+(`src/notes-plugin-routes.ts`), and its screens read the item notes from them. Each names the
+contract Todo uses and one of its members, never Notes: `door.peerAs(c, { contract: '@notes/notepad@1' },
+'itemNotes', { listId })`. The install a tenant binds Todo's install to for that contract is the one
+reached, and the member runs as the operation that install's version offers it through (`itemNotes`
+is `notes/list-item-notes`). Only this synchronous call names a contract; a queued call still names an app.
 
 ```bash
 GET  http://localhost:8882/api/plugins/notes/notes                    # the notepad, read as you
@@ -123,10 +127,11 @@ GET  http://localhost:8882/api/plugins/notes/item-notes                # every i
 Todo keeps the refresh token of your session (`substrat.entry.refreshTokens`), trades it at the
 issuer for a token addressed to Notes, and the peer call carries it. Notes' door checks that token (issued for Notes,
 on the `peer` channel, by Todo) and lets you in as your own sign-in would, so a note written this
-way has your id as its author. What it may do is capped by Notes' manifest:
+way has your id as its author. What it may do is capped by the contract Notes offers, which Todo
+uses as the person (`as: 'person'` in Todo's model):
 
 ```ts
-delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }],
+offers: { '@notes/notepad@1': { operations: { add: 'notes/add-note', list: 'notes/list-notes', itemNotes: 'notes/list-item-notes' } } },
 ```
 
 **Item notes are read through Todo, and never written.** `notes/add-item-note` and

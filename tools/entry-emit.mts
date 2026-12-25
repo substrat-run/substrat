@@ -116,6 +116,21 @@ function specifierFor(out: string, file: string): string {
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
+/**
+ * The contracts a vertical's `model.json` uses as the person (D-89 part C), or the reason it cannot be
+ * read, so a refusal names that and not a missing dependency.
+ */
+function personContracts(dir: string): string[] | { problem: string } {
+  const file = join(dir, 'model.json');
+  if (!existsSync(file)) return [];
+  try {
+    const model = JSON.parse(readFileSync(file, 'utf8')) as { uses?: Record<string, { as?: string }> };
+    return Object.entries(model.uses ?? {}).filter(([, use]) => use?.as === 'person').map(([contract]) => contract);
+  } catch (e) {
+    return { problem: `${file} is not valid JSON: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 async function load(rel: string, dir: string, field: string, file: string): Promise<Record<string, unknown>> {
   if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
     cannot(`${rel}: ${field} names ${file}; name a .ts file inside the vertical`);
@@ -371,8 +386,11 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) cannot(`${rel}: substrat.entry.refreshTokens is true or absent`);
-    if (calls.length === 0) {
-      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.dependencies names no app`);
+    // D-89 part C: a contract the model uses as the person is called as them, through the install it is bound to.
+    const person = calls.length === 0 ? personContracts(dir) : [];
+    if (!Array.isArray(person)) cannot(`${rel}: substrat.entry.refreshTokens: ${person.problem}`);
+    else if (calls.length === 0 && person.length === 0) {
+      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract as the person`);
     }
   }
 
