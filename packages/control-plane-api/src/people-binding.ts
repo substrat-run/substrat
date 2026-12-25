@@ -23,9 +23,8 @@
  *
  * The row records that it is the master's (`peer_bindings.people`, K-63): every write the tenant makes
  * of the dependent's binding to its master records it, this route's and the peers panel's, so the
- * binding is the dependency's own record and not only where a call happens to go. A directory switched
- * to enforce it (`PEOPLE_MASTER_BINDING=enforce`) refuses a dependent's call to a master no such row
- * names. Rows written before the record existed are recorded by `POST /people-bindings/backfill`.
+ * binding is the dependency's own record and not only where a call happens to go. A dependent's call
+ * to a master no such row names is refused. Rows written before the record existed are recorded by `POST /people-bindings/backfill`.
  *
  * Target architecture: the binding is the first half of §3's "binding an install makes", written
  * through today's peer binding. The erasure fan-out (`dependent-people.ts`) still finds dependents by

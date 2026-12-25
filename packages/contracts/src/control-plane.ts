@@ -778,10 +778,10 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * than the field.
  *
  * `peopleChoice` is added beside `peopleFrom` when no binding of the install records that master
- * (`peer_bindings.people`), which a directory enforcing K-63 refuses its calls to the master for:
+ * (`peer_bindings.people`), which the directory refuses its calls to the master for (K-63):
  * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
  * (none), `bound-unavailable` (the bound one went away), `unbound` (the tenant has one live install of
- * it, which an install, or a promote where `PEOPLE_BINDING_BACKFILL=on`, would bind, and none has yet). ABSENT = bound, or not a dependent.
+ * it, which an install or a promote would bind, and none has yet). ABSENT = bound, or not a dependent.
  *
  * `addressReserved` is the vertical's (#3202): present, `true`, only while the seat is unclaimed and
  * reserved for an address, so a sign-in whose issuer verified that address claims it though

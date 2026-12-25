@@ -2177,10 +2177,10 @@ function machineClientsAnswer(
 
 /**
  * K-63: what a promote's people step did for the installs it moved onto a release that takes its
- * people from a master (`peopleBindingsAfterPromote`), or, where `PEOPLE_BINDING_BACKFILL` is not on,
- * what it would have done: the bindings the install step's rule writes, and the installs where that
- * rule picks nothing, so the tenant must choose the master on the app's peers panel before an
- * enforcing directory admits its calls to it.
+ * people from a master (`peopleBindingsAfterPromote`): the bindings the install step's rule writes, and
+ * the installs where that rule picks nothing, so the tenant must choose the master on the app's peers
+ * panel before the directory admits its calls to it. `dryRun` is false from every promote now; an older
+ * plane's dry answer is still read as one.
  */
 interface PeopleAfterPromote {
   readonly dryRun: boolean;
@@ -10626,7 +10626,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : undefined;
       if (!master) return c.json(seat);
       // K-63: and whether a binding records that master, read only, so the page says when the tenant
-      // must choose one before an enforcing directory admits the app's calls to it.
+      // must choose one before the directory admits the app's calls to it.
       const plan = await planPeopleBinding(c.var.admin, c.get('actor'), scope);
       const peopleChoice = 'bind' in plan || ('done' in plan && plan.done.outcome === 'kept' && plan.unmarked !== undefined)
         ? 'unbound'
@@ -16865,23 +16865,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * K-63: the people step of a promote. An install already running when its app is promoted onto a
    * release that takes its people from a master never ran the install's `people` step for it, so it
-   * holds no binding that records the master, and an enforcing directory (`PEOPLE_MASTER_BINDING`)
-   * refuses its calls to it (`master-unbound`). Each install now running `versionId` is settled by the
+   * holds no binding that records the master, and the directory refuses its calls to it
+   * (`master-unbound`). Each install now running `versionId` is settled by the
    * install step's own rule (`settlePeopleBinding`): the tenant's one live install of the master is
    * bound, a live binding already held is recorded as the master's, and nothing else is decided here.
    * Several installs of the master, none, or a bound one gone away are the tenant's to choose, and the
    * promote's answer lists them, as the app's page does for its tenant.
    *
-   * It writes only where `PEOPLE_BINDING_BACKFILL=on`, the switch the backfill's writes take, so an
-   * environment binds nothing before its owner has read the backfill's dry run. Off, it runs dry: the
-   * answer says what it would bind and where a tenant must choose, and nothing is written.
+   * It writes whatever `PEOPLE_BINDING_BACKFILL` says, as the install step does: the directory refuses an
+   * unbound master with no switch to turn that off, so a promote that ran dry would leave every install it
+   * moved refused until each tenant chose. That switch gates only the staff backfill's writes.
    *
    * Best-effort as the store backfill is: the new code is live, so a failure is an ops-failure row and a
    * sentence in the answer, never a failed promote. A release that names no master reads nothing more.
    */
   const peopleBindingsAfterPromote = async (c: Context<{ Variables: Vars }>, slug: string, versionId: string): Promise<PeopleAfterPromote> => {
     const actor = c.get('actor');
-    const dryRun = options.peopleBindingBackfill !== 'on';
+    const dryRun = false;
     const settled: PeopleBackfillEntry[] = [];
     let scopes: Scope[] = [];
     let i = -1;
