@@ -3482,7 +3482,8 @@ export class VerticalClient {
     const text = await res.text().catch(() => undefined);
     // The raw body rides along (#1524), so a caller can tell the vertical's own JSON error
     // envelope from a router's plain-text miss even where the two share a status.
-    const raw = { body: text, statusText: res.statusText };
+    // #4137: and its headers, so a caller can read which version refused (`RUNNING_VERSION_HEADER`).
+    const raw = { body: text, statusText: res.statusText, headers: res.headers };
     try {
       const parsed = JSON.parse(text ?? '') as { error?: unknown };
       if (typeof parsed?.error === 'string' && parsed.error !== '') {

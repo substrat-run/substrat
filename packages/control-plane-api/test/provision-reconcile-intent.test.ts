@@ -3,9 +3,10 @@
  * scope's half (which wakes ask) is adapter-cloudflare/test/reconcile-on-wake.test.ts; this is what
  * the drain does with an ask, over a fake directory and a fake reach.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   PROVISION_RECONCILE_KIND,
+  RUNNING_VERSION_HEADER,
   instant,
   platformActorId,
   platformRequestId,
@@ -27,9 +28,11 @@ import type { InstallReconcileDeps } from '../src/provision-reconcile-intent.js'
  * declare, as `VerticalClient` raises it: the problem document rides along as the body.
  */
 const ROLE_DETAIL = "role 'parent-only' does not exist on a 'record' scope: the app declares it on other scope types only";
-const roleOutsideType = () =>
-  new ControlPlaneError(403, `app refused reconcile (403): ${ROLE_DETAIL}`, undefined, {
-    body: JSON.stringify({ type: 'https://substrat.net/errors/forbidden', title: 'Forbidden', status: 403, code: 'forbidden', detail: ROLE_DETAIL, reason: ROLE_NOT_ON_SCOPE_TYPE }),
+const roleOutsideType = (running: string | undefined, detail = ROLE_DETAIL) =>
+  new ControlPlaneError(403, `app refused reconcile (403): ${detail}`, undefined, {
+    body: JSON.stringify({ type: 'https://substrat.net/errors/forbidden', title: 'Forbidden', status: 403, code: 'forbidden', detail, reason: ROLE_NOT_ON_SCOPE_TYPE }),
+    // The version the refusing deployment states it runs; none from a host too old to say.
+    headers: new Headers(running === undefined ? {} : { [RUNNING_VERSION_HEADER]: running }),
   });
 
 const T = tenantId.parse(ulid());
@@ -147,7 +150,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
 
   it('a role the scope type does not declare ends the ask on its first attempt, with the reason, and files the terminal row', async () => {
     const { calls, handler } = world({}, async () => {
-      throw roleOutsideType();
+      throw roleOutsideType('v4');
     });
     const settled: { status: string; lastError: string | null }[] = [];
     const filed: { stage: string; message: string }[] = [];
@@ -169,6 +172,61 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     expect(calls).toEqual(['read', 'reconcile v4']);
     expect(filed.map((f) => f.stage)).toContain('terminal');
     expect(filed.map((f) => f.stage)).not.toContain('attempt-ceiling');
+  });
+
+  /** One drain pass of `ask`, settling as the scope would, with the failure rows it filed. */
+  const drainOnce = async (handler: ReturnType<ReturnType<typeof world>['handler']>, intent: PlatformRequest) => {
+    const settled: { status: string; lastError: string | null }[] = [];
+    const filed: { stage: string; message: string }[] = [];
+    const report = await drainScopePlatformRequests(
+      { listPlatformRequests: async () => [intent], settlePlatformRequest: async (_t, _s, _id, body) => void settled.push(body) },
+      ctx,
+      { [PROVISION_RECONCILE_KIND]: handler },
+      { recordFailure: (entry) => void filed.push(entry) },
+    );
+    return { report, settled, filed };
+  };
+
+  it('the refusal of a deployment that runs another version, or will not say, is retried; the due version then reconciles', async () => {
+    // Mid-promote: an isolate still on v3 answers first, then one that names no version, then v4 itself.
+    const answers: (() => Promise<ReconcileOutcome>)[] = [
+      async () => { throw roleOutsideType('v3'); },
+      async () => { throw roleOutsideType(undefined); },
+      async () => ({ retirementsFinished: true }),
+    ];
+    const { calls, handler } = world({}, () => answers.shift()!());
+    const intent = ask();
+    for (const attempt of [0, 1]) {
+      const { report, settled } = await drainOnce(handler(), { ...intent, attempts: attempt });
+      expect(report).toMatchObject({ pending: 1, failed: 0 });
+      expect(settled[0]).toMatchObject({ status: 'pending' });
+    }
+    const last = await drainOnce(handler(), { ...intent, attempts: 2 });
+    expect(last.report).toMatchObject({ done: 1 });
+    expect(calls).toEqual(['read', 'reconcile v4', 'read', 'reconcile v4', 'read', 'reconcile v4', 'mark v4 {"retirementsFinished":true}']);
+  });
+
+  it("carries the app's own words as one capped line, labelled as theirs, into the journal, the row and the log", async () => {
+    const hostile = `role 'x'\n\u001b[31mdoes not exist\r\u0000 ${'y'.repeat(2000)}`;
+    const { handler } = world({}, async () => {
+      throw roleOutsideType('v4', hostile);
+    });
+    const { settled, filed } = await drainOnce(handler(), ask());
+    for (const text of [settled[0]!.lastError!, ...filed.map((f) => f.message)]) {
+      expect(text).not.toMatch(/[\u0000-\u001f\u007f]/);
+      expect(text.length).toBeLessThan(1000);
+    }
+    expect(settled[0]!.lastError).toContain(`the app's deployment said: "role 'x' [31mdoes not exist`);
+    expect(settled[0]!.lastError).toMatch(/…"$/);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const alarm = world({}, async () => {
+      throw roleOutsideType('v4', hostile);
+    });
+    await runOwnedReconcile(alarm.deps, T, S);
+    const line = String(warned.mock.calls[0]?.[0]);
+    warned.mockRestore();
+    expect(line).not.toMatch(/\\u001b|\\u0000/);
+    expect(line.length).toBeLessThan(1500);
   });
 
   it.each(['broker-kick', 'drain'] as const)('journals the %s path on an up-to-date install', async (deliveryPath) => {
@@ -205,7 +263,7 @@ describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', 
 
   it('is done, not backed off, when the reconcile can never pass on this version (#4137)', async () => {
     const refused = world({}, async () => {
-      throw roleOutsideType();
+      throw roleOutsideType('v4');
     });
     await expect(runOwnedReconcile(refused.deps, T, S)).resolves.toBe('done');
     expect(refused.calls).toEqual(['read', 'reconcile v4']);

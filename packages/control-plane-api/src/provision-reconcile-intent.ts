@@ -25,7 +25,7 @@
  */
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ROLE_NOT_ON_SCOPE_TYPE, isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, seatedEntitlementsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
-import { platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { RUNNING_VERSION_HEADER, platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
@@ -96,7 +96,8 @@ export function reconcileWakeOnlyOf(raw: string | undefined, onWakeEnabled: bool
  * A scope's type is fixed at its first provision and the roles each type holds are the version's
  * declaration, so asking again re-runs the same code to the same refusal. Thrown by `reconcileInstall`
  * so each reach ends it in its own way: the drain settles the intent `failed`, the alarm stops.
- * A transient refusal (a 5xx, an unreachable deployment, any other 4xx) is not one, and still retries.
+ * A transient refusal (a 5xx, an unreachable deployment, any other 4xx) is not one, and still retries;
+ * nor is this refusal from a deployment that does not state it runs the due version (`cannotReconcile`).
  */
 export class CannotReconcileVersion extends Error {
   constructor(
@@ -111,21 +112,38 @@ export class CannotReconcileVersion extends Error {
   }
 }
 
-/** The refusal's own sentence, from the problem document the deployment answered with. */
+/** How much of the app's own sentence is carried into a journal, a failure row and a log line. */
+export const APP_DETAIL_MAX_CHARS = 300;
+
+/**
+ * The refusal's own sentence, from the problem document the deployment answered with. It is the app's
+ * text, not ours: one line, no control characters, at most `APP_DETAIL_MAX_CHARS`, and quoted as what
+ * the app's deployment said, before it reaches the intent's `lastError`, the ops-failure row or a log.
+ */
 function problemDetailOf(e: ControlPlaneError): string {
+  let raw = e.message;
   try {
     const detail = (JSON.parse(e.body ?? '') as { detail?: unknown } | null)?.detail;
-    if (typeof detail === 'string' && detail !== '') return detail;
+    if (typeof detail === 'string' && detail !== '') raw = detail;
   } catch {
-    // not JSON: the message below
+    // not JSON: the message
   }
-  return e.message;
+  const line = raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
+  const chars = [...line];
+  const capped = chars.length > APP_DETAIL_MAX_CHARS ? `${chars.slice(0, APP_DETAIL_MAX_CHARS).join('')}…` : line;
+  return `the app's deployment said: "${capped}"`;
 }
 
-/** `e`, when it is a refusal no retry on `versionId` can lift, as `CannotReconcileVersion`; else null. */
+/**
+ * `e`, when it is a refusal no retry on `versionId` can lift, as `CannotReconcileVersion`; else null.
+ * Only when the deployment that refused states it runs `versionId` (`RUNNING_VERSION_HEADER`): mid-promote
+ * an isolate on the old code can still answer, and its refusal says nothing about the version that may
+ * fix it. A deployment that names another version, or none (a host too old to say), is retried as before.
+ */
 function cannotReconcile(e: unknown, versionId: string): CannotReconcileVersion | null {
   if (!(e instanceof ControlPlaneError) || e.status !== 403) return null;
   if (problemReasonOf(e.body) !== ROLE_NOT_ON_SCOPE_TYPE) return null;
+  if (e.headers?.get(RUNNING_VERSION_HEADER) !== versionId) return null;
   return new CannotReconcileVersion(versionId, problemDetailOf(e));
 }
 

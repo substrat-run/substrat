@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
+import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
 import { ORPHAN_SWEEP_UNLICENSED, ROLE_NOT_ON_SCOPE_TYPE, roleNotOnScopeType, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
@@ -1677,12 +1677,27 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     }).request(
       '/internal/reconcile',
       { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE }) },
-      ENV,
+      { ...ENV, SUBSTRAT_VERSION_ID: 'v4' },
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: 'forbidden', reason: ROLE_NOT_ON_SCOPE_TYPE });
+    // The refusal says which version refused, so the platform ends the ask only for the version it is due.
+    expect(res.headers.get(RUNNING_VERSION_HEADER)).toBe('v4');
     // The kernel's seat is committed before the app's hook runs; the roster word still follows the hook (#1902).
     expect(steps).toEqual(['seat', 'hook']);
+  });
+
+  it('a reconcile answer names the version the deployment runs, and nothing when the platform bound none (#4137)', async () => {
+    const reconcile = (env: Env) =>
+      appWith(fakeHost(), { resolveOwner: async () => OWNER as never }).request(
+        '/internal/reconcile',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE }) },
+        env,
+      );
+    const named = await reconcile({ ...ENV, SUBSTRAT_VERSION_ID: 'v4' } as Env);
+    expect(named.status).toBe(200);
+    expect(named.headers.get(RUNNING_VERSION_HEADER)).toBe('v4');
+    expect((await reconcile(ENV)).headers.has(RUNNING_VERSION_HEADER)).toBe(false);
   });
 
   /**
