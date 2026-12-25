@@ -1,5 +1,27 @@
 # @substrat-run/dashboard
 
+## 0.57.20
+
+### Patch Changes
+
+- a7d9f9d: A team's install catalog lists a plugin only where an install in the team could host it, with no setting: the `PLUGIN_CATALOG_HOST_FILTER` switch is removed (D-84).
+- 666646d: The tenant's door to choose read or read-write for a bound folder (#4315, source-item-presign.md §11 Q3 and Q4): `GET`/`PUT /tenants/:tenantId/connections/:id/bindings/:scopeId/mode` (`readSourceBindingMode`, `setSourceBindingMode`), served only where `SOURCE_ITEM_UPLOAD=on`. It writes the stored `vc:mode:<scopeId>` choice, refuses a provider that cannot upload (`source_presign_unsupported`), lets only the holder of a connection shared with the scope (D-99) allow uploads while anyone permitted may switch back to read, audits each change as a binding change with the new optional `mode` field and the person who asked (required), and on a switch back to read writes `read` first, then calls the `abortOpenUploads` seam. Contracts add `sourceBindingModeView` (with the folder uploads go to) and `sourceBindingModeChange`. The dashboard shows the choice on the connection's page, naming the folder and stating the overwrite window of a server without conditional writes, asks before switching back to read, changes it behind `dashboard:manage-integrations`, and reads a mode change in the audit log as that rather than as a bind.
+- b3bb51f: A host takes `beforeConnectionsEnd`, work done as a connection just before it ends: run before a revoke, before a team turns `deleting` and before a scope is archived, outside any transaction, bounded in time, and never able to stop the change. The control plane uses it, with uploads switched on, to abort the open uploads it started in a customer's storage (`endSourceUploads`), and an unbind does the same for its scope first. A team's delete and an archive run it only when the directory will admit them, and an archive runs it for each child archived with it too. An upload it could not abort is settled `source_disconnected` and left to the customer's lifecycle rule, and the expiry clean-up stops retrying an upload whose binding or scope stays gone after three alarms (`left` in its report). A switch of a folder to read now aborts its open uploads too, after `read` is written, keeping one the storage refused for the alarm to retry. Only the person who connected a team connection may let an app upload to it, whether it is shared with the app or bound there by an every-install landing; an app's own connection keeps the app's integrations key as the rule.
+- Updated dependencies [cafab59]
+- Updated dependencies [4f607f4]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [55f2c9c]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/adapter-cloudflare@0.293.0
+  - @substrat-run/contracts@0.284.0
+  - @substrat-run/vertical-host@0.293.0
+  - @substrat-run/control-plane-api@0.293.0
+
 ## 0.57.19
 
 ### Patch Changes
