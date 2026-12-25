@@ -2360,7 +2360,8 @@ async function runPlatformSweepPass(
         // #2517: the requests this scope's purge runs enqueued so far in the tick, across modules —
         // nothing drains between them, so a later purge head the cap refuses waits for the next tick.
         let purgeRequests = 0;
-        let pulsed = false;
+        let pulseOp: string | null = null;
+        let recordedRun = false;
         for (const reg of registrations) {
           try {
             const r = await host.runDueSchedules(reg.moduleId, s.tenantId, s.id, { earlierPurgeRequests: purgeRequests });
@@ -2386,9 +2387,13 @@ async function runPlatformSweepPass(
                 if (r.switchedOff) error = 'switched off or held on this scope';
                 else if (r.lifecycleHeld) error = "held by the scope's lifecycle";
                 else if (r.deferred) error = 'deferred: the platform-request queue is full';
-                else if (pulsed || !schedulePulseDue(Date.now())) continue;
-                else pulsed = true;
+                else {
+                  // A host that still reports a not-due schedule: that is the pulse's to answer.
+                  pulseOp ??= run.operation;
+                  continue;
+                }
               }
+              recordedRun = true;
               options.recordSweepRun?.({
                 kind: 'schedule',
                 unit: `${s.id}:${run.operation}`,
@@ -2401,11 +2406,29 @@ async function runPlatformSweepPass(
                 ...(error !== undefined ? { error } : run.outcome === 'failed' ? { error: null } : {}),
               });
             }
+            // A current host reports no not-due run at all, only that some schedule was skipped.
+            if (pulseOp === null && r.skipped > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length) {
+              pulseOp = reg.schedules[0]!.operation;
+            }
           } catch (err) {
             // A throw here is transport/gating trouble (DO unreachable, K-3
             // mismatch), not a schedule verdict — recorded and stepped over.
             report.errors.push({ kind: 'schedule', id: `${s.id}:${reg.moduleId}`, error: message(err) });
           }
+        }
+        // The one signal that this pass reached a scope whose schedules were all not due: a dashboard
+        // reads the newest row of any outcome as the sweeper's liveness (`schedulePulseDue`).
+        if (pulseOp !== null && !recordedRun && schedulePulseDue(Date.now())) {
+          options.recordSweepRun?.({
+            kind: 'schedule',
+            unit: `${s.id}:${pulseOp}`,
+            outcome: 'skipped',
+            tenantId: s.tenantId,
+            scopeId: s.id,
+            vertical: s.vertical,
+            version: s.verticalVersionId,
+            operation: pulseOp,
+          });
         }
         if (touched) schedules.scopes += 1;
         if (platformRequests === 0) return;

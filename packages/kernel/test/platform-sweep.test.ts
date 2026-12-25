@@ -1660,6 +1660,16 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       opts({ recordSweepRun: (e) => void recorded.push(e) }),
     );
     expect(recorded.map((e) => e.outcome)).toEqual(['skipped', 'skipped']);
+    // A current host reports no not-due run, only the count: the pulse still lands, once, from the declared schedule.
+    const counted = { fired: 0, skipped: 2, failed: 0, errors: [], runs: [] };
+    recorded.length = 0;
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => counted }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ kind: 'schedule', outcome: 'skipped' });
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 15, 0)); // outside the window: nothing
+    recorded.length = 0;
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => counted }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    expect(recorded).toEqual([]);
     vi.useRealTimers();
   });
 
