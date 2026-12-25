@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SourceUploadError, createSourceUploadQueue, type UploadOptions, type UploadResult } from '../src/source-upload.js';
 import { fakeUpload, fileOf } from './fake-upload.js';
 
@@ -138,6 +138,99 @@ describe('the queue', () => {
     fired.abort();
     expect(queue.add(sized(1, 'v'), noSteps, { signal: fired.signal }).state).toBe('cancelled');
     expect(m.started).toEqual(['x']);
+  });
+
+  it('starts what now fits when a queued file is cancelled, by hand or by its signal', async () => {
+    const m = manual();
+    const queue = createSourceUploadQueue({ upload: m.upload });
+    queue.add(sized(40 * GiB, 'a'), noSteps);
+    queue.add(sized(40 * GiB, 'b'), noSteps);
+    const third = queue.add(sized(40 * GiB, 'c'), noSteps);
+    queue.add(sized(10 * GiB, 'd'), noSteps);
+    expect(m.started).toEqual(['a', 'b']);
+    third.cancel();
+    expect(m.started).toEqual(['a', 'b', 'd']);
+
+    const stop = new AbortController();
+    const m2 = manual();
+    const q2 = createSourceUploadQueue({ upload: m2.upload });
+    q2.add(sized(40 * GiB, 'a'), noSteps);
+    q2.add(sized(40 * GiB, 'b'), noSteps);
+    q2.add(sized(40 * GiB, 'c'), noSteps, { signal: stop.signal });
+    q2.add(sized(10 * GiB, 'd'), noSteps);
+    stop.abort();
+    expect(m2.started).toEqual(['a', 'b', 'd']);
+  });
+
+  it('cancels a waiting file by the signal it inherits from the queue\u2019s defaults, though another file overrides it', async () => {
+    const m = manual();
+    const shared = new AbortController();
+    const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1, defaults: { signal: shared.signal } });
+    queue.add(sized(1, 'first'), noSteps, { signal: new AbortController().signal });
+    const waiting = queue.add(sized(1, 'second'), noSteps);
+    shared.abort();
+    expect(waiting.state).toBe('cancelled');
+    expect(m.started).toEqual(['first']);
+  });
+
+  it('is not stopped by a subscriber that throws', async () => {
+    const m = manual();
+    const queue = createSourceUploadQueue({ upload: m.upload });
+    const heard: number[] = [];
+    queue.subscribe(() => {
+      throw new Error('a bad subscriber');
+    });
+    queue.subscribe(() => heard.push(1));
+    const item = queue.add(sized(1, 'x'), noSteps);
+    expect(m.started).toEqual(['x']);
+    m.running.get('x')?.resolve();
+    await item.done;
+    expect(item.state).toBe('done');
+    expect(heard.length).toBeGreaterThan(0);
+  });
+
+  it('refuses a file larger than its own byte cap, with the queue idle, and goes on to the next', async () => {
+    const m = manual();
+    const queue = createSourceUploadQueue({ upload: m.upload, maxOpenBytes: 10 * GiB });
+    const big = queue.add(sized(20 * GiB, 'big'), noSteps);
+    const small = queue.add(sized(1 * GiB, 'small'), noSteps);
+    expect(big).toMatchObject({ state: 'failed', error: { kind: 'too-large', reason: 'source_upload_too_large' } });
+    expect(m.started).toEqual(['small']);
+    expect(small.state).toBe('uploading');
+  });
+
+  it('keeps a refused upload\u2019s place until its session is aborted, and gives it up at the bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = manual();
+      let finishAbort: () => void = () => undefined;
+      const slow = { abort: () => new Promise<void>((r) => (finishAbort = r)) } as never;
+      const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1, abortTimeoutMs: 5000 });
+      queue.add(sized(1, 'k'), slow);
+      const next = queue.add(sized(1, 'n'), noSteps);
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      await vi.advanceTimersByTimeAsync(0);
+      // The platform still counts the session: the next file waits for it.
+      expect(m.started).toEqual(['k']);
+      expect(next.state).toBe('queued');
+      finishAbort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.started).toEqual(['k', 'n']);
+
+      // An abort that never settles holds the place only to the bound.
+      const m2 = manual();
+      const hung = { abort: () => new Promise<void>(() => undefined) } as never;
+      const q2 = createSourceUploadQueue({ upload: m2.upload, maxOpen: 1, abortTimeoutMs: 5000 });
+      q2.add(sized(1, 'k'), hung);
+      q2.add(sized(1, 'n'), noSteps);
+      m2.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(m2.started).toEqual(['k']);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(m2.started).toEqual(['k', 'n']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('tells a subscriber about progress, and forgets ended files on request', async () => {
