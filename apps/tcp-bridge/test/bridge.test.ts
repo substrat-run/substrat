@@ -146,8 +146,19 @@ describe('a connection', () => {
   });
 });
 
+/** Waits for the bridge's own count of open connections, not the cumulative log, to reach zero. */
+async function noneOpen(): Promise<void> {
+  for (const end = Date.now() + 5000; ; await new Promise((r) => setTimeout(r, 20))) {
+    const h = (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as { open: number };
+    if (h.open === 0) return;
+    if (Date.now() > end) throw new Error('connections never closed');
+  }
+}
+
 describe('limits and drain', () => {
   it('refuses a fourth connection from one address', async () => {
+    // The tests before close their connections without waiting for the bridge to release them.
+    await noneOpen();
     const held = await Promise.all([raw(), raw(), raw()]);
     for (const h of held) await until(() => h.text().includes('* OK'));
     const fourth = await raw();
@@ -155,12 +166,7 @@ describe('limits and drain', () => {
     expect(fourth.text()).toBe('');
     expect(w.logs().some((l) => l.event === 'refused' && l.reason === 'per-address')).toBe(true);
     for (const h of held) h.s.destroy();
-    // The bridge's own count, not the cumulative log: the next test needs this address's slots back.
-    for (const end = Date.now() + 5000; ; await new Promise((r) => setTimeout(r, 20))) {
-      const h = (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as { open: number };
-      if (h.open === 0) break;
-      if (Date.now() > end) throw new Error('connections never closed');
-    }
+    await noneOpen(); // the next test needs this address's slots back
   });
 
   it('on drain, asks the app to say BYE to open clients and refuses new ones', async () => {
