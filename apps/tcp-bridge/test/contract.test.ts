@@ -109,6 +109,17 @@ describe.each(hosts)('the inbound contract over $host', ({ via, port }) => {
     expect(c.text()).not.toContain('+ Ready');
   });
 
+  it('refuses chained literals before sign-in once their total is larger than a sign-in needs', async () => {
+    const c = await open(port());
+    await c.wait(/^\* OK/);
+    c.sock.write('a1 LOGIN {600}\r\n');
+    await c.wait(/\+ Ready/);
+    c.sock.write(`${'u'.repeat(600)} {600}\r\n`);
+    await c.ended;
+    expect(c.text()).toMatch(/\* BYE literal too large\r\n$/);
+    expect(c.text().match(/\+ Ready/g)).toHaveLength(1);
+  });
+
   // About 2 s: a 3 MiB message in, then 16 MiB offered while its FETCH is blocked.
   it('takes no more from a client while the handler is blocked writing to it', { timeout: 20_000 }, async () => {
     const c = await open(port());
