@@ -1,7 +1,7 @@
 ---
 status: building
 layer: plan
-description: How an install of an app that takes its people from another is bound to one install of it, why an unbound call is refused, and what to read in production before that release.
+description: How an install of an app that takes its people from another is bound to one install of it, why an unbound call is refused, and how to read whether an environment has a binding left to settle.
 ---
 
 # The people-master binding, and the refusal of an unbound master
@@ -46,16 +46,19 @@ The platform applies that rule at three moments:
 An install that owes a choice shows it on its app page in the dashboard: the owner-seat card says
 "choice needed" (or "not bound yet") and points at the peers panel below it.
 
-## Before the release without the switch reaches production
+## Reading whether anything is left to settle
 
-Until `PEOPLE_MASTER_BINDING` was removed, production left it unset, so every dependent there reached
-its master by name. From the first deploy of the release that removed it, an install whose binding does
-not record its master is refused. Read this first, as staff, signed in to the production console. It
-reads and writes nothing: a backfill call with `dryRun: true` only plans, and one without it is refused
-(501) where `PEOPLE_BINDING_BACKFILL` is not `on`.
+Before the switch was removed, the refusal was already on in both hosted environments: in TEST from its
+`wrangler.jsonc` (2026-12-23), and in production from 2026-12-24, set as a control-plane secret, which
+this repository cannot show. A read-only dry run in production before the removal found nothing left to
+mark, bind or decide, so the release that removed the switch starts no new refusal there.
+
+To read an environment again, as staff signed in to its console, run this in the browser console. It
+writes nothing: a backfill call with `dryRun: true` only plans, and one without it is refused (501) where
+`PEOPLE_BINDING_BACKFILL` is not `on`.
 
 ```js
-// In the browser console of the production console, signed in as rostered staff.
+// In the browser console of the environment's console, signed in as rostered staff.
 const ask = async (path, init) => {
   const r = await fetch('/api' + path, { credentials: 'include', ...init });
   if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
@@ -85,11 +88,10 @@ console.table(open);
 ```
 
 **Clear** is `0 are not current`: every install that takes its people from a master already holds a
-binding that records it, so the release refuses nobody who is reached today. Otherwise each line is an
-install the release would refuse:
+binding that records it. Otherwise each line is an install whose calls to its master are refused:
 
 - `would-mark` and `would-bind` the platform can settle itself. Set `PEOPLE_BINDING_BACKFILL=on` in the
-  production control plane's variables, deploy, run the same calls with `"dryRun": false` (following
+  control plane's variables, deploy, run the same calls with `"dryRun": false` (following
   `nextCursor`, retrying a `failed` line), and read again.
 - `undecided` is the tenant's to settle on the peers panel: several installs of the master
   (`ambiguous`), none (`not-installed`), or one that went away (`bound-unavailable`). Staff do not choose
@@ -98,10 +100,10 @@ install the release would refuse:
 
 The dry run lists primary, parentless installs, which are what a call to the master comes from.
 
-**Leave `PEOPLE_BINDING_BACKFILL=on` in production once it is set.** Off, a promote onto a release that
+**Leave `PEOPLE_BINDING_BACKFILL=on` once it is set.** Off, a promote onto a release that
 takes its people from a master binds nothing, so an install that gains a master by an update is refused
 until its tenant chooses, even where the platform could have bound its one install.
 
-**After the deploy**: a refused call answers `master-unbound` on the router and in the drain, naming the
+**Watch**: a refused call answers `master-unbound` on the router and in the drain, naming the
 app and its master. There is no switch to take it back: the way back is a release that restores the
 answer by name.
