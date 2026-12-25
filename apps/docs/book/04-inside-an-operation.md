@@ -475,6 +475,12 @@ copies no address or shared secret anywhere. The alternative it replaces failed 
 practice: a service deployed once and then not, an app whose every job stayed `requested`, and
 nothing in any gate able to see that the service it depended on did not exist.
 
+A job runs at most `maxConcurrent` of its passes at once in one scope, five if it names none and
+at most 50. A pass with none free waits a minute without spending an attempt, so an import that
+starts 500 runs holds five containers at a time, not 500. The keys a job declares are seated on
+the scope before its passes run, so an install that gained the job on a promote does not refuse
+its first pass.
+
 `publicRead` is the one way out of that container: a `GET` or `HEAD`, without a body or any
 credential, to a public host by name, each hop of a redirect judged on its own, capped in size and
 time, and recorded per host. Two parts around it are built and switched off: a record of each

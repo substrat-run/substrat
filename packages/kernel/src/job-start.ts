@@ -326,6 +326,25 @@ export function jobSystemKeysOf(jobs: JobDeclarations | undefined): string[] {
 }
 
 /**
+ * #3823 item 3: the job keys a scope's drive seats before it runs any pass, for every module the
+ * scope runs: `system:<module>` holding each key its declared jobs name (`jobSystemKeysOf`), on the
+ * scope. A provision seats these too, but an install that gains a job, or a job a key, on a promote
+ * holds none of them until its reconcile lands (the pure host has no reconcile but a re-provision).
+ * A pass run in that window had its writes refused and was retried, so its work ran again. The
+ * drive's seat closes the window with the provision's own statement (`seatScopeTuple`): a missing
+ * key is created, a revoked one stays revoked, and a module switched off on the scope gets none. It
+ * seats only what the running code declares, which is what the reconcile would seat.
+ */
+export function jobKeySeats(
+  modules: readonly { readonly id: string; readonly jobKeys: readonly string[] }[],
+  scopeId: string,
+): { subject: string; relation: string; object: string; expires_at: null }[] {
+  return modules.flatMap((m) =>
+    m.jobKeys.map((key) => ({ subject: `system:${m.id}`, relation: `granted:${key}`, object: `scope:${scopeId}`, expires_at: null })),
+  );
+}
+
+/**
  * K-77 as amended 2026-12-11 (D-90 step 3): the delegation a process runs under when a peer call
  * carrying the person started it. Kept on the run (`started_under`) and handed back to the starter's
  * door at every step, so each step decides as that call did: the person's own holdings under the
