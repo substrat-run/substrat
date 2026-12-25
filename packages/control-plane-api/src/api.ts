@@ -445,6 +445,7 @@ import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { removeConnectionBinding } from './connection-binding-relay.js';
+import { readConnectionShares, shareConnectionScope, unshareConnectionScope } from './connection-shares.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
@@ -3306,6 +3307,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
   // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
+  // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/activity$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/credential$/, pin: 'path' },
   // #2100: the PUBLIC certificate a connection signs in with — same pin as the credential view.
@@ -6807,6 +6812,51 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             connectionId: c.req.param('id'),
             ...(removedBy ? { removedBy } : {}),
           },
+          { landings },
+        ),
+      );
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+
+  /**
+   * #4823 (D-99): the scopes one of the tenant's connections is shared with, and the two changes to that
+   * list (`connection-shares.ts`). Tenant-callable, as taking a scope off a binding is: the dashboard checks
+   * the person's right first and names them. A share is refused unless `sharedBy` is the person who made
+   * the connection; a removal ends the scope's use at once and may be asked by anyone the caller permits.
+   */
+  const shareInput = (c: Context<{ Variables: Vars }>) => ({
+    tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+    connectionId: z.string().min(1).parse(c.req.param('id')),
+  });
+  app.get('/tenants/:tenantId/connections/:id/shares', async (c) => {
+    try {
+      return c.json(await readConnectionShares(c.var.host, c.get('actor'), shareInput(c)));
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+  app.put('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
+    const body = z.object({ sharedBy: z.string().min(1).max(200) }).strict().parse(await c.req.json());
+    try {
+      return c.json(
+        await shareConnectionScope(c.var.host, c.get('actor'), { ...shareInput(c), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), sharedBy: body.sharedBy }),
+      );
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+  app.delete('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
+    const landings = options.connectionLandings;
+    if (!landings) return refuseStatus(c, 501, 'this control plane binds no connection landings');
+    const unsharedBy = z.string().min(1).max(200).optional().parse(c.req.query('unsharedBy') || undefined);
+    try {
+      return c.json(
+        await unshareConnectionScope(
+          c.var.host,
+          c.get('actor'),
+          { ...shareInput(c), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), ...(unsharedBy ? { unsharedBy } : {}) },
           { landings },
         ),
       );
