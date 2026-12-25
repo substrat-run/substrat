@@ -936,6 +936,9 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -1228,6 +1231,7 @@ import {
   processRunStatusFor,
   startedUnderOf,
   jobRunEndedOutbox,
+  startThenRun,
   closeJobPass,
   loseSettledJobPasses,
   loseVanishedJobPasses,
@@ -1393,6 +1397,7 @@ import {
   type DirectoryObjects,
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
+import { withStoreAppHold } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -1457,7 +1462,7 @@ import {
   requireKeySql,
   type Requirement,
 } from '@substrat-run/kernel';
-import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
+import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
 import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, tracedSql } from './trace.js';
@@ -4792,7 +4797,14 @@ export class SqliteScopeHost implements ScopeHost {
     this.operations.set(name, handler as OperationHandler<never, unknown>);
   }
 
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // and clears its quiet records, so the store-script retention never deletes a script between a
+  // scope coming or going and its own next look (`withStoreAppHold`).
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.provisionScopeHeld(actor, input));
+  }
+
+  private async provisionScopeHeld(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
     // Mandatory active tenant (control-plane.md §4.1/§4.2): a scope with no
     // tenant record is the "tenant is an FK string" hole the registry closes —
     // fail closed, never silently create the scope orphaned.
@@ -5834,7 +5846,7 @@ export class SqliteScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
   ): Promise<void> {
-    await this.importScopeFrom(actor, input, dump, true);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -5876,6 +5888,7 @@ export class SqliteScopeHost implements ScopeHost {
     // #2993 part 3: a copy is a scope of its source's type — the type names the tables the dump
     // carries. The caller's type when it names one, else the source's, when this directory holds it.
     const copiedType = input.scopeType ?? this.recordedScopeType(dump.scopeId as ScopeId);
+    // `provisionScope`, not its held body: the caller's app hold is shared, so taking it again is free.
     await this.provisionScope(actor, {
       ...input,
       ...(copiedType === undefined ? {} : { scopeType: copiedType }),
@@ -6088,6 +6101,16 @@ export class SqliteScopeHost implements ScopeHost {
     dump: ScopeDumpInput,
     opts?: { sourceScopeId?: ScopeId },
   ): Promise<StoreErasureReplay | void> {
+    return withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.restoreScopeHeld(actor, tenantId, scopeId, dump, opts));
+  }
+
+  private async restoreScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    dump: ScopeDumpInput,
+    opts?: { sourceScopeId?: ScopeId },
+  ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!existing) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
@@ -6140,6 +6163,15 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     opts?: { kind?: string; expiresAt?: string },
   ): Promise<ScopeId> {
+    return withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.snapshotScopeHeld(actor, tenantId, scopeId, opts));
+  }
+
+  private async snapshotScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts?: { kind?: string; expiresAt?: string },
+  ): Promise<ScopeId> {
     const source = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!source) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
     const dump = await this.admin.exportScope(actor, tenantId, scopeId);
@@ -6169,6 +6201,18 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    await withStoreAppHold(this.admin, actor, [this.scopeVerticalOf(tenantId, scopeId)], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+  }
+
+  /** The app of a scope of the tenant, read for its store hold only: no access row, and null for a scope it does not hold. */
+  private scopeVerticalOf(tenantId: TenantId, scopeId: ScopeId): string | null {
+    const row = this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ? AND tenant_id = ?').get(scopeId, tenantId) as
+      | { vertical: string | null }
+      | undefined;
+    return row?.vertical ?? null;
+  }
+
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -10273,6 +10317,10 @@ export class SqliteScopeHost implements ScopeHost {
       for (const rec of records) db.prepare(rec.sql).run(...rec.params);
       db.prepare(st.sql).run(...st.params);
       endedHere = true;
+      // #3822: a done run's declared `then` starts in this transaction; one whose payload is refused
+      // is failed on its record and announced the same way.
+      const then = startThenRun(spineSql(db), ended, this.declaredJobs, ulid, stamp.now);
+      if (then.kind === 'failed') announceEnd(then.run.id);
     };
     // The flag is read after the transaction commits, so a rolled-back end announces nothing.
     const afterCommit = <T>(fn: () => T): T => {
@@ -11608,6 +11656,30 @@ export class SqliteScopeHost implements ScopeHost {
   private refuseRevokedConnectorState(id: string): void {
     const row = this.directory.prepare('SELECT revoked_at FROM _substrat_connections WHERE id = ?').get(id) as { revoked_at: string | null } | undefined;
     if (row?.revoked_at) throw new Error(`connection ${id} is revoked: its connector state takes no more writes`);
+  }
+
+  /**
+   * A revoke's statements, in the caller's transaction: `revokeConnection`'s, and the tenant reap's for
+   * each of the team's live connections.
+   */
+  private revokeConnectionRows(id: string, now: string): void {
+    this.directory
+      .prepare(`UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ?`)
+      .run(now, id);
+    // The sealed blob goes NOW. A tombstoned connection is evidence that a
+    // grant existed (K-21); keeping the usable credential would make it a
+    // liability instead. The row says what happened; the secret does not.
+    this.directory.prepare('DELETE FROM _substrat_connection_secrets WHERE connection_id = ?').run(id);
+    // Connector state dies with the connection: it is that connection's
+    // private bookkeeping and means nothing once it can no longer act.
+    this.directory.prepare('DELETE FROM _substrat_connector_state WHERE connection_id = ?').run(id);
+    // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
+    // next gather, so no later provision/reconcile delivers them again.
+    for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
+      this.directory
+        .prepare(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`)
+        .run(now, id);
+    }
   }
 
   /** Load a connection or fail loudly — update/revoke must not silently no-op. */
@@ -15756,6 +15828,8 @@ export class SqliteScopeHost implements ScopeHost {
         const [paused, held] = [row?.paused ?? null, row?.held ?? null];
         return paused === null ? held : held === null || paused >= held ? paused : held;
       },
+      tenantStatusOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
+        (this.directory.prepare('SELECT status FROM tenants WHERE tenant_id = ?').get(tenantId) as { status: TenantStatus } | undefined)?.status ?? null,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -15964,6 +16038,22 @@ export class SqliteScopeHost implements ScopeHost {
         )(),
       releaseStoreDriverHold: async (_actor, input) => {
         releaseStoreDriverHoldIn(switchSqlOf(this.directory), input);
+      },
+      // D-70, option 1: the store-script retention's quiet records. Bookkeeping, as a hold is, so not
+      // audited; the delete they lead to is.
+      storeScriptQuiet: async (_actor, input) => storeScriptQuietIn(switchSqlOf(this.directory), input.scriptName),
+      noteStoreScriptQuiet: async (_actor, input) =>
+        this.directory.transaction(() => noteStoreScriptQuietIn(switchSqlOf(this.directory), { ...input, at: this.clock() }))(),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        clearStoreScriptQuietIn(switchSqlOf(this.directory), input);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        this.directoryWriteAndAudit(() => {
+          clearStoreScriptQuietIn(switchSqlOf(this.directory), { scriptName: input.scriptName });
+          return true;
+        }, () => this.recordAdmin(actor, 'deleteStoreScript', { tenantId: null },
+          { quietSince: input.quietSince },
+          { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical }));
       },
       beginStoreDriverRollout: async (actor, { registrationDigest, ...input }) => {
         const at: string = this.clock();
@@ -16299,10 +16389,16 @@ export class SqliteScopeHost implements ScopeHost {
         const children = rec?.tenant_id === tenantId ? this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended', 'archived']) : [];
         for (const child of children) assertReapable(tenantId, child, opts);
         assertReapable(tenantId, scopeId, opts);
-        // A child's audit row names its parent and no backup: the caller's `backupRef` is a copy of the
-        // parent, and naming it on a child would say a copy of the child was taken.
-        for (const child of children) await reapOne(actor, tenantId, child, { force: opts?.force, withParent: scopeId });
-        await reapOne(actor, tenantId, scopeId, opts);
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // store-script retention's quiet window, the children's apps with the parent's.
+        const verticalOf = (id: string) =>
+          (this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(id) as { vertical: string | null } | undefined)?.vertical;
+        await withStoreAppHold(this.admin, actor, [scopeId, ...children].map(verticalOf), async () => {
+          // A child's audit row names its parent and no backup: the caller's `backupRef` is a copy of the
+          // parent, and naming it on a child would say a copy of the child was taken.
+          for (const child of children) await reapOne(actor, tenantId, child, { force: opts?.force, withParent: scopeId });
+          await reapOne(actor, tenantId, scopeId, opts);
+        });
       },
       // -- subject erasure (#37) ----------------------------------------------
       sealSubjectPayloads: async (actor, tenantId, scopeId, items) => {
@@ -16704,7 +16800,12 @@ export class SqliteScopeHost implements ScopeHost {
           '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
           '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
           '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+          '_substrat_connect_links', // a vertical's mailed connect links not yet spent
         ];
+        // The team's live connections, revoked through the ordinary revoke's statements, a bounded number a
+        // call (`REAP_CONNECTIONS_PER_UNIT`); the ids revoked are named in this call's audit row.
+        let revoked: string[] = [];
+        let more = false;
         this.directoryWriteAndAudit(() => {
           before = readTenant(tenantId);
           if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
@@ -16717,6 +16818,19 @@ export class SqliteScopeHost implements ScopeHost {
             throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
           }
           refuseWhileManaging(readManaged(tenantId), 'reaped');
+          const live = (this.directory
+            .prepare('SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id LIMIT ?')
+            .all(tenantId, REAP_CONNECTIONS_PER_UNIT + 1) as { id: string }[]).map((r) => r.id);
+          more = live.length > REAP_CONNECTIONS_PER_UNIT;
+          revoked = live.slice(0, REAP_CONNECTIONS_PER_UNIT);
+          const at = new Date().toISOString();
+          for (const id of revoked) this.revokeConnectionRows(id, at);
+          // The sealing keys of every revoked connection of the team go with it (a revoke alone keeps them).
+          this.directory
+            .prepare('DELETE FROM _substrat_connection_keys WHERE connection_id IN (SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NOT NULL)')
+            .run(tenantId);
+          // Some still live: these commit, the reap is refused below, and the next one goes on.
+          if (more) return revoked.length > 0;
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }
@@ -16733,8 +16847,9 @@ export class SqliteScopeHost implements ScopeHost {
           'reapTenant',
           { tenantId },
           { status: before!.status },
-          { status: 'reaped' },
+          { status: more ? before!.status : 'reaped', ...(revoked.length > 0 ? { connectionsRevoked: revoked } : {}) },
         ));
+        if (more) throw substratError('conflict', reapConnectionsLeftRefusal(tenantId, revoked.length));
         // Evict the in-memory role cache for this tenant (the one directory table
         // mirrored in memory) so a reaped role never resolves after the DELETE.
         for (const cacheKey of [...this.roles.keys()]) {
@@ -17286,27 +17401,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (row.revoked_at) return; // idempotent, and a no-op is not audited
         const now = new Date().toISOString();
         this.directoryWriteAndAudit(() => {
-          this.directory
-          .prepare(`UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ?`)
-          .run(now, id);
-        // The sealed blob goes NOW. A tombstoned connection is evidence that a
-        // grant existed (K-21); keeping the usable credential would make it a
-        // liability instead. The row says what happened; the secret does not.
-          this.directory
-          .prepare('DELETE FROM _substrat_connection_secrets WHERE connection_id = ?')
-          .run(id);
-        // Connector state dies with the connection: it is that connection's
-        // private bookkeeping and means nothing once it can no longer act.
-          this.directory
-          .prepare('DELETE FROM _substrat_connector_state WHERE connection_id = ?')
-          .run(id);
-        // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
-        // next gather, so no later provision/reconcile delivers them again.
-          for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
-            this.directory
-              .prepare(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`)
-              .run(now, id);
-          }
+          this.revokeConnectionRows(id, now);
           return true;
         }, () => this.recordAdmin(
           actor,
@@ -17383,6 +17478,9 @@ export class SqliteScopeHost implements ScopeHost {
         ownerScopeId?: ScopeId,
         options?: { recorded?: true },
       ) => {
+        // A team that is not active opens no connection: a suspended one's are kept for its return.
+        const tenant = this.directory.prepare('SELECT status FROM tenants WHERE tenant_id = ?').get(tenantId) as { status: string } | undefined;
+        if (tenant && tenant.status !== 'active') return undefined;
         // #2732: a scope's own connection only when its owner is named; a tenant-level read
         // never counts one (scope-host.ts).
         const rows = this.directory

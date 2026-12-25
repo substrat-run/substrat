@@ -14,6 +14,7 @@ import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import {
   copyAndSeal,
+  FACET_MOVE_CALL_HOLD_MAX_MS,
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_RESTARTS,
   type FacetMoveCopyProgress,
@@ -59,17 +60,27 @@ async function existingScope() {
   return { t, s };
 }
 
-/** The source as a move reads it, with a person writing through the route just before every seal. */
+/**
+ * The source as a move reads it, with a person writing through the route just before every seal. Decided
+ * by order, never by a time: in an attempt that holds nothing the write is awaited, so it has landed when
+ * the seal is tried; in one that holds the calls it waits at the door, which the move opens after the seal.
+ */
 function writtenBeforeEverySeal(t: TenantId, s: ScopeId) {
   const from = side(e.OBJECT_SCOPE, s);
   const writes: Promise<unknown>[] = [];
+  let holding = false;
   const busy: FacetMoveSide = {
     ...bound(from),
+    async holdCalls(id, ms) {
+      const out = await from.holdCalls!(id, ms);
+      holding = out.held;
+      return out;
+    },
     async wipeCarried(scope, stamp, away, opts) {
       const write = touch(t, s, `w${writes.length}`);
       writes.push(write);
-      // Long enough for a write nothing holds to land before the seal.
-      await Promise.race([write, sleep(300)]);
+      if (!holding) await write;
+      holding = false;
       return from.wipeCarried(scope, stamp, away, opts);
     },
   };
@@ -80,7 +91,11 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
   it('seals once a try holds its calls at the seal, and applies the held write once, in the facet', async () => {
     const { t, s } = await existingScope();
     const { busy, writes } = writtenBeforeEverySeal(t, s);
-    const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: busy, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: 2_000 });
+    // The longest hold a source admits: the move releases it right after the seal, so it costs nothing, and
+    // no slow step between the hold and the seal can outlast it and let the held write in first.
+    const sealed = await copyAndSeal({
+      scopeId: s, tenantId: t, from: busy, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: FACET_MOVE_CALL_HOLD_MAX_MS,
+    });
     // The first attempt holds nothing, and its write lands first; the second holds the next at the door until the seal.
     expect(sealed.attempt).toBe(2);
     await Promise.all(writes);
@@ -106,41 +121,55 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
   it('ends the hold at its bound, so a held write waits no longer, and a seal it outlasts gives up with the source whole', async () => {
     const { t, s } = await existingScope();
     const from = side(e.OBJECT_SCOPE, s);
+    const holdMs = 100;
     const waited: number[] = [];
     const held: Promise<unknown>[] = [];
-    const beforeSeal: boolean[] = [];
+    /** The hold this attempt began, whose write is not sent yet, and when the move asked for it. */
+    let unsent: { asked: number } | null = null;
     let seals = 0;
     const slow: FacetMoveSide = {
       ...bound(from),
       async holdCalls(id, ms) {
+        const asked = Date.now();
         const out = await from.holdCalls!(id, ms);
-        const at = Date.now();
-        held.push(touch(t, s, `held${held.length}`).then(() => waited.push(Date.now() - at)));
+        unsent = { asked };
         return out;
       },
-      async wipeCarried(scope, stamp, away, opts) {
-        // The first seal meets a write, so the try holds; every later one comes after the bound.
-        if (seals++ === 0) await touch(t, s, 'late');
-        else {
-          // Judged by order, not by a time: did the held write run before this seal was tried, within a wait far below the 2 s default but far above a slow run? Only the
-          // source's own bound (the injected 100 ms, not the default) ends the hold before a seal (the move releases it after), so a write still
-          // held after the generous wait means the bound did not end it. A slow machine only delays it.
-          beforeSeal.push(await Promise.race([Promise.all(held).then(() => true), sleep(1_500).then(() => false)]));
+      // The first read of the source after the hold is the one after the final batch: the held write is sent
+      // then, so it can never be part of the copy, and whenever the bound lets it in, the check or the fenced
+      // seal finds it and the attempt copies again.
+      async moveCheck() {
+        const out = await from.moveCheck();
+        if (unsent) {
+          const { asked } = unsent;
+          unsent = null;
+          held.push(touch(t, s, `held${held.length}`).then(() => waited.push(Date.now() - asked)));
         }
+        return out;
+      },
+      // The move never releases a hold here: only the source's own bound can let a held write in.
+      async releaseCalls() {
+        return { released: false };
+      },
+      async wipeCarried(scope, stamp, away, opts) {
+        // The first seal meets a write, so the try holds; every later one waits for the held write, which
+        // only the bound can let in (a hold the bound never ended keeps this waiting, and the test times out).
+        if (seals++ === 0) await touch(t, s, 'late');
+        else await Promise.all(held);
         return from.wipeCarried(scope, stamp, away, opts);
       },
     };
     await expect(
       copyAndSeal({
-        scopeId: s, tenantId: t, from: slow, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: 100, attempts: FACET_MOVE_MAX_RESTARTS + 1,
+        scopeId: s, tenantId: t, from: slow, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: holdMs, attempts: FACET_MOVE_MAX_RESTARTS + 1,
       }),
     ).rejects.toThrow(/copied again from the start 3 times and did not seal/);
-    await Promise.all(held);
+    // Every attempt after the first held the calls, and the bound let each held write in: refused by the
+    // check or by the fenced seal, whichever it reached first, never sealed past.
     expect(held).toHaveLength(FACET_MOVE_MAX_RESTARTS);
-    // Each held write ran once the source's own bound ended the hold, before every later seal was tried
-    // (the seals outlast the bound), and never earlier than the bound allows.
-    expect(beforeSeal).toEqual(Array(FACET_MOVE_MAX_RESTARTS).fill(true));
-    for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(80);
+    expect(waited).toHaveLength(FACET_MOVE_MAX_RESTARTS);
+    // Never earlier than the bound: timed from before the move asked, so a slow answer only adds to it.
+    for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(holdMs);
     expect(await routed.scopeClassLocal(s)).toBe('object');
     const written = 2 + 1 + held.length;
     expect(await notes(routed, t, s)).toEqual([written, written]);

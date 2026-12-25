@@ -175,6 +175,20 @@ export {
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
 export {
+  STORE_SCRIPT_RETENTION_HOLD_MS,
+  STORE_SCRIPT_RETENTION_PER_PASS,
+  STORE_SCRIPT_RETENTION_SETTING,
+  pruneStoreScripts,
+  storeScriptDeleteRefusal,
+  storeScriptHold,
+  storeScriptHoldsOf,
+  storeScriptOwner,
+  storeScriptRetentionMode,
+  type StoreScriptHolds,
+  type StoreScriptPass,
+  type StoreScriptRetentionMode,
+} from './store-script-retention.js';
+export {
   DELETED_APP_COPY_PAGE, DELETED_APP_GUARD_READS, UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript,
   deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptDeleteRefusal, isMigrationTagRefusal, isSlugServingScript, registeredAppScripts,
   type DeletedAppBefore, type DeletedAppScriptHolds, type DeletedAppScripts,
@@ -844,6 +858,23 @@ export {
   type SourceUploadCleanUpDeps,
   type SourceUploadRelayOptions,
 } from './source-upload-relay.js';
+// #4315 §17: the platform signs an upload and makes its provider calls itself.
+export {
+  SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES,
+  SOURCE_UPLOAD_S3_TIMEOUT_MS,
+  platformS3Host,
+  platformS3UploadCalls,
+  type PlatformS3Options,
+  type PlatformS3Target,
+  type PlatformS3Use,
+} from './source-upload-s3.js';
+export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
+export {
+  readSourceBindingMode,
+  setSourceBindingMode,
+  type SourceBindingModeOptions,
+  type SourceBindingModeTarget,
+} from './source-binding-mode.js';
 export {
   checkSourceReadHeaders,
   runSourceHeaderCheck,

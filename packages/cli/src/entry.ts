@@ -28,7 +28,7 @@ import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -105,6 +105,21 @@ interface Pkg {
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
     client?: unknown;
   };
+}
+
+/**
+ * The contracts a vertical's `model.json` uses as the person (D-89 part C): the calls a kept refresh token
+ * is for. A `model.json` that cannot be read throws its own reason, so a refusal names that and not a
+ * missing dependency.
+ */
+function personContracts(dir: string): string[] {
+  let model: ReturnType<typeof readDeclaredModel>;
+  try {
+    model = readDeclaredModel(dir);
+  } catch (e) {
+    throw new CannotRun(`substrat.entry.refreshTokens: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return Object.entries(model?.uses ?? {}).filter(([, use]) => (use as { as?: string }).as === 'person').map(([contract]) => contract);
 }
 
 /** The part of the vertical's model-emit the CLI calls. Typed here, never imported. */
@@ -441,8 +456,9 @@ export async function emitEntry(
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
-    if (calls.length === 0) {
-      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.dependencies names no app");
+    // D-89 part C: a contract the model uses as the person is called as them, through the install it is bound to.
+    if (calls.length === 0 && personContracts(dir).length === 0) {
+      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract as the person");
     }
   }
 

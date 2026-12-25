@@ -1,6 +1,7 @@
 import {
   callDepthMessage,
   callsDeclares,
+  contractTargetOf,
   instant,
   PEER_CALL_DEPTH_MAX,
   peerRecording,
@@ -430,6 +431,10 @@ export interface PeerCallTargetRowLike {
   oneOwner?: true;
   /** D-96: the publisher found the caller in the target's people binding. */
   boundHost?: true;
+  /** D-89: for a call naming a contract, the members the target offers, each with its operation. */
+  operations?: Record<string, string>;
+  /** D-89: on an ambiguous answer to a call naming a contract, the installs it is bound to. */
+  boundTo?: string[];
 }
 
 /**
@@ -487,6 +492,12 @@ export type PeerCallDecision =
        */
       oneOwner?: true;
       boundHost?: true;
+      /**
+       * D-89: the call named a contract, and these are the members of it the target offers, each with
+       * the operation it runs. The router dispatches the operation the call's member maps to, and
+       * refuses a member absent here. Absent for a call naming an app.
+       */
+      operations?: Readonly<Record<string, string>>;
     }
   | {
       /**
@@ -686,7 +697,9 @@ export function createPeerCallResolver(
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
-    if (!callsDeclares(caller.calls, target)) {
+    // D-89: a call naming a contract is admitted by the caller's binding for it, which the directory
+    // reads (no binding reaches nothing), never by a `calls` entry: the caller names no app to declare.
+    if (contractTargetOf(target) === null && !callsDeclares(caller.calls, target)) {
       return {
         outcome: 'refused',
         code: 'forbidden',
@@ -957,6 +970,16 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
   // target before the count would report "not installed" for a tenant that runs two.
+  if (row.outcome === 'ambiguous' && contractTargetOf(target) !== null) {
+    return {
+      outcome: 'refused',
+      code: 'conflict',
+      message:
+        `this install's use of ${target} is bound to ${row.count} installs` +
+        (row.boundTo?.length ? ` (${row.boundTo.join(', ')})` : '') +
+        ' — a call cannot pick one; clear all but one of those bindings on its peers panel',
+    };
+  }
   if (row.outcome === 'ambiguous') {
     return {
       outcome: 'refused',
@@ -987,7 +1010,9 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     return {
       outcome: 'refused',
       code: 'not_found',
-      message: `app '${target}' is not installed in this tenant`,
+      message: contractTargetOf(target) !== null
+        ? `this install's use of ${target} is bound to no install in this tenant; it is bound when an app offering it is installed`
+        : `app '${target}' is not installed in this tenant`,
     };
   }
   // A pinned caller's bare slug resolves to itself (#2252); a peer call names ANOTHER vertical.
@@ -1017,6 +1042,8 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
     ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
     ...(personCall && row.boundHost === true ? { boundHost: true as const } : {}),
+    // D-89: a call naming a contract dispatches only a member the target offers; one by name maps nothing.
+    ...(contractTargetOf(target) !== null ? { operations: { ...(row.operations ?? {}) } } : {}),
   };
 }
 

@@ -273,6 +273,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_STEPS_DROP_SQL',
   'JOB_STEP_RECORDS_MAX',
   'JOB_STEP_RECORD_SQL',
+  'JOB_THEN_JOINED',
+  'JOB_THEN_PAYLOAD_INVALID',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
@@ -415,6 +417,8 @@ export const INDEX_VALUE_EXPORTS = [
   'READ_SIGNAL_LIMITS',
   // #4361: many reads over one moment; both adapters run the one runner, and the HTTP mount bounds a request by the same limits.
   'READ_TOGETHER_LIMITS',
+  // A tenant reap revokes at most this many of the team's connections in one unit; both adapters read it.
+  'REAP_CONNECTIONS_PER_UNIT',
   'RECORD_MEMBERSHIP_COPY_SQL',
   'REDACTED_DELIVERY_NOTE',
   'REDACTED_FAILURE_NOTE',
@@ -512,12 +516,16 @@ export const INDEX_VALUE_EXPORTS = [
   // K-69 (owner 2026-12-21, step 6): the storage samples a tenant's alarm prunes once the lake holds them.
   'STORAGE_SAMPLE_DATASETS',
   // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
+  'STORE_APP_HOLD_TRIES',
+  'STORE_APP_HOLD_TTL_MS',
+  'STORE_APP_HOLD_WAIT_MS',
   'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
+  'STORE_SCRIPT_QUIET_DAYS',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
@@ -810,6 +818,7 @@ export const INDEX_VALUE_EXPORTS = [
   'clearSettledEmailIn',
   // #3374: every kind a settle clears — a mail-in address request's allowlist beside the email's message.
   'clearSettledIntentIn',
+  'clearStoreScriptQuietIn',
   'clearSwitchOwed',
   'clearedEmailPayload',
   'clearedIntentPayload',
@@ -1309,6 +1318,7 @@ export const INDEX_VALUE_EXPORTS = [
   'noteReservedKeys',
   // #3540: `ctx.scheduleDue`, one write both adapters wire.
   'noteScheduleDue',
+  'noteStoreScriptQuietIn',
   'noteTransitionInto',
   'noteUncheckedCompletion',
   'observeFinding',
@@ -1518,6 +1528,8 @@ export const INDEX_VALUE_EXPORTS = [
   // Both adapters' `listScopesReadable` map directory rows through it, so they name an
   // unreadable row alike.
   'readableScopes',
+  // A tenant reap revokes the team's connections in bounded units; both adapters answer the same refusal.
+  'reapConnectionsLeftRefusal',
   'reapTenantThroughScopes',
   // #4828 (1): a directory restore applies again the connection revocations it is about to replace; both adapters run it.
   'reapplyConnectionRevocations',
@@ -1824,12 +1836,14 @@ export const INDEX_VALUE_EXPORTS = [
   'startAttachmentTextRecheck',
   'startJobRun',
   'startPlatformSweeper',
+  'startThenRun',
   // K-80: those terms read back off the run, which both adapters reopen the person's door under at each step.
   'startedUnderOf',
   'statefulTablesOf',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'stillClean',
   'storageRetentionHorizon',
+  'storeAppHoldKey',
   'storeDriverApprovalsIn',
   'storeDriverRebuildIn',
   'storeDriverReleaseIn',
@@ -1840,6 +1854,7 @@ export const INDEX_VALUE_EXPORTS = [
   'storeDumpPages',
   // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
   'storeOnBehalfUnverifiable',
+  'storeScriptQuietIn',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'streamPosition',
@@ -1942,6 +1957,7 @@ export const INDEX_VALUE_EXPORTS = [
   'withPersonalUses',
   'withPersonalUsesOfTargets',
   'withRecorded',
+  'withStoreAppHold',
   'withTransitions',
   'withheldKeysFor',
   'withheldNote',

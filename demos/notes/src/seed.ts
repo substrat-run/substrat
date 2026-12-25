@@ -29,6 +29,7 @@ import type { DevOwnerDelegated, DevPeople } from '@substrat-run/dev-issuer';
 import { DEV_PROVIDER } from '@substrat-run/demo-todo/src/personas.js';
 import { bindNotes, buildHost as buildTodoHost, seed as seedTodo, type World as TodoWorld } from '@substrat-run/demo-todo/src/seed.js';
 import { notesManifest } from './manifest.js';
+import { NOTEPAD_CONTRACT, notesModel } from '../spec/model.js';
 import { MODULES, ROLES, permissions } from './provision.js';
 import { NOTES_CLIENT_ID, TODO_CLIENT_ID } from './delegations.js';
 
@@ -85,7 +86,11 @@ export interface Pair {
 /** The hosts over `dir`, and the broker between them. Seeds nothing. */
 export function buildPair(
   dir: string,
-): Pick<Pair, 'todo' | 'notes' | 'todoClientFor' | 'servePeople' | 'serveOwner'> & { peerFor(node: Pair['node']): LocalVerticalClient } {
+): Pick<Pair, 'todo' | 'notes' | 'todoClientFor' | 'servePeople' | 'serveOwner'> & {
+  peerFor(node: Pair['node']): LocalVerticalClient;
+  /** Route Todo's scope `todo`'s use of the notepad to Notes' install `notes`, as installing Notes binds it hosted (D-89). */
+  routeNotepad(todo: Pair['node'], notes: ScopeId): Promise<void>;
+} {
   const todo = buildTodoHost(join(dir, 'todo'));
   const notes = buildHost(join(dir, 'notes'));
   let served: { people: Pick<DevPeople, 'delegated'>; node: Pair['node'] } | undefined;
@@ -95,6 +100,8 @@ export function buildPair(
     {
       notes: {
         clientId: NOTES_CLIENT_ID,
+        // D-89: what Todo's calls naming the notepad map their members through, as Notes' model offers them.
+        offers: notesModel.offers ?? {},
         async delegated({ token, caller, target }): Promise<LocalDelegatedAnswer> {
           // The door admits a person into the one scope it serves, and `devPeople` does not know
           // which scope the broker resolved: a call for any other is refused here, before the token.
@@ -132,6 +139,7 @@ export function buildPair(
     todo,
     notes,
     peerFor: (node) => broker.clientFor({ vertical: 'notes', ...node }),
+    routeNotepad: (todo, notes) => broker.setBinding({ vertical: 'todo', ...todo }, 'notes', notes, [NOTEPAD_CONTRACT]),
     todoClientFor: (node) => broker.clientFor({ vertical: 'todo', ...node }),
     servePeople: (people, node) => void (served = { people, node }),
     serveOwner: (door, node) => void (owner = { door, node }),
@@ -140,11 +148,13 @@ export function buildPair(
 
 /** A fresh pair: Todo's world seeded, Notes installed beside it. */
 export async function seedPair(dir: string): Promise<Pair> {
-  const { peerFor, ...pair } = buildPair(dir);
+  const { peerFor, routeNotepad, ...pair } = buildPair(dir);
   const world = await seedTodo(pair.todo);
   const node = await installNotes(pair.notes, world);
   // Todo admits this install by its binding for the contracts Notes uses, never by name.
   await bindNotes(pair.todo, world, node.scopeId);
+  // And Todo reaches Notes by its own use of the notepad, bound to this install, never by name.
+  await routeNotepad({ tenantId: world.tenant, scopeId: world.scope }, node.scopeId);
   return { ...pair, world, node, peer: peerFor(node) };
 }
 

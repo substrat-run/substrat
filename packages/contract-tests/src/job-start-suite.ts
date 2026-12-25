@@ -51,6 +51,13 @@ export function jobStartContractSuite(adapterName: string, makeFixture: () => Pr
       host = fixture.host;
       host.registerModule(jobStartMod);
       host.registerJob(JOB_START_MODULE_ID as never, 'js-encode', () => ({ done: true }));
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-download', (pass) => {
+        const { episodeId, bad } = pass.payload as { episodeId: string; bad?: boolean };
+        return { done: true, cursor: { path: bad ? 7 : `eps/${episodeId}.mp3` } };
+      });
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-transcode', () => ({ done: true }));
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-fetch', (pass) => ({ done: true, cursor: { path: (pass.payload as { mode: string }).mode } }));
+      host.registerJob(JOB_START_MODULE_ID as never, 'js-broken', () => ({ done: true }));
       await host.admin.createTenant(staff, { id: t, slug: 'job-start', name: 'Job start' });
       await host.admin.grantEntitlement(staff, t, 'job-start');
     });
@@ -98,6 +105,66 @@ export function jobStartContractSuite(adapterName: string, makeFixture: () => Pr
       expect(await (await host.getScope(starter, t, s)).invoke('js/ended', {})).toEqual([
         { run_id: encode.runId, job: 'js-encode', status: 'done', version: 2, last_error: null },
         { run_id: orphan.runId, job: 'js-orphan', status: 'failed', version: 1, last_error: JOB_NOT_PLACED_NOTE },
+      ]);
+    });
+
+    it("starts a done run's declared next job in its end's transaction, with its result as the payload, once", async () => {
+      const s = await newScope();
+      const download = await start(s, { job: 'js-download', instance: 'ep-1', payload: { episodeId: 'ep-1' } });
+      await host.runDueJobs(t, s);
+      const next = (await host.jobRuns(t, s)).filter((r) => r.job === 'js-transcode');
+      expect(next.map((r) => ({ instance: r.instance, payload: r.payload, version: r.definitionVersion, status: r.status }))).toEqual([
+        { instance: 'ep-1', payload: { path: 'eps/ep-1.mp3' }, version: 3, status: 'running' },
+      ]);
+      await host.runDueJobs(t, s);
+      expect((await host.jobRuns(t, s)).map((r) => [r.job, r.status]).sort()).toEqual([
+        ['js-download', 'done'],
+        ['js-transcode', 'done'],
+      ]);
+      const ended = await (await host.getScope(starter, t, s)).invoke<{ run_id: string; job: string }[]>('js/ended', {});
+      expect(ended.map((e) => e.job)).toEqual(['js-download', 'js-transcode']);
+      expect(ended[0]!.run_id).toBe(download.runId);
+    });
+
+    it("fails the next run on its record when the result is not its payload, and leaves the run before it done", async () => {
+      const s = await newScope();
+      await start(s, { job: 'js-download', instance: 'ep-2', payload: { episodeId: 'ep-2', bad: true } });
+      await host.runDueJobs(t, s);
+      const runs = new Map((await host.jobRuns(t, s)).map((r) => [r.job, r]));
+      expect(runs.get('js-download')).toMatchObject({ status: 'done' });
+      expect(runs.get('js-transcode')).toMatchObject({
+        status: 'failed',
+        attempts: 0,
+        instance: 'ep-2',
+        lastError: expect.stringMatching(/^job_then_payload_invalid: .*path/),
+      });
+      // Announced as any end is, so the app's consumer sees why the chain stopped.
+      const ended = await (await host.getScope(starter, t, s)).invoke<{ job: string; status: string }[]>('js/ended', {});
+      expect(ended.map((e) => [e.job, e.status])).toEqual([
+        ['js-download', 'done'],
+        ['js-transcode', 'failed'],
+      ]);
+    });
+
+    it.each([
+      ['a transform that throws', 'throw', /the transform threw/],
+      ['an async refine', 'async', /Encountered Promise during synchronous parse/],
+    ])("keeps the run before it done when the next job's payload schema throws (%s), and fails the next on its record", async (_case, mode, why) => {
+      const s = await newScope();
+      await start(s, { job: 'js-fetch', instance: `f-${mode}`, payload: { mode } });
+      await host.runDueJobs(t, s);
+      const runs = new Map((await host.jobRuns(t, s)).map((r) => [r.job, r]));
+      expect(runs.get('js-fetch')).toMatchObject({ status: 'done' });
+      expect(runs.get('js-broken')).toMatchObject({
+        status: 'failed',
+        attempts: 0,
+        lastError: expect.stringMatching(/^job_then_payload_invalid: .*the payload schema threw: /),
+      });
+      expect(runs.get('js-broken')!.lastError).toMatch(why);
+      const ended = await (await host.getScope(starter, t, s)).invoke<{ job: string; status: string }[]>('js/ended', {});
+      expect(ended.map((e) => [e.job, e.status])).toEqual([
+        ['js-broken', 'failed'],
+        ['js-fetch', 'done'],
       ]);
     });
   });

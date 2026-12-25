@@ -1,0 +1,181 @@
+import {
+  SOURCE_READ_REASON,
+  fileSourceRoot,
+  isVerticalConnectorProvider,
+  permissionKey,
+  sourceBindingModeKey,
+  sourceBindingModeView,
+  storedSourceBindingMode,
+  type Connection,
+  type FileSourceRoot,
+  type PlatformActorId,
+  type ScopeId,
+  type SourceBindingMode,
+  type SourceBindingModeView,
+  type StoredSourceBindingMode,
+  type TenantId,
+  substratError,
+} from '@substrat-run/contracts';
+import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { auditedChange } from './audited-change.js';
+import { isConnectionHolder, sharedWithScope } from './connection-shares.js';
+import { sourceUploadRefusal } from './source-upload-relay.js';
+import type { SourceUploadPrepared } from './vertical-connectors.js';
+
+/**
+ * #4315 (source-item-presign.md §5.3, §11 Q3 and Q4): the tenant's door to choose, per bound folder,
+ * whether an app may only read it or may also upload to it. `read` is the default, and what every
+ * binding made before this door means.
+ *
+ * - **The choice is the one the contracts already store**, `vc:mode:<scopeId>` on the connection,
+ *   keyed to the binding's `boundAt` (`storedSourceBindingMode`), so a folder bound again starts at
+ *   `read`. Nothing else is written.
+ * - **Refused for a provider that cannot upload**: a connection whose connector declares no `upload`,
+ *   no key fields for the platform to sign it with (`presign.signing`), or no typed host to send it to, answers `source_presign_unsupported`, as an upload would.
+ *   The read answers the same, so a page offers no choice that the write would refuse.
+ * - **Audited** as a binding change (`recordConnectionBindingChange` with `mode`), intent and outcome,
+ *   naming the person whose check passed, whom every call must name. A change to the mode the folder
+ *   already has writes nothing.
+ * - **A switch to `read` writes `read` first, then ends the folder's open uploads** (§5.8), through
+ *   {@link SourceBindingModeOptions.abortOpenUploads}. In that order no start can slip in between: once
+ *   `read` is written every step but an abort is refused, and an abort skips the mode (§17), so the
+ *   abort after it still reaches every upload recorded before. (A revoke aborts first, because its
+ *   credential is about to go; a switch to `read` keeps the credential.)
+ * - **A connection shared with the scope (D-99) is widened by its holder alone.** Only the person who
+ *   connected it may set `read-write` for a scope it is shared with, as only they may share it
+ *   (`isConnectionHolder`, the check `connection-shares.ts` makes): the scope's integrations key is not
+ *   enough to make a colleague's account a writer to their storage. Anyone permitted may set `read`,
+ *   since that only narrows. The answer says which applies, for the person asking.
+ * - **The folder is named** in the answer (`bucket/prefix` of the binding's root), so the page says
+ *   which folder an app may upload into.
+ *
+ * Reached only where `SOURCE_ITEM_UPLOAD=on`; elsewhere the route is not served, and the door answers
+ * as it did before it existed.
+ */
+export interface SourceBindingModeOptions {
+  /** The binding, its mode and the provider's `upload` declaration (`verticalConnectorUploader`), as the relay reads them. */
+  uploader(connection: Connection, scopeId: ScopeId): Promise<SourceUploadPrepared>;
+  /** The platform's clock, in milliseconds. */
+  now(): number;
+  /**
+   * The seam §12 step 13 fills (§20): abort every open upload the platform recorded for this binding,
+   * and settle each the provider aborted `aborted`; one it refused keeps its record, made due, for the
+   * connection's alarm to retry. Called once `read` is written and its change recorded (§5.8). It does
+   * not throw; should it, the throw is logged and the switch still answers, since the alarm ends what is
+   * left (§17). Until it is passed, that alarm is all there is; no step but an abort
+   * is served for those uploads meanwhile, since every other step checks the mode first.
+   */
+  abortOpenUploads?(connection: Connection, scopeId: ScopeId): Promise<void>;
+}
+
+export interface SourceBindingModeTarget {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  connectionId: string;
+}
+
+/** Said when someone other than a shared connection's holder asks for `read-write`. */
+export const SHARED_WRITE_HOLDER_ONLY =
+  'this account is shared with the app by the person who connected it, so only they can let the app upload to it';
+
+type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, { ok: true }>; root: FileSourceRoot; holderOnly: boolean };
+
+async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: SourceBindingModeTarget, options: SourceBindingModeOptions): Promise<Bound> {
+  const connection = (await host.admin.listConnections(actor, { tenantId: target.tenantId })).find((c) => c.id === target.connectionId);
+  if (!connection || connection.status !== 'active') throw sourceUploadRefusal(SOURCE_READ_REASON.disconnected);
+  if (!isVerticalConnectorProvider(connection.provider)) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
+  const prepared = await options.uploader(connection, target.scopeId);
+  if (!prepared.ok) throw sourceUploadRefusal(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
+  // The relay refuses a binding with no root it can build a key under; so does the door.
+  const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
+  if (!root.success) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
+  return { connection, prepared, root: root.data, holderOnly: await sharedWithScope(host, connection, target.scopeId) };
+}
+
+async function storedChoice(host: ScopeHost, connection: Connection, scopeId: ScopeId): Promise<StoredSourceBindingMode | null> {
+  const parsed = storedSourceBindingMode.safeParse(await host.admin.getConnectorState(connection.id, sourceBindingModeKey(scopeId), { tenantId: connection.tenantId }));
+  return parsed.success ? parsed.data : null;
+}
+
+function viewOf(bound: Bound, scopeId: ScopeId, mode: SourceBindingMode, stored: StoredSourceBindingMode | null, askedBy: string | undefined): SourceBindingModeView {
+  const current = stored && stored.boundAt === bound.prepared.binding.boundAt ? stored : null;
+  return sourceBindingModeView.parse({
+    connectionId: bound.connection.id,
+    scopeId,
+    mode,
+    conditionalCreate: bound.prepared.upload.conditionalCreate,
+    folder: bound.root.prefix === '' ? bound.root.bucket : `${bound.root.bucket}/${bound.root.prefix}`,
+    holderOnly: bound.holderOnly,
+    mayAllowUploads: !bound.holderOnly || (askedBy !== undefined && isConnectionHolder(bound.connection, askedBy)),
+    setAt: current?.setAt ?? null,
+  });
+}
+
+/** One bound folder's mode, for the connection's page; `askedBy` is the person it is shown to. */
+export async function readSourceBindingMode(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  target: SourceBindingModeTarget & { askedBy?: string },
+  options: SourceBindingModeOptions,
+): Promise<SourceBindingModeView> {
+  const bound = await boundForUploads(host, actor, target, options);
+  return viewOf(bound, target.scopeId, bound.prepared.mode, await storedChoice(host, bound.connection, target.scopeId), target.askedBy);
+}
+
+/** Set one bound folder's mode. See the module header for the order and what is refused. */
+export async function setSourceBindingMode(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  input: SourceBindingModeTarget & { mode: SourceBindingMode; changedBy: string },
+  options: SourceBindingModeOptions,
+): Promise<SourceBindingModeView & { changed: boolean; auditWarning?: string }> {
+  const bound = await boundForUploads(host, actor, input, options);
+  const { connection, prepared } = bound;
+  // D-99: widening a shared connection is its holder's alone; narrowing is anyone's the caller permits.
+  if (input.mode === 'read-write' && bound.holderOnly && !isConnectionHolder(connection, input.changedBy)) {
+    throw substratError('forbidden', SHARED_WRITE_HOLDER_ONLY);
+  }
+  if (prepared.mode === input.mode) {
+    return { ...viewOf(bound, input.scopeId, prepared.mode, await storedChoice(host, connection, input.scopeId), input.changedBy), changed: false };
+  }
+  const value = storedSourceBindingMode.parse({ mode: input.mode, boundAt: prepared.binding.boundAt, setAt: new Date(options.now()).toISOString() });
+  const operationId = ulid();
+  const done = await auditedChange({
+    flow: 'source-binding-mode',
+    operationId,
+    run: () => host.admin.putConnectorState(connection.id, sourceBindingModeKey(input.scopeId), value, { tenantId: connection.tenantId }),
+    refused: () => false,
+    record: (phase) =>
+      host.admin.recordConnectionBindingChange(actor, {
+        tenantId: connection.tenantId,
+        scopeId: input.scopeId,
+        operationId,
+        connectionId: connection.id,
+        provider: connection.provider,
+        operation: prepared.binding.operation,
+        permission: permissionKey.parse(prepared.binding.permission),
+        mode: input.mode,
+        requestedBy: input.changedBy,
+        ...(phase.phase === 'applied' ? { phase: 'applied' } : phase),
+      }),
+  });
+  if ('error' in done) throw done.error;
+  // §5.8: `read` is written, so no step but an abort is served from here; now end what is open.
+  if (input.mode === 'read' && options.abortOpenUploads) {
+    try {
+      await options.abortOpenUploads(connection, input.scopeId);
+    } catch (err) {
+      // Best effort: the connection's alarm aborts what is left at its expiry (§17).
+      console.error('source-binding-mode: the open uploads were not all aborted; the alarm ends them at expiry', {
+        connectionId: connection.id,
+        scopeId: input.scopeId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return {
+    ...viewOf(bound, input.scopeId, input.mode, value, input.changedBy),
+    changed: true,
+    ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}),
+  };
+}

@@ -10,6 +10,7 @@ import {
   type AppRow,
   type CertificateView,
   type ConnectionActivityView,
+  type UploadModeView,
   type ConnectionFact,
   type ConnectionIntentView,
   type UnreadableIntentView,
@@ -599,6 +600,18 @@ function IntegrationDetail({
           </div>
         )}
 
+        {/* #4315: whether this app may upload into the connected folder. Offered only where the
+            storage takes uploads and the platform has them on; read only is the default. */}
+        {activity?.uploads && (
+          <UploadMode
+            teamId={teamId}
+            scopeId={scopeId}
+            provider={provider.provider}
+            connectionId={connection.id}
+            current={activity.uploads}
+          />
+        )}
+
         {/* What a leaked token could invoke — the live tuples, not the catalog's claim. */}
         {activity && activity.grants.length > 0 && (
           <div>
@@ -689,6 +702,122 @@ function IntegrationDetail({
         </div>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * #4315 (source-item-presign.md §11 Q3, Q4): read only, or read and upload, for the folder this
+ * connection binds for the app. It names the folder, and says plainly, on a storage that cannot refuse
+ * an overwrite by itself, the moment in which one upload can replace another (§5.4). Going back to
+ * read only ends the uploads in progress, so it asks first. On an account shared with the app (D-99),
+ * only the person who connected it may allow uploads: anyone else sees the choice and why.
+ */
+function UploadMode({
+  teamId,
+  scopeId,
+  provider,
+  connectionId,
+  current,
+}: {
+  teamId: string;
+  scopeId: string;
+  provider: string;
+  connectionId: string;
+  current: UploadModeView;
+}) {
+  // The plane's word, as the plane itself reads it: anything but read-write is read.
+  const known = (v: UploadModeView): UploadModeView => ({ ...v, mode: v.mode === 'read-write' ? 'read-write' : 'read' });
+  const [view, setView] = useState<UploadModeView>(known(current));
+  const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // The radio is a web component that keeps the pick it was given; remounted to drop a declined one.
+  const [declined, setDeclined] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => setView(known(current)), [current]);
+
+  const save = async (mode: UploadModeView['mode']) => {
+    setConfirming(false);
+    setSaving(true);
+    setErr(null);
+    try {
+      if (DEV_MOCK) setView({ ...view, mode, setAt: new Date().toISOString() });
+      else {
+        const next = await teamApi(teamId).setAppConnectionUploadMode({ scopeId, provider, connectionId, mode });
+        setView(known({
+          mode: next.mode as UploadModeView['mode'], conditionalCreate: next.conditionalCreate, folder: next.folder,
+          holderOnly: next.holderOnly, mayAllowUploads: next.mayAllowUploads, setAt: next.setAt,
+        }));
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+    setSaving(false);
+  };
+  const choose = (mode: UploadModeView['mode']) => {
+    if (saving || mode === view.mode) return;
+    // Not theirs to widen: the pick is dropped, and the reason already stands under the choice.
+    if (mode === 'read-write' && !view.mayAllowUploads) {
+      setDeclined((n) => n + 1);
+      return;
+    }
+    // Back to read only ends what is uploading now: ask before it does.
+    if (mode === 'read') setConfirming(true);
+    else void save(mode);
+  };
+
+  return (
+    <div style={{ ...card, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <RadioGroup<UploadModeView['mode']>
+        key={declined}
+        label="What this app may do in the connected folder"
+        value={view.mode}
+        onChange={choose}
+        options={[
+          { value: 'read', label: 'Read files only' },
+          { value: 'read-write', label: 'Read files and upload new ones' },
+        ]}
+      />
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+        Uploads go to <MonoTag>{view.folder}</MonoTag>, and nowhere else.
+      </div>
+      {view.holderOnly && (
+        <div style={{ fontSize: 12, color: view.mayAllowUploads ? 'var(--text-secondary)' : 'var(--status-warning-fg)' }}>
+          {view.mayAllowUploads
+            ? 'You connected this account and shared it with this app, so only you can let the app upload to it.'
+            : 'This account is shared with this app by the person who connected it, so only they can let the app upload to it. You can still switch it back to read only.'}
+        </div>
+      )}
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+        {view.conditionalCreate
+          ? 'This storage refuses to overwrite a file that is already there, so an upload never replaces one.'
+          : 'This storage cannot refuse to overwrite a file by itself, so the platform checks that the name is free just before an upload finishes. If another upload, from this app or from anywhere else, saves a file with the same name in the moment between that check and the upload finishing, the earlier file is replaced.'}
+      </div>
+      {confirming && (
+        <div style={{ ...card, padding: 10, display: 'flex', alignItems: 'center', gap: 8, borderColor: 'var(--status-warning-fg)' }}>
+          <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: 'var(--text-primary)' }}>
+            Switching to read only stops every upload still in progress in this folder. Files already uploaded stay.
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setConfirming(false);
+              setDeclined((n) => n + 1);
+            }}
+          >
+            Keep uploads
+          </Button>
+          <Button variant="danger" size="sm" onClick={() => void save('read')}>
+            Switch to read only
+          </Button>
+        </div>
+      )}
+      <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+        {view.setAt ? `Chosen ${relativeTime(view.setAt)}.` : 'Read only until someone chooses otherwise.'}
+        {saving && ' Saving…'}
+      </div>
+      {err && <div style={{ fontSize: 12, color: 'var(--status-danger-fg)' }}>Couldn’t change it — {err}</div>}
+    </div>
   );
 }
 

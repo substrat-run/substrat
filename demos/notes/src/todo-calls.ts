@@ -12,6 +12,7 @@ import type { Context, Hono } from 'hono';
 import type { DevDelegate } from '@substrat-run/dev-issuer';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { mountNotesPlugin } from '@substrat-run/demo-todo/src/notes-plugin-routes.js';
+import { NOTEPAD_CONTRACT } from '../spec/model.js';
 
 export { NOTES_VIA_TODO } from '@substrat-run/demo-todo/src/notes-plugin-routes.js';
 
@@ -21,7 +22,7 @@ export type TodoScopeOf = (c: Context) => Promise<Pick<ScopeStub, 'invoke'>>;
 export function notesCallRoutes(delegate: Pick<DevDelegate, 'invoke'>): (app: Hono, scope: TodoScopeOf) => void {
   return (app, scope) =>
     mountNotesPlugin(app, {
-      notes: (c, operation, input) => delegate.invoke(c.req.raw.headers, 'notes', operation, input),
+      notes: (c, member, input) => delegate.invoke(c.req.raw.headers, NOTEPAD_CONTRACT, member, input),
       scope,
     });
 }

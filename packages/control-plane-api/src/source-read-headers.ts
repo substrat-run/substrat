@@ -11,13 +11,13 @@ import {
   sourceHeadersVerified,
   sourceReadLinkHost,
   sourceItemIdRefusal,
-  typedHostRefusal,
   type Connection,
   type ConnectionFact,
   type SourceHeaderCheck,
   type SourceHeaderCheckOutcome,
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
+import { sendToTypedHost, type TypedHostFetch } from './typed-host-fetch.js';
 import type { SourcePresignPrepared } from './vertical-connectors.js';
 
 /**
@@ -40,15 +40,14 @@ import type { SourcePresignPrepared } from './vertical-connectors.js';
  *   server that redirects its signed reads does not pass;
  * - `GET` with `Range: bytes=0-0`, a time limit, and the body cancelled unread.
  *
+ * The send is `sendToTypedHost`, the same one the calls of an upload the platform signs take.
+ *
  * The link and the item never leave this function: the stored result is the typed host, the time and
  * the outcome, and a failure is an outcome, never the runtime's error text (which can carry the URL).
  */
 
 /** The one request the check sends: what it needs of the runtime's `fetch`, and nothing a connector holds. */
-export type SourceHeaderCheckFetch = (
-  url: string,
-  init: { method: 'GET'; headers: Record<string, string>; redirect: 'manual'; signal: AbortSignal },
-) => Promise<Pick<Response, 'status' | 'type' | 'headers' | 'body'>>;
+export type SourceHeaderCheckFetch = TypedHostFetch;
 
 export interface SourceHeaderCheckDeps {
   host: ScopeHost;
@@ -102,22 +101,15 @@ export async function runSourceHeaderCheck(
     return 'refused';
   }
 
-  // D-98 at the moment of sending: the same rule the egress worker holds a typed-host request to.
-  const url = new URL(answer.url);
-  if (typedHostRefusal(url, deps.platformDomains) !== null) return 'unreachable';
-  let response: Awaited<ReturnType<SourceHeaderCheckFetch>>;
-  try {
-    response = await deps.fetch(url.href, {
-      method: 'GET',
-      headers: { range: 'bytes=0-0' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(deps.timeoutMs ?? SOURCE_HEADER_CHECK_TIMEOUT_MS),
-    });
-  } catch {
-    return 'unreachable';
-  }
-  await response.body?.cancel().catch(() => {});
-  if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) return 'redirected';
+  // D-98 at the moment of sending, by the one path the platform reaches a typed host (`typed-host-fetch.ts`).
+  const sent = await sendToTypedHost(
+    deps,
+    new URL(answer.url),
+    { method: 'GET', headers: { range: 'bytes=0-0' } },
+    { host: sourceReadLinkHostOf(prepared) ?? '', timeoutMs: deps.timeoutMs ?? SOURCE_HEADER_CHECK_TIMEOUT_MS, maxAnswerBytes: 0 },
+  );
+  if (!sent.ok) return sent.failure === 'redirected' ? 'redirected' : 'unreachable';
+  const response = sent;
   if (response.status !== 200 && response.status !== 206) return 'unreachable';
   return sourceHeaderCheckHonoured(
     { contentType: response.headers.get('content-type'), contentDisposition: response.headers.get('content-disposition') },

@@ -17,7 +17,7 @@ import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } fro
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
 import type { PassReceiptPriorRecord } from './pass-receipt-record.js';
 import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
-import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
+import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState, StoreScriptQuietRecord } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type {
@@ -4188,6 +4188,12 @@ export interface HostAdmin {
    */
   backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
+   * A tenant's status on its own row, or null for an unknown tenant. Unaudited, like `backgroundHoldOf`:
+   * a machine read the connector sweep makes for each team it sweeps, which an access row a run would
+   * only repeat. Optional: a host without it has every team's connections swept, as before.
+   */
+  tenantStatusOf?(actor: PlatformActorId, tenantId: TenantId): Promise<TenantStatus | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
@@ -4346,6 +4352,28 @@ export interface HostAdmin {
     input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number },
   ): Promise<boolean>;
   releaseStoreDriverHold(actor: PlatformActorId, input: { driver: string; holder: string }): Promise<void>;
+  /**
+   * D-70, option 1: the store-script retention's record of when it first found a (driver, app) store
+   * script with nothing holding it (`store_script_quiet`), or null. A read only.
+   */
+  storeScriptQuiet(actor: PlatformActorId, input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  /**
+   * Record that the retention found the script with nothing holding it, unless an earlier pass did, and
+   * answer the record as it stands: the first date stands. Taken under the driver's exclusive hold.
+   */
+  noteStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  /**
+   * Start the retention's clock again for a script: every push and serve of the app does, under the
+   * driver's shared hold, and a pass that found something holding it. With `vertical`, for every
+   * store script of the app: a scope of it coming or going does, under the app hold
+   * (`withStoreAppHold`). Removing no row is not an error.
+   */
+  clearStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string } | { vertical: string }): Promise<void>;
+  /**
+   * The retention deleted the script: its quiet record goes, and the delete is audited
+   * (`deleteStoreScript`, before: the record; after: the script, its driver and its app).
+   */
+  recordStoreScriptDeleted(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string; quietSince: string }): Promise<void>;
   /**
    * Begin a rollout (or a rollback) of a stored release, as the driver's exclusive holder; refused
    * (`conflict`) otherwise. A rollback must name `storeDriverState`'s `rollbackTarget`. Audited
