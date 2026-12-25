@@ -1,5 +1,22 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.290.0
+
+### Minor Changes
+
+- 653ae21: A person's stub now carries an optional `attachments()`: the files surface for the person the stub already acts as, so files need no bare `principal` argument. `ScopeHost.attachments(principal, …)` is deprecated in favour of it and still works unchanged.
+
+### Patch Changes
+
+- 3725b80: Callers that overlap on one executor delivery (an operation's own tail, a pass, the scope's own alarm) make the attempt once rather than once each: an attempt takes an in-memory claim on its delivery at the scope's own object, which also answers no when the delivery is no longer due, since an attempt is journaled only after its handler ran. The claim lapses after `scheduleClaimMs`. A scope object that predates it is run as before. Delivery stays at-least-once: a claim that lapses, or an attempt that dies before its journal row, is made again.
+- d837ebc: #4137: seating a role at a scope whose type does not declare it is refused with `reason: role_not_on_scope_type` (`ROLE_NOT_ON_SCOPE_TYPE`, `roleNotOnScopeType` in the kernel), on both hosts. `/internal/reconcile` answers name the version the deployment runs (`x-substrat-running-version`, from `SUBSTRAT_VERSION_ID`). A `provision-reconcile` intent refused for that reason by a deployment stating it runs the due version now ends on its first attempt instead of retrying a hundred times; its error quotes the app's refusal as one capped line. A refusal from a deployment on another version, or one that names none, is retried as before. A reconcile run from the tenant's alarm stops for the same reason instead of backing off. Any other refusal still retries. The failed intent records `{ outcome: 'cannot-reconcile', versionId, reason }`, so the scope does not ask again on that version; the next promote asks afresh.
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+- Updated dependencies [653ae21]
+  - @substrat-run/contracts@0.281.0
+  - @substrat-run/kernel@0.290.0
+
 ## 0.289.0
 
 ### Minor Changes

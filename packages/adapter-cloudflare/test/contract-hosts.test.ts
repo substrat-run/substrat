@@ -56,6 +56,7 @@ import {
   scopeStoreContractSuite,
   storeProofContractSuite,
   sourceReadContractSuite,
+  sourceUploadContractSuite,
   findingsAtomicContractSuite,
   connectorTestFetch,
   permissionContractSuite,
@@ -913,6 +914,18 @@ sourceReadContractSuite('adapter-cloudflare', async () => {
     host,
     redeem: (scope, input) => host.sourceReadRedeemLocal(scope, input),
     settle: (scope, input) => host.sourceReadSettleLocal(scope, input),
+    cleanup: async () => host.close(),
+  };
+});
+
+// #4315: presigned uploads, held by the same suite as the pure host. No clock (#956): the expiries and
+// the 90-day prune are the pure host's.
+sourceUploadContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  return {
+    host,
+    redeem: (scope, input) => host.sourceUploadRedeemLocal(scope, input),
+    settle: (scope, input) => host.sourceUploadSettleLocal(scope, input),
     cleanup: async () => host.close(),
   };
 });

@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
+import { ROLE_NOT_ON_SCOPE_TYPE, ulid, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import {
   SCOPE_TYPE_CLINIC_MODULE_ID,
@@ -126,8 +126,10 @@ export function scopeTypesContractSuite(adapterName: string, makeFixture: () => 
       }
       const seat = (scope: ScopeId, roleKey: string) =>
         state.host.admin.assignRole(staff, { principalId: principalId.parse(ulid()), roleKey, node: { tenantId: state.t, scopeId: scope } });
-      await expect(seat(state.home, SCOPE_TYPE_RECORD_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
-      await expect(seat(state.record, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+      // #4137: said as itself, so a platform retrying a reconcile can tell it cannot pass on a retry.
+      const outsideType = { code: 'forbidden', extensions: { reason: ROLE_NOT_ON_SCOPE_TYPE } };
+      await expect(seat(state.home, SCOPE_TYPE_RECORD_ROLE)).rejects.toMatchObject(outsideType);
+      await expect(seat(state.record, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject(outsideType);
       await expect(seat(state.home, SCOPE_TYPE_CLINIC_ROLE)).resolves.toBeUndefined();
       await expect(seat(state.record, SCOPE_TYPE_RECORD_ROLE)).resolves.toBeUndefined();
       await expect(seat(state.record, 'scope-type-custom')).resolves.toBeUndefined();

@@ -27,6 +27,12 @@ import {
   platformRequestId,
   SOURCE_READ_REDEEM_PATH,
   SOURCE_READ_SETTLE_PATH,
+  SOURCE_UPLOAD_REDEEM_PATH,
+  SOURCE_UPLOAD_SETTLE_PATH,
+  sourceUploadRedeemed,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   sourceReadRedeemed,
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
@@ -3291,6 +3297,32 @@ export class VerticalClient {
   }
 
   /**
+   * #4315: redeem an upload step's proof in the scope that minted it. `null` when the scope refused it
+   * (403, one refusal whatever was wrong: unknown, spent, expired, altered, another session's, or its
+   * minter lost the key); any other failure throws, so a deployment that cannot answer is never read
+   * as a refused proof.
+   */
+  async sourceUploadRedeem(body: SourceUploadRedeemBody): Promise<SourceUploadRedeemed | null> {
+    const verb = 'source-upload-redeem';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const res = await this.reach(verb, () =>
+      this.options.fetch(`${base}${SOURCE_UPLOAD_REDEEM_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        body: JSON.stringify(body),
+      }),
+    );
+    if (res.status === 403) return null;
+    if (!res.ok) throw await this.refusal(verb, res);
+    return sourceUploadRedeemed.parse(await res.json());
+  }
+
+  /** #4315: move an upload session on with what the platform did. */
+  async sourceUploadSettle(body: SourceUploadSettleBody): Promise<void> {
+    await this.postInternal<unknown>(SOURCE_UPLOAD_SETTLE_PATH, body, 'source-upload-settle');
+  }
+
+  /**
    * One scope's database size in bytes (#1524), for the on-demand storage reading.
    * Metadata only. A 200 without a number is a wire disagreement and throws, because a
    * missing size read as 0 would sit inside a sum and look like a real, small scope.
@@ -3482,7 +3514,8 @@ export class VerticalClient {
     const text = await res.text().catch(() => undefined);
     // The raw body rides along (#1524), so a caller can tell the vertical's own JSON error
     // envelope from a router's plain-text miss even where the two share a status.
-    const raw = { body: text, statusText: res.statusText };
+    // #4137: and its headers, so a caller can read which version refused (`RUNNING_VERSION_HEADER`).
+    const raw = { body: text, statusText: res.statusText, headers: res.headers };
     try {
       const parsed = JSON.parse(text ?? '') as { error?: unknown };
       if (typeof parsed?.error === 'string' && parsed.error !== '') {

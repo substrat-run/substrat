@@ -47,7 +47,7 @@ export function SweepRunDetail({ entry }: { entry: SweepRunEntry }) {
 
 /**
  * Operations → Sweeps (#1232): the fleet-wide sweep record — every connection
- * polled, every schedule fired or skipped, every freshness verdict, newest
+ * polled, every schedule run or held, every freshness verdict, newest
  * first. The staff twin of the dashboard's per-app strips: where a tenant sees
  * "their connection", staff see the whole fleet's units on one page, which is
  * how "the Tuesday cron never ran anywhere" reads as one glance rather than a
@@ -125,9 +125,11 @@ export function SweepRuns({ api, tenants }: SweepRunsProps) {
           Sweeps
         </h1>
         <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-tertiary)', maxWidth: 640 }}>
-          The fleet's sweep record (#1232), newest first: connections polled, schedules fired or
-          skipped, freshness verdicts. A <em>skipped</em> connector is one that is bound but has no
-          sweeper polling it; a <em>skipped</em> freshness row means the event has never landed.
+          The fleet's sweep record (#1232), newest first: connections polled, schedules run, freshness verdicts. A schedule that is not due leaves no row.
+          A <em>skipped</em> schedule is one switched off or held on its scope, or the pulse a scope
+          sends about every ten minutes to show the sweeper reached it (no reason is given). A{' '}
+          <em>skipped</em> connector is one that is bound but has no sweeper polling it; a{' '}
+          <em>skipped</em> freshness row means the event has never landed.
         </p>
       </div>
 

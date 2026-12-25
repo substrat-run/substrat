@@ -4,6 +4,7 @@ import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.j
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
 import type { SourceReadMintInput } from './source-read.js';
+import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
@@ -62,6 +63,7 @@ import type {
   MemberChangeAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
+  ConnectionShareAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
   StudioRecordBackfillAudit,
@@ -251,6 +253,8 @@ import type {
   VerticalTraceSampling,
   StoreProof,
   SourceReadProof,
+  SourceUploadContinueStep,
+  SourceUploadProof,
   OutsideConnectorReleaseAudit,
   OutsideConnectorSelection,
   OutsideConnectorStart,
@@ -854,9 +858,18 @@ export interface OperationContext {
    * - **One minute, one redemption**, and the row is the audit row: who was issued a link to which
    *   entity's item, kept 90 days, never the item id or the link.
    * - At most 120 a minute per person in a scope (`rate_limited`).
+   *
+   * Uploads (§5): `mintUpload` checks the key a module's `sourceWrites` declares, opens an upload
+   * session (its one audit row: never a key, a name or a link) and proves its start; every later call
+   * is `continueUpload(sessionId, step)`, a fresh proof checked again, only for the session's minter
+   * (an abort also for any holder of the write key). The directory and name are held to the item
+   * grammar, the size to the declaration and 50 GiB, the type to K-54's rule; one person holds at most
+   * 5 open uploads, of at most 100 GiB declared, in a scope. The same callers are refused as for reads.
    */
   sourceItems: {
     mintRead(input: SourceReadMintInput): Promise<SourceReadProof>;
+    mintUpload(input: SourceUploadMintInput): Promise<SourceUploadProof>;
+    continueUpload(sessionId: string, step: SourceUploadContinueStep): Promise<SourceUploadProof>;
   };
   /**
    * One page of the TRASH of a declared entity (#119) — `ctx.page` over the trashed rows,
@@ -6147,6 +6160,12 @@ export interface HostAdmin {
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
+  /**
+   * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it, written once
+   * the list moved, naming the connection, the scope and the person who asked. Throws when the row
+   * cannot be written.
+   */
+  recordConnectionShareChange(actor: PlatformActorId, entry: ConnectionShareAudit): Promise<void>;
 
   recordPeerBindingChange(actor: PlatformActorId, entry: PeerBindingAudit): Promise<void>;
 

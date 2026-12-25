@@ -10,6 +10,7 @@ import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
+import { sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
@@ -125,11 +126,17 @@ export const verticalConnectorDeclaration = z
     presign: sourcePresignDeclaration.optional(),
     // #4315 §4.11: the code answers a `process` call for one item of a binding, for the tasks named here.
     process: sourceProcessDeclaration.optional(),
+    // #4315 (§5.1, §5.2): the code answers the upload calls, within these provider limits. Signed by
+    // the `presign` scheme and judged by its rules, so it is refused without `presign`.
+    upload: sourceUploadDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.upload && !d.presign) {
+      ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
+    }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
         if (f.secret && !f.injectAs) {
@@ -595,6 +602,22 @@ function connectorCallRequestOf<
           scopeId,
           binding: verticalConnectorBinding,
           request: sourcePresignRequest,
+          state: connectorCallState,
+        })
+        .strict(),
+      // #4315 (source-item-presign.md §5.1): one step of an upload to the scope's binding, asked by the
+      // platform after it redeemed a person's proof. Scoped, like a presign: the binding is the scope's,
+      // and the key is the one the platform built. The answer's `result` is the step's
+      // (`sourceUploadAnswers`), and the platform judges every link and resolution before anyone sees
+      // it. `state` is the scope's; an upload step writes none that matters.
+      z
+        .object({
+          role: z.literal('upload'),
+          provider,
+          connection,
+          scopeId,
+          binding: verticalConnectorBinding,
+          request: sourceUploadCall,
           state: connectorCallState,
         })
         .strict(),

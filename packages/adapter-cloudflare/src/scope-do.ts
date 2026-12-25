@@ -15,6 +15,9 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   domainEvent,
   domainEventInput,
   eventId,
@@ -548,6 +551,13 @@ import {
   settleSourceRead,
   sourceReadRefused,
   type SourceReadPolicy,
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  type SourceWritePolicy,
   redeemStoreProof,
   confirmStoreProof,
   createAttachmentVerbs,
@@ -1599,6 +1609,7 @@ const KERNEL_DDL = `
   -- of one store operation. Spine (kernel-written), shared with the other adapter from the kernel.
   ${STORE_PROOF_DDL}
   ${SOURCE_READ_DDL}
+  ${SOURCE_UPLOAD_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -2960,6 +2971,8 @@ function scopeClass(
     private readonly uploadLinkPolicies = new Map<string, UploadLinkPolicy>();
     /** #4315: file-source provider → the key that reads its items, and the entity it is checked on. */
     private readonly sourceReadPolicies = new Map<string, SourceReadPolicy>();
+    /** #4315: file-source provider → the key, entity type, size and types its uploads are held to. */
+    private readonly sourceWritePolicies = new Map<string, SourceWritePolicy>();
     /**
      * entityType → the declared live-read gate (#938): the key a subscriber must hold
      * ON THAT ENTITY before a change to it is announced. Absent = announced to nobody;
@@ -3385,6 +3398,21 @@ function scopeClass(
           throw new Error(`conflicting sourceReads for provider '${read.provider}'`);
         }
         this.sourceReadPolicies.set(read.provider, policy);
+      }
+      // #4315: which key uploads to a file-source provider's storage, on which entity, how large and
+      // which types. Declared alike twice is idempotent; differently is refused, as reads are.
+      for (const write of manifest.sourceWrites ?? []) {
+        const policy: SourceWritePolicy = {
+          permission: write.permission as PermissionKey,
+          entityType: write.entityType,
+          maxBytes: write.maxBytes,
+          contentTypes: write.contentTypes ?? null,
+        };
+        const known = this.sourceWritePolicies.get(write.provider);
+        if (known && JSON.stringify(known) !== JSON.stringify(policy)) {
+          throw new Error(`conflicting sourceWrites for provider '${write.provider}'`);
+        }
+        this.sourceWritePolicies.set(write.provider, policy);
       }
       // Live-read targets (#938): entityType → the read key a subscriber must pass ON
       // THAT ENTITY before a change to it is announced. Validated exactly like the
@@ -8771,6 +8799,41 @@ function scopeClass(
       });
     }
 
+    /**
+     * #4315: redeem a source upload proof for the platform (`redeemSourceUpload`): spent on this
+     * scope's queue, then its minter's key checked again under the tenant the platform acts for. A
+     * scope this deployment does not hold, or one recorded for another tenant, is refused like an
+     * unknown proof.
+     */
+    sourceUploadRedeemReply(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<DoReply<SourceUploadRedeemed>> {
+      return replyOf(async () => {
+        if (!(await this.holdsScope()) || this.tenantVerdict(input.tenantId).verdict === 'foreign') throw sourceUploadRefused();
+        const tenantId = input.tenantId;
+        await this.ensureMigrations();
+        return redeemSourceUpload(
+          {
+            sql: doSpineSql(this.sql),
+            now: instant.parse(new Date().toISOString()),
+            queue: (work) => this.queue.enqueue(work),
+            writeOf: (provider) => this.sourceWritePolicies.get(provider),
+            checkAs: async (principal, permission, entity) =>
+              (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, permission, { tenantId, scopeId }, entity)).allowed,
+          },
+          input.proof,
+          input,
+        );
+      });
+    }
+
+    /** #4315: move an upload session on once (`settleSourceUpload`); false when its state does not admit the move. */
+    sourceUploadSettleReply(input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<DoReply<boolean>> {
+      return replyOf(async () => {
+        if (!(await this.holdsScope())) return false;
+        await this.ensureMigrations();
+        return this.queue.enqueue(() => settleSourceUpload({ sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) }, input.sessionId, input.event));
+      });
+    }
+
     attachmentListReply(...args: Parameters<ScopeDO['listAttachments']>): Promise<DoReply<AttachmentRecord[]>> {
       return replyOf(() => this.listAttachments(...args));
     }
@@ -10985,6 +11048,12 @@ function scopeClass(
       kind: ScheduleStateKind,
       invocationId?: string | null,
     ): Promise<void> {
+      // A row written costs 1000 times a row read: write only when what readers use (the time, the
+      // status, the call that ran) differs from the row already there.
+      const current = this.sql
+        .exec(`SELECT last_run_at, last_status, invocation_id FROM _substrat_schedule_state WHERE kind = ? AND schedule_op = ?`, kind, unit)
+        .toArray()[0] as { last_run_at: string | null; last_status: string | null; invocation_id: string | null } | undefined;
+      if (current && current.last_run_at === at && current.last_status === status && current.invocation_id === (invocationId ?? null)) return;
       this.sql.exec(
         `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, invocation_id)
            VALUES (?, ?, ?, ?, ?)
@@ -16641,6 +16710,38 @@ function scopeClass(
                 readOf: (provider) => this.sourceReadPolicies.get(provider),
               },
               input,
+            ),
+          // #4315: an upload's start, and each later call of it, proven for the platform to redeem.
+          mintUpload: (input) =>
+            mintSourceUpload(
+              {
+                sql: doSpineSql(sql),
+                subject,
+                consumer: Boolean(systemActor),
+                throughAgent: false,
+                now: instant.parse(new Date().toISOString()),
+                check: runCheck,
+                assertWrites,
+                minted,
+                writeOf: (provider) => this.sourceWritePolicies.get(provider),
+              },
+              input,
+            ),
+          continueUpload: (sessionId, step) =>
+            continueSourceUpload(
+              {
+                sql: doSpineSql(sql),
+                subject,
+                consumer: Boolean(systemActor),
+                throughAgent: false,
+                now: instant.parse(new Date().toISOString()),
+                check: runCheck,
+                assertWrites,
+                minted,
+                writeOf: (provider) => this.sourceWritePolicies.get(provider),
+              },
+              sessionId,
+              step,
             ),
         },
         // #1672: mint / revoke / list, written once in the kernel — the pure adapter hands

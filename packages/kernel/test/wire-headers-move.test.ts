@@ -88,6 +88,8 @@ describe('wire header names, moved to contracts (#1978)', () => {
       LIVE_MODE_HEADER: 'x-substrat-live',
       LOAD_STAMP_HEADER: 'x-substrat-load-stamp',
       WRITE_REVISION_HEADER: 'x-substrat-write-revision',
+      // #4137: which version answered a reconcile, so a refusal ends an ask only for that version.
+      RUNNING_VERSION_HEADER: 'x-substrat-running-version',
       SCOPE_PROMPT_PATH: '/internal/drain-scope',
       SCOPE_PROMPTS_BINDING: 'SUBSTRAT_SCOPE_PROMPTS',
       SCOPE_PROMPTS_ENTRYPOINT: 'ScopePrompts',

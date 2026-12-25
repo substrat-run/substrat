@@ -104,7 +104,7 @@ import {
   isUndecodablePlatformRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SubstratError as SourceReadError } from '@substrat-run/contracts';
+import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
@@ -425,6 +425,9 @@ import {
   type SourceReadRelayOptions,
   verticalConnectorProcessor,
   verticalConnectorPresigner,
+  relaySourceUpload,
+  cleanUpExpiredSourceUploads,
+  verticalConnectorUploader,
   sourceReadHeadersAdmit,
 } from '@substrat-run/control-plane-api';
 import {
@@ -880,6 +883,16 @@ export function reconcileWarmupStarterFor(
     (ns.get(ns.idFromName(reconcileWarmupName(vertical))) as unknown as ReconcileWarmupDo).start(vertical, versionId);
 }
 
+/** #4315: the deployment that serves a scope, which redeems and settles its source reads and uploads. */
+function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
+  return async (at: { tenantId: TenantId; scopeId: ScopeId }) => {
+    const rec = await host.admin.getScopeRecord(CONNECTION_RELAY_ACTOR, at.tenantId, at.scopeId);
+    const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
+    if (!client) throw new Error(`no deployment serves scope ${at.scopeId}`);
+    return client;
+  };
+}
+
 /**
  * K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep when
  * `CONNECTOR_SWEEP_OWNER` selects it (`connection-sweep.ts`). The sweep is the pass's own
@@ -892,7 +905,24 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     const host = hostFor(env);
     const writes = pendingWrites();
     const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
-    return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle() }, connection);
+    // #4315: the connection's expired uploads are aborted from its own alarm, as the connection (§5.8).
+    const cleanUpUploads =
+      env.SOURCE_ITEM_UPLOAD === 'on'
+        ? async (c: Connection) => {
+            if (!isVerticalConnectorProvider(c.provider)) return;
+            const report = await cleanUpExpiredSourceUploads(
+              {
+                host,
+                uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)),
+                settle: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body),
+                now: () => Date.now(),
+              },
+              c,
+            );
+            if (report.aborted + report.landedBySync + report.expired + report.failed > 0) console.log('source-upload-clean-up', { connectionId: c.id, ...report });
+          }
+        : undefined;
+    return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle(), ...(cleanUpUploads ? { cleanUpUploads } : {}) }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
@@ -1090,6 +1120,7 @@ export async function reconcileOwnConnectionScope(
       connection,
     );
     console.log(JSON.stringify({
+      message: `environment-own-reconcile ${outcome.outcome}`,
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -1098,6 +1129,7 @@ export async function reconcileOwnConnectionScope(
     }));
   } catch (e) {
     console.error(JSON.stringify({
+      message: 'environment-own-reconcile failed',
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -2121,12 +2153,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * provision-child drain). Unset, a move takes only the scope it names, as before.
    */
   CHILD_SCOPES_FOLLOW?: string;
-  /**
-   * K-63: `enforce` answers an install's peer call to its people master only through the install the tenant
-   * bound as its master (`peer_bindings.people`), in the directory and the routing read model. Unset, a call
-   * resolves as before. Switch it on only once `PEOPLE_BINDING_BACKFILL` has recorded the bindings made before.
-   */
-  PEOPLE_MASTER_BINDING?: string;
   /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
   PEOPLE_BINDING_BACKFILL?: string;
   /**
@@ -2305,6 +2331,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * own rows. Set in no environment: until it is, both answer 404 and nothing is redeemed.
    */
   SOURCE_ITEM_PRESIGN?: string;
+  /**
+   * #4315: `on` serves `/internal/connections/upload/{start,parts,status,complete,abort}`, an upload
+   * straight to a customer's own storage, and the clean-up of expired uploads from each connection's
+   * alarm. Set in no environment, and not to be until the platform signs (source-item-presign.md
+   * §11 Q2): until it is, the routes answer 404 and nothing is started. Turned off again, the clean-up
+   * stops too, so open uploads are left to the customer's lifecycle rule.
+   */
+  SOURCE_ITEM_UPLOAD?: string;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -2963,7 +2997,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   const now = Date.now();
   const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
   if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -4464,7 +4498,7 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       if (now - heldTruncatedReportedAt >= HELD_TRUNCATED_REPORT_MS) {
         heldTruncatedReportedAt = now;
         const message = `the held per-deployment digests outgrew ${DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX} records; an unknown value now costs a read of the named scope's script`;
-        console.error(JSON.stringify({ substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
+        console.error(JSON.stringify({ message: 'deployment-values-truncated', substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
         void admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'relay.deployment-values', stage: 'held-truncated', message }).catch(() => undefined);
       }
       return Object.assign(digests, { truncated: true as const });
@@ -6520,8 +6554,6 @@ function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVe
     resolveVerticalForScope,
     // #3530 step 5: a named environment's queued call, through the router, only while switched on.
     ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
-    // K-63: a queued call to an unbound people master is refused as the router refuses one.
-    ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
   };
 }
 
@@ -8484,6 +8516,38 @@ export default {
         'process',
       ),
     );
+    // #4315: one step of an upload straight to the customer's own storage (source-item-presign.md §5),
+    // for the person whose operation minted the step's proof. The same gate as a read; every link is
+    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on, which no environment sets.
+    app.post(`${SOURCE_UPLOAD_RELAY_PREFIX}:step`, async (c) => {
+      if (c.env.SOURCE_ITEM_UPLOAD !== 'on') return refuse('not_found', 'no such route');
+      const step = sourceUploadStep.safeParse(c.req.param('step'));
+      if (!step.success) return refuse('not_found', 'no such route');
+      const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+      if (unauthorized) return unauthorized;
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      if (!caller.ok) return refuse('forbidden', caller.error);
+      const host = hostFor(c.env);
+      const deployment = sourceDeploymentFor(c.env, host);
+      try {
+        return c.json(
+          await relaySourceUpload(host, CONNECTION_RELAY_ACTOR, step.data, body, {
+            proven: caller.proven,
+            redeem: async (at, redeem) => (await deployment(at)).sourceUploadRedeem(redeem),
+            settle: async (at, settle) => (await deployment(at)).sourceUploadSettle(settle),
+            uploader: verticalConnectorUploader(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
+            now: () => Date.now(),
+            linkRefused: (connection, why) => console.warn(JSON.stringify({ event: 'source-link-refused', connectionId: connection.id, provider: connection.provider, why })),
+          }),
+        );
+      } catch (e) {
+        if (e instanceof ConnectionRelayError) return refuseRelayed(e);
+        // An upload refusal is answered with its code and reason; it names no key, name or link.
+        if (e instanceof SourceReadError) return problemForThrow(e);
+        throw e;
+      }
+    });
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
     // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
     app.post('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));

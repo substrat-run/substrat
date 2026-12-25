@@ -634,3 +634,44 @@ describe('presign (#4315)', () => {
     expect(await harness(def()).run(processReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/processes no items/) });
   });
 });
+
+describe('upload (#4315)', () => {
+  const MiB = 1024 * 1024;
+  const limits = { singlePutMaxBytes: 5 * 1024 * MiB, partMinBytes: 5 * MiB, partMaxBytes: 5 * 1024 * MiB, maxParts: 10_000, maxObjectBytes: 5 * 1024 * 1024 * MiB, uniformParts: true };
+  const presign = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never, sample: async () => null };
+  const steps = (over: Record<string, unknown> = {}) => ({
+    limits,
+    conditionalCreate: true,
+    start: async () => ({ ok: true, uploadId: 'u1' }) as never,
+    parts: async () => ({ ok: true, parts: [] }) as never,
+    status: async () => ({ ok: true, single: null }) as never,
+    complete: async () => ({ ok: false, refused: 'incomplete' }) as never,
+    abort: async () => ({ ok: true }) as never,
+    ...over,
+  });
+  const start = { op: 'start', key: 'inbox/a.mov', size: 40 * MiB, contentType: 'video/mp4', plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 3 } };
+  const uploadReq = (request: unknown = start) => ({ role: 'upload', provider: P, connection, scopeId: SCOPE, binding, request, state: [] });
+
+  it('declares the limits only when the connector uploads, and refuses an upload with no presign to sign it', () => {
+    expect(defineConnectors({ [P]: def({ presign, upload: steps() }) }).declarations()[0]).toMatchObject({ upload: { limits, conditionalCreate: true } });
+    expect(defineConnectors({ [P]: def({ presign }) }).declarations()[0]).not.toHaveProperty('upload');
+    expect(() => defineConnectors({ [P]: def({ upload: steps() }) })).toThrow(/defines upload but no presign/);
+  });
+
+  it('hands each step the connection, its secret, the scope and fetch, and the request without its op', async () => {
+    let seen: Record<string, unknown> | undefined;
+    const { run } = harness(def({ presign, upload: steps({ start: async (ctx: object, r: unknown) => ((seen = { ...ctx, request: r }), { ok: true, uploadId: 'u1' }) }) }));
+    expect(await run(uploadReq())).toMatchObject({ ok: true, result: { ok: true, uploadId: 'u1' } });
+    expect(Object.keys(seen!).sort()).toEqual(['connection', 'fetch', 'request', 'scope', 'secret']);
+    const { op: _op, ...request } = start;
+    expect(seen).toMatchObject({ scope: { tenantId: TENANT, scopeId: SCOPE, operation: 'docs/land' }, request });
+  });
+
+  it("refuses a connector that answers no uploads, and an answer outside the step's shape", async () => {
+    expect(await harness(def({ presign })).run(uploadReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/answers no uploads/) });
+    const answering = (answer: unknown) => harness(def({ presign, upload: steps({ start: async () => answer }) })).run(uploadReq());
+    expect(await answering({ ok: true, uploadId: 'u1', key: 'elsewhere' })).toMatchObject({ ok: false });
+    expect(await answering({ ok: true, parts: [] })).toMatchObject({ ok: false });
+    expect(await answering({ ok: false, refused: 'exists' })).toMatchObject({ ok: true, result: { ok: false, refused: 'exists' } });
+  });
+});
