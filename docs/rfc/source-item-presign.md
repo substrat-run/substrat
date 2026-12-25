@@ -1608,8 +1608,9 @@ written every upload step but an abort is refused, and an abort skips the mode (
 it still reaches every upload recorded before, and no start can slip in between the abort's listing and
 the write. (A revoke aborts first because its credential is about to go; a switch to `read` keeps the
 credential, so §5.8's "abort first" applies to a revoke and an unbind, not to this.) The abort PR
-implements the seam (abort every recorded open upload of that binding and settle each `aborted`, best
-effort) and passes it where the control plane builds the door's options (`sourceBindingModes` in
+implements the seam (§20: abort every recorded open upload of that binding and settle each one the
+provider aborted `aborted`; one it refused keeps its record, made due, for the connection's alarm to
+retry; it never throws) and passes it where the control plane builds the door's options (`sourceBindingModes` in
 `apps/control-plane/src/worker.ts`). A throw from it is logged and the switch still answers. Until it is
 passed, a folder switched to `read` keeps its open uploads until their expiry, when the connection's
 alarm aborts them (§17), and no step but an abort is served for them meanwhile.

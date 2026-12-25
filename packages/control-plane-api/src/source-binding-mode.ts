@@ -58,10 +58,11 @@ export interface SourceBindingModeOptions {
   /** The platform's clock, in milliseconds. */
   now(): number;
   /**
-   * The seam §12 step 13 fills: abort every open upload the platform recorded for this binding, and
-   * settle each session `aborted`. Called once `read` is written and its change recorded (§5.8). Best
-   * effort: a throw is logged and the switch still answers, since the connection's alarm aborts what
-   * is left at its expiry (§17). Until it is passed, that alarm is all there is; no step but an abort
+   * The seam §12 step 13 fills (§20): abort every open upload the platform recorded for this binding,
+   * and settle each the provider aborted `aborted`; one it refused keeps its record, made due, for the
+   * connection's alarm to retry. Called once `read` is written and its change recorded (§5.8). It does
+   * not throw; should it, the throw is logged and the switch still answers, since the alarm ends what is
+   * left (§17). Until it is passed, that alarm is all there is; no step but an abort
    * is served for those uploads meanwhile, since every other step checks the mode first.
    */
   abortOpenUploads?(connection: Connection, scopeId: ScopeId): Promise<void>;
