@@ -461,8 +461,6 @@ export {
 // #4315: presigned uploads — the session, its proofs, redemption and settlement, for both adapters.
 export {
   SOURCE_UPLOAD_DDL,
-  SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR,
-  SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE,
   continueSourceUpload,
   mintSourceUpload,
   redeemSourceUpload,
