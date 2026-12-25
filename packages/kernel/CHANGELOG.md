@@ -1,5 +1,11 @@
 # @substrat-run/kernel
 
+## 0.296.1
+
+### Patch Changes
+
+- 49c383c: Deleting an app judges its slug-named scripts with one read of the directory by script name (`HostAdmin.scriptHolds`), answered through two new indexes, instead of reading every tenant, so the guard runs a fixed number of statements on a plane of any size, never gives up past a read cap, and writes no access-log row per tenant. `DELETED_APP_GUARD_READS` is gone with the walk it capped.
+
 ## 0.296.0
 
 ### Patch Changes

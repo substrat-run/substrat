@@ -2004,6 +2004,11 @@ export class DirectoryCutover {
     return this.sql.exec(`SELECT 1 FROM ${BEHIND} WHERE tenant_id = ?`, tenantId).toArray().length > 0;
   }
 
+  /** #5265: up to `limit` tenants whose objects may hold a scope write this copy does not (`scopesBehind`). */
+  behindTenants(limit: number): string[] {
+    return this.sql.exec<{ tenant_id: string }>(`SELECT tenant_id FROM ${BEHIND} ORDER BY tenant_id LIMIT ?`, limit).toArray().map((r) => r.tenant_id);
+  }
+
   /**
    * Bring this directory's copy of the tenant's scopes level with its object before a scope write's
    * exclusive step judges anything here: drain what the object owes when an earlier scope write may have

@@ -475,6 +475,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-69 (#3540): the origins a declared schedule runs under, which a fixed cadence is counted by.
   'SCOPE_WORK_SCHEDULED_ORIGINS',
   'SCOPE_WORK_VERTICAL_BINDING',
+  // #5265: the directory indexes the read by script name is answered by; both adapters create them.
+  'SCRIPT_HOLDS_INDEX_DDL',
   // K-65 (#3539 part 2): the version a scope's serving script runs, an earlier major's included.
   'SCRIPT_SERVING_VERSION_SQL',
   // #2447: the scope statuses whose seats a role definition is judged against, on both adapters.
@@ -1759,6 +1761,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopesSwitchedOffFor',
   // K-74: a relay failure's text screened against erasure tombstones; the pure host's per-app relay edges reuse it.
   'screenRelayError',
+  // #5265: the deleted-app script guard's read by script name across every tenant; both adapters run it.
+  'scriptHoldsIn',
   'scriptMajorOf',
   // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
   'scrubbedPeerRecordingOf',
