@@ -501,6 +501,7 @@ import {
   FACET_MOVE_CALL_HOLD_MAX_MS,
   FACET_MOVE_CALL_HOLD_MS,
   facetMoveDueAt,
+  lifecycleKey,
   stalledOnce,
   stalledOut,
   SEALED_SOURCE_CAPTURE_REFUSAL,
@@ -1771,6 +1772,9 @@ type ImportDumpOptions = {
     /** D-83 (Track B): and whether this store is marked a copy (`is_copy = 1`), which a mark changes
      *  without moving the revision. A move's seal names what its check read, so a mark since refuses it. */
     markedCopy?: boolean;
+    /** D-88 (Track B): and the lifecycle this store holds (`lifecycleKey`, null: none), which a delivery
+     *  changes without moving the revision. A move's seal names what its check read, so one since refuses it. */
+    lifecycle?: string | null;
   };
   /** #1722: the staff resolution of a kept copy, the one load a kept copy takes. It must be
    *  one (the marker set) at this write revision, the one the operator acted on. */
@@ -13977,7 +13981,8 @@ function scopeClass(
         if (
           before.loadStamp !== expect.loadStamp ||
           (expect.revision !== undefined && before.revision !== expect.revision) ||
-          (expect.markedCopy !== undefined && this.markedCopy() !== expect.markedCopy)
+          (expect.markedCopy !== undefined && this.markedCopy() !== expect.markedCopy) ||
+          (expect.lifecycle !== undefined && lifecycleKey(readLifecycle(this.switchSql())) !== expect.lifecycle)
         ) {
           throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
         }
@@ -14913,6 +14918,7 @@ function scopeClass(
       {
         expectRevision,
         expectMarkedCopy,
+        expectLifecycle,
         protectIfChanged,
         markCopy,
         transitionFence,
@@ -14923,6 +14929,9 @@ function scopeClass(
         /** D-83 (Track B): whether the store was marked a copy when the move's check read it. A mark
          *  moves no revision, so without this a mark since the check would seal a target left unmarked. */
         expectMarkedCopy?: boolean;
+        /** D-88 (Track B): the lifecycle the move's check read (`lifecycleKey`). A delivery moves no
+         *  revision, so without this one since the check would seal a target left on the older lifecycle. */
+        expectLifecycle?: string | null;
         /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
          *  attempt's tombstone is refused with nothing written, not kept as a copy. */
         transitionFence?: number;
@@ -14949,6 +14958,7 @@ function scopeClass(
             loadStamp: expectLoadStamp,
             ...(expectRevision !== undefined ? { revision: expectRevision } : {}),
             ...(expectMarkedCopy !== undefined ? { markedCopy: expectMarkedCopy } : {}),
+            ...(expectLifecycle !== undefined ? { lifecycle: expectLifecycle } : {}),
           },
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
@@ -15043,6 +15053,7 @@ function scopeClass(
           parentScope: this.scopeParent(),
           peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
           markedCopy: this.markedCopy(),
+          lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
           attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
         };
       });
@@ -15156,9 +15167,12 @@ function scopeClass(
 
     /**
      * Track B, a busy scope's move (`FACET_MOVE_CALL_HOLD_MS`): hold the calls at this object's door for at
-     * most `ms` (capped at `FACET_MOVE_CALL_HOLD_MAX_MS`), from when the calls already inside have finished.
-     * The hold ends at the bound by itself, whoever began it, so a move that stops holding it delays no
-     * call longer. `held: false` when another hold is on, or the calls inside outlasted the bound. Never
+     * most `ms` (capped at `FACET_MOVE_CALL_HOLD_MAX_MS`). The bound counts from this call, not from when
+     * the calls already inside have finished: the door shuts at once, the answer waits for those calls,
+     * and the time they take comes out of the same bound (the move's own `holdUntil` counts from the same
+     * moment). The hold ends at the bound by itself, whoever began it, so a move that stops holding it
+     * delays no call longer. `held: false` when another hold is on, or the calls inside outlasted the
+     * bound. Never
      * through `serveCall`, which would wait on its own hold: the move calls the object form directly.
      */
     async holdCalls(holdId: string, ms: number): Promise<{ held: boolean }> {
