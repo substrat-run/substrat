@@ -433,6 +433,24 @@ stays with the pass: asked to take a schedule, a purge, a retry, a first attempt
 scope says no, and the pass, which reaches only rostered scopes, runs it. The roster stays platform-fed;
 the gate no longer needs a sweeper to answer. A facet is not gated here: its supervisor asks the sweeper.
 
+**The sweeper's net (K-69).** With every kind of a scope's work on its own alarm, the pass's visit only
+re-arms that alarm, and it still wakes the scope every `intervalMs` (two minutes in the supplied sweeper)
+to do it. Behind `SUBSTRAT_SWEEP_NET` on the script (off by default, bound by nothing yet), a visit that
+proves the alarm holds it all marks the scope in the sweeper's own storage (`net:<scope>`, the time and the
+version), and the pass leaves it alone until that time: twenty minutes (`SWEEP_NET_INTERVAL_MS`), due at the
+start of a pulse window so the dashboard still hears from it. The proof is the scope's own answers to the
+visit: the drain says its alarm takes every delivery's retries and first attempts (`alarmOwned`, which needs
+`SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` and the roster note above), every schedule's skip is the alarm's
+(`byAlarm` equal to `skipped`, nothing fired, failed, switched off or held), the freshness checks were taken
+(`byAlarm`), the visit recorded no error, and the sweeper drives no jobs. Anything less drops the mark, and
+the scope is visited on every pass as before. A provision, seat or reconcile (`noteScope`) and a new version
+drop it too; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
+most the net, never for ever; a late or repeated alarm runs nothing twice, as before. `compare` visits every
+scope as off does, keeps the marks as `on` would, and counts the visits `on` would have left that did work
+(`missed`), which is the evidence that both give the same result. Both modes log a `scope-sweep-net` line,
+counts only, on every pass that missed anything and on the passes that report a pulse. The pure host has no
+sweeper and no counterpart.
+
 Once per version is the rule, unless the answer did not cover the version. A later wake reads the
 scope's own settled ask (no call out) and asks again when it **gave up** (`failed`: the drain's
 attempt ceiling, or a terminal refusal), or when it was answered for **another version**. The second

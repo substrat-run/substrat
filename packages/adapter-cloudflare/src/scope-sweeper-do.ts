@@ -68,9 +68,67 @@ export interface ScopeSweepReport {
    * first pass after the scope is live again picks all of it up. Absent on a host that cannot say.
    */
   held?: number;
+  /** K-69: what the net did this pass (`SUBSTRAT_SWEEP_NET`). Absent while the switch is off. */
+  net?: SweepNetReport;
   /** Per-unit failures; the pass records and steps over each, never aborts. */
   errors: { kind: 'drain' | 'schedule' | 'freshness' | 'job' | 'lifecycle'; id: string; error: string }[];
 }
+
+/**
+ * K-69: the sweeper's net, one pass of it. A scope whose visit proves that its own alarm holds every
+ * kind of its work (executor retries and first attempts, every schedule, its freshness checks) is
+ * marked, and visited again only when its net is due (`netIntervalMs`), not on every pass.
+ *
+ * - `on`: `skipped` scopes were left alone this pass; `proven` were visited and marked.
+ * - `compare`: every scope is still visited. `wouldSkip` are those `on` would have left alone, and
+ *   `missed` those of them whose visit did work (an attempt, a run, a verdict): what the net would have
+ *   left to the scope's own alarm. Zero `missed` over a run of passes is the evidence that both give the
+ *   same result. The first few are named (`missedScopes`).
+ */
+export interface SweepNetReport {
+  mode: SweepNetMode;
+  skipped: number;
+  proven: number;
+  wouldSkip?: number;
+  missed?: number;
+  missedScopes?: ScopeId[];
+}
+
+/** K-69: the switch's two values. Anything else, or unset, is off: every pass visits every scope. */
+export type SweepNetMode = 'on' | 'compare';
+/** K-69: the binding the switch is read from, on the script the sweeper runs in. Nothing binds it yet. */
+export const SWEEP_NET_BINDING = 'SUBSTRAT_SWEEP_NET';
+/** K-69: the sweeper's storage key of a scope's net mark, beside its roster entry. */
+export const SWEEP_NET_PREFIX = 'net:';
+/** K-69: a scope's net mark: when it is visited next, and the version whose visit proved it. */
+export interface SweepNetMark {
+  at: number;
+  version: string | null;
+}
+/**
+ * K-69: how long a proven scope is left between net visits. Twenty minutes, which is two pulse periods
+ * (`schedulePulseDue`): the dashboard says a sweeper is silent after thirty minutes without a row, and
+ * each net visit is due at the start of a pulse window, so a scope the net leaves still pulses.
+ */
+export const SWEEP_NET_INTERVAL_MS = 20 * 60_000;
+const PULSE_PERIOD_MS = 10 * 60_000;
+const MISSED_NAMED = 10;
+
+/**
+ * K-69: when a scope proven now is visited next: `intervalMs` on, brought back to the start of the pulse
+ * window it falls in, so the visit lands where the pass reports the scope's pulse. An interval shorter
+ * than the pulse period is not aligned (it would fall before now).
+ */
+export const netVisitAt = (nowMs: number, intervalMs: number): number => {
+  const at = nowMs + intervalMs;
+  return intervalMs >= PULSE_PERIOD_MS ? at - (at % PULSE_PERIOD_MS) : at;
+};
+
+/** K-69: the net's switch as this script's env holds it. */
+export const sweepNetOf = (env: unknown): SweepNetMode | null => {
+  const value = (env as Record<string, unknown> | null | undefined)?.[SWEEP_NET_BINDING];
+  return value === 'on' || value === 'compare' ? value : null;
+};
 
 /**
  * #3540: what a scope's purge alarm is told by `runScopePurges`. `held` means nothing could run for a
@@ -200,6 +258,11 @@ export interface ScopeSweeperDoConfig<Env> {
    * bound version, its documented approximation.
    */
   versionId?(env: Env): string | null | undefined;
+  /**
+   * K-69: how long the net leaves a proven scope (`SWEEP_NET_BINDING`), `SWEEP_NET_INTERVAL_MS` unless
+   * said. Read only while the switch is on or comparing.
+   */
+  netIntervalMs?: number;
 }
 
 /** The RPC surface a `defineScopeSweeperDO` class exposes over its stub. */
@@ -321,13 +384,16 @@ export function defineScopeSweeperDO<Env>(
       const t = parseId<TenantId>(tenantId, 'tenantId');
       const s = parseId<ScopeId>(scopeId, 'scopeId');
       await this.ctx.storage.put(`${ROSTER_PREFIX}${s}`, t);
+      // K-69: a provision, a seat or a reconcile can change what the scope's alarm holds, so the next
+      // pass visits it whatever its net said.
+      await this.ctx.storage.delete(`${SWEEP_NET_PREFIX}${s}`);
       await this.ensureArmed();
       return { scopes: await this.#rosterSize() };
     }
 
     async forgetScope(scopeId: ScopeId): Promise<{ scopes: number }> {
       const s = parseId<ScopeId>(scopeId, 'scopeId');
-      await this.ctx.storage.delete([`${ROSTER_PREFIX}${s}`, `${JOB_START_PREFIX}${s}`]);
+      await this.ctx.storage.delete([`${ROSTER_PREFIX}${s}`, `${JOB_START_PREFIX}${s}`, `${SWEEP_NET_PREFIX}${s}`]);
       // The alarm is left as-is: an empty-roster pass simply does not re-arm.
       return { scopes: await this.#rosterSize() };
     }
@@ -399,6 +465,13 @@ export function defineScopeSweeperDO<Env>(
       await this.#run();
     }
 
+    /** K-69: mark a scope its visit proved for the net, or drop the mark of one it did not. */
+    async #markNet(scopeId: ScopeId, proven: boolean, version: string | null, intervalMs: number): Promise<void> {
+      const key = `${SWEEP_NET_PREFIX}${scopeId}`;
+      if (proven) await this.ctx.storage.put(key, { at: netVisitAt(Date.now(), intervalMs), version } satisfies SweepNetMark);
+      else await this.ctx.storage.delete(key);
+    }
+
     async #rosterSize(): Promise<number> {
       return (await this.ctx.storage.list({ prefix: ROSTER_PREFIX })).size;
     }
@@ -445,19 +518,45 @@ export function defineScopeSweeperDO<Env>(
         tenantId: tenant as TenantId,
       }));
       const concurrency = config.concurrency ?? 8;
+      // K-69: the net (`SWEEP_NET_BINDING`). Off, nothing below reads or writes a mark.
+      const netMode = sweepNetOf(this.env);
+      const net: SweepNetReport | undefined = netMode === null
+        ? undefined
+        : { mode: netMode, skipped: 0, proven: 0, ...(netMode === 'compare' ? { wouldSkip: 0, missed: 0 } : {}) };
+      if (net) report.net = net;
+      const netVersion = config.versionId?.(this.env) ?? null;
+      const netIntervalMs = config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS;
       let next = 0;
       const worker = async (): Promise<void> => {
         while (next < entries.length) {
           const { tenantId, scopeId } = entries[next++]!;
+          // K-69: a scope whose last visit proved its alarm holds all its work, inside its net and under
+          // the same version, is left to that alarm. Compared, it is visited and counted.
+          let wouldSkip = false;
+          if (net) {
+            const mark = await this.ctx.storage.get<SweepNetMark>(`${SWEEP_NET_PREFIX}${scopeId}`);
+            wouldSkip = mark !== undefined && mark.at > Date.now() && mark.version === netVersion;
+            if (wouldSkip && net.mode === 'on') {
+              net.skipped += 1;
+              continue;
+            }
+            if (wouldSkip) net.wouldSkip! += 1;
+          }
+          // What this visit proves of the scope's alarm, and whether it did any work itself.
+          const errorsBefore = report.errors.length;
+          let netOwned = !config.runJobs;
+          let netWorked = false;
           if (host.lifecycleHeld) {
             try {
               if (await host.lifecycleHeld(scopeId)) {
                 report.held = (report.held ?? 0) + 1;
+                if (net && !wouldSkip) await this.#markNet(scopeId, false, netVersion, netIntervalMs);
                 continue;
               }
             } catch (err) {
               // Unread is not live: a scope whose hold cannot be read runs nothing this pass.
               report.errors.push({ kind: 'lifecycle', id: scopeId, error: message(err) });
+              if (net && !wouldSkip) await this.#markNet(scopeId, false, netVersion, netIntervalMs);
               continue;
             }
           }
@@ -467,6 +566,8 @@ export function defineScopeSweeperDO<Env>(
               // K-69: the scope's alarm takes the retries where the scope agrees, and this pass the
               // first attempts; a host older than the option drains every one, as before.
               const r = await host.drainDue(tenantId, scopeId, { alarmRunsRetries: true });
+              if (r.alarmOwned !== true) netOwned = false;
+              if (r.attempted > 0 || (r.routedToPlatform ?? 0) > 0 || (r.awaitingRoom ?? 0) > 0) netWorked = true;
               // #3365: a delivery this pass routed is the platform's to run, and one it left for
               // want of room waits for a drain to make it. Either asks for the drain now: before
               // this, only a schedule's intent did, and routed deliveries waited for the 15-minute sweep.
@@ -532,6 +633,9 @@ export function defineScopeSweeperDO<Env>(
                 ...(cadenceDueByAlarm(this.env) ? { alarmRunsCadence: true as const } : {}),
               });
               if (r.fired > 0 || r.failed > 0) touched = true;
+              // K-69: every schedule the scope runs is its alarm's, and nothing ran here.
+              if (r.fired > 0 || r.failed > 0 || r.switchedOff || r.lifecycleHeld || (r.byAlarm ?? 0) !== r.skipped) netOwned = false;
+              if (r.fired > 0 || r.failed > 0 || (r.deferred ?? 0) > 0 || (r.platformRequests ?? 0) > 0) netWorked = true;
               report.schedules.fired += r.fired;
               report.schedules.skipped += r.skipped;
               report.schedules.failed += r.failed;
@@ -577,6 +681,8 @@ export function defineScopeSweeperDO<Env>(
               try {
                 // K-69: the scope's alarm takes the checks where the scope agrees; then this records nothing.
                 const r = await host.checkFreshness(freshRegs[0]!.moduleId, tenantId, scopeId, { alarmRunsFreshness: true });
+                if (r.byAlarm !== true) netOwned = false;
+                if (r.checks.length > 0) netWorked = true;
                 for (const check of r.checks) {
                   passRuns.push({
                     kind: 'freshness',
@@ -608,11 +714,29 @@ export function defineScopeSweeperDO<Env>(
           if (needsPlatformDrain) {
             this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, tenantId, scopeId)).catch(() => {}));
           }
+          if (net) {
+            if (report.errors.length > errorsBefore) netOwned = false;
+            if (wouldSkip) {
+              // Compared: the mark stays as `on` would have kept it, so the comparison follows the net's own schedule.
+              if (netWorked) {
+                net.missed! += 1;
+                if ((net.missedScopes ??= []).length < MISSED_NAMED) net.missedScopes.push(scopeId);
+              }
+            } else {
+              await this.#markNet(scopeId, netOwned && !netWorked, netVersion, netIntervalMs);
+              if (netOwned && !netWorked) net.proven += 1;
+            }
+          }
         }
       };
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, entries.length)) }, worker),
       );
+      // K-69: the net's own line, the evidence its comparison is read from: on every pass that missed
+      // anything, and otherwise on the passes that report a pulse (about one in five), counts only.
+      if (net && ((net.missed ?? 0) > 0 || schedulePulseDue(Date.now()))) {
+        console.log(JSON.stringify({ substrat: 'scope-sweep-net', scopes: report.scopes, ...net }));
+      }
       return report;
     }
   };

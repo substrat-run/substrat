@@ -11,7 +11,7 @@ import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tena
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
-import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
+import { SCOPE_SWEEPER_NAME, SWEEP_NET_PREFIX, type ScopeSweeperDo, type ScopeSweepOutcome, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
@@ -101,7 +101,8 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
   it('a pass runs none and arms the alarm, which runs them once and arms itself a cadence on', async () => {
     const s = await freshScope();
     await hold(s);
-    expect(await pass(s)).toMatchObject({ fired: 0, skipped: 2 });
+    // Each skip is the alarm's, which is what lets a sweeper visit the scope only as a net.
+    expect(await pass(s)).toMatchObject({ fired: 0, skipped: 2, byAlarm: 2 });
     expect(await ticks(s)).toBe(0);
     expect(await alarmAt(s)).not.toBeNull();
 
@@ -265,7 +266,10 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
         const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
         await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
       });
-      expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+      const drained = await host.drainDue(tenant, s, { alarmRunsRetries: true });
+      expect(drained.attempted).toBe(0);
+      // The retries are the alarm's, the first attempts still the pass's: the scope's alarm does not own it all.
+      expect(drained.alarmOwned).toBeUndefined();
       expect(await alarmState(s)).toMatchObject({ retries: true, passDefers: true });
       await vi.waitFor(() => expect(executor().delivered).toHaveLength(1), { timeout: 5_000, interval: 50 });
       expect(await delivery(s)).toMatchObject({ attempts: 2, error: null, next_attempt_at: null });
@@ -302,7 +306,7 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     it('a pass leaves them to the scope’s alarm, which records them, and a commit wakes it for a stale type', async () => {
       const s = await ticked();
       await opened(s);
-      expect((await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).checks).toEqual([]);
+      expect(await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).toEqual({ checks: [], byAlarm: true });
       expect(await alarmState(s)).toMatchObject({ freshness: { 'sched.ticked': 1 } });
       await vi.waitFor(async () => expect(await verdict(s)).toMatchObject({ last_status: 'ok' }), { timeout: 5_000, interval: 50 });
       // Next due when the one-hour window lapses (or the heartbeat, the same hour here), not sooner.
@@ -320,7 +324,9 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
 
     it('while a wait is open on the alarm, the pass judges them itself, as before', async () => {
       const s = await ticked();
-      expect((await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).checks).toMatchObject([{ eventType: 'sched.ticked', outcome: 'ok' }]);
+      const judged = await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true });
+      expect(judged.checks).toMatchObject([{ eventType: 'sched.ticked', outcome: 'ok' }]);
+      expect(judged.byAlarm).toBeUndefined();
       expect((await alarmState(s))?.freshness).toBeUndefined();
     });
   });
@@ -419,7 +425,8 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
   it('a pass leaves a first attempt the tail missed to the alarm, which makes it once, with no pass', async () => {
     const s = await handedOver();
     const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
-    expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    // Retries and first attempts both the alarm's: the pass read nothing, and says the alarm owns it.
+    expect(await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 0, alarmOwned: true });
     expect(await fdState(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
     await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
     expect(await attempts(fdSql, s, lost)).toMatchObject({ attempts: 1, error: null });
@@ -598,6 +605,38 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     });
   });
 
+  it('with the sweeper’s net on, a lost alarm is re-armed by the net’s visit, and the alarm, late and then again, makes the attempt once', async () => {
+    const s = await handedOver();
+    const net = env.FIRST_DUE_NET_SWEEPER.get(env.FIRST_DUE_NET_SWEEPER.idFromName(ulid())) as unknown as DurableObjectStub & ScopeSweeperDo;
+    const netPass = async () => {
+      const outcome: ScopeSweepOutcome = await net.sweepNow();
+      if ('error' in outcome) throw new Error(`pass sank whole: ${outcome.error}`);
+      return outcome.net;
+    };
+    await net.noteScope(tenant, s);
+    // The scope's alarm holds every kind of its work, so the visit marks it for the net.
+    expect(await netPass()).toMatchObject({ mode: 'on', proven: 1 });
+    // The operation's tail is lost, and so is the alarm that would make its first attempt.
+    const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+    await runInDurableObject(fdDo(s), (_i, state) => state.storage.deleteAlarm());
+    // Inside the net, the pass leaves the scope alone: the attempt waits, it is not lost.
+    expect(await netPass()).toMatchObject({ skipped: 1 });
+    expect(deliveredTimes(lost)).toBe(0);
+    expect(await attempts(fdSql, s, lost)).toBeUndefined();
+    // The net comes due. Its visit makes no attempt itself and re-arms the alarm, which makes it, late.
+    await runInDurableObject(net as unknown as DurableObjectStub, async (_i, state) => {
+      const mark = (await state.storage.get<SweepNetMark>(`${SWEEP_NET_PREFIX}${s}`))!;
+      await state.storage.put(`${SWEEP_NET_PREFIX}${s}`, { ...mark, at: Date.now() - 1 } satisfies SweepNetMark);
+    });
+    expect(await netPass()).toMatchObject({ skipped: 0, proven: 1 });
+    await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    // The alarm once more, and a pass beside it: nothing is made twice.
+    await fireFd(s);
+    expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    expect(deliveredTimes(lost)).toBe(1);
+    expect(await attempts(fdSql, s, lost)).toMatchObject({ attempts: 1, error: null });
+  });
+
   it('a copy takes nothing on its alarm, and its lost first attempt starts nothing', async () => {
     const s = await handedOver();
     await (fdDo(s) as unknown as { markCopy(): Promise<boolean> }).markCopy();
@@ -614,7 +653,9 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     const s = await running();
     await opened(scopeDo(s));
     const lost = await lose(scopeDo(s), 2 * FIRST_DUE_GRACE_MS);
-    expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
+    const drained = await host.drainDue(tenant, s, { alarmRunsRetries: true });
+    expect(drained).toMatchObject({ attempted: 1, delivered: 1 });
+    expect(drained.alarmOwned).toBeUndefined();
     expect(deliveredTimes(lost)).toBe(1);
     expect((await runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)))?.firstAttempts).toBeUndefined();
   });
