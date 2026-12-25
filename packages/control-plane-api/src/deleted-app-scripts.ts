@@ -1,7 +1,6 @@
 import { verticalScriptStem, type AppEnvironment, type PlatformActorId, type Scope, type Vertical } from '@substrat-run/contracts';
 import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { heldCopies } from './archive-script-retention.js';
 import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
 
 /**
@@ -12,20 +11,23 @@ import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn 
  * runtime refuses it (412, code 10079), because the old script is still there at its own tag.
  *
  * The app's delete therefore deletes them, once the app's registry rows are gone. Deleting a script
- * deletes every Durable Object class it defines, with their storage, and nothing brings that back; the
- * delete of the app already refused while any scope of it was not `reaped`, and a reaped scope's
- * storage was wiped before the directory recorded it reaped (K-84), or recorded as stranded where the
- * script never implemented the wipe — bytes no platform verb can reach, which the script's deletion is
- * the designed end of (#248). A scope's backups live in the backup store, not in the script, and a
- * restore lands in a new scope wherever its app serves then.
+ * deletes every Durable Object class it defines, with their storage, and nothing brings that back:
+ * the scope objects (a reaped scope's were wiped before the directory recorded it reaped, K-84, or
+ * recorded as stranded where the script never implemented the wipe, whose designed end is the
+ * script's deletion, #248), and the app's own objects, such as its delivery brokers, with whatever
+ * they still hold. A scope's backups live in the backup store, not in the script.
+ *
+ * The guard reads the whole directory, not the deleted app's rows alone: every registered app, and
+ * every tenant's scopes and copy ledger, since a scope bound to another app now can keep its only copy
+ * of some data on this script. A read that fails, or that would not fit one request, keeps every script.
  *
  * Reading the old script's tag and uploading over it instead was rejected: any code uploaded to a
  * script reaches every object of its classes by name, so a re-created app would run beside whatever
- * the deleted app's scopes left there.
+ * the deleted app left there.
  */
 
-/** The `reason` of a promote refused because the namespace holds a script an earlier app of the slug left. */
-export const STALE_SERVING_SCRIPT_REASON = 'stale_serving_script';
+/** The `reason` of a promote refused because a script of the name exists and the platform has no record of it. */
+export const UNRECORDED_SERVING_SCRIPT_REASON = 'unrecorded_serving_script';
 
 /** Whether `ref` is a script named after `slug` alone: its serving script or an earlier major's. */
 export function isSlugServingScript(slug: string, ref: string): boolean {
@@ -33,17 +35,36 @@ export function isSlugServingScript(slug: string, ref: string): boolean {
   return ref === stableDeploymentRefFor(slug) || (ref.startsWith(`${stem}_m`) && /^\d+$/.test(ref.slice(stem.length + 2)));
 }
 
+/** Every script a registered app derives or records: its serving script, its serving record, its earlier majors, its environments'. */
+export function registeredAppScripts(
+  apps: readonly Pick<Vertical, 'slug' | 'servingRef' | 'earlierMajors'>[],
+  environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[],
+): Set<string> {
+  const refs = new Set<string>();
+  const add = (ref: string | null | undefined) => {
+    if (typeof ref === 'string' && ref) refs.add(ref);
+  };
+  for (const v of apps) {
+    add(stableDeploymentRefFor(v.slug));
+    add(v.servingRef);
+    for (const m of v.earlierMajors ?? []) add(m.ref);
+  }
+  for (const e of environments) {
+    add(e.serving?.ref);
+    for (const m of e.earlierMajors ?? []) add(m.ref);
+  }
+  return refs;
+}
+
 /** What the guard reads, after the app's registry rows are gone. */
 export interface DeletedAppScriptHolds {
   readonly slug: string;
-  /** Whether a vertical of this slug is registered now: a push that landed after the delete. */
-  readonly registered: boolean;
-  /** Every scope the directory records for the slug, in every status. */
-  readonly scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status' | 'servingRef'>[];
-  /** Every copy-ledger entry of those scopes that is not `done`. */
-  readonly copies: readonly Pick<ScopeScriptCopy, 'scopeId' | 'scriptRef' | 'state'>[];
-  /** The owner tenant's named environments of the app, read before the delete. */
-  readonly environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[];
+  /** {@link registeredAppScripts} of every registered app, and of the deleted app's environments read before the delete. */
+  readonly registeredRefs: ReadonlySet<string>;
+  /** Every scope the directory records, in every tenant and status. */
+  readonly scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status' | 'servingRef' | 'vertical'>[];
+  /** Every copy-ledger entry, of any scope and in any state, that names one of the scripts judged. */
+  readonly copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
 }
 
 /**
@@ -51,24 +72,28 @@ export interface DeletedAppScriptHolds {
  * otherwise the reason it stays.
  *
  * - **It is named after the slug alone** ({@link isSlugServingScript}); nothing else is this guard's.
- * - **The slug is not registered again.** A push after the delete may already serve from it.
+ * - **No registered app derives or records it** ({@link registeredAppScripts}): the slug registered
+ *   again, any other app's serving record, earlier majors or environments.
  * - **No scope of the slug is in any status but `reaped`.** The app's delete refused that already; read again here.
- * - **No copy is left on it.** No copy-ledger entry in any state but `done` names it: a kept or
- *   retained copy is data a person may still resolve.
- * - **No named environment of the app names it.**
+ * - **No scope in any status but `reaped` is served from it**, whatever app it is bound to.
+ * - **No copy-ledger entry but a `done` one names it**, whatever app its scope is bound to: a pending,
+ *   eligible, retained or kept copy is data a move, a sweep or a person may still need.
+ * - **No `done` entry names it for a scope that is not reaped**, or for one the directory no longer lists.
  */
 export function deletedAppScriptDeleteRefusal(input: DeletedAppScriptHolds & { readonly ref: string }): string | null {
   const { slug, ref } = input;
   const kept = `the script '${ref}' of the deleted app '${slug}' is kept`;
   if (!isSlugServingScript(slug, ref)) return `${kept}: it is not a script named after the slug alone`;
-  if (input.registered) return `${kept}: the slug was registered again`;
-  const scope = input.scopes.find((s) => s.status !== 'reaped');
-  if (scope) return `${kept}: the scope ${scope.id} is ${scope.status}`;
+  if (input.registeredRefs.has(ref)) return `${kept}: a registered app derives or records it`;
+  const own = input.scopes.find((s) => s.vertical === slug && s.status !== 'reaped');
+  if (own) return `${kept}: the scope ${own.id} is ${own.status}`;
+  const served = input.scopes.find((s) => s.servingRef === ref && s.status !== 'reaped');
+  if (served) return `${kept}: the scope ${served.id} (${served.status}) is served from it`;
   const copy = input.copies.find((c) => c.scriptRef === ref && c.state !== 'done');
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is on it`;
-  if (input.environments.some((e) => e.serving?.ref === ref || (e.earlierMajors ?? []).some((m) => m.ref === ref))) {
-    return `${kept}: a named environment of the app names it`;
-  }
+  const status = new Map(input.scopes.map((s) => [`${s.tenantId}/${s.id}`, s.status]));
+  const live = input.copies.find((c) => c.scriptRef === ref && status.get(`${c.tenantId}/${c.scopeId}`) !== 'reaped');
+  if (live) return `${kept}: the scope ${live.scopeId} has a copy on it and is ${status.get(`${live.tenantId}/${live.scopeId}`) ?? 'not listed'}`;
   return null;
 }
 
@@ -78,14 +103,20 @@ export interface DeletedAppBefore {
   readonly environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[];
 }
 
-/** Read what {@link deleteDeletedAppScripts} needs of the app, before its rows are deleted. */
+/** Read what {@link deleteDeletedAppScripts} needs of the app, before its rows are deleted. A failed read fails the app's delete. */
 export async function deletedAppBefore(admin: HostAdmin, actor: PlatformActorId, vertical: Vertical): Promise<DeletedAppBefore> {
   const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
   return { vertical, environments };
 }
 
-/** The most scopes whose copy ledger one delete reads; past it, the scripts are kept and the delete says so. */
-export const DELETED_APP_SCOPES_READ = 200;
+/**
+ * The most directory reads one delete spends on the guard: one per registered app with an owner (its
+ * environments) and two per tenant (its scopes, its copy ledger). Past it every script is kept, and the
+ * delete says so: the request shares its subrequests with everything else the delete does.
+ */
+export const DELETED_APP_GUARD_READS = 400;
+/** One tenant's copy ledger is read in one page of this many entries; a full page keeps every script. */
+export const DELETED_APP_COPY_PAGE = 5000;
 
 /** What the app's delete did with its scripts. */
 export interface DeletedAppScripts {
@@ -97,7 +128,7 @@ export interface DeletedAppScripts {
  * Delete the scripts a deleted app's slug names ({@link isSlugServingScript}), each past
  * {@link deletedAppScriptDeleteRefusal}, whose holds are read here, after the rows are gone. A script the
  * namespace does not hold answers `deleted: false` and is not listed. A delete that fails is kept, with
- * its error: the app is deleted whatever happens to its scripts, and a later push says what is left.
+ * its error: the app is deleted whatever happens to its scripts.
  */
 export async function deleteDeletedAppScripts(
   deps: { readonly admin: HostAdmin; readonly actor: PlatformActorId; readonly deleteScript: DeleteVerticalScriptFn },
@@ -114,17 +145,25 @@ export async function deleteDeletedAppScripts(
   const keepAll = (reason: string): DeletedAppScripts => ({ deleted: [], kept: refs.map((ref) => ({ ref, reason })) });
   let holds: DeletedAppScriptHolds;
   try {
-    const scopes = await admin.listScopes(actor, { vertical: slug });
-    if (scopes.length > DELETED_APP_SCOPES_READ) {
-      return keepAll(`the app had ${scopes.length} scopes, more than the ${DELETED_APP_SCOPES_READ} one delete reads the copies of`);
+    const apps = await admin.listVerticals(actor);
+    const tenants = await admin.listTenants(actor);
+    const owned = apps.filter((v) => v.ownerTenant);
+    const reads = owned.length + 2 * tenants.length;
+    if (reads > DELETED_APP_GUARD_READS) {
+      return keepAll(`the guard would read the directory ${reads} times, more than the ${DELETED_APP_GUARD_READS} one delete may`);
     }
-    holds = {
-      slug,
-      registered: (await admin.listVerticals(actor)).some((v) => v.slug === slug),
-      scopes,
-      copies: await heldCopies(admin, actor, scopes),
-      environments: before.environments,
-    };
+    const environments = [...before.environments];
+    for (const v of owned) environments.push(...await admin.listEnvironments(actor, v.ownerTenant!, v.slug));
+    const scopes: Scope[] = [];
+    const copies: ScopeScriptCopy[] = [];
+    const judged = new Set(refs);
+    for (const t of tenants) {
+      scopes.push(...await admin.listScopes(actor, { tenantId: t.id }));
+      const page = await admin.listScopeScriptCopies(actor, { tenantId: t.id, limit: DELETED_APP_COPY_PAGE });
+      if (page.length >= DELETED_APP_COPY_PAGE) throw new Error(`the copy ledger of tenant ${t.id} fills a page of ${DELETED_APP_COPY_PAGE}`);
+      copies.push(...page.filter((c) => judged.has(c.scriptRef)));
+    }
+    holds = { slug, registeredRefs: registeredAppScripts(apps, environments), scopes, copies };
   } catch (err) {
     return keepAll(`its holds could not be read: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -149,19 +188,17 @@ export function isMigrationTagRefusal(e: unknown): boolean {
 }
 
 /**
- * A serve onto a script the directory has no record of, refused by the runtime because the script is
- * there already (#5254): left by an earlier app of the same slug, deleted before its delete removed it.
- * Nothing was uploaded, and nothing here touches the old script: it can hold that app's data.
+ * A serve onto a script the directory has no serving record of, refused by the runtime because a script
+ * of that name exists already (#5254). Nothing was uploaded, and nothing here touches that script.
  */
-export class StaleServingScript extends ControlPlaneError {
+export class UnrecordedServingScript extends ControlPlaneError {
   constructor(readonly slug: string, readonly ref: string) {
     super(
       409,
-      `promoted, but not running: an earlier app named '${slug}' was deleted and its script '${ref}' is still in place, ` +
-        'so this app cannot be served under that name. Nothing was uploaded, and the earlier app\'s data was not touched. ' +
-        `Delete this app and push it again (a delete now also removes that script), or ask the platform team to remove it`,
+      `promoted, but not running: a script named '${ref}' already exists and the platform has no record of it, ` +
+        `so '${slug}' cannot be served there. Nothing was uploaded, and that script was not changed. ` +
+        'The platform team has to look at it before this app can be served',
     );
-    this.name = 'StaleServingScript';
+    this.name = 'UnrecordedServingScript';
   }
 }
-

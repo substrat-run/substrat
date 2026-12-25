@@ -157,7 +157,7 @@ export async function recentlyPromotedVersions(
 }
 
 /** Every copy-ledger entry not `done` of the given scopes, read scope by scope. */
-export async function heldCopies(
+async function heldCopies(
   admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[],
 ): Promise<ScopeScriptCopy[]> {
   // Paged per scope: the ledger's cursor is only a position within one scope's entries, and both

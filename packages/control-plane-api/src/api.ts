@@ -411,7 +411,7 @@ import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
-import { STALE_SERVING_SCRIPT_REASON, StaleServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
+import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import {
@@ -16221,13 +16221,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : undefined,
     );
     const servedBefore = prior?.versionId ?? null;
-    // #5254: a script the directory has no record of, which the runtime holds already at another tag,
-    // was left by an earlier app of this slug. Refused in words, never uploaded over: it can hold that app's data.
+    // #5254: a script the directory has no serving record of, which the runtime holds already at another tag.
+    // Refused in words, never uploaded over: it can hold data the platform no longer knows of.
     const uploadOnce = async (): Promise<WireUpload> => {
       try {
         return await upload();
       } catch (e) {
-        if (!prior && isMigrationTagRefusal(e)) throw new StaleServingScript(slug, ref);
+        if (!prior && isMigrationTagRefusal(e)) throw new UnrecordedServingScript(slug, ref);
         throw e;
       }
     };
@@ -17440,14 +17440,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // have filed it under reads only the sentence.
         // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
         // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
-        if (!served && e instanceof StaleServingScript) {
+        if (!served && e instanceof UnrecordedServingScript) {
           const said = e.message;
           const withheld = withheldFailure(c, {
             operation: 'promote.serve', stage: 'serve-in-place', vertical: slug, version: versionId,
             tenantId: (await failureSubject(c)).tenantId, status: 409, message: `${said} (the runtime holds '${e.ref}' at another migration tag)`,
           }, e, (reference) => `${said} (reference ${reference})`);
           c.set('failureRecorded', true);
-          return refuse(c, 'conflict', `${said} (reference ${withheld.reference})`, { reason: STALE_SERVING_SCRIPT_REASON, reference: withheld.reference });
+          return refuse(c, 'conflict', `${said} (reference ${withheld.reference})`, { reason: UNRECORDED_SERVING_SCRIPT_REASON, reference: withheld.reference });
         }
         const tooSlow = !served && isStartupTooSlow(e);
         const sentence = (reference: string): string => {

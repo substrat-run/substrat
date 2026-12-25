@@ -14,7 +14,7 @@ import {
   deletedAppScriptDeleteRefusal,
   majorServingRefFor,
   stableDeploymentRefFor,
-  STALE_SERVING_SCRIPT_REASON,
+  UNRECORDED_SERVING_SCRIPT_REASON,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
 
@@ -115,15 +115,47 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(res.status, await res.clone().text()).toBe(200);
   });
 
-  it('refuses a promote onto a script an earlier app of the slug left, in words a builder can act on', async () => {
+  it('keeps a script another registered app records', async () => {
+    const a = await push('held-a', '0.1.0');
+    const b = await push('held-b', '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    namespace.set(ref, 'v1');
+    await host.admin.setVerticalServing(staff, b.verticalSlug, { ref, versionId: b.id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);
+
+    const gone = await del(a.verticalSlug);
+    expect(gone.status, await gone.clone().text()).toBe(200);
+    expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(/registered app/) }] } });
+    expect(namespace.has(ref)).toBe(true);
+  });
+
+  it('keeps a script a copy names, whatever app the copy\'s scope is bound to now', async () => {
+    const a = await push('copied-a', '0.1.0');
+    const b = await push('copied-b', '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    namespace.set(ref, 'v1');
+    // A scope of another app whose only copy of some data is still on the deleted app's script, as a
+    // rebind that abandons the data or moves off a deployment without a stamped export leaves it.
+    const tenant = (await host.admin.listTenants(staff)).find((x) => x.slug === 'gone')!.id;
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical: b.verticalSlug });
+    expect(await host.admin.backfillScopeScriptCopy(staff, tenant, s, ref)).toBe('recorded');
+
+    const gone = await del(a.verticalSlug);
+    expect(gone.status, await gone.clone().text()).toBe(200);
+    expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(/retained copy/) }] } });
+    expect(namespace.has(ref)).toBe(true);
+  });
+
+  it('refuses a promote onto a script the platform has no record of, in words a builder can act on', async () => {
     const v1 = await push('leftover', '0.1.0');
-    // What an app deleted before #5254 left: the slug's serving script, at a later tag, and no record.
+    // A script of the slug's name at a later tag, and no serving record: what a delete before #5254 left.
     namespace.set(stableDeploymentRefFor(v1.verticalSlug), 'v3');
     const res = await promote(v1.verticalSlug, v1.id);
     expect(res.status, await res.clone().text()).toBe(409);
     const body = (await res.json()) as { reason?: string; detail?: string; title?: string };
-    expect(body.reason).toBe(STALE_SERVING_SCRIPT_REASON);
-    expect(JSON.stringify(body)).toMatch(/earlier app named/);
+    expect(body.reason).toBe(UNRECORDED_SERVING_SCRIPT_REASON);
+    expect(JSON.stringify(body)).toMatch(/already exists and the platform has no record of it/);
+    expect(JSON.stringify(body)).not.toMatch(/[Dd]elete this app/);
     expect(JSON.stringify(body)).not.toMatch(/10079|precondition/);
   });
 });
@@ -133,19 +165,22 @@ describe('deletedAppScriptDeleteRefusal: what keeps a deleted app\'s script (#52
   const stem = stableDeploymentRefFor(slug);
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
-  const clear = { slug, registered: false, scopes: [], copies: [], environments: [] };
+  const clear = { slug, registeredRefs: new Set<string>(), scopes: [], copies: [] };
+  const scope = (status: string, over: object = {}) => ({ id: s, tenantId: t, status, servingRef: null, vertical: slug, ...over });
 
   it.each([
     ['the serving script', stem, {}, null],
     ['an earlier major\'s script', majorServingRefFor(slug, 1), {}, null],
     ['a script whose name is not the slug\'s alone', `${stem}-${ulid().toLowerCase()}`, {}, /not a script named after/],
     ['another app\'s script', stableDeploymentRefFor('acme/other'), {}, /not a script named after/],
-    ['a slug registered again', stem, { registered: true }, /registered again/],
-    ['a scope not reaped', stem, { scopes: [{ id: s, tenantId: t, status: 'archived', servingRef: stem }] }, /archived/],
-    ['a reaped scope', stem, { scopes: [{ id: s, tenantId: t, status: 'reaped', servingRef: stem }] }, null],
-    ['a copy not done', stem, { copies: [{ scopeId: s, scriptRef: stem, state: 'kept' }] }, /kept copy/],
-    ['a done copy', stem, { copies: [{ scopeId: s, scriptRef: stem, state: 'done' }] }, null],
-    ['an environment serving from it', stem, { environments: [{ serving: { ref: stem }, earlierMajors: [] }] }, /environment/],
+    ['a registered app derives or records it', stem, { registeredRefs: new Set([stem]) }, /registered app/],
+    ['a scope of the slug not reaped', stem, { scopes: [scope('archived')] }, /archived/],
+    ['a reaped scope served from it', stem, { scopes: [scope('reaped', { servingRef: stem })] }, null],
+    ['another app\'s scope served from it', stem, { scopes: [scope('active', { vertical: 'acme/other', servingRef: stem })] }, /served from it/],
+    ['a copy not done, of another app\'s scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'kept' }] }, /kept copy/],
+    ['a done copy of a reaped scope', stem, { scopes: [scope('reaped')], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, null],
+    ['a done copy of a live scope', stem, { scopes: [scope('active', { vertical: 'acme/other' })], copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /is active/],
+    ['a done copy of a scope no longer listed', stem, { copies: [{ tenantId: t, scopeId: s, scriptRef: stem, state: 'done' }] }, /not listed/],
   ] as const)('%s', (_name, ref, over, expected) => {
     const refusal = deletedAppScriptDeleteRefusal({ ...clear, ...over, ref } as Parameters<typeof deletedAppScriptDeleteRefusal>[0]);
     if (expected === null) expect(refusal).toBeNull();
