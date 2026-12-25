@@ -91,6 +91,7 @@ export const adminAction = z.enum([
   'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
   'pruneVersionBundle', // the archive-script retention marked a version's archive script for deletion; the version is kept, marked unservable
   'unpruneVersionBundle', // the retention took its mark back: a hold read after the mark still needed the script, which it kept
+  'deleteStoreScript', // D-70 option 1: the store-script retention deleted a (driver, app) store script nothing had held for 30 days
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its

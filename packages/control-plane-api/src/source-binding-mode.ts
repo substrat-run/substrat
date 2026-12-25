@@ -31,7 +31,7 @@ import type { SourceUploadPrepared } from './vertical-connectors.js';
  *   keyed to the binding's `boundAt` (`storedSourceBindingMode`), so a folder bound again starts at
  *   `read`. Nothing else is written.
  * - **Refused for a provider that cannot upload**: a connection whose connector declares no `upload`,
- *   or has no typed host to send one to, answers `source_presign_unsupported`, as an upload would.
+ *   no key fields for the platform to sign it with (`presign.signing`), or no typed host to send it to, answers `source_presign_unsupported`, as an upload would.
  *   The read answers the same, so a page offers no choice that the write would refuse.
  * - **Audited** as a binding change (`recordConnectionBindingChange` with `mode`), intent and outcome,
  *   naming the person whose check passed, whom every call must name. A change to the mode the folder

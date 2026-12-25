@@ -69,6 +69,7 @@ const routes = routesFacetApp((app, { door, grantDeclaredShape }) => {
   app.post('/files', async (c) => c.json(await (await door.attachments(c)).list({ entity: 'todo:1' } as never)));
   app.post('/store', async (c) => c.json(await door.storeCall(c, { kind: 'get', key: 'k' } as never)));
   app.post('/peer', async (c) => c.json(await door.peerAs(c, 'notes', 'notes/list', { q: 1 })));
+  app.post('/peer-contract', async (c) => c.json(await door.peerAs(c, { contract: '@notes/notepad@1' }, 'list', {})));
   app.post('/service', async (c) => {
     const service = await door.service(c, 'bot');
     return c.json({ principal: service?.principal, out: await service?.scope.invoke('todo/sweep', {}), none: await door.service(c, 'nobody') });
@@ -112,6 +113,8 @@ describe('the rest of the platform\'s door through the door handle (25d A)', () 
     ['/files', 'list-answer', [{ fn: 'attachments.list', node, args: [{ entity: 'todo:1' }] }]],
     ['/store', { stored: true }, [{ fn: 'storeCall', node, args: [{ kind: 'get', key: 'k' }] }]],
     ['/peer', { peered: true }, [{ fn: 'peerAs', node, args: ['notes', 'notes/list', { q: 1 }, null] }]],
+    // D-89: a contract target crosses the handle as itself, never read as an app's slug.
+    ['/peer-contract', { peered: true }, [{ fn: 'peerAs', node, args: [{ contract: '@notes/notepad@1' }, 'list', {}, null] }]],
     ['/service', { principal: bot, out: { operation: 'todo/sweep', input: {} }, none: null }, [
       { fn: 'service.invoke', node, args: ['todo/sweep', {}] },
     ]],

@@ -234,6 +234,26 @@ describe('a vertical upload carries no scope-store binding, and its store script
     }
   });
 
+  it('a push and a serve each start the store-script retention’s clock again (D-70, option 1)', async () => {
+    stubCloudflare();
+    const t = await tenant('store-quiet');
+    const store = scopeStoreScriptName(`${t}/crm`, 'graph');
+    const quiet = () => host.admin.storeScriptQuiet(staff, { scriptName: store });
+    await host.admin.noteStoreScriptQuiet(staff, { scriptName: store, driver: 'graph', vertical: `${t}/crm` });
+    const res = await push(t);
+    expect(res.status, await res.clone().text()).toBe(201);
+    const { id, verticalSlug } = (await res.json()) as { id: string; verticalSlug: string };
+    expect([verticalSlug, await quiet()]).toEqual([`${t}/crm`, null]);
+    await host.admin.noteStoreScriptQuiet(staff, { scriptName: store, driver: 'graph', vertical: verticalSlug });
+    const promoted = await app.request(`/verticals/${encodeURIComponent(verticalSlug)}/channels/prod/promote`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ versionId: id }),
+    });
+    expect(promoted.status, await promoted.clone().text()).toBe(200);
+    expect(await quiet()).toBeNull();
+  });
+
   it('uploads the store script before the vertical, once, at the release rolled out', async () => {
     stubCloudflare();
     const before = puts.length;

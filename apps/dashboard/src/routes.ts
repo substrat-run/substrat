@@ -562,7 +562,7 @@ export const catalogRow = z.object({
   envSpec: z.array(envSpecRow).optional(),
   provides: z.array(z.string()).optional(),
   requires: z.array(z.string()).optional(),
-  /** D-84: the newest push declared a plugin; behind `PLUGIN_CATALOG_HOST_FILTER` it is listed only where an install offers its contracts. */
+  /** D-84: the newest push declared a plugin; it is listed only where an install offers its contracts. */
   plugin: z.boolean().optional(),
 });
 

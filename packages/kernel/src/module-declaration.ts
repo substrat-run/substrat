@@ -140,6 +140,8 @@ const declaredJob = z.strictObject({
   permissions: z.array(permissionKey).optional(),
   // Its shape is the host's to judge, at registration (`declaredJobsOf`).
   process: z.custom<NonNullable<JobDeclaration['process']>>(isObject).optional(),
+  // #3822: the job that continues it, judged at registration with the rest (`declaredJobsOf`).
+  then: z.string().min(1).optional(),
 });
 
 /** The parse a {@link ModuleDeclaration} read from a release goes through. */

@@ -402,6 +402,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { withStoreAppHold } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
@@ -844,6 +845,7 @@ import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
   StoreDriverHoldMode,
+  StoreScriptQuietRecord,
   StoreDriverRebuildFailure,
   StoreDriverRebuildRecord,
   StoreDriverReleaseRecord,
@@ -1094,6 +1096,10 @@ export interface ControlPlaneStub {
   storeDriverRolloutWalked(input: { driver: string; seq: number; limit: number }): Promise<{ verticals: StoreDriverRolloutTarget[]; walked: number }>;
   holdStoreDriver(input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number }): Promise<boolean>;
   releaseStoreDriverHold(input: { driver: string; holder: string }): Promise<void>;
+  storeScriptQuiet(input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): Promise<void>;
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntry): Promise<void>;
   beginStoreDriverRollout(input: {
     driver: string;
     sha256: string;
@@ -6770,8 +6776,13 @@ export class CloudflareScopeHost implements ScopeHost {
 
   // -- scope lifecycle ------------------------------------------------------
 
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // and clears its quiet records, so the store-script retention never deletes a script between a
+  // scope coming or going and its own next look (`withStoreAppHold`). For a cut-over tenant the row
+  // lands in the tenant's own object and reaches the directory's copy only after the drain; the window
+  // this restarts is what covers that gap, since no delete follows a fresh quiet record.
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
-    await this.provisionScopeCreating(actor, input);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.provisionScopeCreating(actor, input));
   }
 
   /** `provisionScope`, answering whether this call created the directory row (#2555: an import's teardown). */
@@ -7556,7 +7567,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
   ): Promise<void> {
-    await this.importScopeFrom(actor, input, dump, true);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -7641,6 +7652,18 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async restoreScope(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    dump: ScopeDumpInput,
+    opts?: { sourceScopeId?: ScopeId },
+  ): Promise<StoreErasureReplay | void> {
+    // Read for the store hold only, so unaudited: the held body reads and audits it as before.
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.restoreScopeHeld(actor, tenantId, scopeId, dump, opts));
+  }
+
+  private async restoreScopeHeld(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -7752,6 +7775,17 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     opts?: { kind?: string; expiresAt?: string },
   ): Promise<ScopeId> {
+    // Read for the store hold only, so unaudited: the held body reads and audits it as before.
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.snapshotScopeHeld(actor, tenantId, scopeId, opts));
+  }
+
+  private async snapshotScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts?: { kind?: string; expiresAt?: string },
+  ): Promise<ScopeId> {
     const source = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!source) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
     const dump = await this.admin.exportScope(actor, tenantId, scopeId);
@@ -7780,6 +7814,11 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+  }
+
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -12692,6 +12731,15 @@ export class CloudflareScopeHost implements ScopeHost {
       releaseStoreDriverHold: async (_actor, input) => {
         await this.cp.releaseStoreDriverHold(input);
       },
+      // D-70, option 1: the store-script retention's quiet records, bookkeeping as a hold is; the delete is audited.
+      storeScriptQuiet: async (_actor, input) => this.cp.storeScriptQuiet(input),
+      noteStoreScriptQuiet: async (_actor, input) => this.cp.noteStoreScriptQuiet(input),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        await this.cp.clearStoreScriptQuiet(input);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        await this.cp.recordStoreScriptDeleted(input, this.adminEntry(actor, 'deleteStoreScript', { tenantId: null }, null, null));
+      },
       beginStoreDriverRollout: async (actor, input) => {
         const row = await this.directory('beginStoreDriverRolloutAndAudit', { ...input, actor, at: new Date().toISOString() },
           this.adminEntry(actor, input.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, null));
@@ -13309,14 +13357,18 @@ export class CloudflareScopeHost implements ScopeHost {
             `scope ${scopeId} holds ${unreaped.length} child scope(s) not reaped (${unreaped.join(', ')}): a child is reaped before its parent`,
           );
         }
-        // Past every refusal, and before the flip: nothing visits a reaped scope again.
-        if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
-        await this.wipeScopeStores(tenantId, scopeId);
-        await this.scopeStub(scopeId).destroyStorage();
-        // The recoverable copy the caller stored first (#493), named in the audit entry so
-        // the trail answers "was there a backup" without correlating two timestamps.
-        await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
-          backupRef: opts?.backupRef ?? null,
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // store-script retention's quiet window.
+        await withStoreAppHold(this.admin, actor, [rec.vertical], async () => {
+          // Past every refusal, and before the flip: nothing visits a reaped scope again.
+          if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
+          await this.wipeScopeStores(tenantId, scopeId);
+          await this.scopeStub(scopeId).destroyStorage();
+          // The recoverable copy the caller stored first (#493), named in the audit entry so
+          // the trail answers "was there a backup" without correlating two timestamps.
+          await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
+            backupRef: opts?.backupRef ?? null,
+          });
         });
       },
       // -- subject erasure (#37) ----------------------------------------------

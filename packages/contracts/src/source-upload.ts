@@ -213,10 +213,11 @@ export const providerUploadLimits = z
 export type ProviderUploadLimits = z.infer<typeof providerUploadLimits>;
 
 /**
- * What a connector declares beside `presign` when its code answers uploads (§5.1): its provider's
- * limits, and whether the provider honours `If-None-Match: *` on `PutObject` and
- * `CompleteMultipartUpload` (§5.4). A connector that declares `false` gets a second `HEAD` just before
- * completing, and the connection's page states the window that leaves (§11 Q3).
+ * What a connector declares beside `presign` when it takes uploads (§5.1): its provider's limits, and
+ * whether the provider honours `If-None-Match: *` on `PutObject` and `CompleteMultipartUpload` (§5.4).
+ * A connector that declares `false` gets a second `HEAD` just before completing, and the connection's
+ * page states the window that leaves (§11 Q3). The platform signs every upload with the key fields
+ * `presign.signing` names (§18); a push refuses an upload without them.
  */
 export const sourceUploadDeclaration = z.object({ limits: providerUploadLimits, conditionalCreate: z.boolean() }).strict();
 export type SourceUploadDeclaration = z.infer<typeof sourceUploadDeclaration>;

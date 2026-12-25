@@ -164,6 +164,7 @@ export * from './attachments.js';
 export * from './file-source.js';
 export * from './source-item.js';
 export * from './source-upload.js';
+export * from './sigv4.js';
 export * from './commerce-source.js';
 export * from './calendar-source.js';
 export * from './payment-source.js';

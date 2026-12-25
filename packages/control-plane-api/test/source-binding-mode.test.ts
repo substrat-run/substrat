@@ -158,7 +158,7 @@ describe('the tenant door to a bound folder’s mode', () => {
   });
 
   it.each([
-    ['a connector with no upload', { prepared: 'unsupported' as const }, 'source_presign_unsupported'],
+    ['a connector with no upload or no presign.signing (the uploader answers unsupported)', { prepared: 'unsupported' as const }, 'source_presign_unsupported'],
     ['a provider that is no vertical connector', { conn: connection({ provider: 'fortnox' }) }, 'source_presign_unsupported'],
     ['a binding with no root to build a key under', { noRoot: true }, 'source_presign_unsupported'],
     ['a folder the connection does not bind', { prepared: 'disconnected' as const }, 'source_disconnected'],

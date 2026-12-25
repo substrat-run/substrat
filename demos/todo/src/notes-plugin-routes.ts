@@ -26,9 +26,13 @@ import type { ScopeStub } from '@substrat-run/kernel';
 export const NOTES_VIA_TODO = '/api/plugins/notes';
 
 export interface NotesPluginRoutes {
-  /** Call one of Notes' operations as the person this request is signed in as. */
+  /**
+   * Call one member of the notepad contract (`add`, `list`, `itemNotes`) as the person this request is
+   * signed in as, at whichever install this app's install is bound to for it (D-89). This app names
+   * neither that app nor its operations.
+   */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  notes(c: Context<any>, operation: string, input: unknown): Promise<unknown>;
+  notes(c: Context<any>, member: 'add' | 'list' | 'itemNotes', input: unknown): Promise<unknown>;
   /** This app's scope as the same person: what decides whether they may see a list. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   scope(c: Context<any>): Promise<Pick<ScopeStub, 'invoke'>>;
@@ -72,7 +76,7 @@ export function mountNotesPlugin(app: Hono<any, any, any>, { notes, scope }: Not
     let cursor: string | null = null;
     for (let n = 0; n < ITEM_NOTE_PAGES; n++) {
       const page = itemNotePage.parse(
-        await notes(c, 'notes/list-item-notes', { ...input, limit: 100, ...(cursor ? { cursor } : {}) }),
+        await notes(c, 'itemNotes', { ...input, limit: 100, ...(cursor ? { cursor } : {}) }),
       );
       entries.push(...page.entries);
       cursor = page.nextCursor;
@@ -84,14 +88,14 @@ export function mountNotesPlugin(app: Hono<any, any, any>, { notes, scope }: Not
   /** The notepad, read as the person: `{ entries, nextCursor }`, one page. */
   app.get(`${NOTES_VIA_TODO}/notes`, async (c) => {
     const limit = z.coerce.number().int().min(1).max(100).optional().safeParse(c.req.query('limit') ?? undefined);
-    return c.json(await notes(c, 'notes/list-notes', limit.success && limit.data !== undefined ? { limit: limit.data } : {}));
+    return c.json(await notes(c, 'list', limit.success && limit.data !== undefined ? { limit: limit.data } : {}));
   });
 
   /** A note written on the notepad as the person: Notes records them as its author. */
   app.post(`${NOTES_VIA_TODO}/notes`, async (c) => {
     const body = z.object({ text: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
     if (!body.success) throw new HTTPException(400, { message: 'text is required' });
-    return c.json(await notes(c, 'notes/add-note', { text: body.data.text }));
+    return c.json(await notes(c, 'add', { text: body.data.text }));
   });
 
   /** One list's item notes, once the person's own read of the list succeeds here. */

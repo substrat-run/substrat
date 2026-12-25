@@ -314,8 +314,11 @@ The mechanism is an OAuth token exchange (RFC 8693) in five steps:
 2. **It exchanges that token at the issuer**, naming the plugin's client as the audience. It
    gets back a token whose subject is the person, whose audience is the plugin, whose actor is
    the first app, and which lives at most five minutes. A banned person is refused here.
-3. **It calls over the peer transport** with that token attached: `door.peerAs(c, 'notes',
-   'notes/add-note', { text })`.
+3. **It calls over the peer transport** with that token attached, naming the contract it uses
+   and one of its members rather than the plugin: `door.peerAs(c, { contract: '@notes/notepad@1' },
+   'add', { text })`. The platform reaches the install the first app's install is bound to for
+   that contract, and runs the operation that install offers the member through. Only this
+   synchronous call can name a contract: a queued call still names an app.
 4. **The plugin verifies the token itself**, asks the install that made the call who the person
    is through the person contract, and runs the operation as them. The roles that answer maps to
    hold for this one call and are seated nowhere. The plugin keeps each install's answer for that
