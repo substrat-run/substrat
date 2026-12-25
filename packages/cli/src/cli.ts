@@ -33,6 +33,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
+import { ENVIRONMENT_FLAGS, normalizeArgv, unknownFlag } from './args.js';
 import {
   NotSignedIn, SessionExpired,
   currentEnvironment,
@@ -43,6 +44,7 @@ import {
   loadConfig,
   resolveAuth,
   resolveControlPlaneUrl,
+  type ResolvedAuth,
   saveConfig,
   withEnvironment,
   withoutEnvironment,
@@ -133,18 +135,44 @@ import {
 import { ENTITLEMENT_CHANGE_REACH, formatEntitlements, grantEntitlement, listEntitlements, planOf, revokeEntitlement } from './entitlements.js';
 import { endNotBillable, formatNotBillable, markNotBillable, notBillableInputOf, readNotBillable } from './not-billable.js';
 
-const argv = process.argv.slice(2);
+// `--name=value` is read as `--name value` (args.ts): the `=` spelling used to be no flag at all.
+const argv = normalizeArgv(process.argv.slice(2));
 const jsonOutput = argv.includes('--json');
 const printJson = (value: unknown): void => console.log(JSON.stringify(value));
 
 /** `--name value` → value, else undefined. */
 function flag(name: string): string | undefined {
+  const value = rawFlag(name);
+  // The flags that choose WHERE a command acts are never read as absent: `--cp` last, or
+  // `--tenant --json`, used to fall back to the saved current environment without a word.
+  if (argv.includes(`--${name}`) && (ENVIRONMENT_FLAGS as readonly string[]).includes(name) && (value === undefined || value.trim() === '' || value.startsWith('--'))) {
+    throw new Error(`--${name} needs a value`);
+  }
+  return value;
+}
+
+/**
+ * The one resolution of where a command acts: control plane (`--cp` → SUBSTRAT_CP_URL → the
+ * current environment), credential and workspace (`--tenant` → SUBSTRAT_TENANT → that
+ * environment's stored default). Every command that talks to a control plane takes it from
+ * here, and every call it makes uses the `controlPlaneUrl`, `header` and `tenant` it returns.
+ */
+function environmentAuth(tenant: string | undefined = flag('tenant')): ResolvedAuth {
+  return resolveAuth({ cp: flag('cp'), token: flag('token'), tenant });
+}
+
+/** Say which control plane and workspace a command acts on, before it acts (stderr under --json). */
+function announce(auth: ResolvedAuth, log: (line: string) => void = jsonOutput ? console.error : console.log): void {
+  log(`authenticating with ${auth.as} at ${auth.controlPlaneUrl}`);
+}
+
+function rawFlag(name: string): string | undefined {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
 function optionValue(name: string): string | undefined {
-  const value = flag(name);
+  const value = rawFlag(name);
   return value && !value.startsWith('--') ? value : undefined;
 }
 
@@ -674,6 +702,10 @@ acknowledgement answers that review, and is refused if prod moved since it was r
 permission or migration acknowledgement is refused without one). For a non-prod environment, run the version against a copy of the data with 'substrat preview
 create' — dev/staging channels were retired (#509).
 
+--name=value is the same as --name value. An option a command does not take is refused, not ignored:
+--cp, --tenant and --token belong to the commands that talk to a control plane, and a command that
+changes something prints which one it acts on before it acts.
+
 URL resolves flag → SUBSTRAT_CP_URL → the current stored environment. Auth resolves:
 explicit --token/SUBSTRAT_SERVICE_TOKEN → the browser session stored for that URL's
 control plane → its stored service token; a login for one control plane is never sent to
@@ -759,14 +791,6 @@ async function cmdLogin(): Promise<void> {
     console.log(LOGIN_HOW_TO_SET);
     throw new Error(refused); // main() prints it and exits non-zero — a script must not read this as success
   }
-}
-
-/**
- * The workspace a non-push command acts for: --tenant → SUBSTRAT_TENANT → the default stored
- * with the login for this control plane (a workspace on one environment is not one on another).
- */
-function defaultWorkspace(controlPlaneUrl: string): string | undefined {
-  return flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? environmentFor(loadConfig(), controlPlaneUrl)?.defaultTenant;
 }
 
 /** `substrat login --use <url>`: make a stored environment the one commands use without --cp. */
@@ -1013,7 +1037,7 @@ async function cmdPush(): Promise<void> {
     auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   }
   const { controlPlaneUrl, header, as } = auth;
-  pushLog(`authenticating with ${as}`);
+  announce(auth, pushLog);
   // Version defaults to the registry's latest, patch-bumped — no hand-tracking. --version
   // wins. A pinned push may land on `<tenant>/<slug>` or a legacy bare row the pin owns,
   // so both lineages feed the bump (nextVersion takes the max across them).
@@ -1086,7 +1110,7 @@ async function cmdPushFollow(dir: string): Promise<void> {
     auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   }
   const { controlPlaneUrl, header, as } = auth;
-  pushLog(`authenticating with ${as}`);
+  announce(auth, pushLog);
   const v = await followSourceBuild({ controlPlaneUrl, authHeader: header, log: pushLog }, target);
   await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
 }
@@ -1171,10 +1195,11 @@ async function cmdVersions(): Promise<void> {
     console.error('usage: substrat versions <slug>');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   // Best-effort: a tenant lets `versions` cross-check installs for a lineage fork (#399).
   // Absent or unresolvable, the listing still works — only the fork hint degrades.
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, flag('tenant')).catch(() => undefined);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant).catch(() => undefined);
   await printVersions(controlPlaneUrl, header, slug, tenantId);
 }
 
@@ -1189,11 +1214,12 @@ async function cmdInstalls(): Promise<void> {
     console.error('usage: substrat installs <slug> [--active] [--tenant <id-or-slug>]');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    defaultWorkspace(controlPlaneUrl),
+    auth.tenant,
   );
   await printInstalls(controlPlaneUrl, header, tenantId, slug, jsonOutput, argv.includes('--active'));
 }
@@ -1205,8 +1231,10 @@ async function cmdInstall(): Promise<void> {
     console.error('usage: substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>] [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json] [--tenant <id-or-slug>]');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: requiredOptionValue('tenant') });
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  const auth = environmentAuth(requiredOptionValue('tenant'));
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   await installApp({
     controlPlaneUrl, header, tenantId, slug,
     name: requiredOptionValue('name'),
@@ -1225,8 +1253,10 @@ async function cmdUpdate(): Promise<void> {
     console.error('usage: substrat update <slug|scopeId> [--snapshot] [--ack-export-break] [--json] [--tenant <id-or-slug>]');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: requiredOptionValue('tenant') });
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  const auth = environmentAuth(requiredOptionValue('tenant'));
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   await updateInstall({
     controlPlaneUrl, header, tenantId, target,
     snapshot: argv.includes('--snapshot'),
@@ -1249,7 +1279,8 @@ function projectSlug(): string {
 /** `substrat promote [slug] --review-only` — the promote review, read without promoting. */
 async function cmdPromoteReview(): Promise<void> {
   const slug = projectSlug();
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   const review = await readPromoteReview({ controlPlaneUrl, header, slug, channel: flag('channel') ?? 'prod', versionId: optionValue('version') });
   // `text` is the terminal's rendering, so a tool shows a person exactly what the CLI says.
   const result = reviewJson(review);
@@ -1260,14 +1291,15 @@ async function cmdPromoteReview(): Promise<void> {
 /** `substrat status [slug]` — what prod serves, what waits, previews and failures. */
 async function cmdStatus(): Promise<void> {
   const slug = projectSlug();
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   const status = await readStatus({ controlPlaneUrl, header, slug });
   if (argv.includes('--json')) console.log(JSON.stringify(status, null, 2));
   else console.log(formatStatus(status).join('\n'));
 }
 
 function dashboardLogin() {
-  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
   const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
     throw new Error('the dashboard reads with your browser login, not a service token — run `substrat login`');
@@ -1283,7 +1315,7 @@ async function dashboardTeam({ auth, dashboardUrl, bearerToken }: ReturnType<typ
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
     auth.header,
-    defaultWorkspace(auth.controlPlaneUrl),
+    auth.tenant,
   );
   return { dashboardUrl, bearerToken, teamId };
 }
@@ -1399,7 +1431,8 @@ async function cmdDashboard(): Promise<void> {
 /** `substrat changes [slug]` — the open pull requests or chat branches, checks and previews. */
 async function cmdChanges(): Promise<void> {
   const slug = projectSlug();
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   const changes = await readChanges({ controlPlaneUrl, header, slug });
   if (argv.includes('--json')) console.log(JSON.stringify(changes, null, 2));
   else console.log(formatChanges(changes).join('\n'));
@@ -1424,8 +1457,9 @@ async function cmdPromote(): Promise<void> {
     console.error('--review takes the token a refused promote printed (<base>:<digest>)');
     process.exit(1);
   }
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
   const acknowledge =
     argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
     argv.includes('--ack-entitlement-change') || argv.includes('--without-copy')
@@ -1557,8 +1591,9 @@ async function cmdStoreDriver(): Promise<void> {
     for (const line of STORE_DRIVER_USAGE) console.error(line);
     process.exit(1);
   }
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
   console.log(`control plane ${controlPlaneUrl}`);
   const plane = { controlPlaneUrl, header, driver };
   if (sub === 'status') {
@@ -1647,8 +1682,9 @@ async function cmdPublish(): Promise<void> {
     console.error('usage: substrat publish <slug>');
     process.exit(1);
   }
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
   await requestPublish({ controlPlaneUrl, header, slug });
   console.log(`✓ publish requested for ${slug} — a Substrat operator will review it`);
 }
@@ -1659,8 +1695,9 @@ async function cmdUnpublish(): Promise<void> {
     console.error('usage: substrat unpublish <slug>');
     process.exit(1);
   }
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
   const r = await setListing({ controlPlaneUrl, header, slug, listed: false });
   console.log(`✓ ${r.slug} unpublished`);
 }
@@ -1671,8 +1708,10 @@ async function cmdConnection(): Promise<void> {
   if (!connectionId || connectionId.startsWith('--') || !['bind', 'unbind', 'bindings'].includes(sub ?? '')) {
     throw new Error('usage: substrat connection bind <id> --scope <id> --operation <module/operation> --permission <key> [--organization-id <id|null>] [--currency SEK] [--horizon-years 50] [--from-year <year> --to-year <year>] [--folder <drive path>] [--tenant <id-or-slug>]\n       substrat connection unbind <id> --scope <id> [--tenant <id-or-slug>]\n       substrat connection bindings <id> [--tenant <id-or-slug>]');
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
     console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
@@ -1732,8 +1771,9 @@ async function cmdScope(): Promise<void> {
     console.error(usage);
     process.exit(1);
   }
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
   if (sub === 'adopt-serving' && flag('vertical')) {
     await adoptVerticalServing({
       controlPlaneUrl, header, slug: flag('vertical')!, ackExportBreak: argv.includes('--ack-export-break'),
@@ -1748,7 +1788,7 @@ async function cmdScope(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    defaultWorkspace(controlPlaneUrl),
+    auth.tenant,
   );
   if (sub === 'status') {
     await scopeStatus({ controlPlaneUrl, header, tenantId, scopeId: scope });
@@ -1877,12 +1917,13 @@ async function cmdEntitlements(): Promise<void> {
     console.error(usage);
     process.exit(1);
   }
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    defaultWorkspace(controlPlaneUrl),
+    auth.tenant,
   );
   const target = { controlPlaneUrl, header, tenantId };
   const rows =
@@ -1912,9 +1953,10 @@ async function cmdBilling(): Promise<void> {
     process.exit(1);
   }
   const input = sub === 'set' ? notBillableInputOf({ reason: requiredOptionValue('reason'), until: requiredOptionValue('until') }) : undefined;
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
+  announce(auth);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   const target = { controlPlaneUrl, header, tenantId };
   const reading = sub === 'show' ? await readNotBillable(target) : sub === 'set' ? await markNotBillable(target, input!) : await endNotBillable(target);
   if (jsonOutput) return printJson(reading);
@@ -1933,7 +1975,8 @@ async function cmdHostnames(): Promise<void> {
     '       substrat hostnames bind <slug> --surface <s> [--domain <d>] [--scope <id>] [--canonical] [--tenant <t>]\n' +
     '       substrat hostnames verify <hostname> [--tenant <t>]\n' +
     '       substrat hostnames unbind <hostname> [--tenant <t>]';
-  const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
 
   if (sub === 'unbind') {
     const hostname = argv[2];
@@ -1941,7 +1984,7 @@ async function cmdHostnames(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
+    announce(auth);
     await unbindHostname(controlPlaneUrl, header, hostname);
     console.log(`✓ ${hostname.toLowerCase()} unbound — requests to it stop resolving`);
     return;
@@ -1953,7 +1996,7 @@ async function cmdHostnames(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
+    announce(auth);
     const row = await verifyHostname(controlPlaneUrl, header, hostname);
     if (jsonOutput) return printJson(hostnameJson(row));
     if (row.status === 'active') {
@@ -1971,11 +2014,11 @@ async function cmdHostnames(): Promise<void> {
     console.error(usage);
     process.exit(1);
   }
-  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
+  announce(auth);
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    defaultWorkspace(controlPlaneUrl),
+    auth.tenant,
   );
 
   if (sub === 'bind') {
@@ -2105,7 +2148,7 @@ async function cmdPreview(): Promise<void> {
       auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
     }
     const { controlPlaneUrl, header, as } = auth;
-    console.log(`authenticating with ${as}`);
+    announce(auth);
     const versionSlugs = tenant ? [`${tenant}/${slug}`, slug] : [slug];
     /** Push the working tree, as every preview create did before #3638's `--version-id`. */
     const pushForPreview = async (lintReceipt: NonNullable<typeof linted>) => {
@@ -2191,8 +2234,9 @@ async function cmdPreview(): Promise<void> {
       console.error('no --slug given and none in package.json');
       process.exit(1);
     }
-    const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-    console.log(`authenticating with ${as}`);
+    const auth = environmentAuth();
+    const { controlPlaneUrl, header } = auth;
+    announce(auth);
     const r = await deletePreview({ controlPlaneUrl, header, slug, tag });
     console.log(r.deleted ? `✓ preview '${tag}' reaped (scope ${r.deleted})` : `preview '${tag}' was already gone`);
     return;
@@ -2205,7 +2249,8 @@ async function cmdPreview(): Promise<void> {
     console.error('no --slug given and none in package.json');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   console.log(formatPreviews(await listPreviews({ controlPlaneUrl, header, slug })));
 }
 
@@ -2247,7 +2292,8 @@ async function cmdEnvironment(): Promise<void> {
     console.error('no --slug given and none in package.json');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   if (isList) {
     console.log(formatEnvironments(await listEnvironments({ controlPlaneUrl, header, slug })));
     return;
@@ -2475,7 +2521,7 @@ async function cmdInit(): Promise<void> {
     process.exit(1);
   }
   const branch = flag('branch') ?? detectDefaultBranch(dir);
-  const cpUrl = (flag('cp') ?? currentEnvironment(loadConfig())?.controlPlaneUrl ?? DEFAULT_CONTROL_PLANE_URL).replace(/\/$/, '');
+  const cpUrl = (resolveControlPlaneUrl(flag('cp')) ?? DEFAULT_CONTROL_PLANE_URL).replace(/\/$/, '');
 
   const { file, overwritten } = writeCiWorkflow({
     dir, slug, branch, cpUrl,
@@ -2714,7 +2760,7 @@ function cmdDoctor(): void {
 }
 
 async function cmdWhoami(): Promise<void> {
-  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
   const { user, tenants } = await fetchWhoami(auth.controlPlaneUrl, auth.header);
   if (!user) {
     if (jsonOutput) printJson({ user: null, tenants: [] });
@@ -2744,9 +2790,11 @@ async function cmdWhoami(): Promise<void> {
 async function cmdReview(): Promise<void> {
   const sub = argv[1];
   if (!sub) throw new Error('usage: substrat review upload [dir] [--base <ref>] | review list | review <id>');
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const auth = environmentAuth();
+  const { controlPlaneUrl, header } = auth;
   const plane = planeFor(controlPlaneUrl, header);
   if (sub === 'upload') {
+    announce(auth);
     const dir = resolvePath(positional(1, ['json']) ?? '.');
     assertCleanReviewTree(dir);
     const form = reviewUploadForm(dir, { base: flag('base'), slug: flag('slug') });
@@ -2805,6 +2853,10 @@ async function main(): Promise<void> {
     process.stdout.write(commandUsage(USAGE, command === 'help' ? argv[1] : command));
     return;
   }
+  // An option the command does not take is refused, never ignored — above all `--cp`/`--tenant`,
+  // which an ignored command answers from the saved current environment.
+  const unknown = unknownFlag(argv);
+  if (unknown) throw new Error(unknown);
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
@@ -2813,6 +2865,7 @@ async function main(): Promise<void> {
         models: !argv.includes('--no-models'),
         anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
+        ...(flag('cp') ? { cp: flag('cp') } : {}),
         ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
       return;
@@ -2829,6 +2882,7 @@ async function main(): Promise<void> {
         peerQueryOnly: argv.includes('--peer-query-only'),
         recordPeers: argv.includes('--record-peers'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
+        ...(flag('cp') ? { cp: flag('cp') } : {}),
       });
       return;
     }
