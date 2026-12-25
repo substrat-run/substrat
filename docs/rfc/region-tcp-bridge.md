@@ -190,7 +190,8 @@ beyond), by IPv4 address and by IPv6 /64. It is its own nftables table, loaded b
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
 (§14.1), and the trial IMAP handler uses it: a connection not signed in after 60 seconds is
-closed, and so is a literal that goes 60 seconds without a byte. Before sign-in, a literal may be
+closed, and so is a literal (or a chain of them) that moves less than 64 KiB in 60 seconds, so
+a client trickling a byte at a time cannot keep a held object awake and billed. Before sign-in, a literal may be
 at most 1 KiB (a user name or a password). Failed sign-ins and per-account connection counts are
 the app's too, since only it sees attempts on both nodes: `MAX_FAILURES` in the trial is per
 connection, which is enough for one high-entropy test password, and the real app limits per

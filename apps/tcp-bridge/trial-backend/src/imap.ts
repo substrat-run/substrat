@@ -55,6 +55,8 @@ const MAX_LINE = 8 * 1024;
 const MAX_FAILURES = 3;
 /** Before sign-in, a literal can only be a user name or a password. */
 const PRE_AUTH_LITERAL = 1024;
+/** A literal must move this many bytes per literal deadline (64 KiB a minute is about 1 KiB/s). */
+const LITERAL_PROGRESS = 64 * 1024;
 /** Stands in a command line for a literal, where it sat; NUL cannot occur in an IMAP atom or quoted string. */
 const LIT = '\u0000';
 const dec = new TextDecoder();
@@ -71,7 +73,8 @@ export class ImapHandler implements InboundHandler<ImapState> {
   private inbuf = new Uint8Array(0);
   private literal: Literal | null = null;
   private holding = false;
-  private literalDeadline = false;
+  /** Bytes received since the literal deadline was last armed; null while no literal is in flight. */
+  private literalProgress: number | null = null;
 
   constructor(private readonly deps: ImapDeps) {}
 
@@ -96,15 +99,23 @@ export class ImapHandler implements InboundHandler<ImapState> {
     joined.set(bytes, this.inbuf.byteLength);
     this.inbuf = joined;
     await this.drainInput(c);
-    // A literal that stops arriving is closed: re-armed on every byte, so a slow one that keeps
-    // coming is not. Before sign-in the sign-in deadline already bounds it.
+    // A literal (or a chain of them) that stops arriving is closed. The deadline is armed when the
+    // command's first literal starts and pushed back only after every LITERAL_PROGRESS bytes, so a
+    // client trickling a byte at a time cannot keep a held object awake. Before sign-in the
+    // sign-in deadline already bounds it.
     if (c.state.phase !== 'notauth' && c.state.phase !== 'logout') {
+      const ms = this.deps.literalMs ?? 60_000;
       if (this.literal) {
-        c.deadline(this.deps.literalMs ?? 60_000);
-        this.literalDeadline = true;
-      } else if (this.literalDeadline) {
+        if (this.literalProgress === null) {
+          this.literalProgress = 0;
+          c.deadline(ms);
+        } else if ((this.literalProgress += bytes.byteLength) >= LITERAL_PROGRESS) {
+          this.literalProgress = 0;
+          c.deadline(ms);
+        }
+      } else if (this.literalProgress !== null) {
         c.deadline(null);
-        this.literalDeadline = false;
+        this.literalProgress = null;
       }
     }
     // Unsaved bytes pin the handler in memory; with none, the host may let it sleep.

@@ -100,6 +100,21 @@ describe.each(hosts)('the inbound contract over $host', ({ via, port }) => {
     expect(c.text()).toMatch(/\* BYE timed out\r\n$/);
   });
 
+  // About 1 s: this world's literal deadline, which a byte every 200 ms must not keep pushing back.
+  it('closes a literal trickling in a byte at a time', async () => {
+    const c = await open(port());
+    await login(c);
+    c.sock.write('a2 APPEND INBOX {100}\r\n');
+    await c.wait(/\+ Ready/);
+    const trickle = setInterval(() => c.sock.writable && c.sock.write('x'), 200);
+    try {
+      await Promise.race([c.ended, new Promise((_, no) => setTimeout(() => no(new Error('still open after 4 s')), 4000))]);
+    } finally {
+      clearInterval(trickle);
+    }
+    expect(c.text()).toMatch(/\* BYE timed out\r\n$/);
+  });
+
   it('refuses a literal before sign-in that is larger than a sign-in needs', async () => {
     const c = await open(port());
     await c.wait(/^\* OK/);
