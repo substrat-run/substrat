@@ -254,12 +254,15 @@ function assertWithinColumnCap(
  * binder keeps its bindings) and its grant records, and loading it would bring all of them back.
  */
 export const HELD_CONNECTION_REVOCATIONS_SQL =
-  'SELECT id, revoked_at FROM _substrat_connections WHERE revoked_at IS NOT NULL';
+  `SELECT c.id, c.revoked_at, (t.status = 'reaped') AS reaped FROM _substrat_connections c
+   LEFT JOIN tenants t ON t.tenant_id = c.tenant_id WHERE c.revoked_at IS NOT NULL`;
 
 /** One row `HELD_CONNECTION_REVOCATIONS_SQL` reads. */
 export interface HeldConnectionRevocation {
   id: string;
   revoked_at: string;
+  /** The connection's tenant is reaped in the directory being replaced: its sealing keys go as well. */
+  reaped?: number | boolean | null;
 }
 
 /**
@@ -269,14 +272,15 @@ export interface HeldConnectionRevocation {
  * holds live is tombstoned, its secret and connector state deleted and its live grant records
  * tombstoned. Every statement is a no-op where the dump already agrees, and for a connection the dump
  * does not hold at all, which a restore therefore cannot bring back. A connection revoked in neither
- * the directory nor the dump is untouched. Returns how many the dump held live.
+ * the directory nor the dump is untouched. A connection whose tenant the replaced directory holds as
+ * reaped loses its sealing keys too, as the reap deleted them. Returns how many the dump held live.
  */
 export function reapplyConnectionRevocations(
   run: (sql: string, ...params: unknown[]) => number,
   held: readonly HeldConnectionRevocation[],
 ): number {
   let reapplied = 0;
-  for (const { id, revoked_at: at } of held) {
+  for (const { id, revoked_at: at, reaped } of held) {
     reapplied += run(
       `UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
       at,
@@ -287,6 +291,7 @@ export function reapplyConnectionRevocations(
     for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
       run(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`, at, id);
     }
+    if (reaped) run('DELETE FROM _substrat_connection_keys WHERE connection_id = ?', id);
   }
   return reapplied;
 }

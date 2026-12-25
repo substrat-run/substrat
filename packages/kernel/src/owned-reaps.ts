@@ -94,6 +94,19 @@ export function isTenantReapDue(t: Pick<Tenant, 'status' | 'deletingAt'>, days: 
 }
 
 /**
+ * How many of a team's live connections one tenant reap revokes in its unit. Each is revoked through
+ * the ordinary revoke's own statements, so a team with more is revoked over several calls: a call that
+ * leaves some live commits the ones it revoked, with its audit row naming them, and is refused, and the
+ * next reap continues where it stopped. A Durable Object's single transaction stays bounded however many
+ * connections a team holds.
+ */
+export const REAP_CONNECTIONS_PER_UNIT = 500;
+
+/** The refusal a reap that left live connections answers, so a caller knows to reap again. */
+export const reapConnectionsLeftRefusal = (tenantId: string, revoked: number): string =>
+  `tenant ${tenantId}: ${revoked} connection(s) revoked and more remain: reap it again`;
+
+/**
  * The tenant reap's default (§4.8): every one of the tenant's scopes through `reapOneScope`
  * (archived first where it is not, since a scope reap accepts only `archived`), then the tenant's
  * directory rows. A scope already `reaped` is skipped, so a reap that stopped part-way resumes.

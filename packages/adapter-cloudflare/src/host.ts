@@ -145,6 +145,7 @@ import {
   roleDefinition,
   scope as scopeSchema,
   tenant as tenantSchema,
+  tenantStatus,
   tenantId as tenantIdSchema,
   tenantRole,
   type WrittenAdminAction,
@@ -1037,6 +1038,7 @@ export interface ControlPlaneStub {
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
   backgroundHoldOf(tenantId: string): Promise<string | null>;
+  tenantStatusOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -12578,6 +12580,10 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
+      tenantStatusOf: async (_actor, tenantId) => {
+        const status = await this.cp.tenantStatusOf(tenantId);
+        return status === null ? null : tenantStatus.parse(status);
+      },
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
