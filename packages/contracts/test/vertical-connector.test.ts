@@ -519,8 +519,14 @@ describe('an answer that lands (#3377)', () => {
     expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: `shop/${'a'.repeat(300)}`, input: null }] }).success).toBe(true);
     expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...ok, holds: [{ key: 'k', expected: 1 }, { key: 'k', expected: 2 }] }).success).toBe(false);
-    // A failed answer lands nothing.
-    expect(connectorCallResponse.safeParse({ ok: false, refused: false, error: 'failed', uses: [], land: [landing] }).success).toBe(false);
+  });
+
+  // D-73's Bolagsverket pilot: a lookup on its script lands a refused credential's outcome, then fails, as it does in process.
+  it('carries what a failed dispatch landed before it failed, bounded as an answer\'s landings are', () => {
+    const failed = { ok: false, refused: true, error: 'token mint failed', uses: [], status: 401, origin: 'provider' };
+    expect(connectorCallResponse.safeParse({ ...failed, land: [landing] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, land: Array.from({ length: CONNECTOR_CALL_MAX_LANDINGS + 1 }, () => landing) }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...failed, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
   });
 });
 

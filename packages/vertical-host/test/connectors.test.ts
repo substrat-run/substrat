@@ -477,6 +477,13 @@ describe('injectedConnector (Track D, #3476)', () => {
     const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
     expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);
   });
+
+  it('carries an oauth declaration into the manifest (#4806)', () => {
+    const oauth = { authorizeUrl: 'https://hub.example/authorize', tokenUrl: 'https://hub.example/token', scopes: ['repo'], accessField: 'accessToken' };
+    const accessToken = { key: 'accessToken', label: 'Access token', secret: true, sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' as const } };
+    const c = defineConnectors({ [P]: injectedConnector({ label: 'hub', description: 'A hub.', fields: [accessToken], oauth, ...probes }) });
+    expect(c.declarations()[0]).toMatchObject({ credential: 'injected', oauth });
+  });
 });
 
 describe('declareConnectorEvents', () => {
@@ -632,6 +639,42 @@ describe('presign (#4315)', () => {
     expect(await harness(processor(answer)).run(processReq('thumbnail'))).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/no 'thumbnail' task/) });
     expect(await harness(processor({ ...answer, land: 'x' })).run(processReq())).toMatchObject({ ok: false });
     expect(await harness(def()).run(processReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/processes no items/) });
+  });
+});
+
+describe('webhook (#4806)', () => {
+  const webhookFields = [
+    { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] } },
+    { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+  ];
+  const delivery = { id: 'd-1', scheme: 'github', receivedAt: '2026-12-24T12:00:00.000Z', headers: { 'x-github-event': 'push' }, body: '{"ref":"main"}' };
+  const webhookReq = { role: 'webhook', provider: P, connection: { ...connection, secret: { password: 'p', signingSecret: 'whsec' } }, bindings: [binding], state: [], delivery };
+
+  it('declares the scheme and the secret field, and hands the verified delivery to handle without the signing secret', async () => {
+    let seen: unknown;
+    const c = def({
+      fields: webhookFields,
+      webhook: {
+        scheme: 'github',
+        secretField: 'signingSecret',
+        handle: async (ctx, d) => {
+          seen = { secret: ctx.secret, bindings: ctx.bindings, body: d.body };
+          return { scopes: [{ scopeId: SCOPE, land: [{ ref: JSON.parse(d.body).ref }] }] };
+        },
+      },
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ webhook: { scheme: 'github', secretField: 'signingSecret' } });
+    const { run, calls } = harness(c);
+    expect(await run(webhookReq)).toEqual({ ok: true, result: { scopes: [{ scopeId: SCOPE, land: [{ ref: 'main' }], state: [] }], more: false }, state: [], uses: [] });
+    expect(seen).toEqual({ secret: { password: 'p' }, bindings: [{ scopeId: SCOPE, operation: 'docs/land', options: { folder: 'inbox' } }], body: '{"ref":"main"}' });
+    expect(calls).toEqual([]); // the platform lands, not the connector
+  });
+
+  it('refuses a delivery that writes connector state: the sweep keeps the cursors', async () => {
+    const { run } = harness(
+      def({ fields: webhookFields, webhook: { scheme: 'github', secretField: 'signingSecret', handle: async (ctx) => (await ctx.state.put('cursor', 1), { scopes: [] }) } }),
+    );
+    expect(await run(webhookReq)).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/writes no connector state/) });
   });
 });
 

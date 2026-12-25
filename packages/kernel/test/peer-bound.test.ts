@@ -278,6 +278,7 @@ describe('#2263 boundToPeerDeclarations', () => {
         tuples: (s, prefix) => rows.filter((r) => r.subject === s && r.relation.startsWith(prefix)),
         grant: (s, relation, object) => rows.find((r) => r.subject === s && r.relation === relation && r.object === object),
         parents: () => [], shapeProtectedTypes: () => [], switchedOff: () => false,
+        requirements: () => [], hasRequirements: () => false,
       };
       return createTupleEvaluator({ now: () => '2026-01-01T00:00:00Z', tenantTuples: () => [], getRole: () => undefined, scopeFor: () => scope });
     };
@@ -291,6 +292,35 @@ describe('#2263 boundToPeerDeclarations', () => {
       expect(Object.isFrozen(bounded)).toBe(true);
       // A copy of it is not the evaluator's, as for the evaluator itself.
       expect(await read({ ...bounded }, who)).toEqual({ kind: 'incomplete', reason: 'checker' });
+    });
+
+    it('a peer holding the key node-wide is refused beneath a marked entity, and is not handed all (K-85)', async () => {
+      const secret = permissionKey.parse('item:secret');
+      const rows: PermissionTupleRow[] = [
+        { subject: refOf(peer), relation: `granted:${permission}`, object: `scope:${node.scopeId}`, expires_at: null, revoked_at: null },
+        { subject: 'item:i1', relation: 'parent', object: 'folder:f1', expires_at: null, revoked_at: null },
+        { subject: 'requires:folder:f1', relation: 'required-key', object: `granted:${secret}`, expires_at: null, revoked_at: null },
+      ];
+      const scope: ScopeTupleReader = {
+        tuples: (s, prefix) => rows.filter((r) => r.subject === s && r.relation.startsWith(prefix)),
+        grant: (s, relation, object) => rows.find((r) => r.subject === s && r.relation === relation && r.object === object),
+        parents: (o) => rows.filter((r) => r.subject === o && r.relation === 'parent'),
+        shapeProtectedTypes: () => [], switchedOff: () => false,
+        requirements: (subject) => rows.filter((r) => r.subject === subject && r.relation === 'required-key'),
+        hasRequirements: () => true,
+      };
+      const inner = createTupleEvaluator({ now: () => '2026-01-01T00:00:00Z', tenantTuples: () => [], getRole: () => undefined, scopeFor: () => scope });
+      // Declared for both keys, so only the tuples decide: it holds the read, not the second key.
+      const bounded = boundToPeerDeclarations(inner, () => declaredFor(['item:read', 'item:secret']));
+      const refused = await bounded.check(peer, permission, node, { entityType: 'item', entityId: 'i1' });
+      // The key is named; the marked folder above the item is not.
+      expect(refused.allowed === false && refused.requires).toEqual({ permission: secret });
+      expect((await bounded.check(peer, permission, node, { entityType: 'item', entityId: 'i2' })).allowed).toBe(true);
+      const fenced = await grantedEntitiesForContext(
+        bounded, peer, permission, node, 'item', undefined, (key, entity) => bounded.check(peer, key, node, entity),
+        undefined, false, undefined, async () => ['folder:f1'],
+      );
+      expect(fenced).toEqual({ kind: 'incomplete', reason: 'requirement' });
     });
 
     it('an undeclared peer key never reads as all, whatever the tuples say', async () => {

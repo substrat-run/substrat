@@ -5,6 +5,8 @@ import {
   capabilityByIdQuery,
   createTupleEvaluator,
   shapeProtectedTypesQuery,
+  REQUIREMENTS_OF_QUERY,
+  anyRequirementQuery,
   SYSTEM_SWITCH_OFF_QUERY,
   type CapabilityRow,
   type Clock,
@@ -77,6 +79,8 @@ const scopeReader = (db: Database.Database): ScopeTupleReader => {
   let protectedStmt: Database.Statement | undefined;
   let capabilityStmt: Database.Statement | undefined;
   let switchedOffStmt: Database.Statement | undefined;
+  let requirementsStmt: Database.Statement | undefined;
+  let anyRequirementStmt: Database.Statement | undefined;
   let nextGrantStmt: Database.Statement | undefined;
   let nextChildStmt: Database.Statement | undefined;
   return {
@@ -120,6 +124,13 @@ const scopeReader = (db: Database.Database): ScopeTupleReader => {
     switchedOff: (subject) =>
       Number(((switchedOffStmt ??= db.prepare(SYSTEM_SWITCH_OFF_QUERY)).get(subject) as { off: number } | undefined)?.off) ===
       1,
+    // K-85 (#4855): the marks on one entity, and whether the scope holds any.
+    requirements: (subject) =>
+      (requirementsStmt ??= db.prepare(REQUIREMENTS_OF_QUERY)).all(subject) as PermissionTupleRow[],
+    hasRequirements: () => {
+      const q = anyRequirementQuery();
+      return (anyRequirementStmt ??= db.prepare(q.sql)).get(...q.params) !== undefined;
+    },
   };
 };
 
