@@ -86,6 +86,7 @@ import {
   CLIENT_REDIRECTS_CONFIG_PREFIX,
   MAX_CLIENT_REDIRECT_HOSTNAMES,
   clientRedirects,
+  schedulePulseDue,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
@@ -2720,7 +2721,18 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
     if (!parsed.success) {
       return { status: 'failed', error: `sweep-runs payload is malformed: ${parsed.error.message}` };
     }
-    for (const entry of parsed.data.entries) {
+    // A scope on an older package reports every schedule that was not due as `skipped`, with no reason,
+    // every pass. That says nothing (the row only proves the sweeper reached the scope), so it is
+    // dropped here unless it is the pulse a current scope sends (`schedulePulseDue`). A `skipped`
+    // schedule row with a reason (switched off, held, deferred) and every freshness row stay.
+    let pulsed = false;
+    const entries = parsed.data.entries.filter((e) => {
+      if (e.kind !== 'schedule' || e.outcome !== 'skipped' || e.error) return true;
+      if (pulsed || !schedulePulseDue(Date.parse(e.at))) return false;
+      pulsed = true;
+      return true;
+    });
+    for (const entry of entries) {
       // The identity field follows the kind (payload superRefine guarantees it):
       // a schedule entry names its operation, a freshness entry its event type —
       // and unit derives here, never trusted from the wire.
@@ -2752,7 +2764,7 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
     // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
     return {
       status: 'done',
-      result: { recorded: parsed.data.entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+      result: { recorded: entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
     };
   };
 }

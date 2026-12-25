@@ -28,6 +28,7 @@ import {
   substratError,
   z,
   modelUsageLine,
+  SCHEDULE_PULSE_MINUTES,
 } from '@substrat-run/contracts';
 import {
   drainScopePlatformRequests,
@@ -2323,7 +2324,7 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     version: '01JPASSVERSIONAAAAAAAAAAAA',
     entries: [
       { operation: 'sched/tick', outcome: 'ok', at: passAt(3) },
-      { operation: 'sched/rest', outcome: 'skipped', at: passAt(3) },
+      { operation: 'sched/rest', outcome: 'skipped', at: passAt(3), error: 'switched off or held on this scope' },
       { operation: 'sched/broken', outcome: 'failed', at: passAt(3), error: 'operation threw' },
     ],
   };
@@ -2421,6 +2422,34 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     });
   });
 
+  it('drops a reason-less skipped schedule entry from an older scope, keeping one pulse, a reasoned skip and a freshness row', async () => {
+    // Pulse starts are every SCHEDULE_PULSE_MINUTES from the epoch; the fixture sits on one, an hour back.
+    const period = SCHEDULE_PULSE_MINUTES * 60_000;
+    const pulse = new Date(Math.floor(PASS_BASE / period) * period - 3_600_000);
+    const idle = new Date(pulse.getTime() + 5 * 60_000).toISOString();
+    const only = scopeId.parse(ulid());
+    const handler = sweepRunsHandler({ host });
+    const outcome = await handler(
+      { ...ctx, scopeId: only },
+      request(
+        {
+          version: null,
+          entries: [
+            { operation: 'old/a', outcome: 'skipped', at: idle },
+            { operation: 'old/b', outcome: 'skipped', at: pulse.toISOString() },
+            { operation: 'old/c', outcome: 'skipped', at: pulse.toISOString() },
+            { operation: 'old/d', outcome: 'skipped', at: idle, error: 'switched off or held on this scope' },
+            { kind: 'freshness', eventType: 'old.e', outcome: 'skipped', at: idle, observedAt: null },
+          ],
+        },
+        '01JOLDSCOPEIDLEINTENTAAAA',
+      ),
+    );
+    expect(outcome).toMatchObject({ status: 'done', result: { recorded: 3 } });
+    const rows = await host.admin.listSweepRuns(staff, { scopeId: only });
+    expect(rows.map((r) => r.operation ?? r.eventType).sort()).toEqual(['old.e', 'old/b', 'old/d']);
+  });
+
   it('lands both rows when a schedule and a freshness entry of one batch derive the same unit (#1572)', async () => {
     // `orders.placed` is an ordinary spelling for an operation AND an event type, and
     // the two derived units carry nothing else to tell them apart. Every entry of a
@@ -2430,7 +2459,7 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     const batch = {
       version: null,
       entries: [
-        { kind: 'schedule', operation: 'orders.placed', outcome: 'skipped', at: passAt(0) },
+        { kind: 'schedule', operation: 'orders.placed', outcome: 'skipped', at: passAt(0), error: 'switched off or held on this scope' },
         {
           kind: 'freshness',
           eventType: 'orders.placed',
