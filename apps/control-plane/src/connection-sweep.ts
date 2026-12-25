@@ -271,6 +271,12 @@ export interface OwnConnectionSweepDeps {
   options: ConnectorSweepOptions;
   /** Every ledger write the sweep made, landed before the run ends (`pendingWrites().settle`). */
   settle(): Promise<void>;
+  /**
+   * #4315 (source-item-presign.md §5.8): abort the connection's expired open uploads, as the
+   * connection, after its sweep. Absent, nothing is cleaned up here. A failure is logged and never
+   * fails the sweep: each failed abort keeps its record for the next alarm.
+   */
+  cleanUpUploads?(connection: Connection): Promise<void>;
 }
 
 /**
@@ -307,6 +313,13 @@ export async function sweepOwnConnection(deps: OwnConnectionSweepDeps, ref: Conn
     }
     if (report.errors.length > 0 || report.connectionsPaused > 0 || report.connectionsBackingOff > 0) {
       console.log('connector-sweep', { connectionId: ref.id, ...report });
+    }
+    if (deps.cleanUpUploads) {
+      try {
+        await deps.cleanUpUploads(connection);
+      } catch (err) {
+        console.error('connection sweep: the expired uploads could not be cleaned up', err instanceof Error ? err.message : String(err));
+      }
     }
     const everyMinutes = deps.options.sweepEveryMinutes?.[connection.provider];
     return {

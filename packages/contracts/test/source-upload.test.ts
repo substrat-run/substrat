@@ -6,6 +6,13 @@ import { describe, expect, it } from 'vitest';
 import {
   SOURCE_UPLOAD_MAX_BYTES,
   SOURCE_UPLOAD_PART_BYTES,
+  connectorCallRequest,
+  sourceUploadAnswerOf,
+  sourceUploadCall,
+  sourceUploadExpiry,
+  sourceUploadPartsRefusal,
+  sourceUploadRecord,
+  sourceUploadRelayRequest,
   judgeSourceUploadLink,
   moduleManifest,
   planSourceUpload,
@@ -20,6 +27,7 @@ import {
   sourceUploadPartSize,
   sourceUploadSettleBody,
   sourceWriteDeclaration,
+  sourceWriteDeclarationOffences,
   verticalConnectorDeclaration,
   type ProviderUploadLimits,
   type SourceUploadLinkExpectation,
@@ -27,6 +35,8 @@ import {
 
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
+const SCOPE = '01J00000000000000000000SCA';
+const TENANT = '01J00000000000000000000TNA';
 /** AWS S3's limits, as AWS documents them. */
 const AWS: ProviderUploadLimits = {
   singlePutMaxBytes: 5 * GiB,
@@ -85,6 +95,9 @@ describe('the connector declaration', () => {
 describe('planSourceUpload', () => {
   it('plans one PUT up to 16 MiB, zero bytes included', () => {
     expect(planSourceUpload(0, AWS)).toEqual({ plan: { kind: 'single' } });
+    // Without conditional writes (§5.4): never a single PUT, a small or empty file as one part.
+    expect(planSourceUpload(10 * MiB, AWS, undefined, { singlePut: false })).toEqual({ plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 1 } });
+    expect(planSourceUpload(0, AWS, undefined, { singlePut: false })).toEqual({ plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 1 } });
     expect(planSourceUpload(SOURCE_UPLOAD_PART_BYTES, AWS)).toEqual({ plan: { kind: 'single' } });
   });
 
@@ -150,6 +163,13 @@ describe('the key the platform builds', () => {
     if (typeof directory === 'string' && typeof name === 'string') expect(sourceUploadKey({ prefix: 'team' }, directory, name)).toBeNull();
   });
 
+  it('holds the name a rename would write to 255 bytes too, and only under the rename rule', () => {
+    const name = `${'x'.repeat(245)}.pdf`; // 249 bytes; renamed, 260
+    expect(sourceUploadNameRefusal('', name, 'fail')).toBeNull();
+    expect(sourceUploadNameRefusal('', name, 'rename')).toMatch(/renamed/);
+    expect(sourceUploadNameRefusal('', `${'x'.repeat(240)}.pdf`, 'rename')).toBeNull(); // renamed, exactly 255
+  });
+
   it('refuses a key over 1024 bytes', () => {
     expect(sourceUploadKey({ prefix: 'p' }, Array.from({ length: 9 }, () => 'd'.repeat(120)).join('/'), 'a.pdf')).toBeNull();
   });
@@ -165,7 +185,8 @@ describe('judgeSourceUploadLink', () => {
   const NOW = Date.parse('2026-12-24T12:00:00Z');
   const SHA = `${'A'.repeat(43)}=`;
   const target = { typedHost: 'files.example.net', urlStyle: 'path' as const, bucket: 'archive', key: 'team/big.mov', now: NOW, expiresInSeconds: 300 };
-  const put: SourceUploadLinkExpectation = { ...target, kind: 'put' };
+  const put: SourceUploadLinkExpectation = { ...target, kind: 'put', ifNoneMatch: true };
+  const unconditional: SourceUploadLinkExpectation = { ...target, kind: 'put', ifNoneMatch: false };
   const part: SourceUploadLinkExpectation = { ...target, kind: 'part', partNumber: 3, uploadId: 'up-1' };
   const link = (query: Record<string, string>, drop: string[] = []) => {
     const params: Record<string, string> = {
@@ -187,12 +208,14 @@ describe('judgeSourceUploadLink', () => {
   it('admits a single PUT and a part, with and without a checksum, and the x-id of each', () => {
     expect(judgeSourceUploadLink(link({ 'X-Amz-SignedHeaders': PUT_SIGNED }), put)).toEqual({ ok: true, expiresAt: '2026-12-24T12:05:00.000Z' });
     expect(judgeSourceUploadLink(link({ 'X-Amz-SignedHeaders': `${PUT_SIGNED};x-amz-checksum-sha256`, 'x-id': 'PutObject' }), { ...put, sha256: SHA }).ok).toBe(true);
+    expect(judgeSourceUploadLink(link({ 'X-Amz-SignedHeaders': 'content-length;content-type;host' }), unconditional).ok).toBe(true);
     expect(judgeSourceUploadLink(link(partQuery), part).ok).toBe(true);
     expect(judgeSourceUploadLink(link({ ...partQuery, 'X-Amz-SignedHeaders': 'content-length;host;x-amz-checksum-sha256', 'x-id': 'UploadPart' }), { ...part, sha256: SHA }).ok).toBe(true);
   });
 
   it.each<[string, Record<string, string>, SourceUploadLinkExpectation, string[]?]>([
     ['a PUT signing no if-none-match', { 'X-Amz-SignedHeaders': 'content-length;content-type;host' }, put],
+    ['a PUT signing if-none-match for a server without conditional writes', { 'X-Amz-SignedHeaders': PUT_SIGNED }, unconditional],
     ['a PUT signing no content-length', { 'X-Amz-SignedHeaders': 'content-type;host;if-none-match' }, put],
     ['a PUT signing only host, as a read does', { 'X-Amz-SignedHeaders': 'host' }, put],
     ['a PUT whose checksum was asked for and not signed', { 'X-Amz-SignedHeaders': PUT_SIGNED }, { ...put, sha256: SHA }],
@@ -221,11 +244,12 @@ describe('judgeSourceUploadLink', () => {
   });
 
   it('names the headers the client must send, every value the platform chose', () => {
-    expect(sourceUploadLinkHeaders({ kind: 'put', contentLength: 10, contentType: 'video/quicktime' })).toEqual({
+    expect(sourceUploadLinkHeaders({ kind: 'put', contentLength: 10, contentType: 'video/quicktime', ifNoneMatch: true })).toEqual({
       'content-length': '10',
       'content-type': 'video/quicktime',
       'if-none-match': '*',
     });
+    expect(sourceUploadLinkHeaders({ kind: 'put', contentLength: 10, contentType: 'video/quicktime', ifNoneMatch: false })).toEqual({ 'content-length': '10', 'content-type': 'video/quicktime' });
     expect(sourceUploadLinkHeaders({ kind: 'part', contentLength: 16 * MiB, sha256: SHA })).toEqual({ 'content-length': String(16 * MiB), 'x-amz-checksum-sha256': SHA });
   });
 });
@@ -280,6 +304,14 @@ describe('sourceWrites', () => {
   ])('refuses %s', (_name, patch) => {
     expect(sourceWriteDeclaration.safeParse({ ...write, ...patch }).success).toBe(false);
   });
+
+  it('holds a set of declarations together: a key some module declares, and one entry per provider', () => {
+    const modules = [{ manifest: { id: 'files', permissions: [{ key: 'files:upload' }] } }];
+    expect(sourceWriteDeclarationOffences([{ provider: 'acme.files', permission: 'files:upload' }], modules)).toEqual([]);
+    expect(sourceWriteDeclarationOffences([{ provider: 'acme.files', permission: 'files:other' }], modules)).toEqual([expect.stringMatching(/'files:other', which no registered module declares/)]);
+    const twice = [{ provider: 'acme.files', permission: 'files:upload' }, { provider: 'acme.files', permission: 'files:upload' }];
+    expect(sourceWriteDeclarationOffences(twice, modules)).toEqual([expect.stringMatching(/declared more than once/)]);
+  });
 });
 
 describe('the session wires', () => {
@@ -293,5 +325,89 @@ describe('the session wires', () => {
     expect(sourceUploadSettleBody.safeParse(body).success).toBe(true);
     expect(sourceUploadSettleBody.safeParse({ ...body, event: { ...body.event, keyHash: 'team/big.mov' } }).success).toBe(false);
     expect(sourceUploadSettleBody.safeParse({ ...body, event: { ...body.event, key: 'team/big.mov' } }).success).toBe(false);
+  });
+});
+
+describe('the upload role (§5.1)', () => {
+  const binding = { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: {}, declared: {}, boundAt: '2026-12-24T10:00:00.000Z' };
+  const call = (request: unknown) => ({
+    role: 'upload',
+    provider: 'acme.files',
+    connection: { id: '01J00000000000000000000000', tenantId: TENANT, vertical: 'todo', provider: 'acme.files', externalAccountRef: null, expiresAt: null, secret: {} },
+    scopeId: SCOPE,
+    binding,
+    request,
+    state: [],
+  });
+
+  it('carries each step on the connector-call wire, and nothing the step does not name', () => {
+    const start = { op: 'start', key: 'team/a.mov', size: 10, contentType: 'video/mp4', plan: { kind: 'single' } };
+    expect(sourceUploadCall.safeParse(start).success).toBe(true);
+    expect(sourceUploadCall.safeParse({ ...start, uploadId: 'u' }).success).toBe(false);
+    const parsed = connectorCallRequest.safeParse(call(start));
+    expect(parsed.success).toBe(true);
+    expect(connectorCallRequest.safeParse(call({ ...start, op: 'delete' })).success).toBe(false);
+  });
+
+  it('signs at most 100 parts a call, each within the platform-capped life', () => {
+    const parts = (n: number, ttl = 300) => ({
+      op: 'parts', key: 'team/a.mov', uploadId: 'u1', contentType: 'video/mp4', expiresInSeconds: ttl, ifNoneMatch: false,
+      parts: Array.from({ length: n }, (_, i) => ({ number: i + 1, size: 16 * MiB })),
+    });
+    expect(sourceUploadCall.safeParse(parts(100)).success).toBe(true);
+    expect(sourceUploadCall.safeParse(parts(101)).success).toBe(false);
+    expect(sourceUploadCall.safeParse(parts(1, 301)).success).toBe(false);
+  });
+
+  it("holds each step's answer to that step's schema", () => {
+    expect(sourceUploadAnswerOf('start', { ok: true, uploadId: null })).toEqual({ ok: true, uploadId: null });
+    expect(() => sourceUploadAnswerOf('start', { ok: true, uploadId: null, key: 'x' })).toThrow();
+    expect(() => sourceUploadAnswerOf('complete', { ok: false, refused: 'whatever' })).toThrow();
+    expect(sourceUploadAnswerOf('status', { ok: true, single: null })).toEqual({ ok: true, single: null });
+  });
+
+  it('a relay request carries no key and no upload id: the platform holds both', () => {
+    const common = { tenantId: TENANT, scopeId: SCOPE, proof: `sbsu_${'a'.repeat(43)}`, connectionId: 'conn-1', sessionId: 's1' };
+    expect(sourceUploadRelayRequest.status.safeParse(common).success).toBe(true);
+    expect(sourceUploadRelayRequest.status.safeParse({ ...common, key: 'team/a.mov' }).success).toBe(false);
+    expect(sourceUploadRelayRequest.abort.safeParse({ ...common, uploadId: 'u1' }).success).toBe(false);
+  });
+});
+
+describe('the open-upload record and the parts check (§5.5, §5.8, §5.9)', () => {
+  const plan = { kind: 'multipart' as const, partSize: 16 * MiB, partCount: 3 };
+  const size = 40 * MiB;
+  const listed = [
+    { number: 1, size: 16 * MiB, etag: '"a"' },
+    { number: 2, size: 16 * MiB, etag: '"b"' },
+    { number: 3, size: 8 * MiB, etag: '"c"' },
+  ];
+
+  it('admits exactly the plan', () => {
+    expect(sourceUploadPartsRefusal(plan, size, listed)).toBeNull();
+    expect(sourceUploadPartsRefusal(plan, size, [...listed].reverse(), [{ number: 2, etag: '"b"' }])).toBeNull();
+  });
+
+  it.each([
+    ['a part missing', listed.slice(0, 2), undefined],
+    ['a part beyond the plan', [...listed, { number: 4, size: 1, etag: '"d"' }], undefined],
+    ['a gap in the numbers', [listed[0]!, listed[1]!, { ...listed[2]!, number: 4 }], undefined],
+    ['a part of another size', [listed[0]!, { ...listed[1]!, size: 16 * MiB - 1 }, listed[2]!], undefined],
+    ['a total other than the declared size', [listed[0]!, listed[1]!, { ...listed[2]!, size: 8 * MiB + 1 }], undefined],
+    ["an etag the storage does not list", listed, [{ number: 1, etag: '"z"' }]],
+  ])('refuses %s', (_what, parts, etags) => {
+    expect(sourceUploadPartsRefusal(plan, size, parts, etags)).not.toBeNull();
+  });
+
+  it('expires 24 hours after the last call, and never past 7 days from the start', () => {
+    const start = '2026-12-24T00:00:00.000Z';
+    expect(sourceUploadExpiry(start, Date.parse(start))).toBe('2026-12-25T00:00:00.000Z');
+    expect(sourceUploadExpiry(start, Date.parse('2026-12-30T12:00:00.000Z'))).toBe('2026-12-31T00:00:00.000Z');
+  });
+
+  it('keeps the key and the upload id on the platform record only', () => {
+    const record = { sessionId: 's1', scopeId: SCOPE, key: 'team/a.mov', uploadId: 'u1', plan, size, contentType: 'video/mp4', startedAt: '2026-12-24T00:00:00.000Z', expiresAt: '2026-12-25T00:00:00.000Z', aborts: 0 };
+    expect(sourceUploadRecord.safeParse(record).success).toBe(true);
+    expect(sourceUploadRecord.safeParse({ ...record, aborts: -1 }).success).toBe(false);
   });
 });
