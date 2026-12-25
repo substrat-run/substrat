@@ -57,11 +57,27 @@ export class ConnectionRequestError extends Error {
      * answering it as it did.
      */
     readonly problemCode?: ErrorCode,
+    /**
+     * The `source_*` reason the refusal named (#4315), such as `source_upload_expired`, or `undefined`.
+     * Read only when it has that shape, so a reason carrying text is never kept.
+     */
+    readonly problemReason?: string,
+    /** The refusal's `Retry-After`, in seconds, or `undefined`. */
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ConnectionRequestError';
   }
 }
+
+const sourceReasonOf = (answer: unknown): string | undefined => {
+  const reason = (answer as { reason?: unknown } | null)?.reason;
+  return typeof reason === 'string' && /^source_[a-z_]{1,60}$/.test(reason) ? reason : undefined;
+};
+const retryAfterOf = (res: Response): number | undefined => {
+  const seconds = Number(res.headers.get('retry-after'));
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 86_400) : undefined;
+};
 
 async function relay<S extends z.ZodTypeAny>(
   { controlPlaneUrl, fetchImpl, ...request }: ConnectionReadAccess & object,
@@ -84,6 +100,8 @@ async function relay<S extends z.ZodTypeAny>(
       `the platform refused to ${what} (${res.status}): ${problemDetail(answer) ?? 'unknown error'}`,
       res.status,
       problemCodeOf(answer),
+      sourceReasonOf(answer),
+      retryAfterOf(res),
     );
   }
   return parsed.data;

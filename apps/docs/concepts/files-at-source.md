@@ -261,16 +261,35 @@ const proof = await ctx.sourceItems.mintUpload({
 const proof = await ctx.sourceItems.continueUpload(sessionId, 'parts');
 ```
 
-Declare each of the five operations `mcp: false`. Each route calls the operation as the signed-in person,
-then `uploadSourceItem(step, { …access, tenantId, scopeId, proof, connectionId, sessionId, … })` from
-`@substrat-run/vertical-host` (`start` sends `target` from the proof, `parts` the `parts` asked for,
-`complete` the optional `etags`), and answers its result as JSON. Each route must:
+Declare each of the five operations `mcp: false`: an upload proof is for the browser's own session, and
+the MCP surface can neither start, continue nor complete an upload. Each operation checks its own key;
+`mountSourceUpload` adds no permission and no switch.
 
-- take a browser session only, refusing a request that carries an `Authorization` header;
-- refuse a cross-site request: allow `Sec-Fetch-Site: same-origin` only, since a `POST` has no token to
-  fall back on, and refuse one without the header;
-- answer `Cache-Control: no-store`, since `parts` answers upload links;
-- answer a refusal as a problem document carrying the platform's `reason`, and never log a link.
+```ts
+import { mountSourceUpload } from '@substrat-run/vertical-host';
+
+mountSourceUpload(app, {
+  path: '/api/files/upload/:step', // start, parts, status, complete, abort
+  operations: { start: 'files/upload-start', parts: 'files/upload-parts', status: 'files/upload-status', complete: 'files/upload-complete', abort: 'files/upload-abort' },
+  person,   // the signed-in person from the browser session, or null
+  access,   // how the worker reaches the platform (CONTROL_PLANE_URL)
+});
+```
+
+Each call runs the step's operation as the person (`start` is handed the body the browser sent, the rest
+`{ sessionId }`), hands its proof to the platform with `uploadSourceItem`, and answers the result as JSON
+with `Cache-Control: no-store`. The mount holds these rules, so no app writes them five times:
+
+- a browser session only: a request with an `Authorization` header is refused (`source_link_delegation`);
+- a cross-site request is refused, and so is one with no `Sec-Fetch-Site`, since a `POST` has no token to
+  fall back on: `same-origin` only (`source_open_cross_site`);
+- the body is JSON and at most 1 MiB (`maxBodyBytes`), and a `parts` or `complete` body outside the
+  platform's shapes is refused before anything is minted;
+- a refusal is a problem document with the platform's code and its `source_*` reason, and `Retry-After`
+  over a cap, never its detail text or a link.
+
+A route of your own can call `uploadSourceItem(step, { …access, tenantId, scopeId, proof, connectionId,
+sessionId, … })` itself and must then hold the same rules, and never log the links `parts` answers.
 
 **In the browser**, wire the five calls once and upload:
 
