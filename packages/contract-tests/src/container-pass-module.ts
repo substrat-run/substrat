@@ -2,7 +2,7 @@
  * The fixture behind `containerPassContractSuite` (D-85, #3752): a module that declares one job placed
  * in a container, and an attachment target its passes read from and write to.
  *
- * - `cp-encode` — started by `cp:start`, payload `{ episodeId, sourceId, failOnce? }`. Its passes hold
+ * - `cp-encode` — started by `cp:start`, payload `{ episodeId, sourceId, failOnce?, hold? }`. Its passes hold
  *   `cp:file` as `system:<module>` (`permissions`), the target's read and write key, which is all a pass
  *   may touch. Nobody grants the module that key by hand: provisioning seats it, as a schedule's.
  * - `cp-episode` — the attachment target, read and written with `cp:file`.
@@ -46,7 +46,7 @@ export const containerPassMod: ModuleRegistration = {
     [CP_JOB]: {
       version: 1,
       start: { permission: CP_START },
-      payload: z.object({ episodeId: z.string(), sourceId: z.string(), failOnce: z.boolean().optional() }),
+      payload: z.object({ episodeId: z.string(), sourceId: z.string(), failOnce: z.boolean().optional(), hold: z.boolean().optional() }),
       permissions: [CP_FILE],
     },
   },

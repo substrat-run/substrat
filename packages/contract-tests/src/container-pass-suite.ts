@@ -10,34 +10,50 @@
  *
  * The fixture runs its host with pass records on (`passRecords`, `SUBSTRAT_PASS_RECORDS=on`), so each
  * pass's record is read back with how it ended, and each end is announced as `job.pass-ended` (K-70).
+ *
+ * #3823: the job declares `maxConcurrent: 1`, so a scope runs one of its passes at a time, and the
+ * fixture can remove the job's seated keys from a scope's own store (`forgetJobSeats`), as a scope
+ * provisioned before its module declared the job holds them: none.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
 import { localContainerPasses, ulid, type JobStarted, type LocalContainerPasses, type ScopeHost } from '@substrat-run/kernel';
 import { containerPass } from '@substrat-run/kernel/container-pass';
 import type { ScopeHostFixture } from './scope-host-suite.js';
+
+/** The container pass suite's fixture: a host, and a way to leave a scope as one from before its job. */
+export interface ContainerPassFixture extends ScopeHostFixture {
+  /** Delete every tuple `system:<module>` holds on the scope, straight from its own store. */
+  forgetJobSeats(tenantId: string, scopeId: string, moduleId: string): Promise<void>;
+}
 import { CONTAINER_PASS_MODULE_ID, CP_ENTITY, CP_FILE, CP_JOB, CP_START, containerPassMod } from './container-pass-module.js';
 
 const VERTICAL = 'container-pass-vertical';
 
 export function containerPassContractSuite(
   adapterName: string,
-  makeFixture: (launcher: LocalContainerPasses) => Promise<ScopeHostFixture>,
+  makeFixture: (launcher: LocalContainerPasses) => Promise<ContainerPassFixture>,
 ): void {
   describe(`a container-placed job pass, through the door (D-85): ${adapterName}`, () => {
-    let fixture: ScopeHostFixture;
+    let fixture: ContainerPassFixture;
     let host: ScopeHost;
     const t = tenantId.parse(ulid());
     const staff = platformActorId.parse(ulid());
     const producer: PrincipalId = principalId.parse(ulid());
     let encodes = 0;
     const crashed = new Set<string>();
+    // A pass whose payload says `hold` waits here, holding its container, until the test lets it go.
+    let release: () => void = () => {};
+    let held = new Promise<void>((resolve) => (release = resolve));
+    let entered = 0;
 
     const launcher = localContainerPasses({
       jobs: {
         [CP_JOB]: {
-          placement: { runtime: 'node24', instance: 'lite', passDeadlineMs: 60_000, retry: { maxAttempts: 3, baseDelayMs: 0 } },
-          entry: containerPass<{ episodeId: string; sourceId: string; failOnce?: boolean }>(async (pass) => {
+          placement: { runtime: 'node24', instance: 'lite', passDeadlineMs: 60_000, retry: { maxAttempts: 3, baseDelayMs: 0 }, maxConcurrent: 1 },
+          entry: containerPass<{ episodeId: string; sourceId: string; failOnce?: boolean; hold?: boolean }>(async (pass) => {
+            entered += 1;
+            if (pass.payload.hold) await held;
             const source = await pass.files.open(pass.payload.sourceId);
             const text = new TextDecoder().decode(await source.bytes());
             const upper = await pass.step('encode', async () => {
@@ -167,6 +183,34 @@ export function containerPassContractSuite(
         [started.runId, 'failed'],
         [started.runId, 'committed'],
       ]);
+    });
+
+    it('seats the keys its job declares on a scope provisioned before the job, before its pass runs', async () => {
+      const s = await newScope();
+      // #3823 item 3: what a promote that adds the job leaves on an existing install: no seat.
+      await fixture.forgetJobSeats(t, s, CONTAINER_PASS_MODULE_ID);
+      const started = await begin(s, { episodeId: 'ep-3' });
+      await drive(s);
+      expect(await runOf(s, started.runId)).toMatchObject({ status: 'done', attempts: 0, lastError: null });
+    });
+
+    it('runs one pass at a time when its job declares maxConcurrent: 1, and defers the next without an attempt', async () => {
+      const s = await newScope();
+      const before = entered;
+      const first = await begin(s, { episodeId: 'ep-4', hold: true });
+      const second = await begin(s, { episodeId: 'ep-5', hold: true });
+      // Not `drive`: the held pass would keep `settled()` waiting.
+      const report = await host.runDueJobs(t, s);
+      expect(report).toMatchObject({ detached: 1, deferred: 1 });
+      expect(entered - before).toBe(1);
+      const runs = [await runOf(s, first.runId), await runOf(s, second.runId)];
+      // The one that waited is untouched but for when it is next due: no attempt, no error.
+      expect(runs.filter((r) => r?.attempts === 0 && r.lastError === null && r.status === 'running')).toHaveLength(2);
+      release();
+      await launcher.settled();
+      held = new Promise<void>((resolve) => (release = resolve));
+      const statuses = [(await runOf(s, first.runId))!.status, (await runOf(s, second.runId))!.status].sort();
+      expect(statuses).toEqual(['done', 'running']);
     });
   });
 }

@@ -196,7 +196,7 @@ export {
   processMod,
 } from './process-module.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
-export { containerPassContractSuite } from './container-pass-suite.js';
+export { containerPassContractSuite, type ContainerPassFixture } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';
 export { systemSwitchContractSuite } from './system-switch-suite.js';
 export {

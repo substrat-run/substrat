@@ -388,6 +388,7 @@ import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
+  jobKeySeats,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   containerPassRegistration,
@@ -2477,6 +2478,8 @@ interface ScopeStubRpc {
   /** D-85: the pass record — opened by the scope's own switch, and read a page at a time. */
   jobPassOpen(open: JobPassOpen): Promise<boolean>;
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
+  /** #3823: a job's passes running now, other than one run's — a container pass's slot. */
+  jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number>;
   /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
   jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
@@ -4389,6 +4392,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
   private readonly moduleSystemKeys = new Map<string, readonly string[]>();
+  /** #3823: the keys each module's declared jobs hold (`jobSystemKeysOf`), which every drive seats (`jobKeySeats`). */
+  private readonly moduleJobKeys = new Map<string, readonly string[]>();
   /** D-94: each registered module's `offers`, as declared, for `answerPlatformContractLocal`. */
   private readonly moduleOffers: { id: string; offers: readonly OfferSpec[] }[] = [];
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
@@ -5052,6 +5057,8 @@ export class CloudflareScopeHost implements ScopeHost {
       // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
       openPass: (open) => stub.jobPassOpen(open),
       listPasses: (page) => stub.jobPassList(page),
+      // #3823: the job's passes running now, by the scope object's clock.
+      livePasses: (moduleId, job, exceptRunId) => stub.jobLivePasses(moduleId, job, exceptRunId),
       recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
@@ -5168,6 +5175,19 @@ export class CloudflareScopeHost implements ScopeHost {
     // The recheck likewise, in the same request, once per change of extractor set: what an
     // older set recorded `unsupported` and this one reads is queued again (`startAttachmentTextRecheck`).
     await stub.attachmentTextBackfillStart(attachmentExtractorSetKey(this.attachmentExtractors));
+    // #3823: the keys the scope's modules' jobs declare, seated before any pass runs, in one unit with
+    // the provision's statement: a scope provisioned before its module had the job holds them now, a
+    // revoked key stays revoked and a switched-off module gets none (`jobKeySeats`).
+    if (this.moduleJobKeys.size > 0) {
+      const scopeType = this.scopeTypePlan.declared ? await this.scopeTypeAt(scopeId) : HOME_SCOPE_TYPE;
+      const seats = jobKeySeats(
+        [...this.moduleJobKeys]
+          .filter(([id]) => scopeTypeRuns(this.scopeTypePlan, scopeType, id))
+          .map(([id, jobKeys]) => ({ id, jobKeys })),
+        scopeId,
+      );
+      if (seats.length > 0) await stub.seatTuples(seats);
+    }
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(tenantId, scopeId),
       [ATTACHMENT_TEXT_BACKFILL_JOB]: attachmentTextBackfillJob({ queueBatch: (after) => stub.attachmentTextBackfillBatch(after) }),
@@ -5200,6 +5220,8 @@ export class CloudflareScopeHost implements ScopeHost {
           tenantId,
           scopeId,
           record: this.jobStore(tenantId, scopeId),
+          // #3823: the job's slots in this scope.
+          slots: this.jobStore(tenantId, scopeId),
           door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
@@ -6686,6 +6708,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // platform itself calls check. Its system principal holds both, seated with its schedules' keys.
     const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
     if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
+    const jobKeys = jobSystemKeysOf(registration.jobs);
+    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
     if (manifest.offers?.length) this.moduleOffers.push({ id: manifest.id, offers: manifest.offers });
     for (const name of registration.operations?.queries ?? []) this.queries.add(name);
     noteReservedKeys(this.reservedKeys, manifest);
