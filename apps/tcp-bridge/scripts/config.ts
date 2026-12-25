@@ -124,7 +124,6 @@ table inet tcp_bridge {
 		meta l4proto tcp ct count over ${total} reject with tcp reset
 	}
 }
-}
 `;
 }
 
