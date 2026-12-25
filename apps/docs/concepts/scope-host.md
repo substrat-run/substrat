@@ -44,11 +44,19 @@ and child scopes under a parent (`getChildScope`, see
 [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
 the rest of these docs introduce where they belong.
 
-The stub has more optional members than the sketch shows: `heldPermissions()`, `readTogether()`,
-`watchReads()`, `runStatus()` and `attachments()`. Each exists only on a stub minted for a person
-acting as themselves, and is absent on a delegated, impersonated, system, connection, capability
-or peer stub. Code that wraps a stub and drops one reads as "not offered", so it calls `invoke`
-instead.
+The stub has more optional members than the sketch shows, and each door gives a stub only the ones
+it can honour. A caller that finds one missing, or a wrapper that dropped it, reads that as "not
+offered" and calls `invoke` instead.
+
+| Member | On the stub of |
+|---|---|
+| `attachments()` | a person acting as themselves |
+| `watchReads()` | a person acting as themselves |
+| `readTogether()` | a person, including an impersonated or a delegated one |
+| `heldPermissions()` | a person, including a delegated one but not an impersonated one |
+| `runStatus()` | a person acting as themselves, and the peer app that started the run |
+
+A system, connection or capability stub has none of them.
 
 **Files come from the stub.** `(await host.getScope(principal, tenantId, scopeId)).attachments?.()`
 returns the files surface for the person the stub already acts as, under the same gate as `getScope`.
