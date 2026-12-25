@@ -49,7 +49,8 @@ export const MAX_MESSAGE = 20 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const MAX_LINE = 8 * 1024;
 const MAX_FAILURES = 3;
-const enc = new TextEncoder();
+/** Stands in a command line for a literal, where it sat; NUL cannot occur in an IMAP atom or quoted string. */
+const LIT = '\u0000';
 const dec = new TextDecoder();
 
 interface Literal {
@@ -106,9 +107,11 @@ export class ImapHandler implements InboundHandler<ImapState> {
   async notify(c: Inbound<ImapState>, topic: string, payload: unknown): Promise<void> {
     const s = c.state;
     if (!s.user || topic !== mailboxTopic(s.user)) return;
+    // Outside IDLE nothing can announce the count now; NOOP or the next SELECT will.
+    if (!s.idleTag) return;
     const exists = (payload as { exists: number }).exists;
     c.save({ ...s, exists });
-    if (s.idleTag) await c.write(`* ${exists} EXISTS\r\n`);
+    await c.write(`* ${exists} EXISTS\r\n`);
   }
 
   private async drainInput(c: Inbound<ImapState>): Promise<void> {
@@ -124,13 +127,18 @@ export class ImapHandler implements InboundHandler<ImapState> {
         }
         if (lit.got < lit.need) return;
         const nl = this.indexOfCrlf();
-        if (nl < 0) return;
+        if (nl < 0) {
+          if (this.inbuf.byteLength > MAX_LINE) return this.refuse(c, 'line too long');
+          return;
+        }
         const rest = dec.decode(this.inbuf.subarray(0, nl));
         this.inbuf = this.inbuf.slice(nl + 2);
         const done = [...lit.done, concat(lit.parts)];
         const more = /^(.*)\{(\d+)\}$/.exec(rest);
         if (more) {
-          this.literal = { head: `${lit.head} {}${more[1]!.trimEnd()}`, need: Number(more[2]), parts: [], got: 0, done };
+          const need = Number(more[2]);
+          if (need + done.reduce((n, d) => n + d.byteLength, 0) > MAX_MESSAGE) return this.refuse(c, 'literal too large');
+          this.literal = { head: `${lit.head}${more[1]!.trimEnd()} ${LIT}`, need, parts: [], got: 0, done };
           await c.write('+ Ready for literal data\r\n');
           continue;
         }
@@ -140,11 +148,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
       }
       const nl = this.indexOfCrlf();
       if (nl < 0) {
-        if (this.inbuf.byteLength > MAX_LINE) {
-          await c.write('* BAD line too long\r\n');
-          c.close('line too long');
-          this.inbuf = new Uint8Array(0);
-        }
+        if (this.inbuf.byteLength > MAX_LINE) await this.refuse(c, 'line too long');
         return;
       }
       const line = dec.decode(this.inbuf.subarray(0, nl));
@@ -153,15 +157,24 @@ export class ImapHandler implements InboundHandler<ImapState> {
       if (m) {
         const need = Number(m[2]);
         if (need > MAX_MESSAGE) {
+          // Without LITERAL+ a client waits for "+" and sends no payload, so a refusal here would
+          // leave the next bytes ambiguous: close instead.
           await c.write(`${line.split(' ')[0]} NO [TOOBIG] message too large\r\n`);
-          continue;
+          return this.refuse(c, 'literal too large');
         }
-        this.literal = { head: m[1]!.trimEnd(), need, parts: [], got: 0, done: [] };
+        this.literal = { head: `${m[1]!.trimEnd()} ${LIT}`, need, parts: [], got: 0, done: [] };
         await c.write('+ Ready for literal data\r\n');
         continue;
       }
       await this.command(c, line, []);
     }
+  }
+
+  private async refuse(c: Inbound<ImapState>, reason: string): Promise<void> {
+    this.inbuf = new Uint8Array(0);
+    this.literal = null;
+    await c.write(`* BYE ${reason}\r\n`);
+    c.close(reason);
   }
 
   private indexOfCrlf(): number {
@@ -220,8 +233,9 @@ export class ImapHandler implements InboundHandler<ImapState> {
         return;
       case 'LOGIN': {
         if (s.phase !== 'notauth') return bad('already authenticated');
-        const user = literals[0] ? dec.decode(literals[0]) : a[0];
-        const pass = literals[1] ? dec.decode(literals[1]) : literals[0] ? a[0] : a[1];
+        // Each literal sat where its placeholder is, so a quoted user and a literal password stay apart.
+        let next = 0;
+        const [user, pass] = a.slice(0, 2).map((x) => (x === LIT ? dec.decode(literals[next++] ?? new Uint8Array()) : x));
         if (user && (await this.deps.checkLogin(user, pass ?? ''))) {
           s.phase = 'auth';
           s.user = user;
@@ -282,11 +296,22 @@ export class ImapHandler implements InboundHandler<ImapState> {
         save();
         await c.subscribe(mailboxTopic(s.user!));
         log({ event: 'idle', connection: c.id, via: c.via });
-        return c.write('+ idling\r\n');
+        await c.write('+ idling\r\n');
+        {
+          // Mail that arrived before the subscription took effect is announced here.
+          const n = (await box.uids()).length;
+          if (n !== s.exists) {
+            s.exists = n;
+            save();
+            await c.write(`* ${n} EXISTS\r\n`);
+          }
+        }
+        return;
       case 'FETCH': {
         if (s.phase !== 'selected') return bad('select first');
         const uids = await box.uids();
         const items = (a.slice(1).join(' ') || '').toUpperCase();
+        if (!SEQUENCE_SET.test(a[0] ?? '')) return bad('invalid sequence set');
         let picked: number[];
         if (uidMode) {
           const want = new Set(sequenceSet(a[0] ?? '', uids.at(-1) ?? 0));
@@ -300,7 +325,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
           const fields = [`UID ${m.uid}`];
           if (items.includes('FLAGS')) fields.push(`FLAGS ${m.flags}`);
           if (items.includes('RFC822.SIZE')) fields.push(`RFC822.SIZE ${m.size}`);
-          if (items.includes('INTERNALDATE')) fields.push(`INTERNALDATE "${m.internaldate}"`);
+          if (items.includes('INTERNALDATE')) fields.push(`INTERNALDATE "${imapDate(m.internaldate)}"`);
           let head = `* ${picked[i]} FETCH (${fields.join(' ')}`;
           if (!body) {
             await c.write(head + ')\r\n');
@@ -366,7 +391,10 @@ function args(s: string): string[] {
   return out;
 }
 
-/** Resolves an IMAP sequence set against `max` (the highest number that exists). */
+/** RFC 3501 sequence-set: positive integers or `*`, single or ranged, comma-separated. */
+const SEQUENCE_SET = /^(?:[1-9]\d{0,9}|\*)(?::(?:[1-9]\d{0,9}|\*))?(?:,(?:[1-9]\d{0,9}|\*)(?::(?:[1-9]\d{0,9}|\*))?)*$/;
+
+/** Resolves a sequence set already matched by SEQUENCE_SET against `max` (the highest number that exists). */
 function sequenceSet(set: string, max: number): number[] {
   const out = new Set<number>();
   const num = (x: string) => (x === '*' ? max : Number(x));
@@ -374,9 +402,19 @@ function sequenceSet(set: string, max: number): number[] {
     const [a, b] = part.split(':');
     const lo = num(a!);
     const hi = b === undefined ? lo : num(b);
-    for (let n = Math.min(lo, hi); n <= Math.max(lo, hi) && n <= max; n++) if (n >= 1) out.add(n);
+    // Bounded by what exists, whatever the client asked for.
+    for (let n = Math.max(1, Math.min(lo, hi)); n <= Math.min(Math.max(lo, hi), max); n++) out.add(n);
   }
   return [...out].sort((x, y) => x - y);
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** An ISO timestamp as an IMAP date-time: `25-Dec-2026 10:00:00 +0000`. */
+function imapDate(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getUTCDate())}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000`;
 }
 
 function log(fields: Record<string, unknown>): void {

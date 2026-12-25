@@ -119,6 +119,28 @@ describe('both ways in at once', () => {
   });
 });
 
+// The handler's own parsing, which does not depend on the host: run over one.
+describe('the trial IMAP handler', () => {
+  it('takes a literal password after a quoted user by position', async () => {
+    const c = await open(w.directPort);
+    await c.wait(/^\* OK/);
+    c.sock.write(`a1 LOGIN "${w.user}" {${Buffer.byteLength(w.password)}}\r\n`);
+    await c.wait(/\+ Ready/);
+    c.sock.write(`${w.password}\r\n`);
+    expect(await c.wait(/a1 (OK|NO)/)).toContain('a1 OK LOGIN completed');
+    c.sock.destroy();
+  });
+
+  it('refuses a sequence set that is not one, rather than iterating it', async () => {
+    const c = await open(w.directPort);
+    await login(c);
+    c.sock.write('a2 SELECT INBOX\r\na3 FETCH -Infinity:* (UID)\r\na4 NOOP\r\n');
+    const text = await c.wait(/a4 OK/);
+    expect(text).toContain('a3 BAD invalid sequence set');
+    c.sock.destroy();
+  });
+});
+
 // Last in the file: a drain is for the whole host, and nothing undoes it.
 describe.each(hosts)('draining $host', ({ port, drain }) => {
   it('asks the handler to drain, which says goodbye in its own words', async () => {

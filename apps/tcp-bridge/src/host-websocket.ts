@@ -29,6 +29,8 @@ interface Attachment<S> {
   info: InboundInfo;
   state: S;
   topics: string[];
+  /** Bytes sent to the bridge and not yet credited, as of the last event: the window survives a sleep. */
+  out: number;
 }
 
 /** What lives only while the object is awake. Gone after a sleep, rebuilt by `memory()`. */
@@ -38,7 +40,10 @@ interface Awake<S> {
   credited: number;
   waiters: (() => void)[];
   chain: Promise<void>;
+  /** Events queued or running; the handler is dropped only when none are. */
+  pending: number;
   held: number;
+  closed: boolean;
   keepAwake?: ReturnType<typeof setInterval>;
 }
 
@@ -58,7 +63,7 @@ export class WebSocketHost<S> {
     const [client, server] = [pair[0], pair[1]];
     this.o.ctx.acceptWebSocket(server);
     const handler = this.o.factory();
-    const att: Attachment<S> = { info, state: handler.initial(info), topics: [] };
+    const att: Attachment<S> = { info, state: handler.initial(info), topics: [], out: 0 };
     server.serializeAttachment(att);
     this.awake.set(server, this.fresh(handler));
     this.run(server, (h, c) => h.open(c));
@@ -69,12 +74,15 @@ export class WebSocketHost<S> {
     const m = this.memory(ws);
     if (typeof msg === 'string') {
       const c = parseControl(msg);
-      if (!c) return ws.close(1002, 'protocol');
+      if (!c) {
+        this.shut(m);
+        return ws.close(1002, 'protocol');
+      }
       if (c.t === 'credit') {
+        // Outside the event queue, so a handler waiting for credit can resume.
         m.credited += c.n;
-        const w = m.waiters;
-        m.waiters = [];
-        w.forEach((f) => f());
+        this.persistWindow(ws, m);
+        this.wake(m);
       } else if (c.t === 'eof') {
         await this.run(ws, (h, cn) => h.end(cn));
       } else if (c.t === 'drain') {
@@ -82,21 +90,30 @@ export class WebSocketHost<S> {
       }
       return;
     }
-    // Credit at once: the bytes are in memory now, and the window bounds how many can be.
-    ws.send(JSON.stringify({ t: 'credit', n: msg.byteLength }));
     const bytes = new Uint8Array(msg);
-    await this.run(ws, (h, c) => h.data(c, bytes));
+    await this.run(ws, async (h, c) => {
+      await h.data(c, bytes);
+      // Credit once the handler has taken the bytes, so frames queued behind a blocked handler
+      // stay within the bridge's window.
+      if (!m.closed) ws.send(JSON.stringify({ t: 'credit', n: bytes.byteLength }));
+    });
   }
 
   async closed(ws: WebSocket): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment<S>;
-    await Promise.all(att.topics.map((t) => this.o.topics.remove(t, att.info.id)));
     const m = this.awake.get(ws);
-    if (m?.keepAwake) clearInterval(m.keepAwake);
-    this.awake.delete(ws);
-    log({ event: 'inbound-close', via: att.info.via, connection: att.info.id, reason: 'peer' });
-    // Keep the replay marker past the signature's freshness window, then forget the connection.
-    await this.o.ctx.storage.setAlarm(Date.now() + 2 * 60_000);
+    if (m) this.shut(m);
+    try {
+      await Promise.all(att.topics.map((t) => this.o.topics.remove(t, att.info.id)));
+    } catch (e) {
+      log({ event: 'inbound-error', connection: att.info.id, error: `unsubscribe: ${String(e).slice(0, 200)}` });
+    } finally {
+      if (m?.keepAwake) clearInterval(m.keepAwake);
+      this.awake.delete(ws);
+      log({ event: 'inbound-close', via: att.info.via, connection: att.info.id, reason: 'peer' });
+      // Keep the replay marker past the signature's freshness window, then forget the connection.
+      await this.o.ctx.storage.setAlarm(Date.now() + 2 * 60_000);
+    }
   }
 
   async notify(topic: string, payload: unknown): Promise<void> {
@@ -109,15 +126,36 @@ export class WebSocketHost<S> {
     if (this.o.ctx.getWebSockets().length === 0) await this.o.ctx.storage.deleteAll();
   }
 
-  private fresh(handler: InboundHandler<S>): Awake<S> {
-    return { handler, sent: 0, credited: 0, waiters: [], chain: Promise.resolve(), held: 0 };
+  private fresh(handler: InboundHandler<S>, out = 0): Awake<S> {
+    return { handler, sent: out, credited: 0, waiters: [], chain: Promise.resolve(), pending: 0, held: 0, closed: false };
+  }
+
+  private wake(m: Awake<S>): void {
+    const w = m.waiters;
+    m.waiters = [];
+    w.forEach((f) => f());
+  }
+
+  /** No more writes: pending ones fail rather than wait for credit that will not come. */
+  private shut(m: Awake<S>): void {
+    m.closed = true;
+    this.wake(m);
+  }
+
+  private persistWindow(ws: WebSocket, m: Awake<S>): void {
+    const a = ws.deserializeAttachment() as Attachment<S>;
+    const out = Math.max(0, m.sent - m.credited);
+    if (a.out !== out) {
+      a.out = out;
+      ws.serializeAttachment(a);
+    }
   }
 
   /** The awake part for `ws`, rebuilt with a new handler if the object slept since the last event. */
   private memory(ws: WebSocket): Awake<S> {
     let m = this.awake.get(ws);
     if (!m) {
-      m = this.fresh(this.o.factory());
+      m = this.fresh(this.o.factory(), (ws.deserializeAttachment() as Attachment<S>).out);
       this.awake.set(ws, m);
       log({ event: 'inbound-wake', via: 'bridge', connection: this.info(ws).id });
     }
@@ -127,15 +165,20 @@ export class WebSocketHost<S> {
   /** Runs one handler event, after the previous one, with a view of the connection. */
   private run(ws: WebSocket, f: (h: InboundHandler<S>, c: Inbound<S>) => Promise<void>): Promise<void> {
     const m = this.memory(ws);
+    m.pending++;
     m.chain = m.chain
-      .then(() => f(m.handler, this.view(ws, m)))
+      .then(() => (m.closed ? undefined : f(m.handler, this.view(ws, m))))
       .catch((e) => {
+        if (m.closed) return;
         log({ event: 'inbound-error', connection: this.info(ws).id, error: String(e).slice(0, 200) });
+        this.shut(m);
         ws.close(1011, 'error');
       })
       .finally(() => {
-        // A simulated sleep: after any event that left nothing held, as a real hibernation may.
-        if (this.o.sleepOnRelease && m.held === 0 && this.awake.get(ws) === m) this.awake.delete(ws);
+        m.pending--;
+        if (!m.closed) this.persistWindow(ws, m);
+        // A simulated sleep: once the queue is empty and nothing is held, as a real hibernation may.
+        if (this.o.sleepOnRelease && m.pending === 0 && m.held === 0 && this.awake.get(ws) === m) this.awake.delete(ws);
       });
     return m.chain;
   }
@@ -152,7 +195,8 @@ export class WebSocketHost<S> {
       const b = typeof data === 'string' ? new TextEncoder().encode(data) : data;
       for (let i = 0; i < b.byteLength; i += MAX_FRAME) {
         const part = b.subarray(i, Math.min(i + MAX_FRAME, b.byteLength));
-        while (m.sent - m.credited + part.byteLength > WINDOW) await new Promise<void>((r) => m.waiters.push(r));
+        while (!m.closed && m.sent - m.credited + part.byteLength > WINDOW) await new Promise<void>((r) => m.waiters.push(r));
+        if (m.closed) throw new Error('connection closed');
         ws.send(part);
         m.sent += part.byteLength;
       }
@@ -170,9 +214,11 @@ export class WebSocketHost<S> {
       },
       write,
       async end() {
-        ws.send(JSON.stringify({ t: 'eof' }));
+        if (!m.closed) ws.send(JSON.stringify({ t: 'eof' }));
       },
       close(reason: string) {
+        if (m.closed) return;
+        host.shut(m);
         log({ event: 'inbound-close', via: info.via, connection: info.id, reason });
         ws.close(1000, reason.slice(0, 120));
       },

@@ -68,11 +68,14 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
   let closed = false;
   let chain = Promise.resolve();
   let closeReason = 'peer';
+  let onClosed: () => void = () => {};
+  const whenClosed = new Promise<void>((r) => (onClosed = r));
 
   const shut = (reason: string) => {
     if (closed) return;
     closed = true;
     closeReason = reason;
+    onClosed();
     for (const stop of subs.values()) stop();
     subs.clear();
     reader.cancel().catch(() => {});
@@ -137,6 +140,9 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
       const r = await reader.read().catch(() => ({ done: true as const, value: undefined }));
       if (r.done) {
         if (!closed) await run(() => handler.end(c));
+        // A half-close ends reading only: the handler may still write (a notification, its last
+        // words), so the invocation lasts until it, or the socket, closes.
+        if (!closed) await Promise.race([whenClosed, socket.closed.catch(() => {})]);
         break;
       }
       // The next read waits for this one: that is the back-pressure towards the client.

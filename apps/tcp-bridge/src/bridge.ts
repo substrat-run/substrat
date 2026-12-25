@@ -34,12 +34,14 @@ type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'pr
 
 interface Conn {
   address: string;
+  listener: string;
 }
 
 // One isolate serves every connection on the node, so module state is the node's state.
 const open = new Map<string, Conn>();
 const perAddress = new Map<string, number>();
 const recent = new Map<string, number[]>();
+let lastSweep = 0;
 let draining = false;
 let signingKey: Promise<CryptoKey> | undefined;
 let seq = 0;
@@ -73,6 +75,11 @@ function targetAllowed(cfg: BridgeConfig, target: string): boolean {
 
 /** Admits a new connection from `address`, or says why not. */
 function admit(address: string, limits: Limits, now: number): string | null {
+  // Forget addresses that have not connected for a minute, at most once a minute.
+  if (now - lastSweep > 60_000) {
+    lastSweep = now;
+    for (const [a, ts] of recent) if (!ts.some((t) => now - t < 60_000)) recent.delete(a);
+  }
   if (draining) return 'draining';
   if (open.size >= limits.total) return 'total';
   if ((perAddress.get(address) ?? 0) >= limits.perAddress) return 'per-address';
@@ -119,6 +126,8 @@ async function handle(socket: Socket, env: Env): Promise<void> {
   }
 
   const id = connectionId();
+  // Counted from admission, before any await, so concurrent upgrades cannot pass the total together.
+  open.set(id, { address, listener: listener.name });
   perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
   const started = Date.now();
   let bytesIn = 0;
@@ -149,7 +158,6 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     // workerd hands binary frames over as Blobs unless told otherwise.
     ws.binaryType = 'arraybuffer';
     ws.accept();
-    open.set(id, { address });
     log({ ...ctx, event: 'open' });
 
     reason = await pump(socket, ws, limits, {
@@ -190,6 +198,7 @@ function pump(
     let writes: Promise<void> = Promise.resolve();
     let writeStarted = 0; // when the oldest unfinished write began, 0 if none
     let drainSent = 0;
+    let appEnded = false;
 
     const finish = (why: CloseReason, code = 1000) => {
       if (done) return;
@@ -208,7 +217,7 @@ function pump(
         return resolve(why);
       }
       // A clean end: let queued writes reach the client, then send FIN, within the stall limit.
-      const flushed = writes.then(() => writer.close());
+      const flushed = appEnded ? writes : writes.then(() => writer.close());
       const limit = new Promise<void>((r) => setTimeout(r, limits.stallMs));
       Promise.race([flushed, limit])
         .catch(() => {})
@@ -257,10 +266,17 @@ function pump(
           wake = null;
           w?.();
         }
-        // pong: nothing to do; drain and eof are frames the app receives, not sends
+        if (c.t === 'eof' && !appEnded) {
+          // The app half-closed: FIN to the client once queued bytes are out; keep reading.
+          appEnded = true;
+          writes = writes.then(() => writer.close());
+          writes.catch(() => finish('client'));
+        }
+        // pong: nothing to do; drain is a frame the app receives, not sends
         return;
       }
       const chunk = new Uint8Array(e.data as ArrayBuffer);
+      if (appEnded) return finish('protocol', 1002);
       if (chunk.byteLength > MAX_FRAME || pendingOut + chunk.byteLength > WINDOW) return finish('protocol', 1009);
       lastActivity = Date.now();
       pendingOut += chunk.byteLength;
@@ -303,6 +319,9 @@ function pump(
         lastActivity = Date.now();
         for (let i = 0; i < value.byteLength; i += MAX_FRAME) {
           const part = value.subarray(i, Math.min(i + MAX_FRAME, value.byteLength));
+          // Room for this frame, not only for some frame: a short read may land just under the window.
+          while (inFlight + part.byteLength > WINDOW && !done) await new Promise<void>((r) => (wake = r));
+          if (done) return;
           ws.send(part);
           inFlight += part.byteLength;
           count.in(part.byteLength);
@@ -321,7 +340,9 @@ export default {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === 'GET' && url.pathname === '/health') {
-      return Response.json({ open: open.size, addresses: perAddress.size, draining, accepted: seq });
+      const listeners: Record<string, number> = {};
+      for (const c of open.values()) listeners[c.listener] = (listeners[c.listener] ?? 0) + 1;
+      return Response.json({ open: open.size, listeners, addresses: perAddress.size, draining, accepted: seq });
     }
     if (req.method === 'POST' && url.pathname === '/drain') {
       // Each connection's own timer sends the drain frame (see `pump`).

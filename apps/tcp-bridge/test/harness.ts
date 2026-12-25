@@ -128,7 +128,20 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
     }),
     lines,
   );
-  await Promise.all([waitForPort(backendPort), waitForPort(bridgePort), waitForPort(adminPort), waitForPort(directPort)]);
+  const kill = async () => {
+    for (const p of [bridge, backend]) {
+      p.kill('SIGKILL');
+      await new Promise((r) => (p.exitCode !== null || p.signalCode !== null ? r(null) : p.once('exit', r)));
+    }
+    rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    await Promise.all([waitForPort(backendPort), waitForPort(bridgePort), waitForPort(adminPort), waitForPort(directPort)]);
+  } catch (e) {
+    console.log(lines.join('\n'));
+    await kill();
+    throw e;
+  }
 
   return {
     bridgePort,
@@ -151,13 +164,7 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
           return [];
         }
       }),
-    stop: async () => {
-      for (const p of [bridge, backend]) {
-        p.kill('SIGKILL');
-        await new Promise((r) => (p.exitCode !== null ? r(null) : p.once('exit', r)));
-      }
-      rmSync(dir, { recursive: true, force: true });
-    },
+    stop: kill,
   };
 }
 

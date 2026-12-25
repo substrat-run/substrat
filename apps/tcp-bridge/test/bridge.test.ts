@@ -148,7 +148,12 @@ describe('limits and drain', () => {
     expect(fourth.text()).toBe('');
     expect(w.logs().some((l) => l.event === 'refused' && l.reason === 'per-address')).toBe(true);
     for (const h of held) h.s.destroy();
-    await until(() => w.logs().filter((l) => l.event === 'close').length >= 3);
+    // The bridge's own count, not the cumulative log: the next test needs this address's slots back.
+    for (const end = Date.now() + 5000; ; await new Promise((r) => setTimeout(r, 20))) {
+      const h = (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as { open: number };
+      if (h.open === 0) break;
+      if (Date.now() > end) throw new Error('connections never closed');
+    }
   });
 
   it('on drain, asks the app to say BYE to open clients and refuses new ones', async () => {

@@ -35,9 +35,13 @@ The tests need `openssl` on the path, for a throwaway certificate.
 
 ```sh
 pnpm --filter @substrat-run/tcp-bridge build
-tsx scripts/config.ts bridge <dir> <options.json>   # options: see BridgeFiles in scripts/config.ts
+tsx scripts/config.ts bridge <dir> <options.json>
 ```
 
-Copy `<dir>` to `/etc/tcp-bridge` (owned `root:tcp-bridge`, mode 640), the workerd binary to
+`options.json` is `BridgeFiles` from `scripts/config.ts` with one difference: instead of the key
+itself (`signingJwk`), it names the file holding it, `signingJwkPath`, which the CLI reads.
+
+Copy `<dir>` to `/etc/tcp-bridge`, owned `root:tcp-bridge`, the directory mode 750 and its files
+640 (the bridge's user must be able to enter the directory to read them), the workerd binary to
 `/opt/tcp-bridge/workerd`, and the unit with `@ADMIN_PORT@` filled in. The node's signing key is
 `signing.jwk` in that directory; the app holds only its public half.

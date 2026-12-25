@@ -100,7 +100,7 @@ any address.
 
 - **Ed25519, one key per node**, the primitive the platform already signs with when it calls an
   app ([K-58](../decisions/K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md)). The private
-  key is a file only the bridge's user reads; the app holds the public keys (a JSON list of `{ keyId, publicKey }`), so the app's configuration
+  key is a file only the bridge's user reads; the app holds the public keys (a JSON list of `{ keyId, jwk }`, each `jwk` an Ed25519 public key), so the app's configuration
   leaking forges nothing. One node is revoked by removing its key id.
 - **What is signed:** `substrat-tcp-bridge/v1`, key id, a timestamp, a connection id (128
   random bits), the listener name, the target URL, and the client's address and port, joined
@@ -411,8 +411,9 @@ The mail client's settings are a name and port 993, so a name moves by DNS alone
    connections land on Spectrum as resolvers expire the old answer; open connections on the
    nodes carry on until the client closes them or the next release drains them.
 4. **Watch** both sides' logs: the same connection ids, login outcomes and close reasons, with
-   `via` saying which path. When the nodes' `/health` shows no connections for the name for a
-   day, they serve nothing for it.
+   `via` saying which path. When the nodes' `/health` shows no connections on the name's
+   listener (its `listeners` map counts open connections per listener name) for a day, they
+   serve nothing for it.
 5. **The way back** is the same step reversed: put the A/AAAA records back. The bridge keeps
    running throughout, with its certificate renewed, for every name not yet moved and as the
    fallback for those that were. The Spectrum application can stay until the move is final.
