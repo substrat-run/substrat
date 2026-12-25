@@ -51,6 +51,7 @@ import {
   jobRunContractSuite,
   jobStartContractSuite,
   platformContractSuite,
+  adminLogAppSuite,
   processContractSuite,
   systemSwitchContractSuite,
   heldVersion,
@@ -4221,6 +4222,16 @@ jobStartContractSuite('adapter-cloudflare', async () => {
 
 // D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
 platformContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// K-68 3f: the admin log narrowed to one app, what was installed of it and when.
+adminLogAppSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

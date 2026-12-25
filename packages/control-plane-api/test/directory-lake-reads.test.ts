@@ -24,8 +24,8 @@ const T1 = '01JTENANT00000000000000001';
 const actor = '01JSTAFF000000000000000001' as PlatformActorId;
 
 /** Admin ids are ULID-shaped and time-ordered, so `A0…` sorts before `B0…`. */
-const entry = (id: string, at: string, tenantId: string | null = T1, action = 'createTenant'): AdminLogEntry =>
-  ({ id, actor, action, tenantId, scopeId: null, vertical: null, before: null, after: { n: id }, causedBy: null, onBehalfOf: null, at }) as AdminLogEntry;
+const entry = (id: string, at: string, tenantId: string | null = T1, action = 'createTenant', vertical: string | null = null): AdminLogEntry =>
+  ({ id, actor, action, tenantId, scopeId: null, vertical, before: null, after: { n: id }, causedBy: null, onBehalfOf: null, at }) as AdminLogEntry;
 
 function lakeOf(entries: AdminLogEntry[], extra: Record<string, unknown>[] = []) {
   const db = new DatabaseSync(':memory:');
@@ -36,7 +36,7 @@ function lakeOf(entries: AdminLogEntry[], extra: Record<string, unknown>[] = [])
   let seq = 0;
   for (const e of entries) {
     insert.run(++seq, 'admin_log', e.id, e.tenantId, e.scopeId, e.at, e.action, e.actor, e.at,
-      JSON.stringify({ id: e.id, actor: e.actor, action: e.action, tenant_id: e.tenantId, scope_id: e.scopeId, vertical: null,
+      JSON.stringify({ id: e.id, actor: e.actor, action: e.action, tenant_id: e.tenantId, scope_id: e.scopeId, vertical: e.vertical,
         before: null, after: JSON.stringify(e.after), caused_by: null, on_behalf_of: null, at: e.at }));
   }
   for (const r of extra) insert.run(...(Object.values(r) as (string | number | null)[]));
@@ -55,6 +55,7 @@ function adminOf(entries: AdminLogEntry[]) {
       const desc = f.order === 'desc';
       let rows = entries
         .filter((e) => (f.tenantId === undefined || e.tenantId === f.tenantId) && (f.since === undefined || e.at >= f.since))
+        .filter((e) => !f.vertical || e.vertical === f.vertical)
         .filter((e) => (f.until === undefined || e.at < f.until) && (f.cursor === undefined || (desc ? e.id < f.cursor : e.id > f.cursor)))
         .sort((a, b) => (desc ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id)));
       if (f.limit !== undefined) rows = rows.slice(0, f.limit);
@@ -157,6 +158,18 @@ describe('admin log history across the window (K-70)', () => {
     expect(lake.queries.every((q) => q.includes(`at < '${new Date(NOW - 60 * 86_400_000).toISOString()}'`))).toBe(true);
     // Without its window, the admin log is read as compare: the rows the prune took are not there.
     expect((await readAdminLogHistory(deps(admin, lake.engine, 'on'), { limit: 10 })).map((e) => e.id)).toEqual(['B0', 'B1', 'B2']);
+  });
+
+  it("narrowed to one app, reads that app's rows on both sides of the window, scanning past the other app's in the lake (K-68 3f)", async () => {
+    const MID = '2026-10-10T00:00:00.000Z';
+    const app = (id: string, at: string, vertical: string) => entry(id, at, T1, 'provisionScope', vertical);
+    const kept = [app('B0', MID, 'app-a'), app('B1', NEW, 'app-b'), app('B2', NEW, 'app-a')];
+    const { admin } = adminOf(kept);
+    const lake = lakeOf([app('A1', OLD, 'app-a'), app('A2', OLD, 'app-b'), app('A3', OLD, 'app-b'), app('A4', OLD, 'app-a'), ...kept]);
+    // The lake's envelope has no app, so its other-app rows come back and are left out after the query.
+    const windowed = { ...deps(admin, lake.engine, 'on'), windows: { admin_log: 60 } };
+    expect((await readAdminLogHistory(windowed, { vertical: 'app-a', limit: 10 })).map((e) => e.id)).toEqual(['A1', 'A4', 'B0', 'B2']);
+    expect((await readAdminLogHistory(windowed, { vertical: 'app-b', order: 'desc', limit: 10 })).map((e) => e.id)).toEqual(['B1', 'A3', 'A2']);
   });
 
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {

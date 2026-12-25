@@ -18066,6 +18066,11 @@ export class SqliteScopeHost implements ScopeHost {
           where.push('actor = ?');
           params.push(filter.actor);
         }
+        if (filter?.vertical) {
+          // K-68 3f: one app's rows, on the partial `_substrat_admin_log_vertical` index.
+          where.push('vertical = ?');
+          params.push(filter.vertical);
+        }
         if (filter?.action) {
           const actions = Array.isArray(filter.action) ? filter.action : [filter.action];
           if (actions.length === 0) return []; // no action is acceptable — match nothing
