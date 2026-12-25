@@ -358,7 +358,50 @@ describe('the platform\u2019s refusals', () => {
     taken.steps.complete = async () => {
       throw new SourceUploadStepError('conflict', { code: 'conflict', status: 409 });
     };
-    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', resumable: true });
+    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', resumable: false });
+  });
+
+  it('never reports more than the file, and falls only by a part the storage really lost, after a short completion', async () => {
+    const fake = fakeUpload({ partSize: 4 });
+    fake.hooks.stored = (part) => {
+      if (part === 2 && fake.calls.complete === 0) fake.store.get('s1')?.delete(2);
+    };
+    const seen: number[] = [];
+    const result = await run(fake, fileOf(12), { concurrency: 1, onProgress: (p) => seen.push(p.loaded) });
+    expect(Math.max(...seen)).toBeLessThanOrEqual(12);
+    expect(seen.at(-1)).toBe(12);
+    // The one fall is part 2, which the storage did not keep: 12 down to 8, then up again.
+    const falls = seen.flatMap((v, i) => (i > 0 && v < (seen[i - 1] as number) ? [(seen[i - 1] as number) - v] : []));
+    expect(falls).toEqual([4]);
+    // Bytes this call sent: every part once, though part 2 went twice.
+    expect(result.sentBytes).toBe(12);
+  });
+
+  it('is not stopped by a NaN option, and counts each request against the ceilings, not each step', async () => {
+    const fake = fakeUpload({ partSize: 4 });
+    await run(fake, fileOf(8), { maxTries: Number.NaN, concurrency: Number.NaN, linkBatch: Number.NaN, completeTries: Number.NaN });
+    expect(fake.landed).toHaveLength(1);
+    // Every request is a call the platform counts: a step asked four times uses four of the parts calls.
+    const busy = fakeUpload({ partSize: 4 });
+    busy.hooks.parts = () => {
+      throw new SourceUploadStepError('down', { reason: 'source_unreachable', status: 503 });
+    };
+    expect(await failure(run(busy, fileOf(4), { maxTries: 4 }))).toMatchObject({ kind: 'failed' });
+    expect(busy.calls.parts).toBe(4);
+    const ceiling = fakeUpload({ partSize: 4 });
+    ceiling.hooks.parts = () => {
+      throw new SourceUploadStepError('down', { reason: 'source_unreachable', status: 503 });
+    };
+    // One part: the session has 2 x 1 + 2 = 4 parts calls, and the helper stops itself at them, over steps and retries.
+    await failure(run(ceiling, fileOf(4), { maxTries: 10 }));
+    expect(ceiling.calls.parts).toBe(4);
+  });
+
+  it('reads a storage Retry-After on a part', async () => {
+    const fake = fakeUpload({ partSize: 4 });
+    fake.hooks.put = (sent, attempt) => (sent.part === 1 && attempt === 1 ? { status: 503, etag: null, retryAfterSeconds: 30 } : undefined);
+    await run(fake, fileOf(4));
+    expect(fake.sleeps).toEqual([30_000]);
   });
 
   it('a completion that stays short is given up on with the session open, within the completion ceiling', async () => {

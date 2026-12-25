@@ -30,7 +30,7 @@ class FakeXhr {
     this.onabort?.();
   }
   getResponseHeader(name: string) {
-    return name.toLowerCase() === 'etag' ? '"abc"' : null;
+    return name.toLowerCase() === 'etag' ? '"abc"' : name.toLowerCase() === 'retry-after' ? '7' : null;
   }
 }
 
@@ -46,7 +46,7 @@ describe('the default transport', () => {
     x.upload.onprogress?.({ loaded: 2 });
     x.status = 200;
     x.onload?.();
-    await expect(done).resolves.toEqual({ status: 200, etag: '"abc"' });
+    await expect(done).resolves.toEqual({ status: 200, etag: '"abc"', retryAfterSeconds: 7 });
     expect(x).toMatchObject({ method: 'PUT', url: 'https://s.example/p', body, headers: { 'content-type': 'x/y', 'if-none-match': '*' } });
     expect(x.headers).not.toHaveProperty('content-length');
     expect(seen).toEqual([2]);
@@ -61,5 +61,28 @@ describe('the default transport', () => {
     const aborted = defaultSourcePut({ url: 'u', headers: {}, body: new Blob([]), signal: stop.signal, onProgress: () => undefined });
     stop.abort();
     await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('drops a request that sends no byte for the stall time, as a dropped connection, and not when bytes keep coming', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('XMLHttpRequest', FakeXhr);
+      const quiet = defaultSourcePut({ url: 'u', headers: {}, body: new Blob([]), signal: new AbortController().signal, onProgress: () => undefined, stallMs: 1000 });
+      const caught = quiet.catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(await caught).toBeInstanceOf(TypeError);
+
+      const busy = defaultSourcePut({ url: 'u', headers: {}, body: new Blob([]), signal: new AbortController().signal, onProgress: () => undefined, stallMs: 1000 });
+      const x = FakeXhr.last;
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(800);
+        x.upload.onprogress?.({ loaded: i });
+      }
+      x.status = 200;
+      x.onload?.();
+      await expect(busy).resolves.toMatchObject({ status: 200 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
