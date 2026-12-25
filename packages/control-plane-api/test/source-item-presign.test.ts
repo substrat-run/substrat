@@ -78,6 +78,8 @@ function world(
     capped?: boolean;
     /** The people whose hourly share of the install is used. */
     shareUsed?: string[];
+    /** Caps that keep their counts across worlds (`hourCounts`). */
+    caps?: Pick<SourceItemPresignRelayOptions, 'installCap' | 'withinPersonCap'>;
   } = {},
 ) {
   const redeems: unknown[] = [];
@@ -88,7 +90,7 @@ function world(
   const people: { tenantId: string; vertical: string; person: string }[] = [];
   const host = {
     admin: {
-      getScopeRecord: async () => ({ id: SCOPE, tenantId: TENANT, vertical: 'files', status: 'active', kind: over.kind ?? 'install', forkedFrom: null }),
+      getScopeRecord: async (_: unknown, __: unknown, id: ScopeId) => ({ id, tenantId: TENANT, vertical: 'files', status: 'active', kind: over.kind ?? 'install', forkedFrom: null }),
       connectionReach: async () => 'none',
       listConnections: async () => (over.conn === null ? [] : [over.conn ?? connection()]),
     },
@@ -130,14 +132,32 @@ function world(
     isActive: (t) => t === 'text/html',
     now: () => NOW,
     linkRefused: (_, why) => void faults.push(why),
-    ...(over.capped !== undefined ? { withinInstallCap: async (install) => (installs.push(install), !over.capped) } : {}),
+    ...(over.capped !== undefined
+      ? { installCap: { hasRoom: async () => !over.capped, count: async (install) => void installs.push(install) } }
+      : {}),
     ...(over.shareUsed !== undefined
       ? { withinPersonCap: async (at) => (people.push(at), !over.shareUsed!.includes(at.person)) }
       : {}),
+    ...over.caps,
   };
-  const body = (itemId = ITEM) => ({ tenantId: TENANT, scopeId: SCOPE, proof: PROOF, connectionId: 'conn-1', itemId });
-  const run = (itemId?: string) => relaySourceItemPresign(host, actor, body(itemId), options);
+  const body = (itemId = ITEM, scopeId = SCOPE) => ({ tenantId: TENANT, scopeId, proof: PROOF, connectionId: 'conn-1', itemId });
+  const run = (itemId?: string, scopeId?: ScopeId) => relaySourceItemPresign(host, actor, body(itemId, scopeId), options);
   return { run, redeems, settled, signs, faults, installs, people };
+}
+
+/** The install's hour and each person's share of it, counted as the control plane counts them, at small lines. */
+function hourCounts(lines: { install: number; person: number }, used: { install?: number } = {}) {
+  const counts = { install: used.install ?? 0, people: new Map<string, number>() };
+  const caps: Pick<SourceItemPresignRelayOptions, 'installCap' | 'withinPersonCap'> = {
+    installCap: { hasRoom: async () => counts.install < lines.install, count: async () => void counts.install++ },
+    withinPersonCap: async ({ person }) => {
+      const n = counts.people.get(person) ?? 0;
+      if (n >= lines.person) return false;
+      counts.people.set(person, n + 1);
+      return true;
+    },
+  };
+  return { caps, counts };
 }
 
 const refusedWith = async (p: Promise<unknown>) => {
@@ -183,6 +203,28 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
     const other = world({ shareUsed: ['P1'], redeemed: { mintedBy: 'P2' } });
     expect(await other.run()).toEqual({ url: link(), expiresAt: '2026-12-24T12:01:00.000Z' });
     expect(other.people).toEqual([{ tenantId: TENANT, vertical: 'files', person: 'P2' }]);
+  });
+
+  it("does not count a call refused for the person against the install's hour, so another person still gets through (§4.14)", async () => {
+    const hour = hourCounts({ install: 3, person: 1 });
+    const heavy = world({ caps: hour.caps, redeemed: { mintedBy: 'P1' } });
+    expect(await heavy.run(ITEM, SCOPE)).toEqual({ url: link(), expiresAt: '2026-12-24T12:01:00.000Z' });
+    // Over their share, in the same scope and in another: refused for the person, never for the install.
+    for (const scope of [SCOPE, OTHER_SCOPE, OTHER_SCOPE]) expect(errorCodeOf(await refusedWith(heavy.run(ITEM, scope)))).toBe('rate_limited');
+    expect(hour.counts.install).toBe(1);
+    const other = world({ caps: hour.caps, redeemed: { mintedBy: 'P2' } });
+    expect(await other.run(ITEM, OTHER_SCOPE)).toEqual({ url: link(), expiresAt: '2026-12-24T12:01:00.000Z' });
+    expect(hour.counts.install).toBe(2);
+  });
+
+  it("refuses a call at the install's line without spending its proof or counting its person (§4.14)", async () => {
+    const hour = hourCounts({ install: 3, person: 1 }, { install: 3 });
+    const w = world({ caps: hour.caps, redeemed: { mintedBy: 'P3' } });
+    expect(errorCodeOf(await refusedWith(w.run()))).toBe('rate_limited');
+    expect(w.redeems).toEqual([]);
+    expect(w.settled).toEqual([]);
+    expect(hour.counts.people.size).toBe(0);
+    expect(hour.counts.install).toBe(3);
   });
 
   it('2: refuses a caller not proven to be the scope, and a preview, redeeming nothing', async () => {

@@ -158,10 +158,14 @@ or abort one first"), and the 100 GiB declared across open uploads is refused th
 
 Over a cap, the answer is `rate_limited`. A person's minute and hour are counted in each scope when the
 proof is minted, and the platform counts the person's hour once more across every scope of the install
-when the proof is redeemed. A person's hourly share is a tenth of the install's, so one member cannot use
-up the install's hour for everyone else, however many scopes they read in. The install caps are counted
-before a proof is redeemed, so a refused call spends no proof; a call over the person's share across the
-install has spent its proof, which shows as refused in the scope's audit row.
+when the proof is redeemed. That share is a tenth of the install's hour for reads (600 of 6 000 links,
+300 of 3 000 `process` calls) and a fifth for uploads (1 000 of 5 000 starts), so one member alone cannot
+use up the install's hour, however many scopes they work in. A call refused for a person is not counted
+against the install. The install's hour is looked at before a proof is redeemed, so a call refused for
+the install spends no proof; a call over the person's share across the install has spent its proof,
+which shows as refused in the scope's audit row. Calls that arrive together can each find room before
+any of them is counted, so the install's hour can pass its line by as many calls as are in flight at
+once.
 
 ## What a leaked link gives
 
